@@ -24,6 +24,7 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
 ### Changed
 
+- The repository is now **PowerPlatformGOVerview**. The README uses the new name and ZIP download folder; `Invoke-PPCSReview.ps1` and its commands are unchanged.
 - Roadmap status pills are now aligned in a fixed-width column on the right of each item, so they line up in every column of the 30/60/90-day roadmap.
 - **Optional features stay optional.** Finding 3.1 no longer fails an unmanaged default environment: it is Info with a "Recommended" action, and a Warning only when the default environment holds more assets than `-DefaultEnvironmentAssetWarnThreshold`. Environment routing (3.6) and the weekly admin digest (14.3) are Info when off, because both need Managed Environments.
 - Finding 3.8 no longer counts developer environments, which Microsoft's security group guidance does not cover.
