@@ -1,4 +1,6 @@
-# Power Platform and Copilot Studio governance review
+# PowerPlatformGOVerview
+
+Power Platform and Copilot Studio governance review.
 
 `Invoke-PPCSReview.ps1` is a single PowerShell script that reviews the governance and security posture of a Power Platform tenant, including Copilot Studio agents. It only reads. It writes one self-contained HTML report plus CSV and JSON exports that show the current state, what to fix first, why, and where to read more on Microsoft Learn.
 
@@ -118,7 +120,7 @@ On this repository's GitHub page, select **Code > Download ZIP**, then right-cli
 In PowerShell 7, change to that folder. Replace the example path below with your actual extracted folder path; keep the quotes if it contains spaces.
 
 ```powershell
-Set-Location "C:\Users\YourName\Downloads\PPAssessmentReporter-main"
+Set-Location "C:\Users\YourName\Downloads\PowerPlatformGOVerview-main"
 $PSVersionTable.PSVersion
 Get-Item .\Invoke-PPCSReview.ps1
 ```
