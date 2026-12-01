@@ -5,10 +5,11 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 ## Ground rules
 
 - **Read-only.** A check must never create, change or delete anything in a tenant. Use a POST only when a read endpoint requires it.
-- **Honest results.** If the data cannot be read, report Not verified (`Add-Unavailable`). Never report Pass for something you could not see.
+- **Honest results.** If the data cannot be read, report Not verified (`Add-Unavailable`). Never report Pass for something you could not see. Check that a preview (Microsoft Graph beta) answer has the documented shape before you believe it: a missing property or an empty list is Not verified or "returned none", never "not configured" or a Pass.
 - **Optional features are not gaps.** When a feature is each customer's decision (Managed Environments, default environment routing, the admin digest, IP firewall, cookie binding, sharing limits and similar), report Pass or Info with a "Recommended:" action. Reserve Fail and Warning for controls whose absence is a risk on its own.
 - **Say what you could not confirm.** If a setting might exist but the API data does not show it (for example HTTP endpoint filtering rules, or a missing flow trigger setting), report Warning or Info and say so. Never present "not seen" as "does not exist".
 - **US English** in all text.
+- **Opt-in sign-ins.** A check that needs a PowerShell module with its own sign-in (MSCommerce, MicrosoftTeams) runs only behind a switch (`-UseAdminModules`). It imports a module that is already installed, runs read cmdlets only, never installs a module or signs a session out, and states in the report when the module cannot confirm the tenant.
 - **Redactable output.** `-Redact` replaces names at the output boundary, so every file the script writes must go through it: write CSV with `Export-SafeCsv`, JSON through `Protect-Object` and HTML through `Protect-Html`, and build file names from redacted text (`Protect-Text`). A new evidence or usage column that holds a name of an environment, agent, app, flow, site, policy, group or person belongs in `$script:RedactionColumns` or `$script:RedactionUserColumns`. The check after writing scans every text file in the output folder, so a file that skips redaction shows up as a warning.
 
 ## Script encoding
@@ -20,8 +21,8 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 1. **Write the check** in a function and call it from `Invoke-Review` through the existing step wrapper, so one failure cannot stop the run. Raise findings with `Add-Finding` (or `Add-Unavailable` when a call failed). Give each one the framework ID, a short title, status, severity, confidence, value, detail, and a `-Recommendation` when there is something to do.
 2. **Add a Why rule** to `$WhyRules` in `Get-WhyText`. Rules are first match wins, so put a title-specific rule before the generic rule for the same ID.
 3. **Add a Learn rule** to `$LearnRules` in `Get-LearnLinks`, with the same ordering rule. Use real `learn.microsoft.com` pages and confirm each URL returns HTTP 200.
-4. **Add an owner rule** to `$OwnerRules` in `Get-OwnerRoute`: the role best placed to fix it and an effort level (Quick win, Policy or process change, Project), with the same ordering rule. A finding with no rule falls back to its area's default owner.
-5. **Update the README**: add an entry to the check reference under the right area (a bullet that starts with the ID, then the check title, how it is rated, Do and Why, Learn links). Keep the Why and Learn text identical to the script.
+4. **Add an owner rule** to `$OwnerRules` in `Get-OwnerRoute`: the role best placed to fix it and an effort level (Quick win, Policy or process change, Project), with the same ordering rule. A finding with no rule falls back to its area's default owner. A new role must also be added to `$OwnerRoles`, which builds the Owner filter in the report.
+5. **Update the README**: add an entry to the check reference under the right area (a bullet that starts with the ID, then the check title, how it is rated, Do and Why, Learn links). Keep the Do, Why and Learn text identical to the script. `tools\Test-ReadmeCoverage.ps1` skips a finding whose ID or title is built from a variable (for example a table-driven check), so check those entries by hand.
 6. **Update `CHANGELOG.md`** and bump `$ScriptVersion` for a user-visible change.
 
 ## Checks to run before a pull request

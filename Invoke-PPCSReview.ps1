@@ -44,7 +44,12 @@
     Fallback sources (only where no api.powerplatform.com endpoint exists)
         - api.bap.microsoft.com                 tenant settings, data policies (DLP), tenant isolation,
                                                   Managed Environment settings (sharing limits, solution checker)
-        - Microsoft Graph                       admin roles, PIM, Conditional Access, owner lookup
+        - Microsoft Graph                       admin roles, PIM, Conditional Access, owner lookup, Microsoft 365 Copilot admin
+                                                  settings (cloud policies, Teams limited mode, enhanced personalization),
+                                                  Copilot Credits spending policies and credit balance (the Cowork access
+                                                  control), the agent catalog and Copilot licenses
+        - PowerShell modules (opt-in)           -UseAdminModules: MSCommerce self-service purchase policy and the Copilot
+                                                  policies of Teams meetings and calls (read with Get- cmdlets only)
         - Dataverse Web API (per environment)   System Administrator count (direct and through teams), auditing and
                                                   audit retention, transcripts and their deletion jobs, solutions and
                                                   publishers, teams and team membership counts, business units, column
@@ -142,7 +147,19 @@
     Managed Environment settings.
 
 .PARAMETER SkipEntra
-    Skip the Microsoft Graph checks: admin roles, PIM, Conditional Access and owner lookup.
+    Skip the Microsoft Graph checks: admin roles, PIM, Conditional Access, owner lookup and the Microsoft 365 Copilot checks.
+
+.PARAMETER SkipM365Copilot
+    Skip the Microsoft 365 Copilot and Cowork checks (Copilot admin settings, Copilot Credits spending policies, the
+    agent catalog and Copilot licenses). They read Microsoft Graph beta and v1.0 endpoints that need Copilot-specific
+    delegated permissions, so on a sign-in without that consent they are reported as Not verified. Use this switch to
+    skip them instead.
+
+.PARAMETER UseAdminModules
+    Opt in to checks that only a PowerShell module can read: the self-service purchase policy (MSCommerce module) and the
+    Copilot policies of Teams meetings and calls (MicrosoftTeams module). Each module must already be installed. The
+    script signs in to each one explicitly, which prompts you, and reports a check that cannot run as Not verified.
+    Read-only: it only calls Get- cmdlets.
 
 .PARAMETER SkipDataverse
     Skip every per-environment Dataverse check.
@@ -226,11 +243,19 @@
     Access needed (read only): a user who can see the tenant in the Power Platform admin center
     (Power Platform Administrator or equivalent). Graph checks need directory read rights
     (role assignments, Conditional Access); Dataverse checks need a role in each target environment.
+    The Microsoft 365 Copilot checks need Copilot-specific delegated Graph permissions (CopilotPolicySettings.Read,
+    CopilotSettings-LimitedMode.Read, PeopleSettings.Read.All, CopilotCostManagement-Policy.Read.All,
+    CopilotCostManagement-Assignment.Read.All, CopilotCostManagement.Read.All, CopilotPackages.Read.All and
+    LicenseAssignment.Read.All) and an admin role such as AI Administrator or Global Reader; the agent catalog also needs a
+    Microsoft Agent 365 license. The default sign-in client may not carry that consent. If these checks return 403, supply
+    your own public-client app registration with those permissions consented using -ClientId, or skip them with
+    -SkipM365Copilot.
     Anything the signed-in user cannot read is reported as "Not verified" (status Unavailable in the CSV and JSON files) rather than guessed.
 
     Endpoint maturity: several api.powerplatform.com operations used here are preview
     (inventory, governance rule sets, advisor recommendations). The BAP tenant-settings, data-policy and
     tenant-isolation calls are best-effort fallbacks because api.powerplatform.com has no equivalent yet.
+    Most Microsoft 365 Copilot admin endpoints are Microsoft Graph beta and can change.
     Review api-log.csv after the first run to see which calls worked in your tenant.
 
     Place PPCS-Checklist.csv next to this script to customize the checklist. Without it the script uses a built-in copy
@@ -251,6 +276,8 @@ param(
     [string]$BapResource = 'https://service.powerapps.com',
     [switch]$SkipLegacyApis,
     [switch]$SkipEntra,
+    [switch]$SkipM365Copilot,
+    [switch]$UseAdminModules,
     [switch]$SkipDataverse,
     [switch]$SkipUsage,
     [switch]$SkipDeepScan,
@@ -314,6 +341,9 @@ $script:ExceptionsLoaded = $false
 $script:Inventory = $null
 $script:Redaction = @{ Active = [bool]$Redact; MapPath = [string]$RedactionMapPath; Ready = $false }
 $script:Auth = @{ Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tokens = @{}; StaticToken = $AccessToken; TenantGuid = $null; User = $null }
+# The Microsoft 365 Copilot Graph checks need a Graph token (not -AuthMethod Token) and are part of the Graph checks that -SkipEntra turns off. The admin modules are opt-in.
+$script:RunM365Copilot = (-not $SkipEntra) -and (-not $SkipM365Copilot) -and $AuthMethod -ne 'Token'
+$script:RunAdminModules = [bool]$UseAdminModules
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -3793,6 +3823,762 @@ function Test-ShadowEnvironments {
         -Evidence @(($teams + $adm) | Select-Object -Unique | Select-Object Name, Type, State, AdminMode) -Recommendation 'Review Dataverse for Teams environments for upgrade or retirement, and confirm why any environment is left in admin mode.'
 }
 
+# ------------------------------------------------------------------ Microsoft 365 Copilot and Cowork (Microsoft Graph)
+# These checks read what Microsoft 365 admin center > Copilot shows: the Copilot cloud policies, Teams limited mode, enhanced personalization (memory), the
+# Copilot Credits spending policies (the access control for Cowork), the agent catalog and the Copilot licenses. Most of the endpoints are Microsoft Graph
+# beta and need Copilot-specific delegated permissions that the default sign-in client does not carry, so each answer is validated before it is believed,
+# anything that cannot be read is Not verified, and one data source gives one Not verified finding. Each setting is a decision the customer makes, so a
+# result is Info (with a "Recommended:" action when nothing is configured) and never counts toward the score. The only Warning is a spending policy that
+# bills pay-as-you-go and has no monthly limit.
+# One entry per Cloud Policy setting that GET beta/copilot/admin/policySettings/{id} can return; a new setting is one more entry.
+$CopilotPolicySettings = @(
+    @{
+        Key = 'microsoft.copilot.allowwebsearch'; Id = '9.6'; Title = 'Microsoft 365 Copilot web search policy'
+        Values = @{
+            '0' = 'web search is enabled in Microsoft 365 Copilot and Copilot Chat'
+            '1' = 'web search is disabled in Microsoft 365 Copilot and Copilot Chat'
+            '2' = 'web search is disabled in Copilot Work mode (including Researcher and Cowork) and enabled in Web mode and Copilot Chat'
+        }
+        Unset = 'Not configured: no tenant-level value for the "Allow web search in Copilot" policy'
+        UnsetDetail = 'Without a value, web search is available to users unless the policy "Allow the use of additional optional connected experiences in Office" is Disabled or a group-level policy turns it off. In US government clouds it stays off until this policy turns it on.'
+        Detail = 'When web search is available, users can still turn it off for themselves. Microsoft Learn says web search data is handled under Bing consumer terms, separately from Microsoft 365 data handling terms.'
+        Recommend = 'Recommended: decide on purpose whether Copilot may use public web content, and set the "Allow web search in Copilot" Cloud Policy in the Microsoft 365 Apps admin center (Enabled, Disabled, or Disabled in Copilot Work mode only).'
+    }
+    @{
+        Key = 'microsoft.copilot.imagegeneration'; Id = '2.3'; Title = 'Microsoft 365 Copilot image generation (Designer)'
+        Values = @{ '0' = 'the block is off, so users keep access to Designer image generation'; '1' = 'the block is on, so access to Designer image generation is blocked' }
+        Unset = 'Not configured: users keep access to Designer image generation'
+        Detail = 'Covers Designer image generation in Copilot Chat, Copilot Visual Creator and compliant web Copilot experiences. Turning the policy on blocks access; leaving it off or not configured keeps access.'
+        Recommend = 'Recommended: decide whether users may generate images with Designer in Copilot. To block it, turn on the "Control access to Designer Image Generation" Cloud Policy in the Microsoft 365 Apps admin center.'
+    }
+    @{
+        Key = 'microsoft.copilot.blockaccesstoopenfiles'; Id = '2.3'; Title = 'Microsoft 365 Copilot access to the open file (users without a Copilot license)'
+        Values = @{ '0' = 'the block is off, so Copilot can use the file a user has open'; '1' = 'the block is on, so Copilot cannot use the file a user has open' }
+        Unset = 'Not configured: Copilot can use the file a user has open'
+        Detail = 'The "Block Copilot Access to Open Content" policy applies only to users without a Microsoft 365 Copilot license. In Outlook, blocking access also removes every entry point to Copilot Chat.'
+        Recommend = 'Recommended: decide whether users without a Copilot license may ask Copilot about the file they have open, and set the "Block Copilot Access to Open Content" Cloud Policy in the Microsoft 365 Apps admin center to match.'
+    }
+    @{
+        Key = 'microsoft.copilot.copilotchatpinning'; Id = '2.3'; Title = 'Microsoft 365 Copilot Chat pinned in Microsoft 365 apps'
+        Values = @{ '0' = 'Copilot Chat is not pinned in Microsoft 365 apps'; '1' = 'Copilot Chat is pinned in Microsoft 365 apps' }
+        Unset = 'Not configured: the service default applies'
+        Detail = 'Microsoft Learn: as of January 20, 2026 this policy no longer governs the Microsoft Copilot app.'
+    }
+    @{
+        Key = 'microsoft.copilot.allowinadmincenters'; Id = '2.3'; Title = 'Admin Copilot in the Microsoft 365 admin center'
+        Values = @{ '0' = 'tenant admins cannot use Admin Copilot in the Microsoft 365 admin center'; '1' = 'tenant admins can use Admin Copilot in the Microsoft 365 admin center' }
+        Unset = 'Not configured: the service default applies'
+        Detail = 'Controls whether eligible admins can use Copilot in the admin centers (the Microsoft 365 Admin agent).'
+    }
+)
+
+# A successful answer that does not have the documented shape is treated like a failed read, so a changed beta contract is never mistaken for "not configured".
+function Get-ShapeFailure {
+    param([string]$Message)
+    return [pscustomobject]@{ Ok = $false; Status = 200; Error = $Message; Data = $null; Truncated = $false }
+}
+
+# Why a Microsoft 365 Copilot read failed and what to do about it. Permission names are the delegated Microsoft Graph permissions Microsoft Learn lists.
+function Get-CopilotReadAdvice {
+    param($Result, [string]$Permission, [string]$NotFound = 'This feature may not be available in this tenant or region yet.')
+    $s = [int]$Result.Status
+    $err = [string]$Result.Error
+    if ($s -eq 200) {
+        return [pscustomobject]@{ Detail = "The service answered, but not in the documented shape: $err"; Recommendation = 'Check api-log.csv, then verify this setting in the Microsoft 365 admin center. Preview Microsoft Graph contracts can change.' }
+    }
+    $rec = 'Check permissions or endpoint availability, then verify this setting in the Microsoft 365 admin center.'
+    if ($s -eq 0) { $rec = 'No Microsoft Graph token or no response. Sign in with a method that can reach Microsoft Graph (not -AuthMethod Token), or skip these checks with -SkipM365Copilot.' }
+    elseif ($s -eq 401 -or $s -eq 403) { $rec = "The sign-in needs the delegated Microsoft Graph permission $Permission with admin consent, and a role such as AI Administrator or Global Reader. The default sign-in client may not carry it, so supply your own public-client app registration with -ClientId, or skip these checks with -SkipM365Copilot." }
+    elseif ($s -eq 404) { $rec = "The endpoint was not found. $NotFound Verify the setting in the Microsoft 365 admin center." }
+    elseif ($s -eq 429 -or $s -ge 500) { $rec = 'The service was throttled or unavailable. Re-run later, or verify the setting in the Microsoft 365 admin center.' }
+    return [pscustomobject]@{ Detail = "HTTP ${s}: $err"; Recommendation = $rec }
+}
+
+# Advice for one failed Cloud Policy read. A group-scoped setting (HTTP 422) and too many group policies (HTTP 502) are about that setting; anything else is about access to the endpoint.
+function Get-CopilotPolicyReadAdvice {
+    param($Result)
+    if ([int]$Result.Status -eq 422) {
+        return [pscustomobject]@{ Detail = 'This setting is configured in a group-level Cloud Policy, which the Microsoft Graph endpoint cannot read.'; Recommendation = 'Check the setting in the Microsoft 365 Apps admin center (Cloud Policy). A group-level policy applies only to the members of that group.' }
+    }
+    if ([string]$Result.Error -match 'tooManyGroupPolicies') {
+        return [pscustomobject]@{ Detail = 'The tenant has more group-level Cloud Policies than this preview endpoint supports.'; Recommendation = 'Check the setting in the Microsoft 365 Apps admin center (Cloud Policy).' }
+    }
+    return (Get-CopilotReadAdvice $Result 'CopilotPolicySettings.Read')
+}
+
+# A spending policy quantity is either limited (with a value) or unlimited; the type name decides, and "unlimited" contains "limited", so test it first.
+function Get-CopilotLimit {
+    param($Quantity)
+    if ($null -eq $Quantity) { return [pscustomobject]@{ Kind = 'Unknown'; Value = $null; Text = 'Not returned' } }
+    $type = [string](Get-Prop $Quantity '@odata.type' '')
+    $v = Get-Prop $Quantity 'value' $null
+    if ($type -match 'unlimited') { return [pscustomobject]@{ Kind = 'Unlimited'; Value = $null; Text = 'Unlimited' } }
+    if ($null -ne $v) {
+        $n = 0.0
+        if ([double]::TryParse([string]$v, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+            return [pscustomobject]@{ Kind = 'Limited'; Value = $n; Text = ($n.ToString('#,##0.##', [System.Globalization.CultureInfo]::InvariantCulture) + $(if ($n -eq 1) { ' credit' } else { ' credits' })) }
+        }
+    }
+    return [pscustomobject]@{ Kind = 'Unknown'; Value = $null; Text = 'Not returned' }
+}
+
+function Test-M365CopilotSetting {
+    $res = "https://$GraphHost"
+    $src = "$GraphHost /copilot/admin and /copilot/settings (Microsoft Graph, mostly beta)"
+    $items = New-Object System.Collections.ArrayList
+    foreach ($d in $CopilotPolicySettings) {
+        $r = Invoke-Api -Name "Graph: Copilot policy setting ($($d.Key))" -Uri "$res/beta/copilot/admin/policySettings/$($d.Key)" -Resource $res -NoServerRetry
+        if ($r.Ok -and ($null -eq $r.Data -or $null -eq $r.Data.PSObject.Properties['value'])) { $r = Get-ShapeFailure "The answer for $($d.Key) has no value property." }
+        [void]$items.Add([pscustomobject]@{ Kind = 'Policy'; Def = $d; Id = $d.Id; Title = $d.Title; Permission = 'CopilotPolicySettings.Read'; Result = $r; Payload = $r.Data })
+    }
+    $lm = Invoke-Api -Name 'Graph: Copilot limited mode for Teams meetings' -Uri "$res/v1.0/copilot/admin/settings/limitedMode" -Resource $res -NoServerRetry
+    if ($lm.Ok -and ($null -eq $lm.Data -or $null -eq $lm.Data.PSObject.Properties['isEnabledForGroup'])) { $lm = Get-ShapeFailure 'The answer has no isEnabledForGroup property.' }
+    [void]$items.Add([pscustomobject]@{ Kind = 'Limited'; Def = $null; Id = '2.3'; Title = 'Microsoft 365 Copilot limited mode in Teams meetings'; Permission = 'CopilotSettings-LimitedMode.Read'; Result = $lm; Payload = $lm.Data })
+    # Microsoft Learn shows this answer wrapped in a value property in one place and unwrapped in another, so both shapes are accepted.
+    $pz = Invoke-Api -Name 'Graph: Copilot enhanced personalization' -Uri "$res/beta/copilot/settings/people/enhancedpersonalization" -Resource $res -NoServerRetry
+    $pzData = $null
+    if ($pz.Ok) {
+        $pzData = $pz.Data
+        if ($null -ne $pzData -and $null -eq $pzData.PSObject.Properties['isEnabledInOrganization'] -and $null -ne $pzData.PSObject.Properties['value']) { $pzData = $pzData.value }
+        if ($null -eq $pzData -or $null -eq $pzData.PSObject.Properties['isEnabledInOrganization']) { $pz = Get-ShapeFailure 'The answer has no isEnabledInOrganization property.'; $pzData = $null }
+    }
+    [void]$items.Add([pscustomobject]@{ Kind = 'Personalization'; Def = $null; Id = '2.3'; Title = 'Microsoft Copilot enhanced personalization (memory)'; Permission = 'PeopleSettings.Read.All'; Result = $pz; Payload = $pzData })
+
+    $failed = @($items | Where-Object { -not $_.Result.Ok })
+    # Optional settings can never be a gap, so an unreadable one is Medium and stays out of Fix these first; the Detail names the permission that is missing.
+    if ($failed.Count -eq $items.Count) {
+        $codes = (@($failed | Group-Object { [int]$_.Result.Status } | Sort-Object Count -Descending | ForEach-Object { "HTTP $($_.Name) in $($_.Count)" }) -join '; ')
+        $adv = Get-CopilotReadAdvice $failed[0].Result 'CopilotPolicySettings.Read, CopilotSettings-LimitedMode.Read and PeopleSettings.Read.All'
+        Add-Finding -Id '2.3' -Title 'Microsoft 365 Copilot admin settings' -Status Unavailable -Severity 'Medium' -Source $src `
+            -Detail "None of the $($items.Count) Microsoft 365 Copilot admin setting reads succeeded ($codes). $($adv.Detail)" -Recommendation $adv.Recommendation
+        return
+    }
+    $polAll = @($items | Where-Object { $_.Kind -eq 'Policy' })
+    $polFailed = @($polAll | Where-Object { -not $_.Result.Ok })
+    $collapsePolicy = $polFailed.Count -gt 1 -and $polFailed.Count -eq $polAll.Count -and @($polFailed | ForEach-Object { [int]$_.Result.Status } | Select-Object -Unique).Count -eq 1
+    if ($collapsePolicy) {
+        $adv = Get-CopilotPolicyReadAdvice $polFailed[0].Result
+        $keys = (@($polFailed | ForEach-Object { $_.Def.Key }) -join ', ')
+        Add-Finding -Id '2.3' -Title 'Microsoft 365 Copilot Cloud Policy settings' -Status Unavailable -Severity 'Medium' -Source $src -AlsoCovers @('9.6') `
+            -Detail "None of the $($polFailed.Count) Cloud Policy settings could be read ($keys). $($adv.Detail)" -Recommendation $adv.Recommendation
+    }
+    foreach ($it in $items) {
+        $r = $it.Result
+        # When every Cloud Policy read fails the same way, the one finding above stands for all of them, so the five settings do not each repeat it.
+        if ($collapsePolicy -and $it.Kind -eq 'Policy') { continue }
+        if (-not $r.Ok) {
+            $adv = if ($it.Kind -eq 'Policy') { Get-CopilotPolicyReadAdvice $r } else { Get-CopilotReadAdvice $r $it.Permission }
+            Add-Finding -Id $it.Id -Title $it.Title -Status Unavailable -Severity 'Medium' -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
+            continue
+        }
+        if ($it.Kind -eq 'Policy') {
+            $d = $it.Def
+            $val = $it.Payload.value
+            if ($null -ne $val -and [string]$val -ne '') {
+                $key = [string]$val
+                $text = if ($d.Values.ContainsKey($key)) { $d.Values[$key] } else { 'a value that Microsoft does not document' }
+                Add-Finding -Id $d.Id -Title $d.Title -Status Info -Source $src -Value "Configured: $text (value $key)" -Detail $d.Detail
+            }
+            else {
+                Add-Finding -Id $d.Id -Title $d.Title -Status Info -Source $src -Value $d.Unset -Detail ((@($d.UnsetDetail, $d.Detail) | Where-Object { $_ }) -join ' ') `
+                    -Recommendation $(if ($d.ContainsKey('Recommend')) { $d.Recommend } else { '' })
+            }
+        }
+        elseif ($it.Kind -eq 'Limited') {
+            $gid = [string](Get-Prop $it.Payload 'groupId' '')
+            if ([bool]$it.Payload.isEnabledForGroup) {
+                Add-Finding -Id $it.Id -Title $it.Title -Status Info -Source $src -Value 'On for the members of one Microsoft Entra group: Copilot in Teams meetings does not answer prompts that infer emotions, behavior or judgments about people' `
+                    -Detail 'Limited mode applies only to the members of that group (the group ID is in the evidence). Copilot in Teams meetings honors this setting.' `
+                    -Evidence @([pscustomobject]@{ Setting = 'Limited mode'; EnabledForGroup = 'Yes'; GroupId = $gid })
+            }
+            else {
+                Add-Finding -Id $it.Id -Title $it.Title -Status Info -Source $src -Value 'Off: Copilot in Teams meetings answers prompts that infer emotions, behavior or judgments about people' `
+                    -Detail 'Limited mode is off by default. When it is on for a group, those people can still ask any question, but Copilot does not answer that kind of prompt.' `
+                    -Recommendation 'Recommended: decide whether Copilot in Teams meetings may answer prompts that infer emotions, behavior or judgments about people. A Global Administrator can turn on limited mode for a Microsoft Entra group.'
+            }
+        }
+        else {
+            $grp = [string](Get-Prop $it.Payload 'disabledForGroup' '')
+            $note = 'Copilot personalization and memory are in preview (Microsoft Learn). When the control is off at the admin level, details inferred from chat history are deleted after 30 days.'
+            if (-not [bool]$it.Payload.isEnabledInOrganization) {
+                Add-Finding -Id $it.Id -Title $it.Title -Status Info -Source $src -Value 'Off for the organization: Copilot memory and the other personalization features are not used' -Detail $note
+            }
+            elseif ($grp) {
+                Add-Finding -Id $it.Id -Title $it.Title -Status Info -Source $src -Value 'On, but turned off for the members of one Microsoft Entra group' -Detail "$note The group ID is in the evidence." `
+                    -Evidence @([pscustomobject]@{ Setting = 'Enhanced personalization'; EnabledInOrganization = 'Yes'; DisabledForGroupId = $grp })
+            }
+            else {
+                Add-Finding -Id $it.Id -Title $it.Title -Status Info -Source $src -Value 'On for everyone (the default)' -Detail $note `
+                    -Recommendation 'Recommended: decide on purpose whether Copilot may personalize responses and remember details about users. It is on by default; a tenant administrator can turn it off for the organization or for a group with the enhanced personalization control.'
+            }
+        }
+    }
+}
+
+# A number from the Cost Management API with thousands separators. A missing value is n/a, never zero.
+function Format-CopilotQuantity {
+    param($Value)
+    if ($null -eq $Value -or "$Value" -eq '') { return 'n/a' }
+    $n = 0.0
+    if ([double]::TryParse([string]$Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { return $n.ToString('#,##0.##', [System.Globalization.CultureInfo]::InvariantCulture) }
+    return [string]$Value
+}
+
+# billingMethods is a flags value such as "prepaidCredits,payAsYouGo". Microsoft Graph sends it as text, and the documented numeric values (1 prepaid, 2 pay-as-you-go) are accepted too so that pay-as-you-go is never missed.
+function Get-CopilotBilling {
+    param($Policy)
+    $m = ([string](Get-Prop $Policy 'billingMethods' '')).Trim()
+    $prepaid = [bool]($m -match 'prepaidCredits')
+    $payg = [bool]($m -match 'payAsYouGo')
+    if ($m -match '^\d+$') { $flags = [int]$m; $prepaid = ($flags -band 1) -ne 0; $payg = ($flags -band 2) -ne 0 }
+    $parts = New-Object System.Collections.ArrayList
+    if ($prepaid) { [void]$parts.Add('prepaid credits') }
+    if ($payg) { [void]$parts.Add('pay-as-you-go') }
+    $text = if ($parts.Count -gt 0) { $parts -join ' and ' } elseif ($m -and $m -ne 'notSpecified' -and $m -ne '0') { $m } else { 'not specified' }
+    return [pscustomobject]@{ Text = $text; PayAsYouGo = $payg }
+}
+
+# The audience type comes from the @odata.type of the policy: all users, or selected groups.
+function Get-CopilotAudience {
+    param($Policy)
+    $t = [string](Get-Prop $Policy '@odata.type' '')
+    if ($t -match 'allUsers') { return 'All users' }
+    if ($t -match 'selectedGroups') { return 'Selected groups' }
+    return 'Not returned'
+}
+
+# The alert setting of one policy. Microsoft Learn says a policy with no alert configuration answers 404 itemNotFound, so that is "none configured"; any other failure is not read.
+function Get-CopilotAlertState {
+    param($Result)
+    if ($Result.Ok) {
+        $d = $Result.Data
+        if ($null -eq $d -or $null -eq $d.PSObject.Properties['isEnabled']) {
+            return [pscustomobject]@{ State = 'Unread'; Text = 'Not read (unexpected answer)'; Failure = (Get-ShapeFailure 'The alert settings answer has no isEnabled property.') }
+        }
+        $n = @($d.thresholds | Where-Object { $null -ne $_ }).Count
+        if ([bool]$d.isEnabled -and $n -gt 0) { return [pscustomobject]@{ State = 'On'; Text = "On, $n threshold(s)"; Failure = $null } }
+        if ([bool]$d.isEnabled) { return [pscustomobject]@{ State = 'Off'; Text = 'On, but no thresholds are set'; Failure = $null } }
+        return [pscustomobject]@{ State = 'Off'; Text = 'Configured but turned off'; Failure = $null }
+    }
+    if ([int]$Result.Status -eq 404 -and [string]$Result.Error -match 'itemNotFound') {
+        return [pscustomobject]@{ State = 'Off'; Text = 'None configured'; Failure = $null }
+    }
+    # Any other failure, including a different 404 (a renamed route or a feature that is not available), says nothing about whether an alert exists.
+    return [pscustomobject]@{ State = 'Unread'; Text = "Not read (HTTP $($Result.Status))"; Failure = $Result }
+}
+
+# The services of one spending policy. A row without serviceId and state, or an empty list, is an unexpected answer and is never read as "Cowork is off".
+function Get-CopilotServiceSetting {
+    param($Result)
+    if (-not $Result.Ok) { return [pscustomobject]@{ Rows = @(); Failure = $Result } }
+    $rows = @($Result.Data | Where-Object { $null -ne $_ })
+    if ($rows.Count -eq 0) { return [pscustomobject]@{ Rows = @(); Failure = (Get-ShapeFailure 'The policy returned no service settings, but a policy must keep at least one service enabled.') } }
+    $bad = @($rows | Where-Object { $null -eq $_.PSObject.Properties['serviceId'] -or $null -eq $_.PSObject.Properties['state'] })
+    if ($bad.Count -gt 0) { return [pscustomobject]@{ Rows = @(); Failure = (Get-ShapeFailure "$($bad.Count) of $($rows.Count) service setting(s) have no serviceId or state.") } }
+    return [pscustomobject]@{ Rows = $rows; Failure = $null }
+}
+
+# Microsoft Copilot licenses by service plan, so a bundle that includes Microsoft 365 Copilot is counted as well as the stand-alone license.
+function Test-CopilotLicense {
+    $res = "https://$GraphHost"
+    $src = "$GraphHost /v1.0/subscribedSkus (Microsoft Graph)"
+    $title = 'Microsoft Copilot licenses (purchased and assigned)'
+    $r = Invoke-Api -Name 'Graph: subscribed SKUs (Copilot licenses)' -Uri "$res/v1.0/subscribedSkus" -Resource $res -Paged -NoServerRetry
+    $skus = @()
+    if ($r.Ok) {
+        $skus = @($r.Data | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['skuPartNumber'] })
+        if ($skus.Count -eq 0) { $r = Get-ShapeFailure 'The service returned no subscribed SKUs.' }
+    }
+    if (-not $r.Ok) {
+        $adv = Get-CopilotReadAdvice $r 'LicenseAssignment.Read.All or Directory.Read.All'
+        Add-Finding -Id '18.9' -Title $title -Status Unavailable -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
+        return
+    }
+    $planNames = @('M365_COPILOT_APPS', 'M365_COPILOT_TEAMS', 'M365_COPILOT_BUSINESS_CHAT')
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($s in $skus) {
+        $plans = @(@(Get-Prop $s 'servicePlans' @()) | ForEach-Object { [string](Get-Prop $_ 'servicePlanName' '') })
+        if (@($plans | Where-Object { $planNames -contains $_ }).Count -eq 0) { continue }
+        $bought = [int](Get-Prop $s 'prepaidUnits.enabled' 0)
+        $used = [int](Get-Prop $s 'consumedUnits' 0)
+        [void]$rows.Add([pscustomobject]@{
+                SKU = [string]$s.skuPartNumber; Status = [string](Get-Prop $s 'capabilityStatus' ''); Purchased = $bought; Assigned = $used
+                Unassigned = [Math]::Max(0, $bought - $used); Suspended = [int](Get-Prop $s 'prepaidUnits.suspended' 0); Warning = [int](Get-Prop $s 'prepaidUnits.warning' 0)
+            })
+    }
+    if ($rows.Count -eq 0) {
+        Add-Finding -Id '18.9' -Title $title -Status Info -Source $src -Value "None of the $($skus.Count) license SKU(s) in the tenant include the Microsoft 365 Copilot service plans" `
+            -Detail 'A SKU counts when it includes the service plan M365_COPILOT_APPS, M365_COPILOT_TEAMS or M365_COPILOT_BUSINESS_CHAT, so bundles that include Microsoft 365 Copilot are found as well as the stand-alone license.'
+        return
+    }
+    $bought = [int](($rows | Measure-Object -Property Purchased -Sum).Sum)
+    $used = [int](($rows | Measure-Object -Property Assigned -Sum).Sum)
+    $free = [int](($rows | Measure-Object -Property Unassigned -Sum).Sum)
+    $notOn = @($rows | Where-Object { $_.Status -and $_.Status -ne 'Enabled' })
+    $detail = 'Counts are seats per SKU from Microsoft Graph, so a person who holds two of these SKUs is counted twice, and a bundle that includes Microsoft 365 Copilot (Microsoft 365 E7, for example) counts every seat in the bundle. Assigned is not the same as used.'
+    if ($notOn.Count -gt 0) { $detail += " $($notOn.Count) SKU(s) are not in Enabled status (see the Status column)." }
+    Add-Finding -Id '18.9' -Title $title -Status Info -Source $src -Value "$($rows.Count) SKU(s) include Microsoft 365 Copilot: $bought purchased, $used assigned, $free not assigned" -Detail $detail `
+        -Recommendation 'Recommended: compare the assigned seats with the Microsoft Copilot usage report in the Microsoft 365 admin center and reclaim the seats nobody uses.' -Evidence @($rows)
+}
+
+# Spending policies (the access control for Cowork), their limits and alerts. The policy list carries the limits; services, groups and alerts are read for each enabled policy.
+function Add-CopilotPolicyFinding {
+    param($ListResult, [object[]]$Policies, [string]$Source)
+    $res = "https://$GraphHost"
+    $base = "$res/beta/copilot/costManagement/spendingPolicies"
+    $perm = 'CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All'
+    $where = 'Microsoft 365 admin center > Copilot > Cost Management > Configuration'
+    $polTitle = 'Copilot Credits spending policies (Microsoft 365)'
+    $maxRead = 100
+    $enabled = @($Policies | Where-Object { [string]$_.status -eq 'enabled' })
+    $readSet = @($enabled | Select-Object -First $maxRead)
+    $skipped = $enabled.Count - $readSet.Count
+    if ($ListResult.Truncated) { Add-Limitation 'Microsoft 365 Copilot' 'The spending policy list has more pages than the script reads, so the policy counts are a floor.' }
+    if ($skipped -gt 0) { Add-Limitation 'Microsoft 365 Copilot' "Only the first $maxRead of $($enabled.Count) enabled spending policies were read for services, groups and alerts, so the Copilot Cowork result and the alert counts are a floor." }
+
+    # A policy that is not enabled is not enforced, so it is listed but not read further. One denied group read stops the rest of the group reads.
+    $details = @{}
+    $groupDenied = $null
+    foreach ($p in $readSet) {
+        $pid2 = [string]$p.id
+        $pb = "$base/$pid2"
+        $sr = Invoke-Api -Name 'Graph: Copilot spending policy services' -Uri "$pb/serviceSettings" -Resource $res -Paged -NoServerRetry
+        $gr = $null
+        if ((Get-CopilotAudience $p) -eq 'Selected groups') {
+            if ($groupDenied) { $gr = $groupDenied }
+            else {
+                $gr = Invoke-Api -Name 'Graph: Copilot spending policy groups' -Uri "$pb/microsoft.graph.selectedGroupsSpendingPolicy/assignedGroups" -Resource $res -Paged -NoServerRetry
+                if (-not $gr.Ok -and ([int]$gr.Status -eq 401 -or [int]$gr.Status -eq 403)) { $groupDenied = $gr }
+            }
+        }
+        $ar = Invoke-Api -Name 'Graph: Copilot spending policy alerts' -Uri "$pb/emailThresholdSettings" -Resource $res -NoServerRetry
+        $details[$pid2] = [pscustomobject]@{ Services = $sr; Groups = $gr; Alerts = $ar }
+    }
+
+    # ---- inventory
+    $invRows = New-Object System.Collections.ArrayList
+    foreach ($p in @($Policies | Sort-Object { [string]$_.displayName })) {
+        $bill = Get-CopilotBilling $p
+        $mon = Get-CopilotLimit (Get-Prop $p 'periodLimit' $null)
+        $usr = Get-CopilotLimit (Get-Prop $p 'perUserLimit' $null)
+        $d = $details[[string]$p.id]
+        $svc = 'Not read (policy is not enabled)'
+        $grp = ''
+        if ($d) {
+            $sv = Get-CopilotServiceSetting $d.Services
+            if ($sv.Failure) { $svc = if ([int]$sv.Failure.Status -eq 200) { 'Not read (unexpected answer)' } else { "Not read (HTTP $($sv.Failure.Status))" } }
+            else {
+                $svc = (@($sv.Rows | Where-Object { [string]$_.state -eq 'enabled' } | ForEach-Object { [string]$_.serviceId }) -join ', ')
+                if (-not $svc) { $svc = 'None enabled' }
+            }
+            if ($d.Groups) { $grp = if ($d.Groups.Ok) { [string](@($d.Groups.Data | Where-Object { $null -ne $_ }).Count) } else { "Not read (HTTP $($d.Groups.Status))" } }
+        }
+        elseif ([string]$p.status -eq 'enabled') { $svc = "Not read (more than $maxRead enabled policies)" }
+        [void]$invRows.Add([pscustomobject]@{
+                Policy = [string]$p.displayName; Status = [string]$p.status; Audience = (Get-CopilotAudience $p); Billing = $bill.Text; 'Monthly limit' = $mon.Text; 'Per-user limit' = $usr.Text
+                'Services (enabled)' = $svc; 'Groups assigned' = $grp; Modified = (Format-IsoDate (Get-Prop $p 'lastModifiedDateTime' ''))
+            })
+    }
+    $other = $Policies.Count - $enabled.Count
+    $invValue = if ($Policies.Count -eq 0) { 'The service returned no spending policies' } else { "$(Format-AtLeast $Policies.Count ([bool]$ListResult.Truncated)) spending policy(ies): $($enabled.Count) enabled, $other not enforced (disabled, provisioning or failed)" }
+    $invConf = if ($ListResult.Truncated) { 'Sample' } else { '' }
+    Add-Finding -Id '15.2' -Title $polTitle -Status Info -Source $Source -Confidence $invConf -Value $invValue -Evidence @($invRows | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'A spending policy sets who can use a Copilot Credits service, how many credits they can use in a UTC calendar month and how the credits are billed. Only enabled policies are enforced, so services, groups and alerts are read for those only. The evidence lists every policy.'
+
+    # ---- Cowork: a spending policy that selects Cowork is what grants access to it
+    $coTitle = 'Copilot Cowork access'
+    $cw = New-Object System.Collections.ArrayList
+    $cwRows = New-Object System.Collections.ArrayList
+    $groupSet = @{}
+    $unreadSvc = 0
+    $unreadGrp = 0
+    $firstFail = $null
+    foreach ($p in $readSet) {
+        $d = $details[[string]$p.id]
+        $sv = Get-CopilotServiceSetting $d.Services
+        if ($sv.Failure) { $unreadSvc++; if (-not $firstFail) { $firstFail = $sv.Failure }; continue }
+        $selected = @($sv.Rows | Where-Object { [string]$_.serviceId -eq 'cowork' -and [string]$_.state -eq 'enabled' })
+        if ($selected.Count -eq 0) { continue }
+        $aud = Get-CopilotAudience $p
+        [void]$cw.Add($aud)
+        $grpList = @()
+        if ($aud -eq 'Selected groups' -and $d.Groups -and $d.Groups.Ok) { $grpList = @($d.Groups.Data | Where-Object { $null -ne $_ }) }
+        if ($grpList.Count -gt 0) {
+            foreach ($g in $grpList) {
+                $gn = [string](Get-Prop $g 'displayName' '')
+                if (-not $gn) { $gn = [string](Get-Prop $g 'id' '') }
+                [void]$cwRows.Add([pscustomobject]@{ Policy = [string]$p.displayName; Audience = $aud; 'Security group' = $gn })
+                $groupSet[$gn.ToLower()] = $true
+            }
+        }
+        else {
+            if ($aud -eq 'Selected groups') { $unreadGrp++ }
+            [void]$cwRows.Add([pscustomobject]@{ Policy = [string]$p.displayName; Audience = $aud; 'Security group' = '' })
+        }
+    }
+    $allUsersN = @($cw | Where-Object { $_ -eq 'All users' }).Count
+    $groupsN = @($cw | Where-Object { $_ -eq 'Selected groups' }).Count
+    $unknownN = $cw.Count - $allUsersN - $groupsN
+    $bits = New-Object System.Collections.ArrayList
+    if ($unreadSvc -gt 0) { [void]$bits.Add("the services of $unreadSvc enabled policy(ies) could not be read") }
+    if ($unreadGrp -gt 0) { [void]$bits.Add("the groups of $unreadGrp policy(ies) were not returned") }
+    if ($skipped -gt 0) { [void]$bits.Add("$skipped enabled policy(ies) were not read (limit of $maxRead)") }
+    if ($unknownN -gt 0) { [void]$bits.Add("the audience of $unknownN policy(ies) was not returned") }
+    if ($ListResult.Truncated) { [void]$bits.Add('the policy list was cut') }
+    $partial = $bits.Count -gt 0
+    $partialNote = if ($partial) { ' This may be incomplete: ' + ($bits -join '; ') + '.' } else { '' }
+    $coConf = if ($partial) { 'Sample' } else { '' }
+    $coAside = ' Cowork Browsing and Auto-apply new services are admin center settings that the API does not return.'
+    if ($readSet.Count -gt 0 -and $unreadSvc -eq $readSet.Count) {
+        $adv = Get-CopilotReadAdvice $firstFail $perm
+        Add-Finding -Id '15.2' -Title $coTitle -Status Unavailable -Source $Source -Detail "The services of the $unreadSvc enabled spending policy(ies) could not be read, so it is not known which policy selects Cowork. $($adv.Detail)" -Recommendation $adv.Recommendation
+    }
+    elseif ($allUsersN -gt 0) {
+        Add-Finding -Id '15.2' -Title $coTitle -Status Info -Source $Source -Confidence $coConf -Value 'Available to every user in the tenant: an enabled all-users spending policy selects Cowork' -Evidence @($cwRows | Select-Object -First $EvidenceRowLimit) `
+            -Detail ('Microsoft Learn: a spending policy is an access control, not only a budget. A user in the scope of an enabled policy that selects Cowork can use it, however small the credit limit is. Group-scoped policies that select Cowork are listed in the evidence.' + $partialNote + $coAside) `
+            -Recommendation "Recommended: confirm that every user should be able to use Cowork. To limit it to selected people, remove Cowork from the all-users spending policy and select it only in a group-scoped policy ($where). A low credit limit does not block access."
+    }
+    elseif ($groupsN -gt 0) {
+        $coValue = if ($groupSet.Count -gt 0) { "Available to the members of $($groupSet.Count) security group(s) through $groupsN group-scoped spending policy(ies)" } else { "Selected in $groupsN group-scoped spending policy(ies); the groups were not returned" }
+        Add-Finding -Id '15.2' -Title $coTitle -Status Info -Source $Source -Confidence $coConf -Value $coValue -Evidence @($cwRows | Select-Object -First $EvidenceRowLimit) `
+            -Detail ('Microsoft Learn: users in the scope of an enabled spending policy that selects Cowork can use it, and users outside every such policy cannot. A group can contain everyone (a dynamic group, for example), so confirm the membership of each group in the evidence.' + $partialNote + $coAside)
+    }
+    elseif ($unknownN -gt 0) {
+        Add-Finding -Id '15.2' -Title $coTitle -Status Info -Source $Source -Confidence 'Sample' -Value "$unknownN enabled spending policy(ies) select Cowork, but their audience was not returned" -Evidence @($cwRows | Select-Object -First $EvidenceRowLimit) `
+            -Detail ('Microsoft Learn: users in the scope of an enabled spending policy that selects Cowork can use it. Who is in scope is not known here.' + $partialNote)
+    }
+    else {
+        if ($readSet.Count -eq 0) {
+            $coValue = 'The service returned no enabled spending policy, so none selects Cowork'
+            $coDetail = 'Microsoft Learn: access to Copilot Cowork is granted only through an enabled spending policy that selects Cowork. If you expected policies, confirm that the sign-in can read them: an empty answer is not proof that none exist.'
+        }
+        else {
+            $coValue = if ($partial) { 'No enabled spending policy that could be read selects Cowork' } else { 'No enabled spending policy selects Cowork' }
+            $coDetail = 'Microsoft Learn: access to Copilot Cowork is granted only through an enabled spending policy that selects Cowork.'
+            if (-not $partial) { $coDetail += ' So no user has access to Cowork through a policy.' }
+        }
+        Add-Finding -Id '15.2' -Title $coTitle -Status Info -Source $Source -Confidence $coConf -Value $coValue -Detail ($coDetail + $partialNote)
+    }
+
+    # ---- limits: a policy that can bill pay-as-you-go and has no monthly limit is the one uncapped case
+    if ($enabled.Count -gt 0) {
+        $nlRows = New-Object System.Collections.ArrayList
+        $nlPayg = 0
+        $nlOther = 0
+        $nlUnknown = 0
+        foreach ($p in @($enabled | Sort-Object { [string]$_.displayName })) {
+            $mon = Get-CopilotLimit (Get-Prop $p 'periodLimit' $null)
+            if ($mon.Kind -eq 'Unknown') { $nlUnknown++; continue }
+            if ($mon.Kind -ne 'Unlimited') { continue }
+            $bill = Get-CopilotBilling $p
+            $usr = Get-CopilotLimit (Get-Prop $p 'perUserLimit' $null)
+            if ($bill.PayAsYouGo) { $nlPayg++ } else { $nlOther++ }
+            [void]$nlRows.Add([pscustomobject]@{ Policy = [string]$p.displayName; Audience = (Get-CopilotAudience $p); Billing = $bill.Text; 'Monthly limit' = $mon.Text; 'Per-user limit' = $usr.Text })
+        }
+        $nlStatus = if ($nlPayg -gt 0) { 'Warning' } else { 'Info' }
+        $nlValue = if ($nlPayg -gt 0) { "$nlPayg enabled spending policy(ies) can bill pay-as-you-go with no monthly limit" + $(if ($nlOther -gt 0) { "; policies with no monthly limit and no pay-as-you-go billing: $nlOther" }) }
+        elseif ($nlOther -gt 0) { "$nlOther enabled spending policy(ies) have no monthly limit; none bills pay-as-you-go" }
+        else { 'Every enabled spending policy with a recognized limit has a monthly limit' }
+        if ($nlUnknown -gt 0) { $nlValue += "; the limit of $nlUnknown policy(ies) was not recognized" }
+        Add-Finding -Id '15.2' -Title 'Spending policies with no monthly limit' -Status $nlStatus -Source $Source -Value $nlValue -Evidence @($nlRows | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'The monthly limit caps what a policy can use in a UTC calendar month. Pay-as-you-go use is billed on demand with no prepaid pool, so a policy that bills pay-as-you-go and has no monthly limit sets no cap of its own other than the per-user limit, if one is set (see the evidence). Limits are a spending safeguard that is evaluated asynchronously, and alerts only notify.' `
+            -Recommendation $(if ($nlPayg -gt 0) { "Set a monthly limit on each policy in the evidence ($where, edit the policy, Spending limits), and turn on a threshold alert so admins are told before the limit is reached." } else { '' })
+    }
+
+    # ---- alerts: notify-only thresholds on the enabled policies
+    if ($readSet.Count -gt 0) {
+        $alRows = New-Object System.Collections.ArrayList
+        $alOn = 0
+        $alOff = 0
+        $alUnread = 0
+        $alFail = $null
+        foreach ($p in $readSet) {
+            $d = $details[[string]$p.id]
+            $a = Get-CopilotAlertState -Result $d.Alerts
+            if ($a.State -eq 'On') { $alOn++; continue }
+            if ($a.State -eq 'Unread') { $alUnread++; if (-not $alFail) { $alFail = $a.Failure } } else { $alOff++ }
+            [void]$alRows.Add([pscustomobject]@{ Policy = [string]$p.displayName; Alerts = $a.Text })
+        }
+        if ($alUnread -eq $readSet.Count) {
+            $adv = Get-CopilotReadAdvice $alFail $perm
+            Add-Finding -Id '15.2' -Title 'Spending policy alerts' -Status Unavailable -Source $Source -Detail "The alert settings of the $alUnread enabled spending policy(ies) could not be read. $($adv.Detail)" -Recommendation $adv.Recommendation
+        }
+        else {
+            $alNote = if ($alUnread -gt 0) { "; $alUnread could not be read" } else { '' }
+            Add-Finding -Id '15.2' -Title 'Spending policy alerts' -Status Info -Source $Source -Confidence $(if ($alUnread -gt 0 -or $skipped -gt 0) { 'Sample' } else { '' }) `
+                -Value "Threshold alerts are turned on for $alOn of $($readSet.Count) enabled spending policy(ies)$alNote" -Evidence @($alRows | Select-Object -First $EvidenceRowLimit) `
+                -Detail 'Alerts are notify-only: Microsoft Learn says thresholds notify recipients but do not increase limits or authorize consumption. The evidence lists the policies without a working alert and the ones whose alert could not be read.' `
+                -Recommendation $(if ($alOff -gt 0) { "Recommended: turn on a usage threshold alert with recipients on each enabled spending policy, so spending is noticed before the limit is reached ($where)." } else { '' })
+        }
+    }
+}
+
+function Test-CopilotSpendingPolicy {
+    $res = "https://$GraphHost"
+    $base = "$res/beta/copilot/costManagement"
+    $src = "$GraphHost /beta/copilot/costManagement (Microsoft Graph beta)"
+    $polTitle = 'Copilot Credits spending policies (Microsoft 365)'
+    $balTitle = 'Copilot Credits balance (Microsoft 365)'
+    $polPerm = 'CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All'
+    $balPerm = 'CopilotCostManagement.Read.All'
+    $allPerm = 'CopilotCostManagement-Policy.Read.All, CopilotCostManagement-Assignment.Read.All and CopilotCostManagement.Read.All'
+    $pr = Invoke-Api -Name 'Graph: Copilot spending policies' -Uri "$base/spendingPolicies" -Resource $res -Paged -NoServerRetry
+    $policies = @()
+    if ($pr.Ok) {
+        $policies = @($pr.Data | Where-Object { $null -ne $_ })
+        $bad = @($policies | Where-Object { $null -eq $_.PSObject.Properties['id'] -or $null -eq $_.PSObject.Properties['status'] })
+        if ($bad.Count -gt 0) { $pr = Get-ShapeFailure "$($bad.Count) item(s) in the spending policy list have no id or status."; $policies = @() }
+    }
+    $br = Invoke-Api -Name 'Graph: Copilot tenant credit balance' -Uri "$base/getTenantCreditBalance" -Resource $res -NoServerRetry
+    if ($br.Ok -and ($null -eq $br.Data -or $null -eq $br.Data.PSObject.Properties['billingMethodBalances'])) { $br = Get-ShapeFailure 'The answer has no billingMethodBalances property.' }
+    if (-not $pr.Ok -and -not $br.Ok) {
+        $both = Get-CopilotReadAdvice $pr $allPerm
+        $balAdv = Get-CopilotReadAdvice $br $balPerm
+        Add-Finding -Id '15.2' -Title $polTitle -Status Unavailable -Source $src -Recommendation $both.Recommendation `
+            -Detail "Spending policies: $($both.Detail.TrimEnd('.')); credit balance: $($balAdv.Detail.TrimEnd('.')). Copilot Cowork access, the spending limits and the credit balance could not be checked either."
+        return
+    }
+    if ($pr.Ok) { Add-CopilotPolicyFinding -ListResult $pr -Policies $policies -Source $src }
+    else {
+        $adv = Get-CopilotReadAdvice $pr $polPerm
+        Add-Finding -Id '15.2' -Title $polTitle -Status Unavailable -Source $src -Detail "$($adv.Detail.TrimEnd('.')). Copilot Cowork access and the spending limits could not be checked either." -Recommendation $adv.Recommendation
+    }
+    if (-not $br.Ok) {
+        $adv = Get-CopilotReadAdvice $br $balPerm
+        Add-Finding -Id '15.2' -Title $balTitle -Status Unavailable -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
+        return
+    }
+    $balRows = New-Object System.Collections.ArrayList
+    foreach ($b in @($br.Data.billingMethodBalances | Where-Object { $null -ne $_ })) {
+        [void]$balRows.Add([pscustomobject]@{
+                'Billing method' = [string]$b.billingMethod; Purchased = (Format-CopilotQuantity $b.purchasedQuantity); Consumed = (Format-CopilotQuantity $b.consumedQuantity)
+                Remaining = (Format-CopilotQuantity $b.remainingQuantity); Unit = [string]$b.unit; 'As of' = (Format-IsoDate (Get-Prop $b 'dataStatus.lastModifiedDateTime' ''))
+            })
+    }
+    # Microsoft Learn: purchasedQuantity is omitted when there is no purchased pool (pay-as-you-go) and remainingQuantity when there is no finite pool, so only the quantities that came back are shown.
+    $balValue = if ($balRows.Count -gt 0) {
+        (@($balRows | ForEach-Object {
+                    $row = $_
+                    $label = switch ([string]$row.'Billing method') { 'prepaidCredits' { 'Prepaid credits' } 'payAsYouGo' { 'Pay-as-you-go' } '' { 'Billing method not returned' } default { [string]$row.'Billing method' } }
+                    $unit = if ([string]$row.Unit -and [string]$row.Unit -ne 'copilotCredit') { " $($row.Unit)" } else { '' }
+                    $q = New-Object System.Collections.ArrayList
+                    if ($row.Remaining -ne 'n/a') { [void]$q.Add("$($row.Remaining)$unit remaining") }
+                    if ($row.Consumed -ne 'n/a') { [void]$q.Add("$($row.Consumed)$unit consumed") }
+                    if ($row.Purchased -ne 'n/a') { [void]$q.Add("$($row.Purchased)$unit purchased") }
+                    "${label}: $(if ($q.Count -gt 0) { $q -join ', ' } else { 'no quantities returned' })"
+                }) -join '; ')
+    }
+    else { 'The service returned no balance rows' }
+    Add-Finding -Id '15.2' -Title $balTitle -Status Info -Source $src -Value $balValue -Evidence @($balRows) `
+        -Detail 'A snapshot from the Microsoft 365 Copilot Cost Management API, one row per billing method. It returns credits only, with no prices or invoices, and the as-of time in the evidence shows how fresh it is.'
+}
+
+# The agent catalog behind the Agents page of the Microsoft 365 admin center. Only packages that contain an agent are returned by default.
+function Test-M365AgentCatalog {
+    $res = "https://$GraphHost"
+    $src = "$GraphHost /v1.0/copilot/admin/catalog/packages (Microsoft Graph)"
+    $title = 'Microsoft 365 agent catalog'
+    $pendTitle = 'Microsoft 365 agent packages with pending requests'
+    $perm = 'CopilotPackages.Read.All'
+    $licenseHint = 'The Package Management API needs a Microsoft Agent 365 license.'
+    $pageCap = 50
+    $where = 'Microsoft 365 admin center > Agents (the Agent Registry)'
+    $r = Invoke-Api -Name 'Graph: Microsoft 365 agent catalog' -Uri "$res/v1.0/copilot/admin/catalog/packages" -Resource $res -Paged -MaxPages $pageCap -NoServerRetry
+    $pk = @()
+    if ($r.Ok) {
+        $pk = @($r.Data | Where-Object { $null -ne $_ })
+        $bad = @($pk | Where-Object { $null -eq $_.PSObject.Properties['id'] -or $null -eq $_.PSObject.Properties['displayName'] })
+        if ($bad.Count -gt 0) { $r = Get-ShapeFailure "$($bad.Count) item(s) in the agent catalog have no id or displayName."; $pk = @() }
+    }
+    if (-not $r.Ok) {
+        $adv = Get-CopilotReadAdvice $r $perm $licenseHint
+        Add-Finding -Id '1.7' -Title $title -Status Unavailable -Source $src -Detail "$($adv.Detail.TrimEnd('.')). The pending agent requests were not read either." -Recommendation $adv.Recommendation
+        return
+    }
+    $scopeOf = { param($v) $t = [string]$v; if ($t -match 'all$') { 'All' } elseif ($t -match 'some$') { 'Some' } elseif ($t -match 'none$') { 'None' } elseif ($t) { $t } else { 'Not returned' } }
+    $byType = @($pk | Group-Object { [string]$_.type } | Sort-Object Name)
+    $mix = (@($byType | ForEach-Object { "$($_.Count) $(if ($_.Name) { $_.Name } else { 'of unknown type' })" }) -join ', ')
+    $blocked = @($pk | Where-Object { $_.isBlocked -eq $true }).Count
+    # Only packages that a customer or partner built are listed by name; Microsoft-built agents are counted, so their names are not treated as tenant names.
+    $own = @($pk | Where-Object { @('external', 'shared', 'custom') -contains [string]$_.type })
+    $ownRows = @($own | ForEach-Object {
+            $avail = & $scopeOf $_.availableTo
+            $deploy = & $scopeOf $_.deployedTo
+            $rank = if ($deploy -eq 'All') { 0 } elseif ($avail -eq 'All') { 1 } elseif ($deploy -eq 'Some' -or $avail -eq 'Some') { 2 } else { 3 }
+            [pscustomobject]@{
+                Rank = $rank; Agent = [string]$_.displayName; Publisher = [string](Get-Prop $_ 'publisher' ''); Type = [string]$_.type; Platform = [string](Get-Prop $_ 'platform' '')
+                Blocked = [string][bool](Get-Prop $_ 'isBlocked' $false); 'Available to' = $avail; 'Deployed to' = $deploy; 'Last modified' = (Format-IsoDate (Get-Prop $_ 'lastModifiedDateTime' ''))
+            }
+        })
+    $wide = @($ownRows | Where-Object { $_.'Available to' -eq 'All' }).Count
+    $deployedAll = @($ownRows | Where-Object { $_.'Deployed to' -eq 'All' }).Count
+    $evidence = @($ownRows | Sort-Object Rank, Agent | Select-Object -Property Agent, Publisher, Type, Platform, Blocked, 'Available to', 'Deployed to', 'Last modified' | Select-Object -First $EvidenceRowLimit)
+    $atLeast = [bool]$r.Truncated
+    if ($atLeast) { Add-Limitation 'Microsoft 365 Copilot' "The agent catalog has more than $pageCap pages of packages, so its counts are a floor." }
+    $value = if ($pk.Count -eq 0) { 'The catalog returned no agent packages' } else { "$(Format-AtLeast $pk.Count $atLeast) agent package(s) ($mix); $blocked blocked. External, shared and custom packages available to all users: $wide, deployed to all users: $deployedAll (of $($own.Count))" }
+    Add-Finding -Id '1.7' -Title $title -Status Info -Source $src -Confidence $(if ($atLeast) { 'Sample' } else { '' }) -Value $value -Evidence $evidence `
+        -Detail "Only packages that contain an agent are counted, not tools such as plugins, MCP servers and skills. $licenseHint The evidence lists external, shared and custom packages with the widest reach first; the same list is in $where." `
+        -Recommendation $(if ($wide + $deployedAll -gt 0) { "Recommended: review the external, shared and custom agents that are available or deployed to all users, and confirm that each has an owner and a reason to be tenant-wide ($where)." } else { '' })
+
+    $q = Invoke-Api -Name 'Graph: Microsoft 365 agent catalog (pending requests)' -Uri "$res/v1.0/copilot/admin/catalog/packages?`$filter=requestStatus eq 'pending'" -Resource $res -Paged -MaxPages 10 -NoServerRetry
+    if (-not $q.Ok) {
+        $adv = Get-CopilotReadAdvice $q $perm $licenseHint
+        Add-Finding -Id '1.7' -Title $pendTitle -Status Unavailable -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
+        return
+    }
+    $pend = @($q.Data | Where-Object { $null -ne $_ })
+    $pendRows = @($pend | Sort-Object { [string]$_.displayName } | ForEach-Object {
+            [pscustomobject]@{ Agent = [string]$_.displayName; Publisher = [string](Get-Prop $_ 'publisher' ''); Type = [string]$_.type; 'Request type' = [string](Get-Prop $_ 'requestType' ''); 'Last modified' = (Format-IsoDate (Get-Prop $_ 'lastModifiedDateTime' '')) }
+        })
+    $latest = ''
+    $stamps = @($pend | ForEach-Object { Get-Prop $_ 'lastModifiedDateTime' '' } | Where-Object { $_ } | ForEach-Object { Format-IsoDate $_ } | Sort-Object)
+    if ($stamps.Count -gt 0) { $latest = $stamps[$stamps.Count - 1] }
+    $byReq = (@($pend | Group-Object { [string](Get-Prop $_ 'requestType' '') } | Sort-Object Name | ForEach-Object { "$($_.Count) $(if ($_.Name) { $_.Name } else { 'of unknown kind' })" }) -join ', ')
+    $pendValue = if ($pend.Count -eq 0) { 'The catalog returned no packages with a pending request' } else { "Agent packages with a pending request: $(Format-AtLeast $pend.Count ([bool]$q.Truncated)) ($byReq); most recent package update $latest" }
+    if ($q.Truncated) { Add-Limitation 'Microsoft 365 Copilot' 'The list of agent packages with a pending request has more pages than the script reads, so its count is a floor.' }
+    Add-Finding -Id '1.7' -Title $pendTitle -Status Info -Source $src -Confidence $(if ($q.Truncated) { 'Sample' } else { '' }) -Value $pendValue -Evidence @($pendRows | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'A pending request is one a user submitted that an administrator has not approved or rejected yet. The dates are when each package was last modified, which is not necessarily when the request was submitted.' `
+        -Recommendation $(if ($pend.Count -gt 0) { "Recommended: review the pending agent requests so that people are not left waiting and nothing is approved unseen ($where)." } else { '' })
+}
+
+# ------------------------------------------------------------------ opt-in: PowerShell admin modules (-UseAdminModules)
+# Self-service purchase and the Copilot policies in Teams have no Microsoft Graph endpoint, only a PowerShell module. A module signs in on its own (a browser prompt), so these
+# checks run only with -UseAdminModules. The script imports a module that is already installed; it never installs one, changes a setting or signs a session out.
+function Add-AdminModuleUnavailable {
+    param([string]$Id, [string]$Title, [string]$Source, [string]$Detail, [string]$Recommendation, [string[]]$AlsoCovers = @(), [string]$Severity = '')
+    Add-Finding -Id $Id -Title $Title -Status Unavailable -Source $Source -Detail $Detail -Recommendation $Recommendation -AlsoCovers $AlsoCovers -Severity $Severity
+}
+
+function Test-SelfServicePurchase {
+    $title = 'Self-service purchase policy (MSCommerce)'
+    $src = 'MSCommerce PowerShell module (Get-MSCommerceProductPolicies)'
+    $also = @('2.7')
+    $portal = 'Settings > Org settings > Services > Self-service trials and purchases in the Microsoft 365 admin center'
+    if ($env:OS -ne 'Windows_NT') {
+        Add-AdminModuleUnavailable -Id '15.7' -Title $title -Source $src -AlsoCovers $also -Detail 'The MSCommerce module runs on Windows only (Microsoft Learn).' -Recommendation "Check $portal."
+        return
+    }
+    if (-not (Get-Module -ListAvailable -Name MSCommerce)) {
+        Add-AdminModuleUnavailable -Id '15.7' -Title $title -Source $src -AlsoCovers $also -Detail 'The MSCommerce PowerShell module is not installed on this computer.' `
+            -Recommendation "Install it once with Install-Module -Name MSCommerce -Scope CurrentUser and run the review again with -UseAdminModules, or check $portal."
+        return
+    }
+    $rows = @()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        Import-Module -Name MSCommerce -ErrorAction Stop
+        Write-Information '  Signing in to the MSCommerce module (a sign-in window may open). The script does not sign it out afterward.' -InformationAction Continue
+        Connect-MSCommerce -ErrorAction Stop | Out-Null
+        $rows = @(Get-MSCommerceProductPolicies -PolicyId AllowSelfServicePurchase -ErrorAction Stop)
+        Add-ApiLog 'Admin module: Get-MSCommerceProductPolicies' 'PS' 'Get-MSCommerceProductPolicies' 200 $true $sw.ElapsedMilliseconds $rows.Count ''
+    }
+    catch {
+        Add-ApiLog 'Admin module: Get-MSCommerceProductPolicies' 'PS' 'Get-MSCommerceProductPolicies' 0 $false $sw.ElapsedMilliseconds 0 $_.Exception.Message
+        Add-AdminModuleUnavailable -Id '15.7' -Title $title -Source $src -AlsoCovers $also -Detail "The MSCommerce module could not be used: $($_.Exception.Message)" `
+            -Recommendation "Sign in to the module with an account that has the Global Reader, Billing Administrator or Global Administrator role, or check $portal."
+        return
+    }
+    # The module has its own sign-in and no tenant parameter, so the tenant it answered for cannot be checked here.
+    Add-Limitation 'Admin modules' 'The MSCommerce module has its own sign-in and no tenant parameter, so the self-service purchase result is for the tenant of the account that signed in to it. Confirm that is the tenant under review.'
+    $valid = @($rows | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['PolicyValue'] -and $null -ne $_.PSObject.Properties['ProductName'] })
+    if ($valid.Count -eq 0) {
+        Add-AdminModuleUnavailable -Id '15.7' -Title $title -Source $src -AlsoCovers $also -Detail 'The module returned no product policy rows in the documented shape (ProductName and PolicyValue).' -Recommendation "Check $portal."
+        return
+    }
+    # Copilot and Power Platform products by their MSCommerce product ids (Microsoft Learn) or by name, because the ids are updated from time to time.
+    $ids = @('CFQ7TTC0MM8R', 'CFQ7TTC0LH2H', 'CFQ7TTC0LH3L', 'CFQ7TTC0LSGZ')
+    $rel = @($valid | Where-Object { $ids -contains [string]$_.ProductId -or [string]$_.ProductName -match 'Copilot|Power Apps|Power Automate' })
+    if ($rel.Count -eq 0) {
+        Add-Finding -Id '15.7' -Title $title -Status Info -Source $src -AlsoCovers $also -Value "The module returned $($valid.Count) product(s), none of them a Copilot or Power Platform product" `
+            -Detail 'The check looks at Microsoft Copilot, Power Apps per user, Power Automate per user and Power Automate RPA.'
+        return
+    }
+    $open = @($rel | Where-Object { [string]$_.PolicyValue -eq 'Enabled' })
+    $blocked = @($rel | Where-Object { @('Disabled', 'OnlyTrialsWithoutPaymentMethod') -contains [string]$_.PolicyValue })
+    $unknown = $rel.Count - $open.Count - $blocked.Count
+    $st = if ($open.Count -eq 0 -and $unknown -eq 0) { 'Pass' } else { 'Info' }
+    $evidence = @($rel | Sort-Object { [string]$_.ProductName } | ForEach-Object { [pscustomobject]@{ Product = [string]$_.ProductName; 'Product ID' = [string]$_.ProductId; 'Policy value' = [string]$_.PolicyValue } })
+    Add-Finding -Id '15.7' -Title $title -Status $st -Source $src -AlsoCovers $also -Evidence @($evidence | Select-Object -First $EvidenceRowLimit) `
+        -Value "$($open.Count) of $($rel.Count) Copilot and Power Platform product(s) allow self-service purchase; $($blocked.Count) do not$(if ($unknown -gt 0) { "; $unknown have a value that is not recognized" })" `
+        -Detail 'Self-service purchase is set per product and there is no single tenant-wide switch; new products default to allowing it (Microsoft Learn). Disabled stops purchases and trials, OnlyTrialsWithoutPaymentMethod stops purchases but allows trials that need no payment method, and Enabled allows both.' `
+        -Recommendation $(if ($st -ne 'Pass') { "Recommended: decide per product whether people may buy or try it without IT. To stop it, set AllowSelfServicePurchase to Disabled (or OnlyTrialsWithoutPaymentMethod) for the products in the evidence with Update-MSCommerceProductPolicy, or in $portal." } else { '' })
+}
+
+function Test-TeamsCopilotPolicy {
+    $title = 'Microsoft 365 Copilot in Teams meetings and calls (policies)'
+    $src = 'MicrosoftTeams PowerShell module (Get-CsTeamsMeetingPolicy, Get-CsTeamsCallingPolicy)'
+    $portal = 'the Teams admin center (Meetings > Meeting policies, and the calling policies)'
+    # An optional setting is never a gap, so a Not verified result is Medium here and stays out of Fix these first, like the Graph settings under 2.3.
+    if (-not (Get-Module -ListAvailable -Name MicrosoftTeams)) {
+        Add-AdminModuleUnavailable -Id '2.3' -Title $title -Source $src -Severity 'Medium' -Detail 'The MicrosoftTeams PowerShell module is not installed on this computer.' `
+            -Recommendation "Install it once with Install-Module -Name MicrosoftTeams -Scope CurrentUser and run the review again with -UseAdminModules, or check $portal."
+        return
+    }
+    $tenant = ([string]$script:Auth.TenantGuid).Trim()
+    if (-not $tenant) {
+        Add-AdminModuleUnavailable -Id '2.3' -Title $title -Source $src -Severity 'Medium' -Detail 'The tenant of this review is not known, so a Microsoft Teams session could not be matched to it and its answer was not used.' `
+            -Recommendation "Sign in with a method that reports the tenant (the default device code sign-in does), or check $portal."
+        return
+    }
+    $meeting = @()
+    $calling = @()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        Import-Module -Name MicrosoftTeams -ErrorAction Stop
+        # Use a session that is already connected to this tenant; otherwise sign in to it.
+        $current = $null
+        try { $current = Get-CsTenant -ErrorAction Stop } catch { Write-Verbose "No Microsoft Teams session yet: $($_.Exception.Message)" }
+        if ($null -eq $current -or ([string]$current.TenantId) -ne $tenant) {
+            Write-Information '  Signing in to the Microsoft Teams module (a sign-in window may open). The script does not sign it out afterward.' -InformationAction Continue
+            Connect-MicrosoftTeams -TenantId $tenant -ErrorAction Stop | Out-Null
+            $current = Get-CsTenant -ErrorAction Stop
+        }
+        if (([string]$current.TenantId) -ne $tenant) {
+            Add-ApiLog 'Admin module: Get-CsTenant' 'PS' 'Get-CsTenant' 0 $false $sw.ElapsedMilliseconds 0 'The Microsoft Teams session is for a different tenant than this review.'
+            Add-AdminModuleUnavailable -Id '2.3' -Title $title -Source $src -Severity 'Medium' -Detail 'The Microsoft Teams module is signed in to a different tenant than this review, so its answer was not used.' `
+                -Recommendation "Run Connect-MicrosoftTeams -TenantId with the tenant under review and run the review again with -UseAdminModules, or check $portal."
+            return
+        }
+        $meeting = @(Get-CsTeamsMeetingPolicy -ErrorAction Stop)
+        $calling = @(Get-CsTeamsCallingPolicy -ErrorAction Stop)
+        Add-ApiLog 'Admin module: Get-CsTeamsMeetingPolicy and Get-CsTeamsCallingPolicy' 'PS' 'Get-CsTeamsMeetingPolicy' 200 $true $sw.ElapsedMilliseconds ($meeting.Count + $calling.Count) ''
+    }
+    catch {
+        Add-ApiLog 'Admin module: Get-CsTeamsMeetingPolicy and Get-CsTeamsCallingPolicy' 'PS' 'Get-CsTeamsMeetingPolicy' 0 $false $sw.ElapsedMilliseconds 0 $_.Exception.Message
+        Add-AdminModuleUnavailable -Id '2.3' -Title $title -Source $src -Severity 'Medium' -Detail "The MicrosoftTeams module could not be used: $($_.Exception.Message)" `
+            -Recommendation "Sign in to the module with an account that can read Teams policies (for example a Teams Administrator), or check $portal."
+        return
+    }
+    $all = @(@($meeting | ForEach-Object { [pscustomobject]@{ Type = 'Meeting'; P = $_ } }) + @($calling | ForEach-Object { [pscustomobject]@{ Type = 'Calling'; P = $_ } }))
+    $withValue = @($all | Where-Object { $null -ne $_.P -and $null -ne $_.P.PSObject.Properties['Identity'] -and $null -ne $_.P.PSObject.Properties['Copilot'] })
+    if ($withValue.Count -eq 0) {
+        Add-AdminModuleUnavailable -Id '2.3' -Title $title -Source $src -Severity 'Medium' -Detail 'The policies did not carry a Copilot value. The installed MicrosoftTeams module may be too old to return it.' `
+            -Recommendation "Update the MicrosoftTeams module (Update-Module -Name MicrosoftTeams) and run the review again with -UseAdminModules, or check $portal."
+        return
+    }
+    $rows = @($withValue | Sort-Object Type, { [string]$_.P.Identity } | ForEach-Object { [pscustomobject]@{ Policy = [string]$_.P.Identity; Type = $_.Type; Copilot = $(if ([string]$_.P.Copilot) { [string]$_.P.Copilot } else { 'Not returned' }) } })
+    $parts = New-Object System.Collections.ArrayList
+    $gaps = New-Object System.Collections.ArrayList
+    foreach ($t in 'Meeting', 'Calling') {
+        # A module version can return the Copilot value for one kind of policy and not the other (it reached calling policies later), so each kind is accounted for.
+        $returned = @($all | Where-Object { $_.Type -eq $t -and $null -ne $_.P })
+        $set = @($rows | Where-Object { $_.Type -eq $t })
+        if ($returned.Count -eq 0) { [void]$parts.Add("$t policies: none returned"); [void]$gaps.Add("no $($t.ToLower()) policies were returned"); continue }
+        if ($set.Count -eq 0) { [void]$parts.Add("$t policies: this module version did not return the Copilot value"); [void]$gaps.Add("the $($t.ToLower()) policies carried no Copilot value"); continue }
+        $glob = @($set | Where-Object { $_.Policy -eq 'Global' } | Select-Object -First 1)
+        $rest = @($set | Where-Object { $_.Policy -ne 'Global' })
+        $mix = (@($rest | Group-Object Copilot | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')
+        $first = if ($glob.Count -gt 0) { "the Global policy is $($glob[0].Copilot)" } else { 'no Global policy was returned' }
+        $part = "$t policies: $first" + $(if ($rest.Count -gt 0) { "; $($rest.Count) other policy(ies): $mix" } else { '; no other policies' })
+        $noValue = $returned.Count - $set.Count
+        if ($noValue -gt 0) { $part += "; $noValue of $($returned.Count) carried no Copilot value"; [void]$gaps.Add("$noValue of $($returned.Count) $($t.ToLower()) policies carried no Copilot value") }
+        [void]$parts.Add($part)
+    }
+    if ($gaps.Count -gt 0) { Add-Limitation 'Admin modules' "The Copilot policies in Teams are only partly read: $($gaps -join '; '). Update the MicrosoftTeams module (Update-Module -Name MicrosoftTeams) or check the Teams admin center for the rest." }
+    Add-Finding -Id '2.3' -Title $title -Status Info -Source $src -Confidence $(if ($gaps.Count -gt 0) { 'Sample' } else { '' }) -Value ($parts -join '. ') -Evidence @($rows | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'Teams meeting policies control Copilot in meetings and events, and calling policies control it in one-to-one and group calls. In a meeting policy, EnabledWithTranscript (the default) keeps Copilot on during and after the meeting with a saved transcript, Enabled and EnabledWithTranscriptDefaultOn let organizers choose, and Disabled makes Copilot off by default while organizers can still turn it on for a meeting (Microsoft Learn). Policies apply to the users and groups they are assigned to.'
+}
+
 # ------------------------------------------------------------------ report
 # ------------------------------------------------------------------ accepted risks (exceptions file)
 # A customer can accept a risk on purpose (framework item 1.5). Each accepted risk needs a reason, and should have an owner and an
@@ -4248,7 +5034,7 @@ function Get-FailureHint {
     $s = [int]$Status
     if ($s -eq 429) { return 'Throttled. Re-run later or lower the scan caps.' }
     if ($HostName -like 'Dataverse*') { if ($s -eq 401 -or $s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
-    if ($HostName -like 'graph*') { if ($s -eq 401 -or $s -eq 403) { return 'Needs directory read rights (for example Global Reader). Use -SkipEntra to skip these checks.' } }
+    if ($HostName -like 'graph*') { if ($s -eq 401 -or $s -eq 403) { return 'Needs directory read rights (for example Global Reader). The Microsoft 365 Copilot checks also need Copilot-specific delegated permissions that the default sign-in client may not carry (see -ClientId). Use -SkipM365Copilot to skip only those, or -SkipEntra to skip all Graph checks.' } }
     if ($HostName -like '*bap*') { return 'Best-effort fallback with no api.powerplatform.com equivalent. Use -SkipLegacyApis to skip it.' }
     if ($HostName -like '*powerplatform*') {
         if ($s -eq 401 -or $s -eq 403) { return 'Needs the Power Platform Administrator role (or equivalent) in the tenant.' }
@@ -4726,9 +5512,15 @@ $WhyRules = @(
     @{ Id = '^1\.3$'; Title = 'welcome content'; Why = 'Welcome content tells new makers where to build, what data is allowed and who to ask, before they create anything.' }
     @{ Id = '^1\.3$'; Why = 'Environment group rules apply governance consistently to every environment in the group instead of one at a time.' }
     @{ Id = '^1\.5$'; Why = 'Time-boxed, owned exceptions keep accepted risk visible and reviewed, so a temporary exemption cannot quietly become a permanent, undocumented one.' }
+    @{ Id = '^1\.7$'; Title = 'agent catalog'; Why = 'Agents built by partners and colleagues can be made available or deployed to everyone, so the catalog shows which ones reach the whole tenant and who answers for them.' }
+    @{ Id = '^1\.7$'; Title = 'pending requests'; Why = 'People ask administrators to approve agents, so the queue shows what they want to use and whether requests are being answered.' }
     @{ Id = '^1\.[67]$'; Why = 'You cannot govern what you cannot see, so a current inventory of apps, flows and agents is the baseline for every other control.' }
     @{ Id = '^2\.1$'; Why = 'Standing admin accounts are the highest-value targets in the tenant, so fewer of them means less damage if one is compromised.' }
     @{ Id = '^2\.2$'; Why = 'Just-in-time activation through PIM limits how long admin rights exist and adds approval, MFA and an audit trail.' }
+    @{ Id = '^2\.3$'; Title = 'enhanced personalization'; Why = 'Memory lets Copilot remember details about people and use them in later answers, so decide on purpose whether it is on for everyone, for a group or for no one.' }
+    @{ Id = '^2\.3$'; Title = 'limited mode'; Why = 'Limited mode stops Copilot in Teams meetings from answering prompts that infer emotions, behavior or judgments about people, so decide which people it should apply to.' }
+    @{ Id = '^2\.3$'; Title = 'Teams meetings and calls'; Why = 'Teams policies decide whether Copilot works in meetings and calls and whether a transcript has to be saved for it.' }
+    @{ Id = '^2\.3$'; Title = '^(Microsoft 365 Copilot|Admin Copilot)'; Why = 'These Microsoft 365 admin settings decide which Copilot features people can use, so they are worth setting on purpose instead of leaving to defaults.' }
     @{ Id = '^2\.3$'; Why = 'Tenant settings decide who can create environments, share broadly and share data with Microsoft, so they set the baseline for everything else.' }
     @{ Id = '^2\.4$'; Why = 'Uncontrolled environment creation produces sprawl outside data policies, ownership and monitoring.' }
     @{ Id = '^2\.5$'; Why = 'Without tenant isolation, connectors can move data to and from other tenants outside your control.' }
@@ -4797,6 +5589,7 @@ $WhyRules = @(
     @{ Id = '^9\.[23]$'; Why = 'Open and website channels expose agents to the internet, where an unauthenticated agent can leak data or be abused.' }
     @{ Id = '^9\.4$'; Title = 'sharing limits'; Why = 'Sharing limits control how widely an agent spreads and whether owners can add editors without an admin.' }
     @{ Id = '^9\.4$'; Why = 'Sharing an agent tenant-wide puts it in front of every user, guests included.' }
+    @{ Id = '^9\.6$'; Title = 'Microsoft 365 Copilot web search'; Why = 'Web search lets Copilot use public web content, which Microsoft Learn says is handled under different terms than your Microsoft 365 data, so decide on purpose whether it is allowed.' }
     @{ Id = '^9\.6$'; Why = 'Environment group rules for Copilot settings enforce one standard for agent behavior.' }
     @{ Id = '^9\.7$'; Title = 'secret'; Why = 'Secrets written into agent topics can be read by anyone who can edit or export the agent and are hard to rotate.' }
     @{ Id = '^9\.7$'; Why = 'HTTP requests from topics send data to external endpoints that data policies may not govern.' }
@@ -4820,6 +5613,12 @@ $WhyRules = @(
     @{ Id = '^14\.3$'; Why = 'The weekly admin digest keeps new risks in front of admins without anyone having to go looking.' }
     @{ Id = '^14\.8$'; Why = 'Tracking these indicators over time shows whether governance is improving.' }
     @{ Id = '^15\.3$'; Why = 'Running out of Dataverse capacity blocks new data and can stop apps from working.' }
+    @{ Id = '^15\.2$'; Title = 'Cowork'; Why = 'A spending policy is what gives people access to Cowork, so who the policies cover is who can use it, however small the credit limit is.' }
+    @{ Id = '^15\.2$'; Title = 'no monthly limit'; Why = 'Without a monthly limit, pay-as-you-go use can keep growing, so a limit is the control that keeps spending predictable.' }
+    @{ Id = '^15\.2$'; Title = 'policy alerts'; Why = 'Alerts tell admins that spending is near the limit, so they hear about it before the limit is reached instead of after.' }
+    @{ Id = '^15\.2$'; Title = 'Credits balance'; Why = 'The balance shows how much of the purchased credits has been used, so spending does not come as a surprise.' }
+    @{ Id = '^15\.2$'; Title = 'spending policies \(Microsoft 365\)'; Why = 'Spending policies decide who can use services that run on Copilot Credits and how much they can use, so they are the main access and cost control.' }
+    @{ Id = '^15\.7$'; Why = 'When people can buy licenses themselves, subscriptions and costs appear outside IT, so decide per product whether that is allowed.' }
     @{ Id = '^15\.'; Why = 'Credit boundaries stop one agent or environment from draining the shared pool or causing unexpected cost.' }
     @{ Id = '^16\.1$'; Title = 'sharing'; Why = 'Sharing data with Microsoft for AI features is optional and should be a deliberate decision.' }
     @{ Id = '^16\.1$'; Title = 'CrossGeo'; Why = 'Cross-geography data movement for AI features can conflict with data-residency requirements.' }
@@ -4829,6 +5628,7 @@ $WhyRules = @(
     @{ Id = '^17\.7$'; Title = 'rule'; Why = 'Lifecycle rules keep environments and assets from lingering after they stop being used.' }
     @{ Id = '^17\.7$'; Why = 'Quarantine lets you isolate a risky app, flow or agent quickly while you investigate.' }
     @{ Id = '^18\.[67]$'; Why = 'Credit consumption shows which agents cost money and which are idle but still exposed.' }
+    @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Why = 'Licenses cost money whether or not they are used, so comparing what is bought and assigned with what is used finds seats to reclaim.' }
     @{ Id = '^18\.'; Why = 'Usage shows where risk and value meet: heavily used assets deserve stronger controls, and unused ones are risk with no benefit.' }
 )
 
@@ -4949,6 +5749,26 @@ $Learn = @{
     UseWebhooks    = @('Use Webhooks to Create External Handlers for Server Events', 'power-apps/developer/data-platform/use-webhooks')
     AppUsers       = @('Manage application users in the Power Platform admin center', 'power-platform/admin/manage-application-users')
     CreateSolution = @('Create a solution in Power Apps', 'power-apps/maker/data-platform/create-solution')
+    CopilotAdminCenter = @('Configure Microsoft Copilot settings in the Microsoft 365 admin center', 'copilot/implement/configure-copilot-admin-center')
+    CopilotWebSearch = @('Data, privacy, and security for web search in Microsoft Copilot and Microsoft Copilot Chat', 'copilot/plan/manage-public-web-access')
+    CopilotMemory  = @('Manage Copilot personalization and memory', 'copilot/manage/copilot-personalization-memory')
+    EnhancedPersonal = @('Enhanced personalization control overview', 'graph/control-enhanced-personalization-privacy')
+    PolicySettingApi = @('Get copilotPolicySetting', 'microsoft-365/copilot/extensibility/api/admin-settings/copilotpolicysetting-get')
+    LimitedModeApi = @('copilotAdminLimitedMode resource type', 'microsoft-365/copilot/extensibility/api/admin-settings/resources/copilotadminlimitedmode')
+    TeamsCopilotMeet = @('Manage Teams meeting transcription', 'microsoftteams/copilot-teams-transcription')
+    TeamsCopilotCall = @('Manage Microsoft Copilot in Teams calls', 'microsoftteams/copilot-teams-calling-transcription')
+    CoworkGovern   = @('Manage Copilot Cowork for your organization', 'copilot/cowork/cowork-admin-governance')
+    CoworkAccess   = @('Determine access controls for Copilot Cowork', 'copilot/cowork/cowork-access')
+    CoworkUsage    = @('Copilot Cowork usage', 'microsoft-365/admin/activity-reports/cowork-usage-report')
+    CreditsManage  = @('Managing AI experiences enabled by usage-based billing', 'copilot/implement/usage-based-billing-manage-copilot-credits')
+    CreditsOverview = @('Understand usage-based billing and cost management for Copilot Credits', 'copilot/plan/usage-based-billing-overview-copilot-credits')
+    CostMgmtApi    = @('Microsoft 365 Copilot Cost Management API overview', 'microsoft-365/copilot/extensibility/api/admin-settings/cost-management/overview')
+    SelfServiceCmd = @('Use AllowSelfServicePurchase for the MSCommerce PowerShell module', 'microsoft-365/commerce/subscriptions/allowselfservicepurchase-powershell')
+    SelfServiceAdmin = @('Manage self-service purchases and trials (for admins)', 'microsoft-365/commerce/subscriptions/manage-self-service-purchases-admins')
+    AgentAdmin     = @('Manage agents in the Microsoft 365 admin center', 'microsoft-agent-365/admin/manage-copilot-agents-integrated-apps')
+    PackageApi     = @('Agent 365 Package Management API overview', 'microsoft-365/copilot/extensibility/api/admin-settings/package/overview')
+    CopilotLicense = @('License options for Microsoft Copilot', 'copilot/plan/copilot-license-options')
+    CopilotUsageReport = @('Microsoft Copilot usage report', 'microsoft-365/admin/activity-reports/microsoft-365-copilot-usage')
 }
 
 # First matching rule wins (checked in order); Title is an optional extra filter. Topic defaults fill up to three links.
@@ -4956,8 +5776,13 @@ $LearnRules = @(
     @{ Id = '^1\.3$'; Title = 'welcome content'; Links = 'WelcomeContent', 'ReactiveGov', 'EnvGroupRules' }
     @{ Id = '^1\.3$'; Links = 'EnvGroupRules', 'EnvGroups' }
     @{ Id = '^1\.5$'; Links = 'GovernScale', 'AdminBP' }
+    @{ Id = '^1\.7$'; Title = 'Microsoft 365 agent'; Links = 'AgentAdmin', 'PackageApi' }
     @{ Id = '^1\.[67]$'; Links = 'Inventory', 'InventoryApi', 'CSGuidance' }
     @{ Id = '^2\.[12]$'; Links = 'AdminRoles', 'PIM', 'EntraRoleBP' }
+    @{ Id = '^2\.3$'; Title = 'enhanced personalization'; Links = 'CopilotMemory', 'EnhancedPersonal', 'CopilotAdminCenter' }
+    @{ Id = '^2\.3$'; Title = 'limited mode'; Links = 'LimitedModeApi', 'TeamsCopilotMeet', 'CopilotAdminCenter' }
+    @{ Id = '^2\.3$'; Title = 'Teams meetings and calls'; Links = 'TeamsCopilotMeet', 'TeamsCopilotCall' }
+    @{ Id = '^2\.3$'; Title = '^(Microsoft 365 Copilot|Admin Copilot)'; Links = 'CopilotAdminCenter', 'PolicySettingApi' }
     @{ Id = '^2\.3$'; Links = 'TenantSettings', 'AdminBP' }
     @{ Id = '^2\.4$'; Links = 'EnvCreate', 'TenantSettings', 'EnvStrategy' }
     @{ Id = '^2\.5$'; Links = 'CrossTenant', 'TenantSettings' }
@@ -5018,6 +5843,7 @@ $LearnRules = @(
     @{ Id = '^9\.[23]$'; Links = 'CSChannels', 'CSWeb', 'CSAuth' }
     @{ Id = '^9\.4$'; Title = 'sharing limits'; Links = 'SharingLimits', 'CSShare', 'SecureDefault' }
     @{ Id = '^9\.4$'; Links = 'CSShare', 'CSSecurity' }
+    @{ Id = '^9\.6$'; Title = 'Microsoft 365 Copilot web search'; Links = 'CopilotWebSearch', 'CopilotAdminCenter', 'PolicySettingApi' }
     @{ Id = '^9\.6$'; Links = 'EnvGroupRules', 'CSSecurity' }
     @{ Id = '^9\.7$'; Title = 'secret'; Links = 'KeyVaultEnv', 'Secrets', 'CSSecurity' }
     @{ Id = '^9\.7$'; Links = 'CSDlp', 'EndpointFilter', 'CSSecurity' }
@@ -5041,6 +5867,9 @@ $LearnRules = @(
     @{ Id = '^14\.3$'; Links = 'TenantSettings', 'EnvGroupRules' }
     @{ Id = '^14\.8$'; Links = 'GovernScale', 'AdminBP' }
     @{ Id = '^15\.3$'; Links = 'Capacity', 'TenantSettings' }
+    @{ Id = '^15\.2$'; Title = 'Cowork'; Links = 'CoworkAccess', 'CoworkGovern', 'CoworkUsage' }
+    @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Links = 'CreditsManage', 'CreditsOverview', 'CostMgmtApi' }
+    @{ Id = '^15\.7$'; Links = 'SelfServiceCmd', 'SelfServiceAdmin' }
     @{ Id = '^15\.'; Links = 'CSCredits', 'CSGovernCredit', 'CSBilling' }
     @{ Id = '^16\.1$'; Title = 'sharing'; Links = 'DataShare', 'CopilotRegions' }
     @{ Id = '^16\.1$'; Title = 'CrossGeo'; Links = 'CopilotRegions', 'CSDataMove', 'EnvGroupRules' }
@@ -5050,6 +5879,7 @@ $LearnRules = @(
     @{ Id = '^17\.7$'; Title = 'rule'; Links = 'EnvGroupRules', 'EnvGroups' }
     @{ Id = '^17\.7$'; Links = 'CSQuarantine', 'Inventory' }
     @{ Id = '^18\.[67]$'; Links = 'CSCredits', 'CSAnalytics', 'CSGovernCredit' }
+    @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Links = 'CopilotLicense', 'CopilotUsageReport' }
     @{ Id = '^18\.'; Links = 'Advisor', 'UsageInsights', 'Inventory' }
 )
 
@@ -5082,15 +5912,17 @@ function Get-LearnLinks {
 # Every finding gets a suggested role and an effort level, so the report can be handed to the people who act on it.
 # Effort is one of: Quick win (a setting), Policy or process change, Project.
 # First matching rule wins; Title is an optional extra filter, so Title-specific rules come before the generic rule for the same Id.
-$OwnerRoles = @('Power Platform admin', 'Entra / identity admin', 'Security and compliance', 'Environment admin', 'Maker or asset owner', 'Governance lead')
+$OwnerRoles = @('Power Platform admin', 'Microsoft 365 / AI admin', 'Entra / identity admin', 'Security and compliance', 'Environment admin', 'Maker or asset owner', 'Governance lead')
 $OwnerRules = @(
     @{ Id = '.'; Title = '^Check failed'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '.'; Title = '^Environment group rule:'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '.'; Title = '^Orphaned '; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^1\.3$'; Title = 'welcome content'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^1\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
+    @{ Id = '^1\.7$'; Title = 'Microsoft 365 agent'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^1\.[67]$'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^2\.[12]$'; Role = 'Entra / identity admin'; Effort = 'Policy or process change' }
+    @{ Id = '^2\.3$'; Title = '^(Microsoft 365 Copilot|Microsoft Copilot|Admin Copilot)'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
     @{ Id = '^2\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^2\.4$'; Title = 'created by non-admins'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^2\.4$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
@@ -5152,6 +5984,7 @@ $OwnerRules = @(
     @{ Id = '^9\.1$'; Title = '^Agent access control'; Role = 'Environment admin'; Effort = 'Quick win' }
     @{ Id = '^9\.4$'; Title = 'sharing limits'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^9\.[1-5]$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
+    @{ Id = '^9\.6$'; Title = 'Microsoft 365 Copilot web search'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
     @{ Id = '^9\.6$'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^9\.8$'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^9\.[79]$'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
@@ -5170,6 +6003,10 @@ $OwnerRules = @(
     @{ Id = '^14\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^14\.'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^15\.3$'; Title = 'Storage warning'; Role = 'Power Platform admin'; Effort = 'Quick win' }
+    @{ Id = '^15\.2$'; Title = 'Cowork'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
+    @{ Id = '^15\.2$'; Title = 'no monthly limit|policy alerts'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
+    @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
+    @{ Id = '^15\.7$'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^16\.1$'; Title = 'Model data sharing'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^16\.'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
@@ -5177,6 +6014,7 @@ $OwnerRules = @(
     @{ Id = '^17\.'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^18\.1$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^18\.7$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
+    @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^18\.(6|9|10)$'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^18\.'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
 )
@@ -5588,7 +6426,7 @@ function Write-Report {
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
-            DeveloperEnvironmentDeadline = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'); SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra
+            DeveloperEnvironmentDeadline = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'); SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra; SkipM365Copilot = [bool]$SkipM365Copilot; UseAdminModules = [bool]$UseAdminModules
             SkipDataverse = [bool]$SkipDataverse; SkipUsage = [bool]$SkipUsage; SkipDeepScan = [bool]$SkipDeepScan; SkipHandoff = [bool]$SkipHandoff; ChecklistSource = $script:ChecklistSource
             PowerPlatformApiHost = $PowerPlatformApiHost; BapApiHost = $BapApiHost; GraphHost = $GraphHost; ExceptionsFile = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { '' })
         }
@@ -6143,8 +6981,9 @@ function Get-HtmlAppendix {
         [void]$sb.Append("<h3>Why some data is missing</h3>" + (Format-HtmlTable -Rows $causeRows -Columns @('Host', 'Cause', 'Calls', 'Example call', 'Server message', 'What to do') -Limit 15 -MoreLabel 'causes'))
     }
     $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
-    $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
+    $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
+    $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }) }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
     [void]$sb.Append(@'
 <h3>Files in this folder</h3>
@@ -7054,9 +7893,10 @@ function Invoke-Review {
         if ($cid) { $catalog[$cid] = [pscustomobject]@{ ConnectorId = $cid; Publisher = [string](Get-Prop $c 'publisher' ''); Tier = [string](Get-Prop $c 'tier' ''); Deprecated = [bool](Get-Prop $c 'isDeprecated' $false); Name = [string](Get-Prop $c 'displayName' '') } }
     }
 
-    if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph, BAP and Dataverse checks could not run.' }
+    if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph (including the Microsoft 365 Copilot checks), BAP and Dataverse checks could not run.' }
     if ($SkipLegacyApis) { Add-Limitation 'Scope' 'Tenant settings, tenant isolation, data policies and Managed Environment settings were skipped (-SkipLegacyApis).' }
-    if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access and owner lookups were skipped (-SkipEntra).' }
+    if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access, owner lookups and the Microsoft 365 Copilot checks were skipped (-SkipEntra).' }
+    elseif ($SkipM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot checks (Copilot admin settings, Copilot Credits spending policies and Cowork access, agent catalog and Copilot licenses) were skipped (-SkipM365Copilot).' }
     if ($SkipDataverse) { Add-Limitation 'Scope' 'All Dataverse checks were skipped (-SkipDataverse): auditing, admin counts, teams and team membership, business units, column security, transcripts, solutions, service endpoints, environment variables, environment security settings, production roles, agent author roles, agent access settings, agent topics and flow definitions.' }
     elseif ($SkipDeepScan) { Add-Limitation 'Scope' 'Agent topic, knowledge and trigger scans and flow definition scans were skipped (-SkipDeepScan).' }
     if ($SkipUsage) { Add-Limitation 'Scope' 'The usage and adoption analysis was skipped (-SkipUsage).' }
@@ -7088,6 +7928,17 @@ function Invoke-Review {
     if (-not $SkipEntra) {
         Invoke-Step 'owners (Microsoft Graph)' '5.8' { Test-Owners -Inv $inv -EnvMap $envMap -AgentView $agentView }
         Invoke-Step 'Entra roles and Conditional Access (Microsoft Graph)' '2.1' { Test-Entra }
+    }
+    if ($script:RunM365Copilot) {
+        Invoke-Step 'Microsoft Copilot licenses (Microsoft Graph)' '18.9' { Test-CopilotLicense }
+        Invoke-Step 'Microsoft 365 Copilot admin settings (Microsoft Graph)' '2.3' { Test-M365CopilotSetting }
+        Invoke-Step 'Copilot Credits spending policies and Cowork access (Microsoft Graph)' '15.2' { Test-CopilotSpendingPolicy }
+        Invoke-Step 'Microsoft 365 agent catalog (Microsoft Graph)' '1.7' { Test-M365AgentCatalog }
+    }
+    # Opt-in: each module signs in on its own, so it runs early, while the person who started the review is still at the keyboard.
+    if ($script:RunAdminModules) {
+        Invoke-Step 'self-service purchase policy (MSCommerce module)' '15.7' { Test-SelfServicePurchase }
+        Invoke-Step 'Copilot in Teams meeting and calling policies (MicrosoftTeams module)' '2.3' { Test-TeamsCopilotPolicy }
     }
     Invoke-Step 'shadow environments' '2.4' { Test-ShadowEnvironments -EnvMap $envMap }
     if (-not $SkipDataverse) {
