@@ -117,8 +117,12 @@
     Tenant domain or ID to sign in to. Defaults to the home tenant of the signed-in user.
 
 .PARAMETER ClientId
-    Public client used for device code sign-in. Default is the Microsoft Azure PowerShell client. If the Graph
-    checks return 403, supply your own public-client app registration or use -AuthMethod Az.
+    Optional. Public client used for device code sign-in; -AuthMethod Az and Token do not use it. Default is the
+    Microsoft Azure PowerShell client. If the Graph checks return 403 (the Microsoft 365 Copilot checks need
+    permissions that client may not have), supply your own public-client app registration or use -AuthMethod Az.
+    The app needs "Allow public client flows" turned on and delegated permissions, with admin consent, on every
+    resource you want read: the sign-in asks for the Power Platform API first, then for Microsoft Graph, the BAP API
+    and each Dataverse environment, always as <resource>/.default. See "Using your own app registration" in the README.
 
 .PARAMETER OutputPath
     Folder for the report and exports. Default .\PPCS-Review-<timestamp>.
@@ -224,6 +228,12 @@
 
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -Redact -RedactionMapPath D:\private\contoso-redaction-map.csv
+
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -ClientId 00000000-0000-0000-0000-000000000000
+
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -UseAdminModules
 
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
