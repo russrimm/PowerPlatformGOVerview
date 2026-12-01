@@ -300,6 +300,7 @@ $script:Kpi = [ordered]@{}
 $script:Limitations = New-Object System.Collections.ArrayList
 $script:StepConfidence = 'Configuration'
 $script:DvLimitNoted = $false
+$script:DvNoUrlNoted = $false
 $script:EnvFacts = @{}
 $script:EnvMap = @{}
 $script:AgentView = @()
@@ -678,7 +679,9 @@ function Invoke-InventoryQuery {
 function New-TypeClause {
     param([string[]]$Types)
     $vals = @($Types | ForEach-Object { "'$_'" })
-    return ,@(@{ '$type' = 'where'; FieldName = 'type'; Operator = 'in~'; Values = $vals })
+    # The Resource Query service rejects a clause unless $type is its first property ("KQLOM format is wrong"), and a plain hashtable does not keep its key order,
+    # so this one is ordered. Without it a run on PowerShell 7 failed at random and one on Windows PowerShell 5.1 always failed.
+    return ,@([ordered]@{ '$type' = 'where'; FieldName = 'type'; Operator = 'in~'; Values = $vals })
 }
 
 # ------------------------------------------------------------------ findings
@@ -775,8 +778,15 @@ function Get-Inventory {
     $inv.Apps = Invoke-InventoryQuery 'Inventory: apps' (New-TypeClause @('microsoft.powerapps/canvasapps', 'microsoft.powerapps/modeldrivenapps', 'microsoft.powerapps/codeapps', 'microsoft.powerapps/apps'))
     $inv.Flows = Invoke-InventoryQuery 'Inventory: flows' (New-TypeClause @('microsoft.powerautomate/cloudflows', 'microsoft.powerautomate/agentflows', 'microsoft.powerautomate/m365agentflows'))
     $inv.Sites = Invoke-InventoryQuery 'Inventory: Power Pages sites' (New-TypeClause @('microsoft.powerpages/sites'))
-    $inv.Connectors = Invoke-InventoryQuery 'Inventory: connector catalog' ((New-TypeClause @('microsoft.powerplatformconnector/connectors')) + @(@{ '$type' = 'project'; FieldList = @('name', 'displayName = tostring(properties.displayName)', 'connectorId = tostring(properties.connectorId)', 'publisher = tostring(properties.publisher)', 'tier = tostring(properties.tier)', 'isDeprecated = tobool(properties.isDeprecated)') })) -MaxRows 20000
+    $inv.Connectors = Invoke-InventoryQuery 'Inventory: connector catalog' ((New-TypeClause @('microsoft.powerplatformconnector/connectors')) + @([ordered]@{ '$type' = 'project'; FieldList = @('name', 'displayName = tostring(properties.displayName)', 'connectorId = tostring(properties.connectorId)', 'publisher = tostring(properties.publisher)', 'tier = tostring(properties.tier)', 'isDeprecated = tobool(properties.isDeprecated)') })) -MaxRows 20000
     $inv.EnvMgmt = Invoke-Api -Name 'EnvironmentManagement: list environments' -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
+    # The environment management API is the main source of each environment's Dataverse URL. Some sign-ins are refused there (403), which would switch off every
+    # Dataverse check without a word, so the BAP environment list, which carries the same URL, is read as a fallback. Only the URL is taken from it.
+    $inv.BapEnvs = $null
+    $haveUrl = @(Get-OkRows $inv.EnvMgmt | Where-Object { Get-Prop $_ 'url' '' }).Count -gt 0
+    if (-not $haveUrl -and -not $SkipLegacyApis -and -not $SkipDataverse -and $AuthMethod -ne 'Token') {
+        $inv.BapEnvs = Invoke-Api -Name 'BAP: environments (Dataverse URLs)' -Uri "https://$BapApiHost/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments?api-version=2021-04-01" -Resource $BapResource -Paged
+    }
     foreach ($k in @('Envs', 'Groups', 'Agents', 'Apps', 'Flows', 'Sites', 'Connectors', 'EnvMgmt')) {
         if ($inv[$k] -and $inv[$k].Ok -and $inv[$k].Truncated) { Add-Limitation 'Inventory' "The $k inventory reached its row or page cap, so counts below may be understated." }
     }
@@ -832,6 +842,15 @@ function Merge-Environments {
         if (-not $m.GroupId -and (Get-Prop $e 'environmentGroupId')) { $m.GroupId = [string]$e.environmentGroupId }
         if (-not $m.CreatedAt -and (Get-Prop $e 'createdDateTime')) { $m.CreatedAt = [string]$e.createdDateTime }
     }
+    # Only the Dataverse URL is taken from the BAP list (see Get-Inventory). DataverseId and the security group stay empty, because the checks that read them
+    # cannot tell an environment without Dataverse from one the environment management API did not report.
+    $viaBap = 0
+    foreach ($b in (Get-OkRows $Inv.BapEnvs)) {
+        $bid = ([string](Get-Prop $b 'name' '')).ToLower()
+        $burl = [string](Get-Prop $b 'properties.linkedEnvironmentMetadata.instanceUrl' '')
+        if ($bid -and $burl -and $map.ContainsKey($bid) -and -not $map[$bid].Url) { $map[$bid].Url = $burl; $viaBap++ }
+    }
+    if ($viaBap -gt 0) { Add-Limitation 'Dataverse' "The environment management API did not return Dataverse URLs for this sign-in, so $viaBap URL(s) were read from the BAP environment list instead. Details that only the environment management API returns, such as the security group, stay unknown." }
     return $map
 }
 
@@ -1927,22 +1946,26 @@ function Test-Dataverse {
     try {
         $retRows = @($audit | ForEach-Object {
                 $days = $_.RetentionDays
+                # The two audit switches come from the same read as the retention period, so when either is present the read worked and a null period means none is stored.
+                $orgRead = ($null -ne $_.UserAccessAudit) -or ($null -ne $_.ReadAudit)
                 [pscustomobject]@{
                     Environment = $_.Environment; Type = $_.Type; Auditing = $(if ($_.AuditEnabled) { 'On' } else { 'Off' })
                     AccessLogging = $(if ($null -eq $_.UserAccessAudit) { 'Not read' } elseif ([bool]$_.UserAccessAudit) { 'On' } else { 'Off' })
                     ReadLogging = $(if ($null -eq $_.ReadAudit) { 'Not read' } elseif ([bool]$_.ReadAudit) { 'On' } else { 'Off' })
-                    Retention = $(if ($null -eq $days) { 'Not read' } elseif ([int]$days -lt 0) { 'Forever' } else { "$([int]$days) days" })
+                    Retention = $(if ($null -ne $days) { $(if ([int]$days -lt 0) { 'Forever' } else { "$([int]$days) days" }) } elseif ($orgRead) { 'Not set' } else { 'Not read' })
                 }
             })
         $forever = @($retRows | Where-Object Retention -eq 'Forever').Count
+        $notSet = @($retRows | Where-Object Retention -eq 'Not set').Count
         $unread = @($retRows | Where-Object Retention -eq 'Not read').Count
         $access = @($retRows | Where-Object AccessLogging -eq 'On').Count
         $prod = @($audit | Where-Object { $_.Type -eq 'Production' -and $_.AuditEnabled })
         $noAccess = @($prod | Where-Object { $null -ne $_.UserAccessAudit -and -not [bool]$_.UserAccessAudit })
         $short = @($prod | Where-Object { $null -ne $_.RetentionDays -and [int]$_.RetentionDays -ge 0 -and [int]$_.RetentionDays -lt 365 })
+        $retNote = "Audit data is kept forever in $forever of $($retRows.Count) environments and for a set number of days in $($retRows.Count - $forever - $notSet - $unread); no retention period is set in $notSet$(if ($unread -gt 0) { " and it was not read in $unread" }); user access logging is on in $access"
         Add-Finding -Id '6.4' -AlsoCovers @('16.3') -Title 'Dataverse audit retention and access logging' -Status Info -Source $src `
-            -Value "Audit data is kept forever in $forever of $($retRows.Count) environments, for a set number of days in $($retRows.Count - $forever - $unread) and not read in $unread; user access logging is on in $access" -Evidence $retRows `
-            -Detail 'Retention is the organization audit retention period (forever is the default). Access logging records when people sign in to Dataverse. Read logging records who reads records and can create a large volume of audit data. Each customer decides these settings, so this finding is informational.' `
+            -Value $retNote -Evidence $retRows `
+            -Detail 'Retention is the organization audit retention period: a number of days, or forever. Not set means no period is stored for the environment, so the platform default applies; Audit settings in the Power Platform admin center show the period in effect. Access logging records when people sign in to Dataverse. Read logging records who reads records and can create a large volume of audit data. Each customer decides these settings, so this finding is informational.' `
             -Recommendation $(if ($noAccess.Count -gt 0 -or $short.Count -gt 0) { 'Recommended: in production environments, check that the audit retention period matches your policy and consider turning on user access logging, so sign-ins and changes to sensitive data can be traced.' } else { '' })
     }
     catch { Write-Verbose "Audit retention could not be summarized: $($_.Exception.Message)" }
@@ -2467,6 +2490,10 @@ $MicrosoftHostPattern = '(microsoft|office|dynamics|sharepoint|powerapps|powerpl
 function Get-DataverseTargets {
     param($EnvMap)
     $all = @($EnvMap.Values | Where-Object { $_.Url })
+    if ($all.Count -eq 0 -and $EnvMap.Count -gt 0 -and -not $script:DvNoUrlNoted) {
+        $script:DvNoUrlNoted = $true
+        Add-Limitation 'Dataverse' 'No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise the signed-in user may lack access to those APIs.'
+    }
     $targets = @($all | Sort-Object @{ Expression = { switch ($_.Type) { 'Default' { 0 } 'Production' { 1 } 'Sandbox' { 2 } default { 3 } } } }, Name | Select-Object -First $MaxDataverseEnvironments)
     if ($all.Count -gt $targets.Count) {
         $script:StepConfidence = 'Sample'
@@ -2510,7 +2537,7 @@ function Get-UrlHostName {
 }
 
 # Microsoft and Azure service domains, matched on whole domain labels so microsoft.com.example.net and graph.example.com do not count.
-$MicrosoftDomainPattern = '(^|\.)(microsoft\.com|microsoftonline\.com|windows\.net|azure\.com|azure\.net|azure-api\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|dynamics\.com|office\.com|office365\.com|sharepoint\.com|powerapps\.com|powerautomate\.com)$'
+$MicrosoftDomainPattern = '(^|\.)(microsoft\.com|microsoftonline\.com|windows\.net|azure\.com|azure\.net|azure-api\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|dynamics\.com|office\.com|office365\.com|sharepoint\.com|powerapps\.com|powerautomate\.com|powerplatform\.com)$'
 function Test-MicrosoftHostName {
     param([string]$HostName)
     return [bool]($HostName -and ($HostName -match $MicrosoftDomainPattern))
@@ -3226,7 +3253,8 @@ function Get-TeamTrackedRole {
     return @($Team.Roles | Where-Object { $TeamRoleNames -contains $_ -or $_ -like 'Bot Author*' } | Sort-Object)
 }
 
-# Whether each team's administrator account is disabled: one read per 40 administrators. A failed read leaves the remaining teams without a status.
+# Whether each team's administrator is a disabled person: one read per 40 administrators. The built-in SYSTEM and INTEGRATION accounts are always disabled and
+# have no directory account, and application users are not people, so only a disabled account backed by a directory user counts. A failed read leaves the remaining teams without a status.
 function Add-DataverseTeamAdministratorState {
     param($Env, $Snapshot)
     try {
@@ -3236,9 +3264,12 @@ function Add-DataverseTeamAdministratorState {
         $state = @{}
         for ($i = 0; $i -lt $ids.Count; $i += 40) {
             $filter = (@($ids | Select-Object -Skip $i -First 40 | ForEach-Object { "systemuserid eq $_" })) -join ' or '
-            $r = Invoke-Api -Name "Dataverse: team administrators ($($Env.Name))" -Uri "$base/api/data/v9.2/systemusers?`$select=systemuserid,isdisabled&`$filter=$filter" -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
+            $r = Invoke-Api -Name "Dataverse: team administrators ($($Env.Name))" -Uri "$base/api/data/v9.2/systemusers?`$select=systemuserid,isdisabled,accessmode,azureactivedirectoryobjectid&`$filter=$filter" -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
             if (-not $r.Ok) { break }
-            foreach ($u in @(Get-Prop $r.Data 'value' @())) { $state[([string]$u.systemuserid).ToLower()] = [bool]$u.isdisabled }
+            foreach ($u in @(Get-Prop $r.Data 'value' @())) {
+                $person = ([int](Get-Prop $u 'accessmode' 0) -ne 4) -and [bool](Get-Prop $u 'azureactivedirectoryobjectid' '')
+                $state[([string]$u.systemuserid).ToLower()] = ([bool]$u.isdisabled -and $person)
+            }
         }
         foreach ($t in @($Snapshot.Teams)) { if ($t.AdministratorId -and $state.ContainsKey($t.AdministratorId.ToLower())) { $t.AdministratorDisabled = $state[$t.AdministratorId.ToLower()] } }
     }
@@ -3415,12 +3446,13 @@ function Test-DataverseStructure {
                 if ($e.Type -eq 'Production') { $prodRead++; if (@($units | Where-Object { -not $_.isdisabled }).Count -le 1) { $prodRootOnly++ } }
                 $byId = @{}
                 foreach ($u in $units) { $byId[([string]$u.businessunitid).ToLower()] = $u }
-                # Users per business unit come from one grouped count; if the service refuses it the column reads Not read.
+                # Users per business unit come from one grouped FetchXML count (it scans at most 50,000 rows); if the service refuses it the column reads Not read.
                 $userCounts = @{}; $usersRead = $false
-                $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$apply=" + [uri]::EscapeDataString('filter(isdisabled eq false and accessmode ne 4)/groupby((_businessunitid_value),aggregate($count as count))')) -Resource $base -ExtraHeaders $h -NoServerRetry
+                $fx = '<fetch aggregate="true"><entity name="systemuser"><attribute name="systemuserid" alias="n" aggregate="count"/><attribute name="businessunitid" alias="bu" groupby="true"/><filter><condition attribute="isdisabled" operator="eq" value="0"/><condition attribute="accessmode" operator="ne" value="4"/></filter></entity></fetch>'
+                $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri "$base/api/data/v9.2/systemusers?fetchXml=$([uri]::EscapeDataString($fx))" -Resource $base -ExtraHeaders $h -NoServerRetry
                 if ($ua.Ok) {
                     $usersRead = $true
-                    foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row '_businessunitid_value' '')).ToLower()] = [int](Get-Prop $row 'count' 0) }
+                    foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row 'bu' '')).ToLower()] = [int](Get-Prop $row 'n' 0) }
                 }
                 $snap = Get-DataverseTeamSnapshot $e
                 $teamsKnown = ($snap.Read -and $snap.HasMembershipType)
@@ -3599,6 +3631,8 @@ function Test-DataverseIntegration {
     $ep = New-Object System.Collections.ArrayList; $ev = New-Object System.Collections.ArrayList; $dp = New-Object System.Collections.ArrayList
     $epRead = 0; $evRead = 0; $evTotal = 0; $evSecret = 0; $dpRead = 0
     $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
+    # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
+    $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
     foreach ($e in $targets) {
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders; $ha = Get-DataverseHeaders -Annotated
         try {
@@ -3611,9 +3645,11 @@ function Test-DataverseIntegration {
                     if (-not $hostName) { $hostName = Get-UrlHostName ([string](Get-Prop $s 'namespaceaddress' '')) }
                     $contract = Get-DataverseAnnotation $s 'contract'; if (-not $contract) { $contract = [string](Get-Prop $s 'contract' '') }
                     $auth = Get-DataverseAnnotation $s 'authtype'; if (-not $auth) { $auth = [string](Get-Prop $s 'authtype' '') }
+                    # The platform creates a Managed Data Lake endpoint (contract 10) in every environment. It has no address and is not something a customer registered.
+                    $isPlatform = (-not $hostName) -and (([string](Get-Prop $s 'contract' '') -eq '10') -or $contract -eq 'Managed Data Lake')
                     [void]$ep.Add([pscustomobject]@{
                             Environment = $e.Name; Type = $e.Type; Endpoint = [string](Get-Prop $s 'name' ''); Contract = $contract; Authentication = $auth
-                            DestinationHost = $hostName; Hosting = $(if (-not $hostName) { 'Unknown' } elseif (Test-MicrosoftHostName $hostName) { 'Microsoft or Azure' } else { 'Other' })
+                            DestinationHost = $hostName; Hosting = $(if ($isPlatform) { 'Microsoft platform' } elseif (-not $hostName) { 'Unknown' } elseif (Test-MicrosoftHostName $hostName) { 'Microsoft or Azure' } else { 'Other' })
                             Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' })
                         })
                 }
@@ -3629,7 +3665,10 @@ function Test-DataverseIntegration {
                     $label = [string](Get-Prop $d 'displayname' ''); if (-not $label) { $label = [string](Get-Prop $d 'schemaname' '') }
                     $isSecretType = ([string](Get-Prop $d 'type' '') -eq '100000005')
                     if ($isSecretType) { $evSecret++; continue }
-                    if ($label -notmatch $secretName -and ([string](Get-Prop $d 'schemaname' '')) -notmatch $secretName) { continue }
+                    $schema = [string](Get-Prop $d 'schemaname' '')
+                    $matched = @($label, $schema) | Where-Object { $_ -and $_ -match $secretName } | Select-Object -First 1
+                    if (-not $matched) { continue }
+                    if (($matched -creplace '([a-z0-9])([A-Z])', '$1 $2') -match $notTheSecret) { continue }
                     $typeLabel = Get-DataverseAnnotation $d 'type'; if (-not $typeLabel) { $typeLabel = [string](Get-Prop $d 'type' '') }
                     [void]$ev.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Variable = $label; VariableType = $typeLabel; Managed = $(if ((Get-Prop $d 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
                 }
@@ -3655,12 +3694,15 @@ function Test-DataverseIntegration {
 
     if ($epRead -eq 0) { Add-Finding -Id '8.6' -Title 'Dataverse service endpoints and webhooks' -Status Unavailable -Severity 'High' -Source $src -Detail "Service endpoints could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Service Endpoint table." }
     else {
-        $outside = @($ep | Where-Object { $_.Hosting -ne 'Microsoft or Azure' })
-        $epSt = if ($outside.Count -gt 0) { 'Warning' } elseif ($ep.Count -gt 0) { 'Info' } else { 'Pass' }
-        $epSorted = @($ep | Sort-Object @{ Expression = { if ($_.Hosting -eq 'Other') { 0 } elseif ($_.Hosting -eq 'Unknown') { 1 } else { 2 } } }, Environment, Endpoint)
+        # Endpoints the platform creates for its own features are listed but are not customer destinations, so they are neither counted nor rated.
+        $own = @($ep | Where-Object { $_.Hosting -ne 'Microsoft platform' })
+        $platformCount = $ep.Count - $own.Count
+        $outside = @($own | Where-Object { $_.Hosting -ne 'Microsoft or Azure' })
+        $epSt = if ($outside.Count -gt 0) { 'Warning' } elseif ($own.Count -gt 0) { 'Info' } else { 'Pass' }
+        $epSorted = @($ep | Sort-Object @{ Expression = { if ($_.Hosting -eq 'Other') { 0 } elseif ($_.Hosting -eq 'Unknown') { 1 } elseif ($_.Hosting -eq 'Microsoft or Azure') { 2 } else { 3 } } }, Environment, Endpoint)
         Add-Finding -Id '8.6' -Title 'Dataverse service endpoints and webhooks' -Status $epSt -Severity 'High' -Source $src -Confidence Heuristic `
-            -Value "$($ep.Count) service endpoint(s) and webhook(s) in $epRead of $($targets.Count) accessible environment(s); $($outside.Count) not confirmed as hosted by Microsoft or Azure" -Evidence @($epSorted | Select-Object -First $EvidenceRowLimit) `
-            -Detail 'Service endpoints and webhooks let Dataverse send record data to another system when something happens. The destination host is read from the endpoint address and compared with Microsoft and Azure domains; this is a heuristic, a customer-owned app on Azure still counts as Azure-hosted, and being on Azure does not mean the destination is approved. Only the host is shown: the address, its query string and any key in it are never recorded. Authentication shows how Dataverse signs in (a key in the HTTP query string sits in the address itself).' `
+            -Value "$($own.Count) service endpoint(s) and webhook(s) in $epRead of $($targets.Count) accessible environment(s); $($outside.Count) not confirmed as hosted by Microsoft or Azure$(if ($platformCount -gt 0) { "; $platformCount Microsoft-managed platform endpoint(s) not counted" })" -Evidence @($epSorted | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'Service endpoints and webhooks let Dataverse send record data to another system when something happens. The destination host is read from the endpoint address and compared with Microsoft and Azure domains; this is a heuristic, a customer-owned app on Azure still counts as Azure-hosted, and being on Azure does not mean the destination is approved. Endpoints the platform creates for its own features, such as Managed Data Lake, have no address; they are listed as Microsoft platform and are not counted. Only the host is shown: the address, its query string and any key in it are never recorded. Authentication shows how Dataverse signs in (a key in the HTTP query string sits in the address itself).' `
             -Recommendation $(if ($epSt -eq 'Warning') { 'Confirm each destination outside Microsoft and Azure is approved and covered by your data policies, prefer an authentication type that keeps the key out of the address, and remove endpoints that are no longer used.' } else { '' })
     }
     if ($evRead -eq 0) { Add-Finding -Id '5.10' -Title 'Environment variables that may hold secrets as plain text (heuristic)' -Status Unavailable -Severity 'High' -Source $src -Confidence Heuristic -Detail "Environment variable definitions could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read environment variable definitions." }
@@ -6256,7 +6298,9 @@ function Add-RedactionValue {
     if (-not $script:RedactionKinds.ContainsKey($Kind)) { $Kind = 'Item' }
     $meta = $script:RedactionKinds[$Kind]
     $shape = if ($AsHost) { 'host' } else { Get-RedactionShape $v }
-    if ($shape -eq 'text' -and $Kind -ne 'Customer' -and $Kind -ne 'Tenant' -and $r.Vocabulary.Contains($v)) { $r.Skipped = 1 + [int]$r.Skipped; return $null }
+    # A name that is ordinary report vocabulary is left alone, and so is a host with no dot in it (an agent HTTP node can call a placeholder host such as "dataverse"),
+    # because registering the word would replace it everywhere in the report text.
+    if (($shape -eq 'text' -or ($shape -eq 'host' -and $v -notmatch '\.')) -and $Kind -ne 'Customer' -and $Kind -ne 'Tenant' -and $r.Vocabulary.Contains($v)) { $r.Skipped = 1 + [int]$r.Skipped; return $null }
     $n = $Number
     $alias = ''
     if ($shape -eq 'guid') {
