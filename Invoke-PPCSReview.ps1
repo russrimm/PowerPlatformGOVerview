@@ -45,12 +45,15 @@
         - api.bap.microsoft.com                 tenant settings, data policies (DLP), tenant isolation,
                                                   Managed Environment settings (sharing limits, solution checker)
         - Microsoft Graph                       admin roles, PIM, Conditional Access, owner lookup
-        - Dataverse Web API (per environment)   System Administrator count, auditing, transcripts, solutions,
-                                                  environment security settings (IP firewall, cookie binding, guest
-                                                  access, content security policy, session timeouts),
+        - Dataverse Web API (per environment)   System Administrator count (direct and through teams), auditing and
+                                                  audit retention, transcripts and their deletion jobs, solutions and
+                                                  publishers, teams and team membership counts, business units, column
+                                                  security profiles, environment security settings (IP firewall, cookie
+                                                  binding, guest access, content security policy, session timeouts),
                                                   agent access control and sign-in settings, agent topic/knowledge/
                                                   trigger scan, flow definition scan, production roles, guests,
-                                                  application users and Bot Transcript Viewer role holders
+                                                  application users, agent author roles, service endpoints and webhooks,
+                                                  environment variable definitions and Bot Transcript Viewer role holders
 
     The script never changes anything in the tenant.
 
@@ -161,6 +164,10 @@
 .PARAMETER MaxFlowDefinitionsPerEnvironment
     Cloud flow definitions read per environment. Default 300.
 
+.PARAMETER MaxTeamsPerEnvironment
+    Dataverse owner and Microsoft Entra group teams listed per environment for the team counts. Teams that hold an
+    administrator, maker or transcript role are always read in full, and access teams are only counted. Default 500.
+
 .PARAMETER MaxEntitlementEnvironments
     Environments whose Copilot credit entitlements are read. Default 100.
 
@@ -250,6 +257,7 @@ param(
     [switch]$SkipHandoff,
     [int]$MaxAgentComponentsPerEnvironment = 2000,
     [int]$MaxFlowDefinitionsPerEnvironment = 300,
+    [int]$MaxTeamsPerEnvironment = 500,
     [int]$MaxEntitlementEnvironments = 100,
     [int]$UsageLookbackDays = 30,
     [int]$FlowRunSampleLimit = 100,
@@ -588,7 +596,7 @@ function Get-AccessTokenFor {
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
-        [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken
+        [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $token = Get-AccessTokenFor $Resource
@@ -615,7 +623,8 @@ function Invoke-Api {
             }
             catch {
                 $status = Get-HttpStatus $_
-                if (($status -eq 429 -or $status -ge 500) -and $attempt -lt 4) {
+                # -NoServerRetry is for optional reads that have a fallback: a 5xx there should fall back at once, not wait through four retries.
+                if (($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt 4) {
                     $attempt++
                     $wait = Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)
                     Start-Sleep -Seconds $wait
@@ -1857,7 +1866,7 @@ function Test-Dataverse {
     $targets = @(Get-DataverseTargets $EnvMap)
     if ($targets.Count -eq 0) { return }
     $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
-    $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0
+    $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
     foreach ($e in $targets) {
         $base = $e.Url.TrimEnd('/')
         $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
@@ -1878,15 +1887,28 @@ function Test-Dataverse {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
                     if ($u.isdisabled -or $u.applicationid -or $u.accessmode -eq 4) { continue }
                     $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
-                    if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname }) }
+                    if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }) }
                 }
             }
             Add-EnvFact $e.Id 'SysAdmins' $seen.Count
+            # People who hold the role only through a team. A failure here leaves the direct count as it is and marks the environment as partly read.
+            try {
+                $th = Get-TeamRoleHolder $e @('System Administrator')
+                if (-not $th.Complete) { $teamPartial++ }
+                foreach ($x in @($th.Rows)) {
+                    $key = $x.Upn; if (-not $key) { $key = $x.User }
+                    if ($seen.ContainsKey($key)) { continue }
+                    $seen[$key] = 1; $viaTeam++
+                    [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                }
+                Add-EnvFact $e.Id 'SysAdmins' $seen.Count
+            }
+            catch { $teamPartial++; Write-Verbose "Administrators who hold the role through a team could not be added in $($e.Name): $($_.Exception.Message)" }
         }
         $t = Invoke-Api -Name "Dataverse: conversation transcripts ($($e.Name))" -Uri "$base/api/data/v9.2/conversationtranscripts?`$select=createdon&`$orderby=createdon asc&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h
         if ($t.Ok) {
             $oldest = @(Get-Prop $t.Data 'value' @()) | Select-Object -First 1
-            [void]$tx.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Count = [int](Get-Prop $t.Data '@odata.count' 0); Oldest = [string](Get-Prop $oldest 'createdon' ''); OldestAgeDays = (Get-DaysSince (Get-Prop $oldest 'createdon' '')) })
+            [void]$tx.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Count = [int](Get-Prop $t.Data '@odata.count' 0); Oldest = [string](Get-Prop $oldest 'createdon' ''); OldestAgeDays = (Get-DaysSince (Get-Prop $oldest 'createdon' '')); DeletionJob = (Get-TranscriptDeletionJob $e) })
         }
         $s = Invoke-Api -Name "Dataverse: solutions ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true" -Resource $base -Paged -ExtraHeaders $h
         if ($s.Ok) {
@@ -1901,20 +1923,53 @@ function Test-Dataverse {
     $offAudit = @($audit | Where-Object { -not $_.AuditEnabled })
     Add-Finding -Id '6.4' -Title 'Dataverse auditing enabled' -Status $(if ($offAudit.Count -gt 0) { 'Fail' } else { 'Pass' }) -Source $src -Value "Disabled in $($offAudit.Count) of $($audit.Count) environments ($note)" -Evidence @($audit) `
         -Recommendation $(if ($offAudit.Count -gt 0) { 'Turn on auditing and define retention (environment Settings > Audit settings).' } else { '' })
+    # Retention and access logging in plain words, from the organization columns read above. Each customer decides these, so the finding is informational.
+    try {
+        $retRows = @($audit | ForEach-Object {
+                $days = $_.RetentionDays
+                [pscustomobject]@{
+                    Environment = $_.Environment; Type = $_.Type; Auditing = $(if ($_.AuditEnabled) { 'On' } else { 'Off' })
+                    AccessLogging = $(if ($null -eq $_.UserAccessAudit) { 'Not read' } elseif ([bool]$_.UserAccessAudit) { 'On' } else { 'Off' })
+                    ReadLogging = $(if ($null -eq $_.ReadAudit) { 'Not read' } elseif ([bool]$_.ReadAudit) { 'On' } else { 'Off' })
+                    Retention = $(if ($null -eq $days) { 'Not read' } elseif ([int]$days -lt 0) { 'Forever' } else { "$([int]$days) days" })
+                }
+            })
+        $forever = @($retRows | Where-Object Retention -eq 'Forever').Count
+        $unread = @($retRows | Where-Object Retention -eq 'Not read').Count
+        $access = @($retRows | Where-Object AccessLogging -eq 'On').Count
+        $prod = @($audit | Where-Object { $_.Type -eq 'Production' -and $_.AuditEnabled })
+        $noAccess = @($prod | Where-Object { $null -ne $_.UserAccessAudit -and -not [bool]$_.UserAccessAudit })
+        $short = @($prod | Where-Object { $null -ne $_.RetentionDays -and [int]$_.RetentionDays -ge 0 -and [int]$_.RetentionDays -lt 365 })
+        Add-Finding -Id '6.4' -AlsoCovers @('16.3') -Title 'Dataverse audit retention and access logging' -Status Info -Source $src `
+            -Value "Audit data is kept forever in $forever of $($retRows.Count) environments, for a set number of days in $($retRows.Count - $forever - $unread) and not read in $unread; user access logging is on in $access" -Evidence $retRows `
+            -Detail 'Retention is the organization audit retention period (forever is the default). Access logging records when people sign in to Dataverse. Read logging records who reads records and can create a large volume of audit data. Each customer decides these settings, so this finding is informational.' `
+            -Recommendation $(if ($noAccess.Count -gt 0 -or $short.Count -gt 0) { 'Recommended: in production environments, check that the audit retention period matches your policy and consider turning on user access logging, so sign-ins and changes to sensitive data can be traced.' } else { '' })
+    }
+    catch { Write-Verbose "Audit retention could not be summarized: $($_.Exception.Message)" }
     if ($adminRead -gt 0) {
         $perEnv = $admins | Group-Object Environment
         $worst = if ($perEnv) { ($perEnv | Measure-Object Count -Maximum).Maximum } else { 0 }
         $st = if ($worst -gt 10) { 'Fail' } elseif ($worst -gt 5) { 'Warning' } else { 'Pass' }
+        $teamNote = ''
+        if ($viaTeam -gt 0) { $teamNote += "; $viaTeam of the administrators hold the role only through a team" }
+        if ($teamPartial -gt 0) { $teamNote += "; teams and their members could not be read in full in $teamPartial environment(s), so administrators who hold the role through a team may be missing" }
+        # A clean result needs the team data too. Without it the count is a floor, so it is reported as not verified instead of passing.
+        if ($st -eq 'Pass' -and $teamPartial -gt 0) { $st = 'Unavailable' }
         Add-Finding -Id '6.1' -Title 'Interactive System Administrators per environment' -Status $st -Severity 'Critical' -Source $src `
-            -Value "Highest count: $worst (warn above 5, fail above 10); System Administrators read in $adminRead of $($audit.Count) accessible environment(s); $note" -Evidence @($admins | Select-Object -First $EvidenceRowLimit) `
-            -Detail 'The Power Platform admin center administrator privileges recommendation (managed environments, preview) currently lists environments with more than 20 System Administrators. The thresholds here are stricter and are this script''s own.' `
-            -Recommendation $(if ($st -ne 'Pass') { 'Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence.' } else { '' })
+            -Value "Highest count: $(if ($teamPartial -gt 0) { 'at least ' })$worst (warn above 5, fail above 10); System Administrators read in $adminRead of $($audit.Count) accessible environment(s)$teamNote; $note" -Evidence @($admins | Select-Object -First $EvidenceRowLimit) `
+            -Detail ('The Power Platform admin center administrator privileges recommendation (managed environments, preview) currently lists environments with more than 20 System Administrators. The thresholds here are stricter and are this script''s own. ' +
+                'Each person is counted once: direct role assignments plus the members of teams that hold the role. Members of a Microsoft Entra group team are the people recorded in Dataverse, which are those who have signed in to the environment, so the real group can be larger and a person removed from the group can stay listed until their next sign-in.') `
+            -Recommendation $(if ($st -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in each environment, then run the review again.' } elseif ($st -ne 'Pass') { 'Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.' } else { '' })
     }
     else { Add-Finding -Id '6.1' -Title 'Interactive System Administrators per environment' -Status Unavailable -Severity 'Critical' -Source $src -Detail "The System Administrator role members could not be read in any of the $($audit.Count) accessible environment(s). Needs a Dataverse role that can read security roles and users." }
     if ($tx.Count -gt 0) {
         $old = @($tx | Where-Object { $_.OldestAgeDays -gt 365 })
-        Add-Finding -Id '6.5' -Title 'Conversation transcript retention' -Status $(if ($old.Count -gt 0) { 'Warning' } else { 'Info' }) -Severity 'Critical' -Source $src `
-            -Value "Environments holding transcripts older than 365 days: $($old.Count) (counts are capped at 5000 by the API)" -Evidence @($tx) `
+        $jobs = @($tx | Where-Object { $_.DeletionJob -ne 'No recurring job found' -and $_.DeletionJob -ne 'Not read' })
+        $jobsUnread = @($tx | Where-Object { $_.DeletionJob -eq 'Not read' })
+        $jobNote = "; a recurring bulk delete job for transcripts was found in $($jobs.Count) of $($tx.Count) environments" + $(if ($jobsUnread.Count -gt 0) { " ($($jobsUnread.Count) not readable)" } else { '' })
+        Add-Finding -Id '6.5' -AlsoCovers @('16.3') -Title 'Conversation transcript retention' -Status $(if ($old.Count -gt 0) { 'Warning' } else { 'Info' }) -Severity 'Critical' -Source $src `
+            -Value "Environments holding transcripts older than 365 days: $($old.Count) (counts are capped at 5000 by the API)$jobNote" -Evidence @($tx) `
+            -Detail 'Retention only happens when something deletes old transcripts. The DeletionJob column shows recurring bulk delete jobs that target conversation transcripts: their state, what they delete and when they run next. A job that exists is not proof that it runs or removes everything, so check its history in the Power Platform admin center (Settings > Data management > Bulk deletion).' `
             -Recommendation 'Define and enforce transcript retention, restrict read access to the Conversation Transcript table and review for PII.'
     }
     if ($sol.Count -gt 0) {
@@ -2423,13 +2478,342 @@ function Get-DataverseTargets {
     return $targets
 }
 
-function Get-DataverseHeaders { return @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0'; Prefer = 'odata.maxpagesize=100' } }
+function Get-DataverseHeaders {
+    param([switch]$Annotated)
+    $prefer = 'odata.maxpagesize=100'
+    # Formatted values (for example the name behind a lookup) only come back when asked for.
+    if ($Annotated) { $prefer += ',odata.include-annotations="OData.Community.Display.V1.FormattedValue"' }
+    return @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0'; Prefer = $prefer }
+}
+
+# The formatted value of a column, for example _businessunitid_value gives the business unit name. Get-Prop cannot read these because their names contain dots.
+function Get-DataverseAnnotation {
+    param($Row, [string]$Column)
+    $p = $Row.PSObject.Properties[$Column + '@OData.Community.Display.V1.FormattedValue']
+    if ($p -and $null -ne $p.Value) { return [string]$p.Value }
+    return ''
+}
 
 function Get-HostFromUrl {
     param([string]$Url)
     $m = [regex]::Match($Url, 'https?://([^/\s"''\)\]]+)')
     if ($m.Success) { return $m.Groups[1].Value.ToLower() }
     return ''
+}
+
+# The host name of a URL and nothing else: the user name, password, path and query can hold secrets (for example ?code=...).
+function Get-UrlHostName {
+    param([string]$Url)
+    $u = $null
+    if (-not [string]::IsNullOrWhiteSpace($Url) -and [uri]::TryCreate($Url.Trim(), [System.UriKind]::Absolute, [ref]$u) -and $u.Host) { return $u.Host.ToLower() }
+    return ''
+}
+
+# Microsoft and Azure service domains, matched on whole domain labels so microsoft.com.example.net and graph.example.com do not count.
+$MicrosoftDomainPattern = '(^|\.)(microsoft\.com|microsoftonline\.com|windows\.net|azure\.com|azure\.net|azure-api\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|dynamics\.com|office\.com|office365\.com|sharepoint\.com|powerapps\.com|powerautomate\.com)$'
+function Test-MicrosoftHostName {
+    param([string]$HostName)
+    return [bool]($HostName -and ($HostName -match $MicrosoftDomainPattern))
+}
+
+# ---- Dataverse teams: one cached read per environment, shared by the System Administrator count, production least privilege and the team findings
+$script:DvTeams = @{}
+$script:DvTeamMembers = @{}
+$script:DvMemberFailures = @{}
+$script:TeamReadCap = [math]::Max(1, $MaxTeamsPerEnvironment)
+$TeamMemberPages = 5
+$TeamTypeLabel = @{ 0 = 'Owner'; 1 = 'Access'; 2 = 'Entra security group'; 3 = 'Microsoft 365 group' }
+$TeamIncludesLabel = @{ 0 = 'Members and guests'; 1 = 'Members'; 2 = 'Owners'; 3 = 'Guests' }
+$TeamRoleNames = @('System Administrator', 'System Customizer', 'Environment Maker', 'Bot Contributor', 'Bot Transcript Viewer')
+# The same role test written for the roles table (name) and for a team's roles (o/name inside any()). Bot Author has the suffix "(deprecated)" in some places.
+$TeamRoleFilter = (@($TeamRoleNames | ForEach-Object { "name eq '$_'" }) + "startswith(name,'Bot Author')") -join ' or '
+$TeamRoleLambda = (@($TeamRoleNames | ForEach-Object { "o/name eq '$_'" }) + "startswith(o/name,'Bot Author')") -join ' or '
+
+# Admin roles can change the environment; build roles let someone create and edit apps and agents. Returns Admin, Build or an empty string.
+function Get-TeamRoleKind {
+    param([string]$Role)
+    if ($Role -eq 'System Administrator' -or $Role -eq 'System Customizer') { return 'Admin' }
+    if ($Role -eq 'Environment Maker' -or $Role -eq 'Bot Contributor' -or $Role -like 'Bot Author*') { return 'Build' }
+    return ''
+}
+
+# An enabled, interactive person: not disabled and not an application or non-interactive user.
+function Test-InteractiveUser {
+    param($User)
+    if ($null -eq $User -or $User.isdisabled) { return $false }
+    if ($User.applicationid -or $User.accessmode -eq 4) { return $false }
+    return $true
+}
+
+function ConvertTo-DataverseTeam {
+    param($Row)
+    $t = Get-Prop $Row 'teamtype' $null
+    $type = if ($null -ne $t) { [int]$t } else { -1 }
+    $mt = Get-Prop $Row 'membershiptype' $null
+    $def = Get-Prop $Row 'isdefault' $null
+    $roles = New-Object System.Collections.ArrayList
+    foreach ($ro in @(Get-Prop $Row 'teamroles_association' @())) { $rn = [string](Get-Prop $ro 'name' ''); if ($rn) { [void]$roles.Add($rn) } }
+    return [pscustomobject]@{
+        Id = ([string](Get-Prop $Row 'teamid' '')).ToLower(); Name = [string](Get-Prop $Row 'name' ''); Type = $type
+        TypeLabel = $(if ($TeamTypeLabel.ContainsKey($type)) { $TeamTypeLabel[$type] } else { 'Unknown' })
+        MembershipType = $(if ($null -ne $mt) { [int]$mt } else { $null })
+        Includes = $(if ($null -ne $mt -and $TeamIncludesLabel.ContainsKey([int]$mt)) { $TeamIncludesLabel[[int]$mt] } else { '' })
+        IsDefault = $(if ($null -ne $def) { [bool]$def } else { $null })
+        GroupId = [string](Get-Prop $Row 'azureactivedirectoryobjectid' '')
+        BusinessUnitId = [string](Get-Prop $Row '_businessunitid_value' ''); BusinessUnit = (Get-DataverseAnnotation $Row '_businessunitid_value')
+        AdministratorId = [string](Get-Prop $Row '_administratorid_value' ''); Administrator = (Get-DataverseAnnotation $Row '_administratorid_value'); AdministratorDisabled = $null
+        Roles = @($roles); MemberCount = $null; MemberCountCapped = $false
+    }
+}
+
+# Reads the teams of one environment once. Teams that hold an admin, maker or transcript role come from the roles table and are never cut
+# by -MaxTeamsPerEnvironment; the general list (owner and Microsoft Entra group teams) is capped; access teams are only counted. Never throws:
+# PrivRead says whether the roles were read (enough for the administrator and maker counts) and Read whether the general list was.
+function Get-DataverseTeamSnapshot {
+    param($Env)
+    $key = ([string]$Env.Id).ToLower()
+    if ($script:DvTeams.ContainsKey($key)) { return $script:DvTeams[$key] }
+    $snap = [pscustomobject]@{
+        EnvId = $Env.Id; Read = $false; PrivRead = $false; HasMembershipType = $true; Teams = @(); TeamsCapped = $false
+        AccessTeams = $null; AccessTeamsCapped = $false; CountsRead = $false; GuestState = 'NotRead'; GuestTeams = @{}; GuestsCapped = $false; Problems = @()
+    }
+    $script:DvTeams[$key] = $snap
+    $problems = New-Object System.Collections.ArrayList
+    try {
+        $base = ([string]$Env.Url).TrimEnd('/')
+        $h = Get-DataverseHeaders -Annotated
+        $cols = 'teamid,name,teamtype,membershiptype,isdefault,azureactivedirectoryobjectid,_businessunitid_value,_administratorid_value'
+        $minCols = 'teamid,name,teamtype,azureactivedirectoryobjectid'
+        $byId = @{}
+        $usedFull = $false
+        # Teams that hold one of the roles this script cares about: asked from the team side (a filter on the team's roles) first, then from the
+        # role side. Either answer is complete, so it is never cut by -MaxTeamsPerEnvironment.
+        $teamSide = "$base/api/data/v9.2/teams?`$select={0}&`$filter=teamroles_association/any(o:$TeamRoleLambda)&`$expand=teamroles_association(`$select=name)&`$orderby=name asc,teamid asc"
+        $roleSide = "$base/api/data/v9.2/roles?`$select=name&`$filter=$TeamRoleFilter&`$expand=teamroles_association(`$select={0})"
+        $reads = @(
+            @{ Shape = 'Team'; Name = "Dataverse: teams that hold roles ($($Env.Name))"; Uri = $teamSide }
+            @{ Shape = 'Role'; Name = "Dataverse: teams that hold roles, by role ($($Env.Name))"; Uri = $roleSide }
+        )
+        foreach ($rd in $reads) {
+            if ($snap.PrivRead) { break }
+            foreach ($c in @($cols, $minCols)) {
+                # Each shape has a fallback, so a server error falls through to the next one at once instead of waiting through four retries.
+                $r = Invoke-Api -Name $rd.Name -Uri ($rd.Uri -f $c) -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h -NoServerRetry
+                if (-not $r.Ok) {
+                    # Only a rejected column or filter (HTTP 400) is worth another try with fewer columns or the other shape.
+                    [void]$problems.Add("teams that hold roles: HTTP $($r.Status)")
+                    if ($r.Status -ne 400) { break }
+                    continue
+                }
+                if ($r.Truncated) { [void]$problems.Add('teams that hold roles: more than 2000 rows'); break }
+                if ($c -eq $cols) { $usedFull = $true }
+                $snap.PrivRead = $true
+                foreach ($row in @($r.Data)) {
+                    if ($rd.Shape -eq 'Team') {
+                        $obj = ConvertTo-DataverseTeam $row
+                        if (-not $obj.Id) { continue }
+                        if (-not $byId.ContainsKey($obj.Id)) { $byId[$obj.Id] = $obj; continue }
+                        foreach ($rn in $obj.Roles) { if ($byId[$obj.Id].Roles -notcontains $rn) { $byId[$obj.Id].Roles = @($byId[$obj.Id].Roles) + $rn } }
+                        continue
+                    }
+                    $rn = [string](Get-Prop $row 'name' '')
+                    foreach ($tm in @(Get-Prop $row 'teamroles_association' @())) {
+                        $id = ([string](Get-Prop $tm 'teamid' '')).ToLower()
+                        if (-not $id) { continue }
+                        if (-not $byId.ContainsKey($id)) { $byId[$id] = ConvertTo-DataverseTeam $tm }
+                        if ($rn -and $byId[$id].Roles -notcontains $rn) { $byId[$id].Roles = @($byId[$id].Roles) + $rn }
+                    }
+                }
+                break
+            }
+        }
+
+        $pages = [int][math]::Ceiling($script:TeamReadCap / 100.0)
+        $listUri = "$base/api/data/v9.2/teams?`$select={0}&`$filter=teamtype ne 1&`$expand=teamroles_association(`$select=name)&`$orderby=name asc,teamid asc"
+        foreach ($c in @($cols, $minCols)) {
+            $g = Invoke-Api -Name "Dataverse: teams ($($Env.Name))" -Uri ($listUri -f $c) -Resource $base -Paged -MaxPages $pages -ExtraHeaders $h -NoServerRetry
+            if ($g.Ok -or $g.Status -ne 400) { if ($g.Ok -and $c -eq $cols) { $usedFull = $true }; break }
+        }
+        if ($g.Ok) {
+            $snap.Read = $true
+            $added = 0
+            foreach ($row in @($g.Data)) {
+                $obj = ConvertTo-DataverseTeam $row
+                if (-not $obj.Id) { continue }
+                if ($byId.ContainsKey($obj.Id)) {
+                    foreach ($rn in $obj.Roles) { if ($byId[$obj.Id].Roles -notcontains $rn) { $byId[$obj.Id].Roles = @($byId[$obj.Id].Roles) + $rn } }
+                    continue
+                }
+                if ($added -ge $script:TeamReadCap) { $snap.TeamsCapped = $true; break }
+                $byId[$obj.Id] = $obj
+                $added++
+            }
+            if ($g.Truncated) { $snap.TeamsCapped = $true }
+            # The full list also says which roles each team holds, so when it is complete it answers the role question on its own.
+            if (-not $snap.PrivRead -and -not $snap.TeamsCapped) { $snap.PrivRead = $true }
+        }
+        else { [void]$problems.Add("teams: HTTP $($g.Status)") }
+        $snap.HasMembershipType = $usedFull
+        $snap.Teams = @($byId.Values | Sort-Object Name, Id)
+
+        $a = Invoke-Api -Name "Dataverse: access team count ($($Env.Name))" -Uri "$base/api/data/v9.2/teams?`$select=teamid&`$filter=teamtype eq 1&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h -NoServerRetry
+        if ($a.Ok) {
+            $n = Get-Prop $a.Data '@odata.count' $null
+            if ($null -ne $n) { $snap.AccessTeams = [int]$n; $snap.AccessTeamsCapped = ([int]$n -ge 5000) }
+        }
+    }
+    catch { [void]$problems.Add("unexpected error: $($_.Exception.Message)"); Write-Verbose "Teams could not be read: $($_.Exception.Message)" }
+    $snap.Problems = @($problems)
+    return $snap
+}
+
+# Member counts for the teams in a snapshot: one grouped FetchXML count per 50 teams. When that is refused (it scans at most 50,000 rows) the
+# environment switches to one count per team (capped at 5,000 by the service), and after 3 failures in a row counting stops, leaving the rest unknown.
+function Add-DataverseTeamMemberCount {
+    param($Env, $Snapshot)
+    if ($Snapshot.CountsRead) { return }
+    $Snapshot.CountsRead = $true
+    $teams = @($Snapshot.Teams | Where-Object { $_.Type -ne 1 })
+    if ($teams.Count -eq 0) { return }
+    $base = ([string]$Env.Url).TrimEnd('/')
+    $h = Get-DataverseHeaders
+    $perTeam = $false
+    $failures = 0
+    try {
+        for ($i = 0; $i -lt $teams.Count -and $failures -lt 3; $i += 50) {
+            $slice = @($teams | Select-Object -Skip $i -First 50)
+            if (-not $perTeam) {
+                $values = ($slice | ForEach-Object { "<value>$($_.Id)</value>" }) -join ''
+                $fx = '<fetch aggregate="true"><entity name="teammembership"><attribute name="systemuserid" alias="n" aggregate="count"/><attribute name="teamid" alias="t" groupby="true"/><filter><condition attribute="teamid" operator="in">' + $values + '</condition></filter></entity></fetch>'
+                $r = Invoke-Api -Name "Dataverse: team member counts ($($Env.Name))" -Uri "$base/api/data/v9.2/teammemberships?fetchXml=$([uri]::EscapeDataString($fx))" -Resource $base -ExtraHeaders $h -NoServerRetry
+                if ($r.Ok) {
+                    $counts = @{}
+                    foreach ($row in @(Get-Prop $r.Data 'value' @())) { $counts[([string](Get-Prop $row 't' '')).ToLower()] = [int](Get-Prop $row 'n' 0) }
+                    foreach ($t in $slice) { $t.MemberCount = $(if ($counts.ContainsKey($t.Id)) { $counts[$t.Id] } else { 0 }) }
+                    continue
+                }
+                $perTeam = $true
+            }
+            foreach ($t in $slice) {
+                if ($failures -ge 3) { break }
+                $c = Invoke-Api -Name "Dataverse: team member count ($($Env.Name))" -Uri "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$top=1&`$count=true&`$filter=teammembership_association/any(o:o/teamid eq $($t.Id))" -Resource $base -ExtraHeaders $h -NoServerRetry
+                if ($c.Ok) {
+                    $n = Get-Prop $c.Data '@odata.count' $null
+                    if ($null -ne $n) { $t.MemberCount = [int]$n; $t.MemberCountCapped = ([int]$n -ge 5000) }
+                    $failures = 0
+                }
+                else { $failures++ }
+            }
+        }
+    }
+    catch { Write-Verbose "Team member counts could not be read: $($_.Exception.Message)" }
+}
+
+# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests).
+function Add-DataverseGuestTeam {
+    param($Env, $Snapshot)
+    if ($Snapshot.GuestState -ne 'NotRead') { return }
+    $Snapshot.GuestState = 'Failed'
+    try {
+        $base = ([string]$Env.Url).TrimEnd('/')
+        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)&`$top=200"
+        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
+        if (-not $r.Ok) { return }
+        $guests = @(Get-Prop $r.Data 'value' @())
+        foreach ($u in $guests) {
+            foreach ($tm in @(Get-Prop $u 'teammembership_association' @())) {
+                $id = ([string](Get-Prop $tm 'teamid' '')).ToLower()
+                if ($id) { $Snapshot.GuestTeams[$id] = 1 + [int]$Snapshot.GuestTeams[$id] }
+            }
+        }
+        $Snapshot.GuestsCapped = ($guests.Count -ge 200)
+        $Snapshot.GuestState = 'Read'
+    }
+    catch { Write-Verbose "Guest team memberships could not be read: $($_.Exception.Message)" }
+}
+
+# The members of one team (up to 100 x $TeamMemberPages), cached by team. Capped says the list was cut, so any count from it is "at least".
+# After 2 failed reads in a row in one environment the rest are skipped (and reported as not read), so a failing service is not asked again and again.
+function Get-DataverseTeamMember {
+    param($Env, [string]$TeamId)
+    $k = $TeamId.ToLower()
+    if ($script:DvTeamMembers.ContainsKey($k)) { return $script:DvTeamMembers[$k] }
+    $res = [pscustomobject]@{ Ok = $false; Capped = $false; Rows = @() }
+    $script:DvTeamMembers[$k] = $res
+    $eid = ([string]$Env.Id).ToLower()
+    if ([int]$script:DvMemberFailures[$eid] -ge 2) { return $res }
+    try {
+        $base = ([string]$Env.Url).TrimEnd('/')
+        $r = Invoke-Api -Name "Dataverse: team members ($($Env.Name))" -Uri "$base/api/data/v9.2/teams($k)/teammembership_association?`$select=systemuserid,fullname,domainname,isdisabled,accessmode,applicationid" -Resource $base -Paged -MaxPages $TeamMemberPages -ExtraHeaders (Get-DataverseHeaders)
+        if ($r.Ok) { $res.Ok = $true; $res.Rows = @($r.Data); $res.Capped = [bool]$r.Truncated; $script:DvMemberFailures[$eid] = 0 }
+        else { $script:DvMemberFailures[$eid] = 1 + [int]$script:DvMemberFailures[$eid] }
+    }
+    catch { Write-Verbose "Team members could not be read: $($_.Exception.Message)" }
+    return $res
+}
+
+# The member count of a team as text: the number (with + when the service cut the count at 5,000), or Not read.
+function Get-TeamMemberText {
+    param($Snapshot, [string]$TeamId)
+    if ($null -eq $Snapshot -or -not $TeamId) { return 'Not read' }
+    $t = @($Snapshot.Teams | Where-Object { $_.Id -eq $TeamId.ToLower() }) | Select-Object -First 1
+    if ($null -eq $t -or $null -eq $t.MemberCount) { return 'Not read' }
+    if ($t.MemberCountCapped) { return "$($t.MemberCount)+" }
+    return [string]$t.MemberCount
+}
+
+# The enabled people who hold one of the given roles through a team (every member of every team that holds the role). Read says the roles of the
+# teams were read; Complete adds that every member list was read in full, so a false Complete means people may be missing from Rows.
+function Get-TeamRoleHolder {
+    param($Env, [string[]]$Roles)
+    $res = [pscustomobject]@{ Read = $false; Complete = $false; Rows = @() }
+    $snap = Get-DataverseTeamSnapshot $Env
+    if (-not $snap.PrivRead) { return $res }
+    $res.Read = $true
+    $res.Complete = $true
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($t in @($snap.Teams)) {
+        $held = @($t.Roles | Where-Object { $Roles -contains $_ })
+        if ($held.Count -eq 0) { continue }
+        $m = Get-DataverseTeamMember $Env $t.Id
+        if (-not $m.Ok -or $m.Capped) { $res.Complete = $false }
+        if (-not $m.Ok) { continue }
+        foreach ($u in @($m.Rows)) {
+            if (-not (Test-InteractiveUser $u)) { continue }
+            foreach ($role in $held) { [void]$rows.Add([pscustomobject]@{ Team = $t.Name; TeamId = $t.Id; Role = $role; User = [string]$u.fullname; Upn = [string]$u.domainname }) }
+        }
+    }
+    $res.Rows = @($rows)
+    return $res
+}
+
+# Describes the recurring bulk delete jobs that target the conversation transcript table: state, what they delete and when they run next.
+# The job name is left out on purpose (it is free text a person typed). A job is not proof that transcripts are really deleted.
+function Get-TranscriptDeletionJob {
+    param($Env)
+    try {
+        $base = ([string]$Env.Url).TrimEnd('/')
+        $h = Get-DataverseHeaders -Annotated
+        $uri = "$base/api/data/v9.2/bulkdeleteoperations?`$select=isrecurring,statecode,nextrun,orderedquerysetxml"
+        $r = Invoke-Api -Name "Dataverse: recurring bulk delete jobs ($($Env.Name))" -Uri ($uri + '&$filter=isrecurring eq true') -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+        if (-not $r.Ok -and $r.Status -eq 400) { $r = Invoke-Api -Name "Dataverse: bulk delete jobs ($($Env.Name))" -Uri $uri -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry }
+        if (-not $r.Ok) { return 'Not read' }
+        $parts = New-Object System.Collections.ArrayList
+        foreach ($j in @($r.Data | Where-Object { $_.isrecurring })) {
+            $xml = [System.Net.WebUtility]::HtmlDecode([string](Get-Prop $j 'orderedquerysetxml' ''))
+            if ($xml -notmatch 'conversationtranscript') { continue }
+            $cm = [regex]::Match($xml, '<condition\b[^>]*operator\s*=\s*"olderthan-x-(minutes|hours|days|weeks|months|years)"[^>]*>')
+            $vm = if ($cm.Success) { [regex]::Match($cm.Value, 'value\s*=\s*"(\d+)"') } else { $null }
+            $rule = if ($vm -and $vm.Success) { "deletes records older than $($vm.Groups[1].Value) $($cm.Groups[1].Value)" } else { 'criteria not recognized' }
+            $state = Get-DataverseAnnotation $j 'statecode'
+            if (-not $state) { $state = 'state not reported' }
+            $next = Format-IsoDate (Get-Prop $j 'nextrun' '')
+            [void]$parts.Add($state + ', ' + $rule + $(if ($next) { ', next run ' + $next } else { '' }))
+        }
+        if ($parts.Count -eq 0) { return 'No recurring job found' }
+        return ($parts -join ' | ')
+    }
+    catch { Write-Verbose "Bulk delete jobs could not be read: $($_.Exception.Message)"; return 'Not read' }
 }
 
 # ---- agents: topic, knowledge, trigger and tool scan (Dataverse bot and botcomponent tables)
@@ -2705,22 +3089,40 @@ function Test-DataverseAccess {
     $src = 'Dataverse security roles and users per environment'
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
     $viewers = New-Object System.Collections.ArrayList
-    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0
+    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0
     $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
-    $tvTeams = 'teamroles_association($select=name,teamtype,azureactivedirectoryobjectid)'
+    $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
     foreach ($e in $targets) {
         $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
         $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
         $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
         if ($r.Ok) {
             $ok++
+            $have = @{}
             foreach ($role in @(Get-Prop $r.Data 'value' @())) {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
                     if ($u.isdisabled) { continue }
                     $isApp = ($u.applicationid -or $u.accessmode -eq 4)
                     if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }) }
-                    elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) { [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname }) }
+                    elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) {
+                        [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' })
+                        $have["$($role.name)|$(if ($u.domainname) { $u.domainname } else { $u.fullname })"] = 1
+                    }
                 }
+            }
+            # Production only: people who hold a build role through a team. A failure here leaves the direct list as it is and marks the environment as partly read.
+            if ($e.Type -eq 'Production') {
+                try {
+                    $th = Get-TeamRoleHolder $e @('Environment Maker', 'System Customizer')
+                    if (-not $th.Complete) { $makerTeamPartial++ }
+                    foreach ($x in @($th.Rows)) {
+                        $k = "$($x.Role)|$(if ($x.Upn) { $x.Upn } else { $x.User })"
+                        if ($have.ContainsKey($k)) { continue }
+                        $have[$k] = 1
+                        [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $x.Role; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                    }
+                }
+                catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
             }
         }
         $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$top=200") -Resource $base -ExtraHeaders $h
@@ -2736,6 +3138,7 @@ function Test-DataverseAccess {
             $viewersRead++
             if (-not $teamsRead) { $viewersNoTeams++ }
             $seen = @{}
+            $viewerSnap = $null; $countsTried = $false
             foreach ($role in @(Get-Prop $tv.Data 'value' @())) {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
                     if ($null -eq $u -or $u.isdisabled) { continue }
@@ -2743,15 +3146,22 @@ function Test-DataverseAccess {
                     if ($seen.ContainsKey("U|$key")) { continue }
                     $seen["U|$key"] = 1
                     $holder = if ($u.applicationid -or $u.accessmode -eq 4) { 'Application user' } else { 'User' }
-                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname })
+                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname; Members = '' })
                 }
                 foreach ($tm in @(Get-Prop $role 'teamroles_association' @())) {
                     if ($null -eq $tm) { continue }
-                    $key = [string]$tm.name
+                    $tid = ([string](Get-Prop $tm 'teamid' '')).ToLower()
+                    $key = if ($tid) { $tid } else { [string]$tm.name }
                     if ($seen.ContainsKey("T|$key")) { continue }
                     $seen["T|$key"] = 1
                     $kind = switch ([string]$tm.teamtype) { '0' { 'Owner team' } '1' { 'Access team' } '2' { 'Entra security group team' } '3' { 'Entra Microsoft 365 group team' } default { 'Team' } }
-                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = $key; Account = [string]$tm.azureactivedirectoryobjectid })
+                    # The team member counts come from the shared team read, which can fail without affecting this list.
+                    if (-not $countsTried) {
+                        $countsTried = $true
+                        try { $viewerSnap = Get-DataverseTeamSnapshot $e; Add-DataverseTeamMemberCount $e $viewerSnap }
+                        catch { $viewerSnap = $null; Write-Verbose "Transcript viewer team counts could not be read in $($e.Name): $($_.Exception.Message)" }
+                    }
+                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = [string]$tm.name; Account = [string]$tm.azureactivedirectoryobjectid; Members = (Get-TeamMemberText $viewerSnap $tid) })
                 }
             }
         }
@@ -2760,17 +3170,27 @@ function Test-DataverseAccess {
         $viewerUsers = @($viewers | Where-Object { $_.Holder -in @('User', 'Application user') })
         $viewerTeams = @($viewers | Where-Object { $_.Holder -notin @('User', 'Application user') })
         $teamNote = if ($viewersNoTeams -gt 0) { " Team assignments could not be read in $viewersNoTeams environment(s), so only direct user assignments are listed there." } else { '' }
+        $counted = @($viewerTeams | Where-Object { $_.Members -match '^\d+\+?$' })
+        $memberSum = 0; foreach ($c in $counted) { $memberSum += [int]($c.Members -replace '\+$', '') }
+        $memberNote = ''
+        if ($counted.Count -gt 0) { $memberNote = "; those teams have $(if ($counted.Count -lt $viewerTeams.Count -or @($counted | Where-Object { $_.Members -like '*+' }).Count -gt 0) { 'at least ' })$memberSum team membership(s) in total" }
         Add-Finding -Id '6.5' -AlsoCovers @('9.8') -Title 'Who can read conversation transcripts (Bot Transcript Viewer role)' -Status $(if ($viewers.Count -gt 0) { 'Info' } else { 'Pass' }) -Severity 'Medium' -Source $src `
-            -Value "$($viewerUsers.Count) user(s) and $($viewerTeams.Count) team(s) hold the Bot Transcript Viewer role in $viewersRead environment(s) read" `
+            -Value "$($viewerUsers.Count) user(s) and $($viewerTeams.Count) team(s) hold the Bot Transcript Viewer role in $viewersRead environment(s) read$memberNote" `
             -Evidence @($viewers | Select-Object -First $EvidenceRowLimit) `
-            -Detail ('The role lets its holders read conversation transcripts. System Administrators can also read every transcript (see the System Administrator count in 6.1).' + $teamNote) `
+            -Detail ('The role lets its holders read conversation transcripts. System Administrators can also read every transcript (see the System Administrator count in 6.1). The Members column is the number of people recorded in Dataverse for each team; a person in two teams is counted in both, and a Microsoft Entra group team lists only people who have signed in to the environment.' + $teamNote) `
             -Recommendation $(if ($viewers.Count -gt 0) { 'Recommended: keep this role to the people who review conversations, assign it through a group team, and review the membership regularly. Transcripts can hold personal data and anything users typed.' } else { '' })
     }
     if ($ok -eq 0) { Add-Finding -Id '3.3' -Title 'Production least privilege' -Status Unavailable -Source $src -Detail 'Role membership could not be read in any target environment.'; return }
     $prodMakers = @($makers | Where-Object Type -eq 'Production')
-    Add-Finding -Id '3.3' -Title 'Makers and customizers holding build roles in production' -Status $(if ($prodMakers.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src `
-        -Value "$($prodMakers.Count) user/role assignment(s) of Environment Maker or System Customizer in production environments (all targeted environments: $($makers.Count))" -Evidence @($prodMakers | Select-Object -First $EvidenceRowLimit) `
-        -Recommendation $(if ($prodMakers.Count -gt 0) { 'Remove build roles from production; makers should work in development environments and deploy through pipelines.' } else { '' })
+    $prodViaTeam = @($prodMakers | Where-Object Via -eq 'Team')
+    $makerNote = if ($prodViaTeam.Count -gt 0) { ", $($prodViaTeam.Count) of them through a team" } else { '' }
+    if ($makerTeamPartial -gt 0) { $makerNote += "; teams and their members could not be read in full in $makerTeamPartial production environment(s), so people who hold a build role through a team may be missing" }
+    # A clean result needs the team data too. Without it the list is a floor, so it is reported as not verified instead of passing.
+    $makerStatus = if ($prodMakers.Count -gt 0) { 'Warning' } elseif ($makerTeamPartial -gt 0) { 'Unavailable' } else { 'Pass' }
+    Add-Finding -Id '3.3' -Title 'Makers and customizers holding build roles in production' -Status $makerStatus -Severity 'High' -Source $src `
+        -Value "$($prodMakers.Count) user/role assignment(s) of Environment Maker or System Customizer in production environments$makerNote (all targeted environments, direct assignments only: $(@($makers | Where-Object Via -eq 'Direct').Count))" -Evidence @($prodMakers | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'In production environments the list also includes the members of teams that hold these roles. A Microsoft Entra group team lists only the people recorded in Dataverse, which are those who have signed in to the environment.' `
+        -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in production environments, then run the review again.' } else { '' })
     $prodGuests = @($guests | Where-Object { $_.Type -in @('Production', 'Default', 'Sandbox') })
     Add-Finding -Id '5.7' -Title 'Guest users present in Dataverse environments' -Status $(if ($prodGuests.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src `
         -Value "$($guests.Count) enabled guest user(s) in targeted environments ($($prodGuests.Count) in production, sandbox or default; list capped at 200 per environment)" -Evidence @($guests | Select-Object -First $EvidenceRowLimit) `
@@ -2778,6 +3198,485 @@ function Test-DataverseAccess {
     Add-Finding -Id '5.4' -Title 'Application users holding System Administrator' -Status $(if ($appAdmins.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Critical' -Source $src `
         -Value "$($appAdmins.Count) application user(s) with System Administrator" -Evidence $appAdmins.ToArray() `
         -Recommendation $(if ($appAdmins.Count -gt 0) { 'Replace with a least-privilege custom role; check each app registration for owners and secret or certificate expiry.' } else { '' })
+}
+
+# ---- Dataverse teams (6.2): counts per environment, members per team, and teams that hold administrator or build roles
+# The Dataverse environments the earlier steps could open. One that was not reachable is left out; one that was never tried is attempted.
+function Get-DataverseReadableTarget {
+    param($EnvMap)
+    $out = New-Object System.Collections.ArrayList
+    foreach ($e in @(Get-DataverseTargets $EnvMap)) {
+        $f = $script:EnvFacts[([string]$e.Id).ToLower()]
+        if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { continue }
+        [void]$out.Add($e)
+    }
+    return @($out)
+}
+
+# A count that is only a floor is written with a plus sign (5000+ when the service cuts a count).
+function Format-AtLeast {
+    param($Number, [bool]$AtLeast)
+    if ($AtLeast) { return "$Number+" }
+    return [string]$Number
+}
+
+# The roles of a team that this script follows (admin, maker and transcript roles).
+function Get-TeamTrackedRole {
+    param($Team)
+    return @($Team.Roles | Where-Object { $TeamRoleNames -contains $_ -or $_ -like 'Bot Author*' } | Sort-Object)
+}
+
+# Whether each team's administrator account is disabled: one read per 40 administrators. A failed read leaves the remaining teams without a status.
+function Add-DataverseTeamAdministratorState {
+    param($Env, $Snapshot)
+    try {
+        $ids = @($Snapshot.Teams | Where-Object { $_.AdministratorId } | ForEach-Object { $_.AdministratorId.ToLower() } | Select-Object -Unique | Select-Object -First 200)
+        if ($ids.Count -eq 0) { return }
+        $base = ([string]$Env.Url).TrimEnd('/')
+        $state = @{}
+        for ($i = 0; $i -lt $ids.Count; $i += 40) {
+            $filter = (@($ids | Select-Object -Skip $i -First 40 | ForEach-Object { "systemuserid eq $_" })) -join ' or '
+            $r = Invoke-Api -Name "Dataverse: team administrators ($($Env.Name))" -Uri "$base/api/data/v9.2/systemusers?`$select=systemuserid,isdisabled&`$filter=$filter" -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
+            if (-not $r.Ok) { break }
+            foreach ($u in @(Get-Prop $r.Data 'value' @())) { $state[([string]$u.systemuserid).ToLower()] = [bool]$u.isdisabled }
+        }
+        foreach ($t in @($Snapshot.Teams)) { if ($t.AdministratorId -and $state.ContainsKey($t.AdministratorId.ToLower())) { $t.AdministratorDisabled = $state[$t.AdministratorId.ToLower()] } }
+    }
+    catch { Write-Verbose "Team administrators could not be checked: $($_.Exception.Message)" }
+}
+
+# How a team that holds an administrator or build role is rated. The default team of a business unit has every user of that unit as a member,
+# so a role on it reaches all of them. A team that includes guests can hold guest accounts. Anything else is listed for review only.
+function Get-PrivilegedTeamRating {
+    param([string]$EnvType, $Team, [string[]]$Roles, [bool]$HasGuest)
+    $prodLike = ($EnvType -eq 'Production' -or $EnvType -eq 'Default')
+    $prod = ($EnvType -eq 'Production')
+    $admin = @($Roles | Where-Object { (Get-TeamRoleKind $_) -eq 'Admin' }).Count -gt 0
+    $build = @($Roles | Where-Object { (Get-TeamRoleKind $_) -eq 'Build' }).Count -gt 0
+    $isDefault = ($Team.IsDefault -eq $true)
+    if ($isDefault -and $Roles -contains 'System Administrator') { return [pscustomobject]@{ Rating = $(if ($prodLike) { 'Fail' } else { 'Warning' }); Concern = 'The default team holds System Administrator, so every user in its business unit is an administrator' } }
+    if ($isDefault -and $Roles -contains 'System Customizer') { return [pscustomobject]@{ Rating = $(if ($prodLike) { 'Warning' } else { 'Info' }); Concern = 'The default team holds System Customizer, so every user in its business unit can change the environment' } }
+    if ($isDefault -and $build) { return [pscustomobject]@{ Rating = $(if ($prod) { 'Warning' } else { 'Info' }); Concern = 'The default team holds a build role, so every user in its business unit can build' } }
+    if ($HasGuest -and $admin) { return [pscustomobject]@{ Rating = $(if ($prodLike) { 'Warning' } else { 'Info' }); Concern = 'A team with guest members holds an administrator role' } }
+    if ($HasGuest -and $build) { return [pscustomobject]@{ Rating = $(if ($prod) { 'Warning' } else { 'Info' }); Concern = 'A team with guest members holds a build role' } }
+    if ($admin) { return [pscustomobject]@{ Rating = 'Info'; Concern = 'Holds an administrator role' } }
+    return [pscustomobject]@{ Rating = 'Info'; Concern = 'Holds a build role' }
+}
+
+function Test-DataverseTeam {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse teams, team members and security roles per environment (needs access to each environment)'
+    $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
+    $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
+    $notRead = 'Not read'
+    foreach ($e in $targets) {
+        $snap = Get-DataverseTeamSnapshot $e
+        if (-not $snap.PrivRead) { $privUnread++ }
+        try {
+            if (@($snap.Teams).Count -gt 0) { Add-DataverseTeamMemberCount $e $snap; Add-DataverseTeamAdministratorState $e $snap }
+            $listOk = [bool]$snap.Read
+            $cap = [bool]$snap.TeamsCapped
+            if ($listOk) { $listRead++; if ($cap) { $listCapped++ } }
+            $nonAccess = @($snap.Teams | Where-Object { $_.Type -ne 1 })
+            $known = @($nonAccess | Where-Object { $null -ne $_.MemberCount })
+            $sum = 0; foreach ($t in $known) { $sum += [int]$t.MemberCount }
+            $partial = $cap -or ($known.Count -lt $nonAccess.Count) -or (@($known | Where-Object MemberCountCapped).Count -gt 0)
+            if ($listOk -and $partial) { $partialAny = $true }
+            if ($listOk -and $known.Count -lt $nonAccess.Count) { $countGaps++ }
+            $biggest = @($known | Sort-Object MemberCount -Descending | Select-Object -First 1)
+            $nOwner = @($nonAccess | Where-Object { $_.Type -eq 0 -and $_.IsDefault -ne $true }).Count
+            $nGroup = @($nonAccess | Where-Object { $_.Type -eq 2 }).Count
+            $nM365 = @($nonAccess | Where-Object { $_.Type -eq 3 }).Count
+            $nDefault = @($nonAccess | Where-Object { $_.IsDefault -eq $true }).Count
+            $nEmpty = @($known | Where-Object { $_.MemberCount -eq 0 }).Count
+            if ($listOk) {
+                $teamTotal += $nonAccess.Count; $emptyTotal += $nEmpty; $knownTotal += $known.Count; $unknownTotal += ($nonAccess.Count - $known.Count)
+                if ($biggest.Count -gt 0 -and [int]$biggest[0].MemberCount -gt $largest) { $largest = [int]$biggest[0].MemberCount }
+                $adminOff += @($nonAccess | Where-Object { $_.AdministratorDisabled -eq $true }).Count
+            }
+            [void]$envRows.Add([pscustomobject]@{
+                    Environment = $e.Name; Type = $e.Type
+                    OwnerTeams = $(if ($listOk) { Format-AtLeast $nOwner $cap } else { $notRead })
+                    SecurityGroupTeams = $(if ($listOk) { Format-AtLeast $nGroup $cap } else { $notRead })
+                    Microsoft365GroupTeams = $(if ($listOk) { Format-AtLeast $nM365 $cap } else { $notRead })
+                    AccessTeams = $(if ($null -ne $snap.AccessTeams) { Format-AtLeast $snap.AccessTeams $snap.AccessTeamsCapped } else { $notRead })
+                    DefaultTeams = $(if ($listOk -and $snap.HasMembershipType) { Format-AtLeast $nDefault $cap } else { $notRead })
+                    TeamMemberships = $(if (-not $listOk) { $notRead } elseif ($nonAccess.Count -eq 0) { '0' } elseif ($known.Count -eq 0) { $notRead } else { Format-AtLeast $sum $partial })
+                    EmptyTeams = $(if (-not $listOk -or $known.Count -eq 0) { $notRead } else { Format-AtLeast $nEmpty $partial })
+                    LargestTeam = $(if (-not $listOk -or $biggest.Count -eq 0) { $notRead } else { Format-AtLeast ([int]$biggest[0].MemberCount) ($partial -or [bool]$biggest[0].MemberCountCapped) })
+                })
+            foreach ($t in $nonAccess) {
+                $tracked = @(Get-TeamTrackedRole $t)
+                [void]$teamRows.Add([pscustomobject]@{
+                        Sort = $(if ($null -ne $t.MemberCount) { [int]$t.MemberCount } else { -1 })
+                        Row = [pscustomobject]@{
+                            Environment = $e.Name; Type = $e.Type; Team = $t.Name; TeamType = $t.TypeLabel
+                            Includes = $(if ($t.Type -eq 2 -or $t.Type -eq 3) { $t.Includes } else { '' })
+                            Members = (Get-TeamMemberText $snap $t.Id)
+                            Roles = ($tracked -join ', '); OtherRoles = (@($t.Roles).Count - $tracked.Count)
+                            BusinessUnit = $t.BusinessUnit
+                            Administrator = $(if ($t.Administrator -and $t.AdministratorDisabled -eq $true) { "$($t.Administrator) (disabled)" } else { $t.Administrator })
+                            DefaultTeam = $(if ($null -eq $t.IsDefault) { '' } elseif ($t.IsDefault) { 'Yes' } else { 'No' })
+                            EntraGroupId = $t.GroupId
+                        }
+                    })
+            }
+            # Teams that hold an administrator or build role, with the guests among their members.
+            $priv = @($snap.Teams | Where-Object { @($_.Roles | Where-Object { Get-TeamRoleKind $_ }).Count -gt 0 })
+            if ($priv.Count -gt 0) {
+                Add-DataverseGuestTeam $e $snap
+                if ($snap.GuestState -ne 'Read') { $guestUnread++ }
+            }
+            foreach ($t in $priv) {
+                $held = @($t.Roles | Where-Object { Get-TeamRoleKind $_ } | Sort-Object)
+                $guestN = $null
+                if ($snap.GuestState -eq 'Read') { $guestN = $(if ($snap.GuestTeams.ContainsKey($t.Id)) { [int]$snap.GuestTeams[$t.Id] } else { 0 }) }
+                $rate = Get-PrivilegedTeamRating -EnvType $e.Type -Team $t -Roles $held -HasGuest ($guestN -gt 0)
+                if ($rate.Rating -ne 'Info') {
+                    if ($t.IsDefault -eq $true) { Add-EnvFact $e.Id 'DefaultTeamPrivileged' $true }
+                    elseif ($guestN -gt 0) { Add-EnvFact $e.Id 'GuestTeamPrivileged' $true }
+                }
+                [void]$privRows.Add([pscustomobject]@{
+                        Environment = $e.Name; Type = $e.Type; Team = $t.Name; TeamType = $t.TypeLabel
+                        Includes = $(if ($t.Type -eq 2 -or $t.Type -eq 3) { $t.Includes } else { '' })
+                        Members = (Get-TeamMemberText $snap $t.Id)
+                        GuestMembers = $(if ($null -eq $guestN) { $notRead } else { Format-AtLeast $guestN $snap.GuestsCapped })
+                        Roles = ($held -join ', '); Rating = $rate.Rating; Concern = $rate.Concern
+                    })
+            }
+        }
+        catch { Write-Verbose "Teams in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    }
+    if ($listCapped -gt 0) {
+        Add-Limitation 'Dataverse teams' "The team list was cut at $MaxTeamsPerEnvironment teams in $listCapped environment(s) (-MaxTeamsPerEnvironment), so team counts there are lower bounds. Teams that hold administrator, maker or transcript roles are always included."
+    }
+    if ($countGaps -gt 0) { Add-Limitation 'Dataverse teams' "Team member counts could not be read in full in $countGaps environment(s), so counts there are missing or lower bounds. The API call log shows which calls failed." }
+    $unreadSnaps = @($targets | ForEach-Object { Get-DataverseTeamSnapshot $_ } | Where-Object { -not $_.Read })
+    if ($unreadSnaps.Count -gt 0 -and $listRead -gt 0) {
+        $sample = @($unreadSnaps | ForEach-Object { $_.Problems } | Where-Object { $_ } | Select-Object -First 1)
+        Add-Limitation 'Dataverse teams' "The team list could not be read in $($unreadSnaps.Count) of $($targets.Count) accessible environment(s), so team counts are missing there$(if ($sample.Count -gt 0) { " ($($sample[0]))" }). The API call log shows which calls failed."
+    }
+
+    if ($listRead -eq 0) {
+        $why = "Teams could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Team table."
+        Add-Finding -Id '6.2' -Title 'Dataverse team counts by environment' -Status Unavailable -Source $src -Detail $why
+        Add-Finding -Id '6.2' -Title 'Dataverse team membership counts by team' -Status Unavailable -Source $src -Detail $why
+    }
+    else {
+        $conf = if ($listCapped -gt 0) { 'Sample' } else { '' }
+        $sumNote = $(if ($partialAny) { 'Counts marked + are lower bounds (a count was cut, a team list was capped or a read failed). ' } else { '' })
+        # Member counts can be missing (the grouped count and the per-team counts both failed); say so instead of showing zero.
+        $countNote = if ($knownTotal -eq 0) { 'member counts could not be read' } else { "$emptyTotal with no members; the largest has $largest member(s)" + $(if ($unknownTotal -gt 0) { "; member counts are missing for $unknownTotal team(s)" } else { '' }) }
+        $teamDetail = 'Counts are the people recorded in Dataverse for each team. A Microsoft Entra group team lists only people who have signed in to the environment, so it can be smaller than the group, and it can still list a person removed from the group until their next sign-in. Access teams are created per record, so they are only counted. Owner teams exclude the default team of each business unit, which is counted on its own.'
+        Add-Finding -Id '6.2' -Title 'Dataverse team counts by environment' -Status Info -Source $src -Confidence $conf `
+            -Value "$teamTotal team(s) (not counting access teams) in $listRead of $($targets.Count) accessible environment(s); $countNote" `
+            -Evidence @($envRows | Select-Object -First $EvidenceRowLimit) -Detail ($sumNote + $teamDetail)
+        $byTeam = @($teamRows | Sort-Object @{ Expression = 'Sort'; Descending = $true }, @{ Expression = { $_.Row.Environment } }, @{ Expression = { $_.Row.Team } } | ForEach-Object { $_.Row })
+        $adminNote = if ($adminOff -gt 0) { "; $adminOff team(s) have a disabled administrator account" } else { '' }
+        $byTeamCount = if ($knownTotal -eq 0) { 'member counts could not be read' } else { "largest first; $emptyTotal with no members" + $(if ($unknownTotal -gt 0) { "; member counts are missing for $unknownTotal team(s)" } else { '' }) }
+        Add-Finding -Id '6.2' -Title 'Dataverse team membership counts by team' -Status Info -Source $src -Confidence $conf `
+            -Value "$teamTotal team(s) listed with their member counts ($byTeamCount)$adminNote" `
+            -Evidence @($byTeam | Select-Object -First $EvidenceRowLimit) -Detail ($sumNote + $teamDetail + ' A team with no members, or whose administrator account is disabled, is a candidate for cleanup. Roles lists the admin, maker and transcript roles the team holds and OtherRoles counts its other roles.') `
+            -Recommendation $(if ($emptyTotal -gt 0 -or $adminOff -gt 0) { 'Recommended: review teams with no members or a disabled administrator, and remove the ones that are no longer used.' } else { '' })
+    }
+
+    $nFail = @($privRows | Where-Object Rating -eq 'Fail').Count
+    $nWarn = @($privRows | Where-Object Rating -eq 'Warning').Count
+    $privSt = if ($nFail -gt 0) { 'Fail' } elseif ($nWarn -gt 0) { 'Warning' } elseif ($privRows.Count -gt 0) { 'Info' } elseif ($privUnread -gt 0) { 'Unavailable' } else { 'Pass' }
+    $privNote = ''
+    if ($privUnread -gt 0) { $privNote += "; the roles of teams could not be read in $privUnread of $($targets.Count) accessible environment(s)" }
+    if ($guestUnread -gt 0) { $privNote += "; guest members could not be read in $guestUnread environment(s), so a team with guests may be rated lower than it should be" }
+    $privSorted = @($privRows | Sort-Object @{ Expression = { switch ($_.Rating) { 'Fail' { 0 } 'Warning' { 1 } default { 2 } } } }, Environment, Team)
+    Add-Finding -Id '6.2' -AlsoCovers @('6.1') -Title 'Teams that hold administrator or build roles' -Status $privSt -Severity 'High' -Source $src `
+        -Value "$($privRows.Count) team(s) hold an administrator or build role: $nFail rated Fail, $nWarn rated Warning$privNote" -Evidence @($privSorted | Select-Object -First $EvidenceRowLimit) `
+        -Detail ('Administrator roles are System Administrator and System Customizer; build roles are Environment Maker, Bot Contributor and Bot Author. A role held by a team reaches every member of the team. The default team of a business unit has every user in that unit as a member, so a role on it reaches all of them: it is rated Fail when it holds System Administrator in a production or default environment. A team counts as having guests only when an enabled guest user was found among its members (the first 200 guests of each environment are read). Teams with neither concern are listed as Info for review. Members counts people recorded in Dataverse; a Microsoft Entra group team lists only people who have signed in.') `
+        -Recommendation $(if ($privSt -eq 'Fail' -or $privSt -eq 'Warning') { 'Remove the administrator or build role from the default team and from teams that include guests. Give these roles to named teams with a small, reviewed membership and keep guest accounts out of them.' } elseif ($privSt -eq 'Unavailable') { 'Make sure the signed-in user can read teams and their roles in each environment, then run the review again.' } else { '' })
+}
+
+# ---- Dataverse structure: business units (6.2) and column security (6.3)
+function Test-DataverseStructure {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse business units and column security per environment (needs access to each environment)'
+    $buRows = New-Object System.Collections.ArrayList; $csRows = New-Object System.Collections.ArrayList
+    $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
+    $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
+    foreach ($e in $targets) {
+        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+        try {
+            $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
+            if ($b.Ok) {
+                $buRead++
+                $units = @($b.Data)
+                $unitTotal += $units.Count
+                if ($e.Type -eq 'Production') { $prodRead++; if (@($units | Where-Object { -not $_.isdisabled }).Count -le 1) { $prodRootOnly++ } }
+                $byId = @{}
+                foreach ($u in $units) { $byId[([string]$u.businessunitid).ToLower()] = $u }
+                # Users per business unit come from one grouped count; if the service refuses it the column reads Not read.
+                $userCounts = @{}; $usersRead = $false
+                $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$apply=" + [uri]::EscapeDataString('filter(isdisabled eq false and accessmode ne 4)/groupby((_businessunitid_value),aggregate($count as count))')) -Resource $base -ExtraHeaders $h -NoServerRetry
+                if ($ua.Ok) {
+                    $usersRead = $true
+                    foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row '_businessunitid_value' '')).ToLower()] = [int](Get-Prop $row 'count' 0) }
+                }
+                $snap = Get-DataverseTeamSnapshot $e
+                $teamsKnown = ($snap.Read -and $snap.HasMembershipType)
+                foreach ($u in @($units | Sort-Object { [string]$_.name })) {
+                    $id = ([string]$u.businessunitid).ToLower()
+                    $parentId = ([string]$u._parentbusinessunitid_value).ToLower()
+                    $level = 1; $walk = $parentId; $guard = 0
+                    while ($walk -and $byId.ContainsKey($walk) -and $guard -lt 25) { $level++; $walk = ([string]$byId[$walk]._parentbusinessunitid_value).ToLower(); $guard++ }
+                    [void]$buRows.Add([pscustomobject]@{
+                            Environment = $e.Name; Type = $e.Type; BusinessUnit = [string]$u.name
+                            ParentBusinessUnit = $(if ($parentId -and $byId.ContainsKey($parentId)) { [string]$byId[$parentId].name } else { '' })
+                            Level = $level; Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' })
+                            Users = $(if ($usersRead) { $(if ($userCounts.ContainsKey($id)) { $userCounts[$id] } else { 0 }) } else { 'Not read' })
+                            Teams = $(if ($teamsKnown) { Format-AtLeast @($snap.Teams | Where-Object { $_.BusinessUnitId.ToLower() -eq $id -and $_.Type -ne 1 }).Count $snap.TeamsCapped } else { 'Not read' })
+                        })
+                }
+            }
+        }
+        catch { Write-Verbose "Business units in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+        try {
+            $expand = "&`$expand=systemuserprofiles_association(`$select=systemuserid),teamprofiles_association(`$select=teamid)"
+            $fp = Invoke-Api -Name "Dataverse: column security profiles ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name$expand" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+            $withMembers = $true
+            if (-not $fp.Ok -and $fp.Status -eq 400) {
+                $withMembers = $false
+                $fp = Invoke-Api -Name "Dataverse: column security profiles, basic ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+            }
+            if ($fp.Ok) {
+                $csRead++
+                if ($e.Type -eq 'Production') { $prodCsRead++; if (@($fp.Data).Count -eq 0) { $prodNoProfile++ } }
+                $perm = Invoke-Api -Name "Dataverse: secured columns ($($e.Name))" -Uri "$base/api/data/v9.2/fieldpermissions?`$select=_fieldsecurityprofileid_value,entityname,attributelogicalname" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h -NoServerRetry
+                $perProfile = @{}; $permOk = [bool]$perm.Ok
+                if ($permOk) {
+                    if ($perm.Truncated) { $permCut++ }
+                    foreach ($p in @($perm.Data)) {
+                        $pk = ([string](Get-Prop $p '_fieldsecurityprofileid_value' '')).ToLower()
+                        if (-not $perProfile.ContainsKey($pk)) { $perProfile[$pk] = New-Object System.Collections.ArrayList }
+                        [void]$perProfile[$pk].Add($p)
+                        $columns["$($e.Id)|$($p.entityname)|$($p.attributelogicalname)"] = 1
+                        $tables["$($e.Id)|$($p.entityname)"] = 1
+                    }
+                }
+                foreach ($pr in @($fp.Data | Sort-Object { [string]$_.name })) {
+                    $profileTotal++
+                    $pk = ([string]$pr.fieldsecurityprofileid).ToLower()
+                    $list = @($perProfile[$pk])
+                    [void]$csRows.Add([pscustomobject]@{
+                            Environment = $e.Name; Type = $e.Type; Profile = [string]$pr.name
+                            SecuredColumns = $(if ($permOk) { $list.Count } else { 'Not read' })
+                            Tables = $(if ($permOk) { @($list | ForEach-Object { [string]$_.entityname } | Select-Object -Unique).Count } else { 'Not read' })
+                            Users = $(if ($withMembers) { @(Get-Prop $pr 'systemuserprofiles_association' @()).Count } else { 'Not read' })
+                            Teams = $(if ($withMembers) { @(Get-Prop $pr 'teamprofiles_association' @()).Count } else { 'Not read' })
+                        })
+                }
+            }
+        }
+        catch { Write-Verbose "Column security in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    }
+
+    if ($buRead -eq 0) { Add-Finding -Id '6.2' -Title 'Business unit structure' -Status Unavailable -Source $src -Detail "Business units could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Business Unit table." }
+    else {
+        Add-Finding -Id '6.2' -Title 'Business unit structure' -Status Info -Source $src `
+            -Value "$unitTotal business unit(s) in $buRead of $($targets.Count) accessible environment(s); production environments with only the root business unit: $prodRootOnly of $prodRead" -Evidence @($buRows | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'Business units are the data boundary in Dataverse: a role with business unit depth sees records owned by that unit and the units below it, and a role with organization depth sees everything. An environment with only the root business unit has no boundary other than roles, teams and column security. That can be right for a single team, so this finding is informational. Users counts enabled, interactive users and Teams counts owner and group teams (access teams are not counted).'
+    }
+    if ($csRead -eq 0) { Add-Finding -Id '6.3' -Title 'Column security profiles and secured columns' -Status Unavailable -Source $src -Detail "Column security profiles could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read column security profiles." }
+    else {
+        $cutNote = if ($permCut -gt 0) { "; the secured column list was cut in $permCut environment(s), so those counts are lower bounds" } else { '' }
+        Add-Finding -Id '6.3' -Title 'Column security profiles and secured columns' -Status Info -Source $src `
+            -Value "$profileTotal column security profile(s) protect $($columns.Count) column(s) in $($tables.Count) table(s) in $csRead of $($targets.Count) accessible environment(s); production environments with no profile: $prodNoProfile of $prodCsRead$cutNote" -Evidence @($csRows | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'Column security hides or locks single columns (for example a national ID or a salary) from users who would otherwise see them through their table role. This script cannot tell which columns hold sensitive data, so it reports what is protected and leaves the judgment to you. Users and Teams count the people and teams that are members of each profile.' `
+            -Recommendation $(if ($prodNoProfile -gt 0) { 'Recommended: if production tables hold personal, financial or health data, protect those columns with column security profiles and give each profile a small, reviewed membership.' } else { '' })
+    }
+}
+
+# ---- who holds the roles that let people build agents (9.8)
+function Test-DataverseAuthorRole {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse users, teams and security roles per environment (needs access to each environment)'
+    $roles = @(
+        @{ Label = 'System Administrator'; Test = "o/name eq 'System Administrator'"; Like = 'System Administrator' }
+        @{ Label = 'System Customizer'; Test = "o/name eq 'System Customizer'"; Like = 'System Customizer' }
+        @{ Label = 'Environment Maker'; Test = "o/name eq 'Environment Maker'"; Like = 'Environment Maker' }
+        @{ Label = 'Bot Author (deprecated)'; Test = "startswith(o/name,'Bot Author')"; Like = 'Bot Author*' }
+        @{ Label = 'Bot Contributor'; Test = "o/name eq 'Bot Contributor'"; Like = 'Bot Contributor' }
+    )
+    $rows = New-Object System.Collections.ArrayList
+    $read = 0; $highest = @{}; $notRead = 'Not read'
+    foreach ($e in $targets) {
+        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+        $snap = Get-DataverseTeamSnapshot $e
+        if ($snap.PrivRead -and @($snap.Teams).Count -gt 0) { try { Add-DataverseTeamMemberCount $e $snap } catch { Write-Verbose "Team member counts could not be read in $($e.Name): $($_.Exception.Message)" } }
+        foreach ($ro in $roles) {
+            try {
+                $users = $notRead
+                $u = Invoke-Api -Name "Dataverse: users with $($ro.Label) ($($e.Name))" -Uri "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and accessmode ne 4 and systemuserroles_association/any(o:$($ro.Test))&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h -NoServerRetry
+                if ($u.Ok) {
+                    $n = Get-Prop $u.Data '@odata.count' $null
+                    if ($null -ne $n) {
+                        $users = Format-AtLeast ([int]$n) ([int]$n -ge 5000)
+                        if (-not $highest.ContainsKey($ro.Label) -or [int]$n -gt $highest[$ro.Label]) { $highest[$ro.Label] = [int]$n }
+                    }
+                }
+                $teamsText = $notRead; $memberText = $notRead
+                if ($snap.PrivRead) {
+                    $held = @($snap.Teams | Where-Object { @($_.Roles | Where-Object { $_ -like $ro.Like }).Count -gt 0 })
+                    $known = @($held | Where-Object { $null -ne $_.MemberCount })
+                    $sum = 0; foreach ($t in $known) { $sum += [int]$t.MemberCount }
+                    $teamsText = [string]$held.Count
+                    if ($held.Count -eq 0) { $memberText = '0' }
+                    elseif ($known.Count -gt 0) { $memberText = Format-AtLeast $sum (($known.Count -lt $held.Count) -or (@($known | Where-Object MemberCountCapped).Count -gt 0)) }
+                }
+                if ($u.Ok -or $snap.PrivRead) { $read++ }
+                [void]$rows.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $ro.Label; UsersWithRole = $users; TeamsWithRole = $teamsText; TeamMemberships = $memberText })
+            }
+            catch { Write-Verbose "Role $($ro.Label) in $($e.Name) could not be counted: $($_.Exception.Message)" }
+        }
+    }
+    if ($read -eq 0) { Add-Finding -Id '9.8' -Title 'Who holds the agent author roles' -Status Unavailable -Source $src -Detail "Users and teams with the author roles could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users, teams and security roles."; return }
+    $top = (@('Environment Maker', 'System Customizer', 'System Administrator') | ForEach-Object { if ($highest.ContainsKey($_)) { "$_ $($highest[$_])" } } | Where-Object { $_ }) -join ', '
+    $manyAdmins = (@('System Administrator', 'System Customizer') | Where-Object { $highest.ContainsKey($_) -and $highest[$_] -gt 5 }).Count -gt 0
+    Add-Finding -Id '9.8' -Title 'Who holds the agent author roles' -Status Info -Source $src `
+        -Value "Highest number of users holding a role in one environment: $(if ($top) { $top } else { 'not read' }); $($targets.Count) accessible environment(s) checked" -Evidence @($rows | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'These roles let people create and change agents: System Administrator, System Customizer, Environment Maker, Bot Contributor and Bot Author (deprecated). Users who hold several roles are counted in each. Counts are enabled, interactive users who hold the role directly, and stop at 5000; TeamsWithRole and TeamMemberships show the teams that hold it, and each team member is a person who holds the role through the team (a person in two teams counts twice). Custom roles with the same privileges are not evaluated, and role names are matched in English.' `
+        -Recommendation $(if ($manyAdmins) { 'Recommended: keep System Administrator and System Customizer to a few named people, give makers Environment Maker in development environments only, and assign roles through group teams.' } else { '' })
+}
+
+# ---- application users and the roles they hold (5.4)
+function Test-DataverseApplicationUser {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
+    $rows = New-Object System.Collections.ArrayList
+    $read = 0; $cut = 0; $noRoles = 0
+    foreach ($e in $targets) {
+        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+        try {
+            $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
+            $r = Invoke-Api -Name "Dataverse: application users ($($e.Name))" -Uri ($uri + "&`$expand=systemuserroles_association(`$select=name)") -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
+            $withRoles = $true
+            if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
+            if (-not $r.Ok) { continue }
+            $read++
+            if ($r.Truncated) { $cut++ }
+            foreach ($u in @($r.Data)) {
+                $names = @(@(Get-Prop $u 'systemuserroles_association' @()) | ForEach-Object { [string]$_.name } | Where-Object { $_ } | Sort-Object)
+                if ($withRoles -and $names.Count -eq 0 -and -not $u.isdisabled) { $noRoles++ }
+                [void]$rows.Add([pscustomobject]@{
+                        Environment = $e.Name; Type = $e.Type; ApplicationUser = [string]$u.fullname; ApplicationId = [string]$u.applicationid
+                        Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' }); Roles = $(if ($withRoles) { $names -join ', ' } else { 'Not read' })
+                    })
+            }
+        }
+        catch { Write-Verbose "Application users in $($e.Name) could not be read: $($_.Exception.Message)" }
+    }
+    if ($read -eq 0) { Add-Finding -Id '5.4' -Title 'Application users and the roles they hold' -Status Unavailable -Source $src -Detail "Application users could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users and security roles."; return }
+    $enabled = @($rows | Where-Object Disabled -eq 'No')
+    $admin = @($enabled | Where-Object { $_.Roles -match '(^|, )System Administrator(,|$)' })
+    $sorted = @($rows | Sort-Object @{ Expression = { if ($_.Disabled -eq 'No' -and $_.Roles -match '(^|, )System Administrator(,|$)') { 0 } elseif ($_.Disabled -eq 'No') { 1 } else { 2 } } }, Environment, ApplicationUser)
+    $cutNote = if ($cut -gt 0) { "; the list was cut in $cut environment(s), so counts there are lower bounds" } else { '' }
+    Add-Finding -Id '5.4' -Title 'Application users and the roles they hold' -Status Info -Source $src `
+        -Value "$($rows.Count) application user(s) in $read of $($targets.Count) accessible environment(s): $($enabled.Count) enabled, $($admin.Count) of them with System Administrator, $noRoles enabled with no role$cutNote" -Evidence @($sorted | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'Application users are the service principals (app registrations) that call Dataverse, for example from flows, connections and pipelines. The list includes users that Microsoft creates for its own services. Roles are the roles assigned to the user directly; roles given through a team are not listed. The existing System Administrator check above stays a separate Warning.' `
+        -Recommendation $(if ($enabled.Count -gt 0) { 'Recommended: confirm each enabled application user is still needed, give it a least-privilege role, and check its app registration owners and secret or certificate expiry in Microsoft Entra ID.' } else { '' })
+}
+
+# ---- Dataverse service endpoints, secret-like environment variables and default publisher use (8.6, 5.10, 13.1)
+function Test-DataverseIntegration {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse service endpoints, environment variables and solutions per environment (needs access to each environment)'
+    $ep = New-Object System.Collections.ArrayList; $ev = New-Object System.Collections.ArrayList; $dp = New-Object System.Collections.ArrayList
+    $epRead = 0; $evRead = 0; $evTotal = 0; $evSecret = 0; $dpRead = 0
+    $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
+    foreach ($e in $targets) {
+        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders; $ha = Get-DataverseHeaders -Annotated
+        try {
+            $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
+            if ($r.Ok) {
+                $epRead++
+                foreach ($s in @($r.Data)) {
+                    # Only the host is kept: the URL, its query string and any key in it are never written to the results.
+                    $hostName = Get-UrlHostName ([string](Get-Prop $s 'url' ''))
+                    if (-not $hostName) { $hostName = Get-UrlHostName ([string](Get-Prop $s 'namespaceaddress' '')) }
+                    $contract = Get-DataverseAnnotation $s 'contract'; if (-not $contract) { $contract = [string](Get-Prop $s 'contract' '') }
+                    $auth = Get-DataverseAnnotation $s 'authtype'; if (-not $auth) { $auth = [string](Get-Prop $s 'authtype' '') }
+                    [void]$ep.Add([pscustomobject]@{
+                            Environment = $e.Name; Type = $e.Type; Endpoint = [string](Get-Prop $s 'name' ''); Contract = $contract; Authentication = $auth
+                            DestinationHost = $hostName; Hosting = $(if (-not $hostName) { 'Unknown' } elseif (Test-MicrosoftHostName $hostName) { 'Microsoft or Azure' } else { 'Other' })
+                            Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' })
+                        })
+                }
+            }
+        }
+        catch { Write-Verbose "Service endpoints in $($e.Name) could not be read: $($_.Exception.Message)" }
+        try {
+            $r = Invoke-Api -Name "Dataverse: environment variable definitions ($($e.Name))" -Uri "$base/api/data/v9.2/environmentvariabledefinitions?`$select=schemaname,displayname,type,ismanaged" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $ha -NoServerRetry
+            if ($r.Ok) {
+                $evRead++
+                foreach ($d in @($r.Data)) {
+                    $evTotal++
+                    $label = [string](Get-Prop $d 'displayname' ''); if (-not $label) { $label = [string](Get-Prop $d 'schemaname' '') }
+                    $isSecretType = ([string](Get-Prop $d 'type' '') -eq '100000005')
+                    if ($isSecretType) { $evSecret++; continue }
+                    if ($label -notmatch $secretName -and ([string](Get-Prop $d 'schemaname' '')) -notmatch $secretName) { continue }
+                    $typeLabel = Get-DataverseAnnotation $d 'type'; if (-not $typeLabel) { $typeLabel = [string](Get-Prop $d 'type' '') }
+                    [void]$ev.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Variable = $label; VariableType = $typeLabel; Managed = $(if ((Get-Prop $d 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+                }
+            }
+        }
+        catch { Write-Verbose "Environment variables in $($e.Name) could not be read: $($_.Exception.Message)" }
+        try {
+            $r = Invoke-Api -Name "Dataverse: solution publishers ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true&`$expand=publisherid(`$select=publisherid,uniquename,friendlyname,customizationprefix)" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
+            if ($r.Ok) {
+                $dpRead++
+                foreach ($s in @($r.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })) {
+                    $pub = Get-Prop $s 'publisherid' $null
+                    if ($null -eq $pub) { continue }
+                    $pubId = ([string](Get-Prop $pub 'publisherid' '')).ToLower()
+                    if ($pubId -ne 'd21aab71-79e7-11dd-8874-00188b01e34f' -and ([string](Get-Prop $pub 'uniquename' '')) -notmatch '(?i)^(cds)?defaultpublisher') { continue }
+                    $solName = [string](Get-Prop $s 'friendlyname' ''); if (-not $solName) { $solName = [string](Get-Prop $s 'uniquename' '') }
+                    [void]$dp.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Solution = $solName; Publisher = [string](Get-Prop $pub 'friendlyname' ''); Prefix = [string](Get-Prop $pub 'customizationprefix' ''); Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+                }
+            }
+        }
+        catch { Write-Verbose "Solution publishers in $($e.Name) could not be read: $($_.Exception.Message)" }
+    }
+
+    if ($epRead -eq 0) { Add-Finding -Id '8.6' -Title 'Dataverse service endpoints and webhooks' -Status Unavailable -Severity 'High' -Source $src -Detail "Service endpoints could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Service Endpoint table." }
+    else {
+        $outside = @($ep | Where-Object { $_.Hosting -ne 'Microsoft or Azure' })
+        $epSt = if ($outside.Count -gt 0) { 'Warning' } elseif ($ep.Count -gt 0) { 'Info' } else { 'Pass' }
+        $epSorted = @($ep | Sort-Object @{ Expression = { if ($_.Hosting -eq 'Other') { 0 } elseif ($_.Hosting -eq 'Unknown') { 1 } else { 2 } } }, Environment, Endpoint)
+        Add-Finding -Id '8.6' -Title 'Dataverse service endpoints and webhooks' -Status $epSt -Severity 'High' -Source $src -Confidence Heuristic `
+            -Value "$($ep.Count) service endpoint(s) and webhook(s) in $epRead of $($targets.Count) accessible environment(s); $($outside.Count) not confirmed as hosted by Microsoft or Azure" -Evidence @($epSorted | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'Service endpoints and webhooks let Dataverse send record data to another system when something happens. The destination host is read from the endpoint address and compared with Microsoft and Azure domains; this is a heuristic, a customer-owned app on Azure still counts as Azure-hosted, and being on Azure does not mean the destination is approved. Only the host is shown: the address, its query string and any key in it are never recorded. Authentication shows how Dataverse signs in (a key in the HTTP query string sits in the address itself).' `
+            -Recommendation $(if ($epSt -eq 'Warning') { 'Confirm each destination outside Microsoft and Azure is approved and covered by your data policies, prefer an authentication type that keeps the key out of the address, and remove endpoints that are no longer used.' } else { '' })
+    }
+    if ($evRead -eq 0) { Add-Finding -Id '5.10' -Title 'Environment variables that may hold secrets as plain text (heuristic)' -Status Unavailable -Severity 'High' -Source $src -Confidence Heuristic -Detail "Environment variable definitions could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read environment variable definitions." }
+    else {
+        Add-Finding -Id '5.10' -Title 'Environment variables that may hold secrets as plain text (heuristic)' -Status $(if ($ev.Count -gt 0) { 'Info' } else { 'Pass' }) -Severity 'High' -Source $src -Confidence Heuristic `
+            -Value "$($ev.Count) of $evTotal environment variable(s) in $evRead of $($targets.Count) accessible environment(s) have a name that suggests a secret but are not the Secret type; $evSecret use the Secret type" -Evidence @($ev | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'The check looks at the names of environment variable definitions (words such as password, secret, token, key or connection string) and at their type. A Secret type variable keeps its value in Azure Key Vault. The values themselves are never read, so a name can match without any secret being stored, and a secret stored under a harmless name is not found.' `
+            -Recommendation $(if ($ev.Count -gt 0) { 'Recommended: check these variables and move any real secret to a Secret type variable backed by Azure Key Vault, then rotate the value that was stored as plain text.' } else { '' })
+    }
+    if ($dpRead -eq 0) { Add-Finding -Id '13.1' -Title 'Solutions that use the default publisher' -Status Unavailable -Source $src -Detail "Solutions and their publishers could not be read in any of the $($targets.Count) accessible environment(s)." }
+    else {
+        Add-Finding -Id '13.1' -Title 'Solutions that use the default publisher' -Status $(if ($dp.Count -gt 0) { 'Info' } else { 'Pass' }) -Source $src `
+            -Value "$($dp.Count) solution(s) use the default publisher in $dpRead of $($targets.Count) accessible environment(s)" -Evidence @($dp | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'Every environment has a default publisher. A solution that uses it gets a generic customization prefix, so its components cannot be traced to a team or product. The built-in Default, Active, Basic and System solutions are left out. The default publisher is recognized by its unique name (DefaultPublisher or CDSDefaultPublisher) or its fixed identifier.' `
+            -Recommendation $(if ($dp.Count -gt 0) { 'Recommended: create a publisher with your own prefix and create solutions under it, so components can be traced and solutions move between environments cleanly.' } else { '' })
+    }
 }
 
 # ---- Copilot credit allocation and overage controls per environment
@@ -3256,6 +4155,8 @@ function Get-EnvironmentProfile {
         if ($unauth.ContainsKey($k)) { AddFlag ([Math]::Min(20, 10 * [int]$unauth[$k])) "$($unauth[$k]) published agent(s) with no authentication" }
         if ($makerAg.ContainsKey($k)) { AddFlag ([Math]::Min(9, 3 * [int]$makerAg[$k])) "$($makerAg[$k]) agent(s) use maker credentials" }
         if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $sa = [int]$facts['SysAdmins']; if ($sa -gt 10) { AddFlag 15 "$sa System Administrators" } elseif ($sa -gt 5) { AddFlag 8 "$sa System Administrators" } }
+        if ($null -ne $facts -and $facts.ContainsKey('DefaultTeamPrivileged') -and [bool]$facts['DefaultTeamPrivileged']) { AddFlag 12 'A default team holds an administrator or build role' }
+        if ($null -ne $facts -and $facts.ContainsKey('GuestTeamPrivileged') -and [bool]$facts['GuestTeamPrivileged']) { AddFlag 8 'A team with guest members holds an administrator or build role' }
         if ($null -ne $facts -and $facts.ContainsKey('CreditPool') -and [bool]$facts['CreditPool'] -and [double]$facts['CreditAllocated'] -eq 0 -and $e.Type -in @('Developer', 'Trial', 'Sandbox', 'Default')) { AddFlag 5 'Draws on the credit pool with no allocation' }
         if ($e.State -and $e.State -notin @('Ready', 'Succeeded', 'Enabled')) { AddFlag 8 "State: $($e.State)" }
         if ($e.Type -in @('Production', 'Sandbox', 'Trial') -and $assets -eq 0 -and $null -ne (Get-DaysSince $e.CreatedAt) -and (Get-DaysSince $e.CreatedAt) -gt 90) { AddFlag 3 'No assets after 90 days' }
@@ -3807,11 +4708,18 @@ $WhyRules = @(
     @{ Id = '^4\.'; Why = 'Data policies stop business data from flowing to consumer or untrusted services, and a tenant baseline covers new environments automatically.' }
     @{ Id = '^5\.1$'; Why = 'MFA and Conditional Access protect makers, admins and agent users from stolen or phished credentials.' }
     @{ Id = '^5\.3$'; Why = 'Authentication rules make sure every agent in the group requires users to sign in.' }
+    @{ Id = '^5\.4$'; Title = 'Application users and the roles'; Why = 'Application users act without a person signing in, so each one that holds a role needs an owner, a reason and only the access it uses.' }
     @{ Id = '^5\.4$'; Why = 'Application users with System Administrator hold powerful non-interactive access that is easy to forget and hard to audit.' }
     @{ Id = '^5\.7$'; Title = 'Guest access to Dataverse'; Why = 'Restricting guest access keeps external B2B users out of Dataverse data and apps in that environment, which matters most in production.' }
     @{ Id = '^5\.7$'; Why = 'Guest users can reach business data, so each one should be intentional and reviewed.' }
     @{ Id = '^5\.8$'; Why = 'Assets owned by deleted or disabled people have no one accountable and often keep running with stale connections.' }
+    @{ Id = '^5\.10$'; Why = 'A secret stored as plain text in an environment variable can be read by anyone who can see the variable or export the solution, and it is hard to rotate.' }
     @{ Id = '^6\.1$'; Why = 'Many System Administrators means many people who can read all data and change security, so least privilege reduces risk.' }
+    @{ Id = '^6\.2$'; Title = 'Teams that hold'; Why = 'A role given to a team reaches every member, so an administrator or build role on a default team or on a team with guests grants far more access than it appears to.' }
+    @{ Id = '^6\.2$'; Title = 'Dataverse team'; Why = 'Teams hand roles to many people at once, so how many teams exist, how large they are and which ones are empty shows where access is granted in bulk.' }
+    @{ Id = '^6\.2$'; Title = 'Business unit'; Why = 'Business units are the data boundary in Dataverse, so their structure shows how well records are separated between parts of the organization.' }
+    @{ Id = '^6\.3$'; Why = 'Column security keeps sensitive columns, such as personal or financial data, hidden from people who can otherwise see the rest of the record.' }
+    @{ Id = '^6\.4$'; Title = 'audit retention'; Why = 'How long audit data is kept decides whether you can investigate an incident that is found months later.' }
     @{ Id = '^6\.4$'; Why = 'Auditing is the evidence trail for who accessed or changed data, and it has to be on before an incident happens.' }
     @{ Id = '^6\.5$'; Title = 'Bot Transcript Viewer'; Why = 'Holders of this role can read conversation transcripts, which can contain personal data, so the group should stay small and reviewed.' }
     @{ Id = '^6\.5$'; Why = 'Conversation transcripts can hold personal data, so retention and access should be limited to what the business needs.' }
@@ -3836,6 +4744,7 @@ $WhyRules = @(
     @{ Id = '^8\.1$'; Why = 'Business-critical flows in the default environment lack ownership, isolation and lifecycle control.' }
     @{ Id = '^8\.2$'; Why = 'A flow started by an HTTP request can be called by anyone who has the URL, so access and input need to be restricted.' }
     @{ Id = '^8\.3$'; Why = 'Secrets stored in flow definitions can be read by anyone with access to the flow and are hard to rotate.' }
+    @{ Id = '^8\.6$'; Title = 'service endpoints'; Why = 'A service endpoint or webhook sends Dataverse record data to another system whenever something changes, so each destination should be known and approved.' }
     @{ Id = '^8\.6$'; Why = 'Flows and apps that send data to external services can move business data outside approved boundaries.' }
     @{ Id = '^8\.8$'; Why = 'A suspended flow usually means repeated failures, so the process it automates is silently not running.' }
     @{ Id = '^9\.1$'; Title = 'multitenant'; Why = 'An agent open to other Microsoft Entra tenants can be used by people outside your organization, so each one should be a deliberate choice.' }
@@ -3847,6 +4756,7 @@ $WhyRules = @(
     @{ Id = '^9\.6$'; Why = 'Environment group rules for Copilot settings enforce one standard for agent behavior.' }
     @{ Id = '^9\.7$'; Title = 'secret'; Why = 'Secrets written into agent topics can be read by anyone who can edit or export the agent and are hard to rotate.' }
     @{ Id = '^9\.7$'; Why = 'HTTP requests from topics send data to external endpoints that data policies may not govern.' }
+    @{ Id = '^9\.8$'; Why = 'The roles that let people build and change agents decide who can alter what an agent says and does, so they should reach as few people as the work needs.' }
     @{ Id = '^9\.9$'; Why = 'Drafts, stale publishes and orphaned agents are unmanaged risk, so retire or reassign them.' }
     @{ Id = '^10\.4$'; Why = 'SharePoint knowledge without user authentication can expose internal content to anonymous users.' }
     @{ Id = '^10\.5$'; Why = 'Public websites and web search let agents answer from content nobody on your side has vetted.' }
@@ -3860,6 +4770,7 @@ $WhyRules = @(
     @{ Id = '^11\.8$'; Why = 'Connected agents and skills pass data between agents, so each hop needs to be trusted.' }
     @{ Id = '^11\.'; Why = 'Tools let an agent take actions, so credential mode, scope and approval decide how much damage a bad prompt can do.' }
     @{ Id = '^12\.'; Why = 'Weaker content moderation raises the chance of harmful or off-topic responses.' }
+    @{ Id = '^13\.1$'; Title = 'default publisher'; Why = 'Solutions under the default publisher get a generic prefix, so their components cannot be traced to a team or product and are harder to move between environments.' }
     @{ Id = '^13\.'; Why = 'Managed solutions deployed through pipelines give repeatable, reviewable releases instead of untracked changes in production.' }
     @{ Id = '^14\.1$'; Why = 'Conversation audit logging records what agents said and did, which investigations and compliance reviews depend on.' }
     @{ Id = '^14\.3$'; Why = 'The weekly admin digest keeps new risks in front of admins without anyone having to go looking.' }
@@ -3981,6 +4892,19 @@ $Learn = @{
     ReactiveGov    = @('Implement reactive governance controls', 'power-platform/guidance/adoption/reactive-governance')
     WelcomeContent = @('Maker welcome content', 'power-platform/admin/welcome-content')
     CSMultitenant  = @('Multitenant mode in Copilot Studio (preview)', 'microsoft-copilot-studio/multi-tenant-overview')
+    GroupTeams     = @('Manage group teams', 'power-platform/admin/manage-group-teams')
+    ManageTeams    = @('Teams in Dataverse', 'power-platform/admin/manage-teams')
+    OwnerAccessTeams = @('Access Teams and Owner Teams for Record Sharing', 'power-apps/developer/data-platform/use-access-teams-owner-teams-collaborate-share-information')
+    OwnershipSecurity = @('Ownership-based security in Microsoft Dataverse', 'power-platform/admin/wp-security-cds')
+    SecRolesPrivileges = @('Security roles and privileges for Dataverse', 'power-platform/admin/security-roles-privileges')
+    BusinessUnits  = @('Create or edit business units', 'power-platform/admin/create-edit-business-units')
+    ColumnSecurity = @('Column-level security', 'power-platform/admin/field-level-security')
+    CSSecureProject = @('Secure your Copilot Studio projects', 'microsoft-copilot-studio/guidance/sec-gov-phase3')
+    BulkDelete     = @('Delete bulk records', 'power-platform/admin/delete-bulk-records')
+    RegisterWebhook = @('Register a WebHook', 'power-apps/developer/data-platform/register-web-hook')
+    UseWebhooks    = @('Use Webhooks to Create External Handlers for Server Events', 'power-apps/developer/data-platform/use-webhooks')
+    AppUsers       = @('Manage application users in the Power Platform admin center', 'power-platform/admin/manage-application-users')
+    CreateSolution = @('Create a solution in Power Apps', 'power-apps/maker/data-platform/create-solution')
 }
 
 # First matching rule wins (checked in order); Title is an optional extra filter. Topic defaults fill up to three links.
@@ -4009,9 +4933,16 @@ $LearnRules = @(
     @{ Id = '^5\.3$'; Links = 'EnvGroupRules', 'CSAuth' }
     @{ Id = '^5\.8$'; Links = 'Inventory', 'InventoryApi', 'CSQuarantine' }
     @{ Id = '^5\.7$'; Title = 'Guest access to Dataverse'; Links = 'GuestAccess', 'IdentityAccess' }
+    @{ Id = '^5\.4$'; Title = 'Application users and the roles'; Links = 'AppUsers', 'SecRoles', 'SecOverview' }
+    @{ Id = '^5\.10$'; Links = 'KeyVaultEnv', 'Secrets' }
     @{ Id = '^5\.[47]$'; Links = 'SecOverview', 'SecRoles' }
     @{ Id = '^6\.1$'; Links = 'SecRoles', 'SecOverview' }
+    @{ Id = '^6\.2$'; Title = 'Teams that hold'; Links = 'GroupTeams', 'ManageTeams', 'SecRolesPrivileges' }
+    @{ Id = '^6\.2$'; Title = 'Business unit'; Links = 'BusinessUnits', 'OwnershipSecurity' }
+    @{ Id = '^6\.2$'; Links = 'ManageTeams', 'GroupTeams', 'OwnerAccessTeams' }
+    @{ Id = '^6\.3$'; Links = 'ColumnSecurity', 'SecRoles' }
     @{ Id = '^6\.4$'; Links = 'Auditing', 'AdminLogs' }
+    @{ Id = '^6\.5$'; Title = 'transcript retention'; Links = 'CSTranscripts', 'BulkDelete' }
     @{ Id = '^6\.5$'; Links = 'CSTranscripts', 'SecRoles' }
     @{ Id = '^6\.6$'; Title = 'IP firewall'; Links = 'IpFirewall', 'IdentityAccess', 'ManagedOverview' }
     @{ Id = '^6\.6$'; Title = 'cookie binding'; Links = 'CookieBinding', 'IdentityAccess', 'ManagedOverview' }
@@ -4034,6 +4965,7 @@ $LearnRules = @(
     @{ Id = '^8\.1$'; Links = 'Inventory', 'SecureDefault' }
     @{ Id = '^8\.2$'; Links = 'HttpAuth', 'SecureInputs' }
     @{ Id = '^8\.3$'; Links = 'KeyVaultEnv', 'Secrets', 'SecureInputs' }
+    @{ Id = '^8\.6$'; Title = 'service endpoints'; Links = 'UseWebhooks', 'RegisterWebhook', 'Secrets' }
     @{ Id = '^8\.6$'; Links = 'DlpStrategy', 'EndpointFilter', 'ConnClass' }
     @{ Id = '^8\.8$'; Links = 'FlowLimits', 'Advisor' }
     @{ Id = '^8\.'; Links = 'SecureInputs', 'DLP' }
@@ -4047,6 +4979,7 @@ $LearnRules = @(
     @{ Id = '^9\.7$'; Links = 'CSDlp', 'EndpointFilter', 'CSSecurity' }
     @{ Id = '^9\.9$'; Title = 'Orphaned'; Links = 'Inventory', 'CSQuarantine' }
     @{ Id = '^9\.9$'; Links = 'CSQuarantine', 'CSSolutions', 'CSSecurity' }
+    @{ Id = '^9\.8$'; Links = 'CSSecureProject', 'SecRolesPrivileges', 'GroupTeams' }
     @{ Id = '^10\.4$'; Links = 'CSSharePoint', 'CSAuth', 'CSKnowledge' }
     @{ Id = '^10\.5$'; Links = 'CSPublicWeb', 'CSKnowledge' }
     @{ Id = '^10\.8$'; Links = 'CSGenAnswers', 'CSKnowledge' }
@@ -4058,6 +4991,7 @@ $LearnRules = @(
     @{ Id = '^11\.'; Links = 'CSTools', 'CSDlp', 'CSSecurity' }
     @{ Id = '^12\.'; Links = 'CSGenAnswers', 'CSSecurity' }
     @{ Id = '^13\.1$'; Title = 'Agents'; Links = 'CSSolutions', 'ALM' }
+    @{ Id = '^13\.1$'; Title = 'default publisher'; Links = 'CreateSolution', 'ALM' }
     @{ Id = '^13\.'; Links = 'ALM', 'Pipelines', 'CSSolutions' }
     @{ Id = '^14\.1$'; Links = 'AdminLogs', 'CSTranscripts', 'CSAnalytics' }
     @{ Id = '^14\.3$'; Links = 'TenantSettings', 'EnvGroupRules' }
@@ -4140,8 +5074,13 @@ $OwnerRules = @(
     @{ Id = '^5\.7$'; Role = 'Environment admin'; Effort = 'Quick win' }
     @{ Id = '^5\.8$'; Title = 'Owner lookup'; Role = 'Entra / identity admin'; Effort = 'Quick win' }
     @{ Id = '^5\.8$'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
+    @{ Id = '^5\.10$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^6\.1$'; Role = 'Environment admin'; Effort = 'Policy or process change' }
+    @{ Id = '^6\.2$'; Title = 'Business unit'; Role = 'Environment admin'; Effort = 'Project' }
+    @{ Id = '^6\.2$'; Role = 'Environment admin'; Effort = 'Policy or process change' }
+    @{ Id = '^6\.3$'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
     @{ Id = '^6\.4$'; Title = 'Dataverse checks'; Role = 'Environment admin'; Effort = 'Quick win' }
+    @{ Id = '^6\.4$'; Title = 'audit retention'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
     @{ Id = '^6\.4$'; Role = 'Security and compliance'; Effort = 'Quick win' }
     @{ Id = '^6\.5$'; Title = 'Who can read'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^6\.5$'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
@@ -4162,6 +5101,7 @@ $OwnerRules = @(
     @{ Id = '^8\.2$'; Title = 'definition scan'; Role = 'Environment admin'; Effort = 'Quick win' }
     @{ Id = '^8\.2$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^8\.3$'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
+    @{ Id = '^8\.6$'; Title = 'service endpoints'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^8\.6$'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^8\.8$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^9\.1$'; Title = '^Copilot Studio agent'; Role = 'Power Platform admin'; Effort = 'Quick win' }
@@ -4169,6 +5109,7 @@ $OwnerRules = @(
     @{ Id = '^9\.4$'; Title = 'sharing limits'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^9\.[1-5]$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^9\.6$'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
+    @{ Id = '^9\.8$'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^9\.[79]$'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
     @{ Id = '^10\.1$'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^10\.'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
@@ -4601,7 +5542,7 @@ function Write-Report {
         Parameters = [ordered]@{
             AuthMethod = $AuthMethod; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
-            MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
+            MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
             DeveloperEnvironmentDeadline = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'); SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra
             SkipDataverse = [bool]$SkipDataverse; SkipUsage = [bool]$SkipUsage; SkipDeepScan = [bool]$SkipDeepScan; SkipHandoff = [bool]$SkipHandoff; ChecklistSource = $script:ChecklistSource
@@ -5157,7 +6098,7 @@ function Get-HtmlAppendix {
         $causeRows = @($h.Causes | Select-Object Host, Cause, Calls, @{ n = 'Example call'; e = { $_.Example } }, @{ n = 'Server message'; e = { Get-ShortText $_.Error 140 } }, @{ n = 'What to do'; e = { $_.WhatToDo } })
         [void]$sb.Append("<h3>Why some data is missing</h3>" + (Format-HtmlTable -Rows $causeRows -Columns @('Host', 'Cause', 'Calls', 'Example call', 'Server message', 'What to do') -Limit 15 -MoreLabel 'causes'))
     }
-    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
+    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
@@ -5208,6 +6149,8 @@ $script:RedactionKinds = @{
     Path = @{ Label = 'Local path'; Code = '0' }
     Host = @{ Label = 'Host'; Code = '7' }
     Item = @{ Label = 'Item'; Code = '5' }
+    Team = @{ Label = 'Team'; Code = '9' }
+    BusinessUnit = @{ Label = 'Business unit'; Code = '9' }
     Guid = @{ Label = 'Id'; Code = '9' }
     Tenant = @{ Label = 'Tenant'; Code = '4'; Single = $true }
     Customer = @{ Label = 'Customer'; Code = '4'; Single = $true }
@@ -5219,6 +6162,7 @@ $script:RedactionGenericWords = @(
     'app', 'apps', 'flow', 'flows', 'site', 'sites', 'environment', 'environments', 'copilot', 'dataverse', 'microsoft', 'sharepoint', 'power', 'platform'
     'yes', 'no', 'none', 'n/a', 'unknown', 'other', 'all', 'any', 'general', 'standard', 'personal', 'public', 'private', 'internal', 'external', 'main', 'primary'
     'global administrator', 'power platform administrator', 'dynamics 365 administrator'
+    'system administrator', 'system customizer', 'environment maker', 'bot contributor', 'bot transcript viewer', 'bot author (deprecated)', 'bot author'
 )
 
 # Evidence, usage and agent columns that hold a name of a given kind (an ordered list, so numbering is the same on every run).
@@ -5232,6 +6176,16 @@ $script:RedactionColumns = @(
     @{ Name = 'Group'; Kind = 'Group' }
     @{ Name = 'SecurityGroup'; Kind = 'SecurityGroup' }
     @{ Name = 'Security group'; Kind = 'SecurityGroup' }
+    @{ Name = 'Team'; Kind = 'Team' }
+    @{ Name = 'BusinessUnit'; Kind = 'BusinessUnit' }
+    @{ Name = 'ParentBusinessUnit'; Kind = 'BusinessUnit' }
+    @{ Name = 'Profile'; Kind = 'Item' }
+    @{ Name = 'Variable'; Kind = 'Item' }
+    @{ Name = 'Solution'; Kind = 'Item' }
+    @{ Name = 'Publisher'; Kind = 'Item' }
+    @{ Name = 'Endpoint'; Kind = 'Item' }
+    @{ Name = 'Roles'; Kind = 'Item'; Split = $true }
+    @{ Name = 'DestinationHost'; Kind = 'Host' }
     @{ Name = 'Resource'; Kind = 'Item' }
     @{ Name = 'Components'; Kind = 'Component'; Split = $true }
     @{ Name = 'AllowedIpRanges'; Kind = 'Network'; Split = $true }
@@ -5240,7 +6194,7 @@ $script:RedactionColumns = @(
     @{ Name = 'PublicSites'; Kind = 'Host'; Split = $true }
     @{ Name = 'HttpHosts'; Kind = 'Host'; Split = $true }
 )
-$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account')
+$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator')
 
 # Catch-all patterns, tried on every string: SharePoint sites (host and path), Dataverse and Dynamics hosts, tenant domains,
 # Power Pages portals, environment- and tenant-specific Power Platform API hosts, email addresses and GUIDs.
@@ -5405,9 +6359,11 @@ function Register-RedactionRow {
         elseif (-not $vals.ContainsKey('Holder') -and -not $vals.ContainsKey('Setting')) { $kind = 'Item' }
         if ($kind) { [void](Add-RedactionValue ([string]$vals['Name']) $kind) }
     }
-    # People: a name and an email in the same row share one number.
+    # People: a name and an email in the same row share one number. In the transcript viewer rows a team holder's Name is a team, not a person.
     $userCols = @($script:RedactionUserColumns)
-    if ($vals.ContainsKey('Holder')) { $userCols += 'Name' }
+    $teamHolder = ($vals.ContainsKey('Holder') -and [string]$vals['Holder'] -match '(?i)team$')
+    if ($teamHolder -and $vals.ContainsKey('Name')) { [void](Add-RedactionValue ([string]$vals['Name']) 'Team') }
+    elseif ($vals.ContainsKey('Holder')) { $userCols += 'Name' }
     $email = ''; $name = ''
     foreach ($c in $userCols) {
         if (-not $vals.ContainsKey($c)) { continue }
@@ -5498,6 +6454,14 @@ function Register-RedactionSource {
         [void](Add-RedactionValue ([string]$a.Agent) 'Agent')
         [void](Add-RedactionValue ([string]$a.Id) 'Agent')
         [void](Add-RedactionValue ([string]$a.Owner) 'User')
+    }
+    # ---- Dataverse teams, business units and team administrators read by the team checks (names that may not reach an evidence row)
+    foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {
+        foreach ($t in @($script:DvTeams[$k].Teams | Sort-Object -Property Name, Id)) {
+            [void](Add-RedactionValue ([string]$t.Name) 'Team')
+            [void](Add-RedactionValue ([string]$t.BusinessUnit) 'BusinessUnit')
+            if ($t.Administrator) { [void](Add-RedactionUser ([string]$t.Administrator)) }
+        }
     }
     # ---- evidence, usage and scan rows
     foreach ($f in @($script:Findings)) { foreach ($row in @($f.Evidence)) { Register-RedactionRow $row } }
@@ -6047,7 +7011,7 @@ function Invoke-Review {
     if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph, BAP and Dataverse checks could not run.' }
     if ($SkipLegacyApis) { Add-Limitation 'Scope' 'Tenant settings, tenant isolation, data policies and Managed Environment settings were skipped (-SkipLegacyApis).' }
     if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access and owner lookups were skipped (-SkipEntra).' }
-    if ($SkipDataverse) { Add-Limitation 'Scope' 'All Dataverse checks were skipped (-SkipDataverse): auditing, admin counts, transcripts, solutions, environment security settings, production roles, agent access settings, agent topics and flow definitions.' }
+    if ($SkipDataverse) { Add-Limitation 'Scope' 'All Dataverse checks were skipped (-SkipDataverse): auditing, admin counts, teams and team membership, business units, column security, transcripts, solutions, service endpoints, environment variables, environment security settings, production roles, agent author roles, agent access settings, agent topics and flow definitions.' }
     elseif ($SkipDeepScan) { Add-Limitation 'Scope' 'Agent topic, knowledge and trigger scans and flow definition scans were skipped (-SkipDeepScan).' }
     if ($SkipUsage) { Add-Limitation 'Scope' 'The usage and adoption analysis was skipped (-SkipUsage).' }
 
@@ -6084,6 +7048,11 @@ function Invoke-Review {
         Invoke-Step 'Dataverse (per environment)' '6.4' { Test-Dataverse -EnvMap $envMap }
         Invoke-Step 'Dataverse environment security settings' '6.6' { Test-DataverseEnvironmentSecurity -EnvMap $envMap }
         Invoke-Step 'Dataverse access review' '3.3' { Test-DataverseAccess -EnvMap $envMap }
+        Invoke-Step 'Dataverse teams and team membership' '6.2' { Test-DataverseTeam -EnvMap $envMap }
+        Invoke-Step 'Dataverse business units and column security' '6.3' { Test-DataverseStructure -EnvMap $envMap }
+        Invoke-Step 'agent author roles (Dataverse)' '9.8' { Test-DataverseAuthorRole -EnvMap $envMap }
+        Invoke-Step 'application users (Dataverse)' '5.4' { Test-DataverseApplicationUser -EnvMap $envMap }
+        Invoke-Step 'service endpoints, environment variables and publishers (Dataverse)' '8.6' { Test-DataverseIntegration -EnvMap $envMap }
         if (-not $SkipDeepScan) {
             Invoke-Step 'agent topics, knowledge and triggers (Dataverse)' '9.7' { Test-DeepAgents -EnvMap $envMap -AgentView $agentView }
             Invoke-Step 'flow definitions (Dataverse)' '8.2' { Test-DeepFlows -EnvMap $envMap }
