@@ -20,9 +20,9 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 
 1. **Write the check** in a function and call it from `Invoke-Review` through the existing step wrapper, so one failure cannot stop the run. Raise findings with `Add-Finding` (or `Add-Unavailable` when a call failed). Give each one the framework ID, a short title, status, severity, confidence, value, detail, and a `-Recommendation` when there is something to do.
 2. **Add a Why rule** to `$WhyRules` in `Get-WhyText`. Rules are first match wins, so put a title-specific rule before the generic rule for the same ID.
-3. **Add a Learn rule** to `$LearnRules` in `Get-LearnLinks`, with the same ordering rule. Use real `learn.microsoft.com` pages and confirm each URL returns HTTP 200.
+3. **Add a Learn rule** to `$LearnRules` in `Get-LearnLinks`, with the same ordering rule. Use real `learn.microsoft.com` pages and confirm each URL returns HTTP 200 at that address (a page that has moved redirects, so use the new address).
 4. **Add an owner rule** to `$OwnerRules` in `Get-OwnerRoute`: the role best placed to fix it and an effort level (Quick win, Policy or process change, Project), with the same ordering rule. A finding with no rule falls back to its area's default owner. A new role must also be added to `$OwnerRoles`, which builds the Owner filter in the report.
-5. **Update the README**: add an entry to the check reference under the right area (a bullet that starts with the ID, then the check title, how it is rated, Do and Why, Learn links). Keep the Do, Why and Learn text identical to the script. `tools\Test-ReadmeCoverage.ps1` skips a finding whose ID or title is built from a variable (for example a table-driven check), so check those entries by hand.
+5. **Update the README**: add an entry to the check reference under the right area (a bullet that starts with the ID, then the check title, how it is rated, Do and Why, Learn links). Keep the Do, Why and Learn text identical to the script. `tools\Test-ReadmeCoverage.ps1` skips a finding whose ID or title is built from a variable (for example a table-driven check), so check those entries by hand. If the check is the first to cover a checklist item (a new ID, or an ID listed in `-AlsoCovers`), update the item count under "What you get".
 6. **Update `CHANGELOG.md`** and bump `$ScriptVersion` for a user-visible change.
 
 ## Checks to run before a pull request
@@ -53,7 +53,26 @@ New functions should use singular nouns and avoid unused parameters so the lint 
 
 ## Testing
 
-There is no automated test suite and no recorded tests against a live tenant. The checks have been exercised against a mocked tenant only. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run with tenant details removed.
+There is no automated test suite. Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run with tenant details removed.
+
+**Testing without a tenant.** Set `PPCS_DOTSOURCE` and dot-source the script to load its functions without starting a review, replace the two functions that reach the network, and call a check directly:
+
+```powershell
+$env:PPCS_DOTSOURCE = '1'
+. .\Invoke-PPCSReview.ps1
+$script:Auth.TenantGuid = '00000000-0000-0000-0000-000000000000'
+function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
+    $json = if ($Uri -like '*limitedMode') { '{"isEnabledForGroup":false}' } elseif ($Uri -like '*policySettings/*') { '{"value":1}' } else { '{"isEnabledInOrganization":true}' }
+    [pscustomobject]@{ StatusCode = 200; Content = $json }
+}
+Test-M365CopilotSetting
+$script:Findings | Select-Object Id, Title, Status
+```
+
+To test a failure, throw an exception from the fake `Invoke-WebRequest` that has a `Response.StatusCode` property (a small class made with `Add-Type` works), and replace `Start-Sleep` with an empty function when you test retries. Run the same test on PowerShell 7 and Windows PowerShell 5.1. It only shows how the script reads the answers you made up, so it does not replace a run against a real tenant.
 
 ## Contact
 
