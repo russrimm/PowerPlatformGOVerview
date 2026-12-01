@@ -157,7 +157,9 @@ if (-not $summaryChecked) { Write-Warning 'The summary table was not found in th
 $sorted = @($rows | Sort-Object { [int]$_.Topic }, { [int]($_.Id.Split('.')[1]) })
 $target = [System.IO.Path]::GetFullPath($OutputPath)
 # Explicit CRLF so the file is identical on every platform and Git does not need to rewrite it.
-$text = ((@($sorted | ConvertTo-Csv -NoTypeInformation)) -join "`r`n") + "`r`n"
+# Windows PowerShell 5.1 needs -NoTypeInformation (otherwise a #TYPE line is written); PowerShell 7 never writes it and warns that the switch is obsolete.
+$csvParam = if ($PSVersionTable.PSVersion.Major -lt 6) { @{ NoTypeInformation = $true } } else { @{} }
+$text = ((@($sorted | ConvertTo-Csv @csvParam)) -join "`r`n") + "`r`n"
 [System.IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding($true)))
 "Wrote $($sorted.Count) checklist items from $tables tables to $target"
 

@@ -53,6 +53,7 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 - The open channel patterns no longer match channel names that only contain the letters "line".
 - `tools/Test-ReadmeCoverage.ps1` reads the bullet layout the README now uses (it found no IDs before) and runs on Windows PowerShell 5.1 (`$PSScriptRoot` is empty in parameter defaults there).
 - Two Microsoft Learn link titles now match the page titles.
+- Writing CSV files no longer prints `WARNING: Parameter 'NoTypeInformation' is obsolete` on PowerShell 7 (once for every file written). The switch is now passed only on Windows PowerShell 5.1, where it is still needed to keep the `#TYPE` line out of the file, so the CSV output is unchanged on both editions. `tools/Export-Checklist.ps1` has the same fix.
 
 ## 2.1.0 - 2026-11-17
 

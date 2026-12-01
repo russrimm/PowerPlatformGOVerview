@@ -499,7 +499,9 @@ function Export-SafeCsv {
         }
         [pscustomobject]$o
     }
-    $lines = @($safe | ConvertTo-Csv -NoTypeInformation)
+    # Windows PowerShell 5.1 needs -NoTypeInformation (otherwise a #TYPE line is written); PowerShell 7 never writes it and warns that the switch is obsolete.
+    $csvParam = if ($PSVersionTable.PSVersion.Major -lt 6) { @{ NoTypeInformation = $true } } else { @{} }
+    $lines = @($safe | ConvertTo-Csv @csvParam)
     [System.IO.File]::WriteAllLines($Path, $lines, (New-Object System.Text.UTF8Encoding($true)))
 }
 
