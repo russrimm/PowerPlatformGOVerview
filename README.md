@@ -68,6 +68,7 @@ The screenshots below come from the redacted sample report. [Open the full sampl
 - [Repository contents](#repository-contents)
 - [Related tools](#related-tools)
 - [Contributing, license and contact](#contributing-license-and-contact)
+- [Disclaimer and trademarks](#disclaimer-and-trademarks)
 
 ## What you get
 
@@ -1510,3 +1511,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before changing the script: it must stay 
 No open-source license is attached to this repository yet. The disclaimer at the top of the script applies.
 
 Questions or feedback: Russ Rimmerman, Cloud Solution Architect, [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com), [linkedin.com/in/russrimm](https://www.linkedin.com/in/russrimm).
+
+### Disclaimer and trademarks
+
+This is a personal project, not an official Microsoft product. It is not supported or endorsed by Microsoft.
+
+The script, reports, and related information are provided 'as is', without warranty of any kind, express or implied, including warranties of merchantability or fitness for a particular purpose. Findings are point-in-time informational guidance, not a guarantee of security or compliance. Validate findings against current Microsoft documentation before acting on them.
+
+Microsoft and the names of Microsoft products and services referenced here are trademarks or registered trademarks of Microsoft Corporation. Other trademarks are the property of their respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos. See the [Microsoft Trademark and Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks).
+
+These notices do not add an open-source license or change the existing licensing terms.

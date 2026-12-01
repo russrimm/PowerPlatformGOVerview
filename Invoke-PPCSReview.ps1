@@ -17,6 +17,18 @@
 # distribution of the Sample Code.
 # ------------------------------------------------------------------------------------------------
 
+# SUPPLEMENTAL PROJECT NOTICES (the disclaimer and licensing terms above are unchanged)
+# This is a personal project, not an official Microsoft product. It is not supported or endorsed by Microsoft.
+#
+# The script, reports, and related information are provided 'as is', without warranty of any kind,
+# express or implied, including warranties of merchantability or fitness for a particular purpose.
+# Findings are point-in-time informational guidance, not a guarantee of security or compliance.
+# Validate findings against current Microsoft documentation before acting on them.
+#
+# Microsoft and the names of Microsoft products and services referenced here are trademarks or
+# registered trademarks of Microsoft Corporation. Other trademarks are the property of their
+# respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos.
+
 <#
 .SYNOPSIS
     Automated Power Platform and Copilot Studio security / best-practice review.
@@ -6554,7 +6566,7 @@ function Get-HtmlAbout {
 <div><div class='about-name'>Russ Rimmerman</div><div class='about-role'>Cloud Solution Architect, Microsoft</div>
 <div class='about-links'><a class='alink' href='mailto:russ.rimmerman@microsoft.com'><svg viewBox='0 0 24 24' width='16' height='16' aria-hidden='true'><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M3 6.5h18v11H3z'/><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M3.5 7l8.5 6.5L20.5 7'/></svg>russ.rimmerman@microsoft.com</a>
 <a class='alink' href='https://www.linkedin.com/in/russrimm' target='_blank' rel='noopener noreferrer'><svg viewBox='0 0 24 24' width='16' height='16' aria-hidden='true'><rect x='2.5' y='2.5' width='19' height='19' rx='3.5' fill='currentColor'/><path fill='var(--card)' d='M7 10h2.2v7H7zM8.1 6.8a1.3 1.3 0 110 2.6 1.3 1.3 0 010-2.6zM10.9 10H13v1c.4-.7 1.2-1.2 2.3-1.2 2.2 0 2.7 1.4 2.7 3.3V17h-2.2v-3.4c0-.9-.1-1.6-1.1-1.6s-1.4.7-1.4 1.6V17h-2.2z'/></svg>linkedin.com/in/russrimm</a></div></div></div>
-<div class='disclaimer'><b>Not an official Microsoft product.</b> This report and the script that produced it are not supported by Microsoft. They are a personal creation of Russ Rimmerman, built to help customers evaluate the current state of their overall Power Platform governance. Results are point-in-time guidance, not a guarantee of security or compliance. Validate findings against current Microsoft documentation before acting on them.</div>
+<div class='disclaimer'><b>This is a personal project, not an official Microsoft product.</b> It is not supported or endorsed by Microsoft. Created by Russ Rimmerman to help customers evaluate the current state of their overall Power Platform governance.<br><br>The script, reports, and related information are provided 'as is', without warranty of any kind, express or implied, including warranties of merchantability or fitness for a particular purpose. Findings are point-in-time informational guidance, not a guarantee of security or compliance. Validate findings against current Microsoft documentation before acting on them.<br><br>Microsoft and the names of Microsoft products and services referenced here are trademarks or registered trademarks of Microsoft Corporation. Other trademarks are the property of their respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos.</div>
 '@ + (Get-HtmlRelatedTool) + '</div>'
 }
 
