@@ -104,6 +104,7 @@ Version 2.2.0, not yet released (see [CHANGELOG.md](CHANGELOG.md)):
 - **Accepted risks** (`-ExceptionsPath`): record a gap the customer has accepted, with a reason, owner and expiry date. It leaves the score but stays visible until it expires. See [Accepting a risk](#accepting-a-risk).
 - **Owner routing and hand-off:** a suggested fixer role and effort on every finding, `owner-outreach.csv` (who to notify, with their at-risk assets), and Azure DevOps and Jira work item files.
 - **Share-safe reports** (`-Redact`): names, accounts, IDs and URLs replaced with consistent pseudonyms. See [Sharing a report safely](#sharing-a-report-safely).
+- **A suggested next step in the About text:** contact your Microsoft Customer Success Account Manager (CSAM) to schedule a review of the findings with a Microsoft Cloud Solution Architect (CSA).
 
 Version 2.1.0:
 
@@ -316,6 +317,7 @@ A redacted sample of the generated report is included so you can see what it loo
 
 The navigation bar jumps between Summary, Since last run (with `-BaselinePath`), Start here, Roadmap, Accepted risks (with `-ExceptionsPath`), Scorecard, Usage, Agents, Environments, All findings, Manual checks and Appendix, and links to the Executive overview and, when it was written, the Tenant drift page. The findings list can be filtered by status, severity, suggested owner and area, searched, and expanded or collapsed. There is a light and a dark theme, and the page prints cleanly.
 
+The About dialog (and the card at the bottom of the page) also suggests a next step: contact your Microsoft Customer Success Account Manager (CSAM) to schedule a review of the findings with a Microsoft Cloud Solution Architect (CSA). The script is still an unsupported personal project; the review is a conversation about your findings, not support for the script.
 ### Results
 
 | Result | Framework term | Meaning |
