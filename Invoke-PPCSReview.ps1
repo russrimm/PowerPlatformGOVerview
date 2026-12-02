@@ -47,6 +47,12 @@
     a data-quality appendix that explains what could not be read and why. Use -BaselinePath to add a
     "since the last run" comparison.
 
+    Every run also writes an executive overview (executive-overview.html): a short page with the overall risk level and how many of
+    the recommended fixes are urgent (Critical) or high risk (High). At the end of each run the script then looks for earlier
+    runs of the same tenant next to the output folder (see -HistoryPath) and, when it finds one or more, combines their statistics
+    with this run's and writes a tenant configuration drift report (drift-report.html): score and risk trends, controls that got
+    worse, tenant setting, data policy, admin role, environment and agent changes, and KPI and area trends.
+
     Primary data source : Power Platform API (https://api.powerplatform.com)
         - Inventory (Resource Query)            apps, flows, agents, sites, environments, connectors
         - Environment Management                environments, settings, environment groups, backups
@@ -86,6 +92,19 @@
 .PARAMETER BaselinePath
     A previous run folder (or its findings.json). Adds a "Since the last run" section that lists new,
     resolved, improved and regressed findings and the change in the governance KPIs.
+
+.PARAMETER HistoryPath
+    The folder that holds earlier review runs. At the end of every run the script looks in it for earlier runs of the same
+    tenant. The default is the folder that contains the output folder, so PPCS-Review-<timestamp> folders that sit side by
+    side are found automatically. When the script finds one or more, it combines their statistics with this run's and writes
+    drift-report.html (the tenant configuration drift report), drift-history.csv and drift-changes.csv. Runs made with
+    -Redact, runs of another tenant and folders without a findings.json are not used. Earlier runs are only read.
+
+.PARAMETER MaxHistoryRuns
+    The most recent earlier runs to include in the drift report. Default 24.
+
+.PARAMETER SkipDrift
+    Do not look for earlier runs and do not write the drift report. The executive overview is still written.
 
 .PARAMETER ExceptionsPath
     A CSV or JSON file of accepted risks (framework item 1.5). Columns: Id (required, the check ID such as 9.1), Title
@@ -319,6 +338,9 @@ param(
     [int]$EvidenceRowLimit = 500,
     [datetime]$DeveloperEnvironmentDeadline = [datetime]'2026-12-15',
     [string]$BaselinePath,
+    [string]$HistoryPath,
+    [ValidateRange(1, 1000)][int]$MaxHistoryRuns = 24,
+    [switch]$SkipDrift,
     [string]$ExceptionsPath,
     [string]$CustomerName,
     [string]$PreparedBy,
@@ -366,6 +388,14 @@ $script:Auth = @{ Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tok
 # The Microsoft 365 Copilot Graph checks need a Graph token (not -AuthMethod Token) and are part of the Graph checks that -SkipEntra turns off. The admin modules are opt-in.
 $script:RunM365Copilot = (-not $SkipEntra) -and (-not $SkipM365Copilot) -and $AuthMethod -ne 'Token'
 $script:RunAdminModules = [bool]$UseAdminModules
+# The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
+$script:RunDrift = -not $SkipDrift
+$script:HistoryFolder = $HistoryPath
+$script:HistoryRunLimit = $MaxHistoryRuns
+# The tenant configuration drift model (earlier runs plus this one) and the extra report pages this run wrote (path by name).
+$script:DriftModel = $null
+$script:Executive = $null
+$script:ExtraReports = [ordered]@{}
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -4824,7 +4854,8 @@ function Get-AreaStats {
 }
 
 function Get-OverallStats {
-    $all = @($script:Findings)
+    param($Findings = $null)
+    $all = if ($null -ne $Findings) { @($Findings) } else { @($script:Findings) }
     $counts = Get-StatusCounts $all
     $score = Get-MaturityScore $all
     $crit = @($all | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'Critical' }).Count
@@ -4855,8 +4886,11 @@ function Get-PriorityRank {
 }
 
 # Everything that needs action or verification, ranked; findings that describe the same root cause are rolled into one entry.
+# Without -Findings it ranks this run's findings; the drift report passes the findings of an earlier run to count its fixes the same way.
 function Get-ActionList {
-    $act = @($script:Findings | Where-Object { $_.Status -in @('Fail', 'Warning') -or ($_.Status -eq 'Unavailable' -and $_.Severity -in @('Critical', 'High')) })
+    param($Findings = $null)
+    $pool = if ($null -ne $Findings) { @($Findings) } else { @($script:Findings) }
+    $act = @($pool | Where-Object { $_.Status -in @('Fail', 'Warning') -or ($_.Status -eq 'Unavailable' -and $_.Severity -in @('Critical', 'High')) })
     $ordered = @($act | Sort-Object @{ Expression = { Get-PriorityRank $_ } }, Topic, @{ Expression = { [version]($_.Id + '.0') } }, Key)
     $seen = @{}
     $out = New-Object System.Collections.ArrayList
@@ -5150,26 +5184,27 @@ function Get-BaselineDiff {
     }
 }
 
-# Good / bad direction for each governance KPI, used to color the tiles.
+# Good / bad direction for each governance KPI, used to color the tiles and the drift trend.
+$KpiRules = @{
+    'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40 }
+    'Highest Dataverse capacity use %' = @{ Dir = 'low'; Good = 70; Warn = 85 }
+    'Unauthenticated agents' = @{ Dir = 'zero' }
+    'Agents shared with entire tenant' = @{ Dir = 'zero' }
+    'Orphaned assets' = @{ Dir = 'zero' }
+    'Agents using maker credentials' = @{ Dir = 'zero' }
+    'Unused apps (Advisor, 60d)' = @{ Dir = 'zerowarn' }
+    'Sites without traffic (30d)' = @{ Dir = 'zerowarn' }
+    'Published agents with no credit use' = @{ Dir = 'zerowarn' }
+    'Flows with no runs (sample)' = @{ Dir = 'zerowarn' }
+    'Environments drawing on the credit tenant pool' = @{ Dir = 'zerowarn' }
+}
+
 function Get-KpiClass {
     param([string]$Name, $Value)
-    $rules = @{
-        'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40 }
-        'Highest Dataverse capacity use %' = @{ Dir = 'low'; Good = 70; Warn = 85 }
-        'Unauthenticated agents' = @{ Dir = 'zero' }
-        'Agents shared with entire tenant' = @{ Dir = 'zero' }
-        'Orphaned assets' = @{ Dir = 'zero' }
-        'Agents using maker credentials' = @{ Dir = 'zero' }
-        'Unused apps (Advisor, 60d)' = @{ Dir = 'zerowarn' }
-        'Sites without traffic (30d)' = @{ Dir = 'zerowarn' }
-        'Published agents with no credit use' = @{ Dir = 'zerowarn' }
-        'Flows with no runs (sample)' = @{ Dir = 'zerowarn' }
-        'Environments drawing on the credit tenant pool' = @{ Dir = 'zerowarn' }
-    }
     $v = 0.0
     if (-not [double]::TryParse([string]$Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return 'neutral' }
-    if (-not $rules.ContainsKey($Name)) { return 'neutral' }
-    $r = $rules[$Name]
+    if (-not $KpiRules.ContainsKey($Name)) { return 'neutral' }
+    $r = $KpiRules[$Name]
     switch ($r.Dir) {
         'zero' { if ($v -eq 0) { return 'good' } else { return 'bad' } }
         'zerowarn' { if ($v -eq 0) { return 'good' } else { return 'warn' } }
@@ -5177,6 +5212,14 @@ function Get-KpiClass {
         'low' { if ($v -le $r.Good) { return 'good' } elseif ($v -le $r.Warn) { return 'warn' } else { return 'bad' } }
     }
     return 'neutral'
+}
+
+# The direction that is an improvement for a KPI: 'down' when fewer is better, 'up' when more is better, '' when it is context only.
+function Get-KpiGoodDirection {
+    param([string]$Name)
+    if (-not $KpiRules.ContainsKey($Name)) { return '' }
+    if ($KpiRules[$Name].Dir -eq 'high') { return 'up' }
+    return 'down'
 }
 
 function Get-Coverage {
@@ -5189,6 +5232,653 @@ function Get-Coverage {
         [void]$rows.Add([pscustomobject]@{ Id = $id; Topic = [int]$c.Topic; Priority = $c.Priority; Feature = $c.Feature; Coverage = $cov; Check = $c.Check; Verify = $c.Verify; Target = $c.Target })
     }
     return $rows.ToArray()
+}
+
+# ------------------------------------------------------------------ report model: executive overview (risk level and urgent fixes)
+# Urgent means a Critical-severity fix and high risk means a High-severity fix: the severities the roadmap places in Contain (days 0-30) and
+# Standardize (days 31-60). A fix is an open gap (Fail or Warning); findings that share a root cause are counted once, as in Fix these first.
+# The overall risk level is the worst open gap: Critical when an urgent control fails, High when an urgent control is only partly met or a
+# high-risk control fails, Moderate when a high-risk control is only partly met or a medium-risk control fails, otherwise Low. The same function
+# summarizes earlier runs from their findings.json, so the trend in the drift report uses one definition.
+$RiskMeaning = @{
+    Critical = 'At least one urgent control is failing. Treat the urgent fixes as a 30-day priority.'
+    High = 'No urgent control is failing, but an urgent control is only partly in place or a high-risk control is failing. Plan these fixes within 60 days.'
+    Moderate = 'No urgent gaps and no failing high-risk control, but some high-risk controls are only partly in place or medium-risk controls are failing. Work through them within 90 days.'
+    Low = 'No urgent or high-risk gaps were found. Keep the controls in place and work through the remaining improvements.'
+    Unrated = 'Too few checks returned a result to rate the tenant, so no risk level is given. Fix the access problems listed in the appendix of the full report and run again.'
+}
+
+function Get-FixSummary {
+    param($Entries, [bool]$Rated)
+    $all = @($Entries)
+    $open = @($all | Where-Object { $_.Finding.Status -in @('Fail', 'Warning') })
+    $uf = @($open | Where-Object { $_.Finding.Severity -eq 'Critical' -and $_.Finding.Status -eq 'Fail' }).Count
+    $uw = @($open | Where-Object { $_.Finding.Severity -eq 'Critical' -and $_.Finding.Status -eq 'Warning' }).Count
+    $hf = @($open | Where-Object { $_.Finding.Severity -eq 'High' -and $_.Finding.Status -eq 'Fail' }).Count
+    $hw = @($open | Where-Object { $_.Finding.Severity -eq 'High' -and $_.Finding.Status -eq 'Warning' }).Count
+    $mf = @($open | Where-Object { $_.Finding.Severity -eq 'Medium' -and $_.Finding.Status -eq 'Fail' }).Count
+    $low = @($open | Where-Object { $_.Finding.Severity -eq 'Low' }).Count
+    $level = 'Low'
+    if (-not $Rated) { $level = 'Unrated' }
+    elseif ($uf -gt 0) { $level = 'Critical' }
+    elseif ($uw -gt 0 -or $hf -gt 0) { $level = 'High' }
+    elseif ($hw -gt 0 -or $mf -gt 0) { $level = 'Moderate' }
+    $hot = $uf + $uw + $hf + $hw
+    $share = if ($open.Count -gt 0) { [int][math]::Round(100 * $hot / $open.Count, 0) } else { 0 }
+    return [pscustomobject]@{
+        Level = $level; Key = $level.ToLower(); Rated = $Rated
+        Urgent = ($uf + $uw); UrgentFail = $uf; UrgentWarn = $uw
+        High = ($hf + $hw); HighFail = $hf; HighWarn = $hw
+        Medium = ($open.Count - $hot - $low); Low = $low
+        Fixes = $open.Count; UrgentOrHigh = $hot; Share = $share
+        Verify = @($all | Where-Object { $_.Finding.Status -eq 'Unavailable' }).Count
+    }
+}
+
+# The model behind executive-overview.html: the fix summary plus who has to act, how much work it is and where the urgent and high-risk fixes sit.
+function Get-ExecutiveOverview {
+    param($Actions, $Overall, $Areas, $Roadmap)
+    $fix = Get-FixSummary -Entries $Actions -Rated ([bool]$Overall.Rated)
+    $hot = @(@($Actions) | Where-Object { $_.Finding.Status -in @('Fail', 'Warning') -and $_.Finding.Severity -in @('Critical', 'High') } | ForEach-Object {
+            $route = Get-OwnerRoute $_.Finding
+            [pscustomobject]@{ Entry = $_; Finding = $_.Finding; Severity = [string]$_.Finding.Severity; Topic = [int]$_.Finding.Topic; Role = $route.Role; Effort = $route.Effort }
+        })
+    $byRole = @(foreach ($role in $OwnerRoles) {
+            $mine = @($hot | Where-Object { $_.Role -eq $role })
+            if ($mine.Count -gt 0) {
+                [pscustomobject]@{
+                    Role = $role; Urgent = @($mine | Where-Object { $_.Severity -eq 'Critical' }).Count; High = @($mine | Where-Object { $_.Severity -eq 'High' }).Count
+                    Total = $mine.Count; QuickWins = @($mine | Where-Object { $_.Effort -eq 'Quick win' }).Count
+                }
+            }
+        })
+    $byRole = @($byRole | Sort-Object @{ Expression = 'Total'; Descending = $true }, Role)
+    $byEffort = @(foreach ($eff in @('Quick win', 'Policy or process change', 'Project')) { [pscustomobject]@{ Effort = $eff; Count = @($hot | Where-Object { $_.Effort -eq $eff }).Count } })
+    $byArea = @($hot | Group-Object Topic | ForEach-Object {
+            $t = [int]$_.Name
+            $a = @($Areas | Where-Object { $_.Topic -eq $t } | Select-Object -First 1)
+            [pscustomobject]@{
+                Topic = $t; Name = $(if ($TopicNames.ContainsKey($t)) { $TopicNames[$t] } else { 'Other' })
+                Urgent = @($_.Group | Where-Object { $_.Severity -eq 'Critical' }).Count; High = @($_.Group | Where-Object { $_.Severity -eq 'High' }).Count; Total = $_.Count
+                Score = $(if ($a.Count -gt 0) { $a[0].Score } else { $null }); Band = $(if ($a.Count -gt 0) { $a[0].Band } else { '' }); BandKey = $(if ($a.Count -gt 0) { $a[0].BandKey } else { 'none' })
+            }
+        })
+    $byArea = @($byArea | Sort-Object @{ Expression = 'Urgent'; Descending = $true }, @{ Expression = 'Total'; Descending = $true }, Topic)
+    return [pscustomobject]@{
+        Fix = $fix; Hot = $hot; Top = @($hot | Select-Object -First 10); ByRole = $byRole; ByEffort = $byEffort; ByArea = $byArea
+        QuickWins = @($hot | Where-Object { $_.Effort -eq 'Quick win' }).Count
+        Plan = [ordered]@{ Contain = @($Roadmap['Contain']).Count; Standardize = @($Roadmap['Standardize']).Count; Automate = @($Roadmap['Automate']).Count; Optimize = @($Roadmap['Optimize']).Count }
+    }
+}
+
+# ------------------------------------------------------------------ report model: run history and tenant configuration drift
+# At the end of each run the script looks next to the output folder for earlier runs of the same tenant and combines their statistics with this run's.
+# Every run, earlier or current, is reduced to the same snapshot (score, counts, KPIs, findings, environments, agents and a few configuration tables),
+# and the snapshots are compared in pairs. Earlier runs are only read. A folder that cannot be read, belongs to another tenant or was made with -Redact
+# (its pseudonyms change from run to run, so names cannot be compared) is left out and listed in the notes.
+
+# Configuration tables compared row by row. Id and Title (a regular expression) pick the findings whose evidence is the table, and Key names the columns that identify a row.
+$DriftTables = @(
+    @{ Label = 'Tenant setting'; Id = '2.3'; Title = '^Tenant settings snapshot$'; Key = @('Setting') }
+    @{ Label = 'Data policy'; Id = '4.1'; Title = '^Data policy inventory$'; Key = @('Policy') }
+    @{ Label = 'Admin role member'; Id = '2.1'; Title = ': active members$'; Key = @('Role', 'User') }
+    @{ Label = 'Conditional Access policy'; Id = '5.1'; Title = '^Conditional Access requires MFA'; Key = @('Policy') }
+    @{ Label = 'Cross-tenant connection'; Id = '2.5'; Title = '^Cross-tenant connections observed$'; Key = @('Direction', 'TenantId') }
+    @{ Label = 'Environment group'; Id = '3.7'; Title = '^Environment groups$'; Key = @('Id') }
+    @{ Label = 'Environment setting'; Id = '11.8'; Title = '^Connected agents and code interpreter settings$'; Key = @('Id') }
+    @{ Label = 'Environment security setting'; Id = '6.6'; Title = '.'; Key = @('Environment') }
+    @{ Label = 'Guest access setting'; Id = '5.7'; Title = '^Guest access to Dataverse'; Key = @('Environment') }
+    @{ Label = 'Sharing limit'; Id = '7.1'; Title = '^Sharing limits on the default environment'; Key = @('Environment') }
+    @{ Label = 'Sharing limit'; Id = '9.4'; Title = '^Agent sharing limits'; Key = @('Environment') }
+    @{ Label = 'Solution checker setting'; Id = '7.6'; Title = '^Solution checker enforcement'; Key = @('Environment') }
+)
+
+# The columns of environment-profile.csv and agent-risk-register.csv. The exports and the in-memory copy of this run (used for drift) both use these lists, so they always match.
+$EnvProfileColumns = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'Apps', 'Flows', 'Agents', 'Sites', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'RiskScore', 'Rating', 'Flags', 'EnvironmentId')
+$AgentRiskColumns = @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'RiskScore', 'Rating', 'Signals', 'Credits30d', 'OwnerId', 'AgentId', 'EnvironmentId')
+
+# Environments and agents come from the CSV exports, matched on their ID. Config lists the columns that count as configuration.
+$DriftEntities = @(
+    @{ Kind = 'Environment'; Member = 'Envs'; Key = 'EnvironmentId'; Name = 'Environment'; Summary = @('Type', 'Managed', 'Rating')
+        Config = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'Rating') }
+    @{ Kind = 'Agent'; Member = 'Agents'; Key = 'AgentId'; Name = 'Agent'; Summary = @('Environment', 'Authentication', 'Rating')
+        Config = @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'Rating') }
+)
+
+function ConvertTo-UtcDate {
+    param($Value)
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    if ($Value -is [datetime]) { return $(if ($Value.Kind -eq [DateTimeKind]::Unspecified) { [datetime]::SpecifyKind($Value, [DateTimeKind]::Utc) } else { $Value.ToUniversalTime() }) }
+    $o = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$o)) { return $o.UtcDateTime }
+    return $null
+}
+
+function Format-RunDate {
+    param($When, [switch]$DateOnly)
+    if ($null -eq $When) { return '' }
+    $fmt = if ($DateOnly) { 'yyyy-MM-dd' } else { "yyyy-MM-dd HH:mm 'UTC'" }
+    return ([datetime]$When).ToString($fmt, [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# One label per run for chart and table headings: the date, plus the time when two runs fall on the same day, plus a counter if even that is not unique.
+function Get-RunLabel {
+    param($Runs)
+    $items = @($Runs)
+    $dates = @($items | ForEach-Object { Format-RunDate $_.When -DateOnly })
+    $labels = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $l = $dates[$i]
+        if (@($dates | Where-Object { $_ -eq $dates[$i] }).Count -gt 1) { $l = ([datetime]$items[$i].When).ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture) }
+        $base = $l
+        $n = 1
+        while ($labels.Contains($l)) { $n++; $l = "$base ($n)" }
+        [void]$labels.Add($l)
+    }
+    return $labels.ToArray()
+}
+
+# Round trip rows through the CSV writer and reader, so rows kept in memory look exactly like the same rows read back from an earlier run's files.
+function ConvertTo-CsvRowSet {
+    param($Rows)
+    $items = @($Rows | Where-Object { $null -ne $_ })
+    if ($items.Count -eq 0) { return @() }
+    $safe = foreach ($r in $items) {
+        $o = [ordered]@{}
+        foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = ConvertTo-SafeCsvCell $p.Value }
+        [pscustomobject]$o
+    }
+    $csvParam = if ($PSVersionTable.PSVersion.Major -lt 6) { @{ NoTypeInformation = $true } } else { @{} }
+    return @(@($safe | ConvertTo-Csv @csvParam) | ConvertFrom-Csv)
+}
+
+# Evidence rows as Save-Evidence writes them (lists joined with a semicolon), then round tripped like any other CSV.
+function ConvertTo-EvidenceRowSet {
+    param($Rows)
+    $flat = foreach ($r in @($Rows)) {
+        if ($null -eq $r -or $r -is [string] -or $r -is [ValueType]) { continue }
+        $o = [ordered]@{}
+        foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = if ($p.Value -is [System.Collections.IEnumerable] -and $p.Value -isnot [string]) { (@($p.Value) -join '; ') } else { $p.Value } }
+        [pscustomobject]$o
+    }
+    return @(ConvertTo-CsvRowSet $flat)
+}
+
+function Read-EvidenceCsv {
+    param([string]$Dir, [string]$Relative)
+    if (-not $Relative) { return @() }
+    try {
+        $root = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        $full = [System.IO.Path]::GetFullPath((Join-Path $Dir $Relative))
+        if (-not $full.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $full -PathType Leaf)) { return @() }
+        return @(Import-Csv -LiteralPath $full -Encoding UTF8)
+    }
+    catch { Write-Verbose "Evidence file $Relative could not be read: $($_.Exception.Message)"; return @() }
+}
+
+# The configuration tables of one run, keyed by table label, finding ID and finding title. A finding that could not be read (Not verified) has no table, so it is never compared.
+# -Memory reads this run's evidence from the findings; otherwise it reads the evidence files of an earlier run folder.
+function Get-RunTableSet {
+    param($Findings, [string]$Dir = '', [switch]$Memory)
+    $set = @{}
+    foreach ($f in @($Findings)) {
+        if ([string]$f.Status -eq 'Unavailable') { continue }
+        foreach ($spec in $DriftTables) {
+            if ([string]$f.Id -ne $spec.Id -or [string]$f.Title -notmatch $spec.Title) { continue }
+            $rows = if ($Memory) { @(ConvertTo-EvidenceRowSet $f.Evidence) } else { @(Read-EvidenceCsv -Dir $Dir -Relative ([string](Get-Prop $f 'EvidenceFile' ''))) }
+            $set["$($spec.Label)|$($f.Id)|$($f.Title)"] = [pscustomobject]@{ Spec = $spec; Id = [string]$f.Id; Title = [string]$f.Title; Rows = $rows }
+            break
+        }
+    }
+    return $set
+}
+
+# What a run covered, so a change that comes from a different scope is not mistaken for drift.
+function Get-ScopeText {
+    param($Flags, [string]$Method)
+    $parts = New-Object System.Collections.ArrayList
+    if ($Method -eq 'Token') { [void]$parts.Add('AuthMethod Token') }
+    foreach ($n in @('SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'SkipDataverse', 'SkipDeepScan', 'SkipUsage')) { if ($Flags[$n]) { [void]$parts.Add($n) } }
+    if ($parts.Count -eq 0) { return 'Full' }
+    return ($parts -join ', ')
+}
+
+# The few finding fields the history needs (no detail or recommendation text), from a finding in memory or a row of findings.json.
+function ConvertTo-SlimFinding {
+    param($F)
+    return [pscustomobject]@{
+        Key = [string]$F.Key; Id = [string]$F.Id; Topic = [int](Get-Prop $F 'Topic' 0); Title = [string]$F.Title; Status = [string]$F.Status; Severity = [string]$F.Severity
+        Value = [string](Get-Prop $F 'Value' ''); RollupKey = [string](Get-Prop $F 'RollupKey' ''); EvidenceFile = [string](Get-Prop $F 'EvidenceFile' '')
+    }
+}
+
+function ConvertTo-RunSnapshot {
+    param([string]$Name, $When, [string]$Version, [string]$Tenant, [string]$Customer, [bool]$Redacted, $Findings, $Kpis, $ApiTotal, $ApiOk, [string]$Scope, $Envs, $Agents, $Tables, [bool]$IsCurrent)
+    $rows = @($Findings)
+    $overall = Get-OverallStats -Findings $rows
+    $entries = @(Get-ActionList -Findings $rows)
+    $areaScore = @{}
+    foreach ($t in 1..18) { $areaScore[$t] = Get-MaturityScore @($rows | Where-Object { $_.Topic -eq $t }) }
+    return [pscustomobject]@{
+        Name = $Name; When = $When; Version = $Version; Tenant = $Tenant; Customer = $Customer; Redacted = $Redacted; IsCurrent = $IsCurrent
+        Score = $overall.Score; Band = $overall.Band.Name; BandKey = $overall.Band.Key; Rated = $overall.Rated; Provisional = $overall.Provisional
+        Counts = $overall.Counts; Total = $overall.Total; Fix = (Get-FixSummary -Entries $entries -Rated ([bool]$overall.Rated)); AreaScore = $areaScore
+        Kpis = $Kpis; ApiTotal = [int]$ApiTotal; ApiOk = [int]$ApiOk; Scope = $Scope
+        Findings = $rows; Envs = $Envs; Agents = $Agents; Tables = $Tables
+    }
+}
+
+# The folder that holds the runs to compare: -HistoryPath, otherwise the folder that contains this run's output folder.
+function Get-HistoryRoot {
+    param([string]$Dir)
+    $sess = $ExecutionContext.SessionState.Path
+    $path = $script:HistoryFolder
+    if (-not $path) { $path = Split-Path -Parent ($sess.GetUnresolvedProviderPathFromPSPath($Dir).TrimEnd('\', '/')) }
+    if (-not $path) { return '' }
+    $full = $sess.GetUnresolvedProviderPathFromPSPath($path)
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { return '' }
+    return $full
+}
+
+# Every folder under the history folder that has a run-summary.json, except this run's own folder. Only the summary is read here.
+function Get-RunCandidate {
+    param([string]$Root, [string]$CurrentDir)
+    $cur = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CurrentDir).TrimEnd('\', '/')
+    $out = New-Object System.Collections.ArrayList
+    foreach ($d in @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)) {
+        if ($d.FullName.TrimEnd('\', '/') -ieq $cur) { continue }
+        $file = Join-Path $d.FullName 'run-summary.json'
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $c = [pscustomobject]@{ Dir = $d.FullName; Name = $d.Name; Summary = $null; When = $null; Tenant = ''; Redacted = $false; Problem = '' }
+        try {
+            $s = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+            # A run summary always carries its scores and counts; anything else with this file name is not a review run.
+            if ($null -eq $s -or ($null -eq (Get-Prop $s 'Scores') -and $null -eq (Get-Prop $s 'Counts'))) { continue }
+            $c.Summary = $s
+            $c.When = ConvertTo-UtcDate (Get-Prop $s 'GeneratedAt' $null)
+            if ($null -eq $c.When) { $c.When = (Get-Item -LiteralPath $file).LastWriteTimeUtc }
+            $c.Tenant = [string](Get-Prop $s 'Tenant' '')
+            $c.Redacted = [bool](Get-Prop $s 'Redacted' $false)
+        }
+        catch { $c.Problem = 'run-summary.json could not be read' }
+        [void]$out.Add($c)
+    }
+    return $out.ToArray()
+}
+
+# Reads the rest of one earlier run (findings, environment and agent exports, configuration tables) and returns its snapshot, or the reason it cannot be used.
+function Read-RunSnapshot {
+    param($Candidate)
+    $dir = [string]$Candidate.Dir
+    $file = Join-Path $dir 'findings.json'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return [pscustomobject]@{ Snapshot = $null; Problem = 'findings.json is missing' } }
+    $rows = New-Object System.Collections.ArrayList
+    try {
+        # foreach unrolls the array that Windows PowerShell 5.1 returns as a single object; @() alone does not.
+        foreach ($x in (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json)) { if ($null -ne $x) { [void]$rows.Add((ConvertTo-SlimFinding $x)) } }
+    }
+    catch { return [pscustomobject]@{ Snapshot = $null; Problem = "findings.json could not be read: $($_.Exception.Message)" } }
+    if ($rows.Count -eq 0) { return [pscustomobject]@{ Snapshot = $null; Problem = 'findings.json has no findings' } }
+    $csv = @{}
+    foreach ($n in @('environment-profile', 'agent-risk-register')) {
+        $csv[$n] = $null
+        $path = Join-Path $dir "$n.csv"
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            try { $csv[$n] = @(Import-Csv -LiteralPath $path -Encoding UTF8) } catch { Write-Verbose "$n.csv in $($Candidate.Name) could not be read: $($_.Exception.Message)" }
+        }
+    }
+    $s = $Candidate.Summary
+    $kpis = [ordered]@{}
+    $k = Get-Prop $s 'Kpis' $null
+    if ($k) { foreach ($p in $k.PSObject.Properties) { $kpis[$p.Name] = $p.Value } }
+    $par = Get-Prop $s 'Parameters' $null
+    $flags = @{}
+    foreach ($n in @('SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'SkipDataverse', 'SkipDeepScan', 'SkipUsage')) { $flags[$n] = [bool](Get-Prop $par $n $false) }
+    $snap = ConvertTo-RunSnapshot -Name $Candidate.Name -When $Candidate.When -Version ([string](Get-Prop $s 'ScriptVersion' '')) -Tenant $Candidate.Tenant -Customer ([string](Get-Prop $s 'Customer' '')) -Redacted $false `
+        -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' ''))) `
+        -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false
+    return [pscustomobject]@{ Snapshot = $snap; Problem = '' }
+}
+
+# In -Redact mode the names in earlier runs must be registered before anything is written, so the drift pages replace them like every other name.
+function Register-HistoryRedaction {
+    param($Runs)
+    foreach ($r in @($Runs)) {
+        foreach ($row in @($r.Envs)) { Register-RedactionRow $row }
+        foreach ($row in @($r.Agents)) { Register-RedactionRow $row }
+        foreach ($t in @($r.Tables.Values)) { foreach ($row in @($t.Rows)) { Register-RedactionRow $row } }
+        foreach ($f in @($r.Findings)) {
+            Register-RedactionPattern ([string]$f.Title)
+            Register-RedactionPattern ([string]$f.Value)
+            if ($f.Id -eq '4.3' -and [string]$f.Title -match '^Default group for new connectors: (.+)$') { [void](Add-RedactionValue $Matches[1] 'Policy') }
+        }
+    }
+}
+
+function Add-DriftEvent {
+    param($List, $Pair, [string]$Kind, [string]$Id = '', [string]$Item, [string]$Change, [string]$Direction = 'neutral', [string]$Severity = '', [string]$Before = '', [string]$After = '')
+    [void]$List.Add([pscustomobject]@{
+            Index = $Pair.Index; Run = $Pair.To.When; Since = $Pair.From.When; Kind = $Kind; Id = $Id; Item = $Item; Change = $Change; Direction = $Direction; Severity = $Severity
+            Before = $Before; After = $After
+        })
+}
+
+# Dates, times and "N days from today" change on every run without the tenant changing, so they are masked before two values are compared.
+function ConvertTo-StableValue {
+    param([string]$Text)
+    $t = [regex]::Replace([string]$Text, '\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?( ?UTC|Z)?', '<date>')
+    $t = [regex]::Replace($t, '(passed )?\d+ days? (from today|ago)', '<days>')
+    return ([regex]::Replace($t, '\s+', ' ')).Trim()
+}
+
+# Free text from an earlier run can name things that no longer exist, so in -Redact mode it is not shown (only text that comes from this run is).
+function Get-DriftText {
+    param([string]$Text, [bool]$FromThisRun)
+    if ($script:Redaction.Active -and -not $FromThisRun) { return '(not shown in redacted output)' }
+    return (Get-ShortText $Text 220)
+}
+
+# Controls (findings) matched on ID and title. Pass, Warning and Fail are compared; Info and Not verified are not scores, so a move between them is reported as a coverage change.
+function Compare-FindingSet {
+    param($Pair, $List)
+    $from = @{}; foreach ($f in @($Pair.From.Findings)) { $from["$($f.Id)|$($f.Title)"] = $f }
+    $to = @{}; foreach ($f in @($Pair.To.Findings)) { $to["$($f.Id)|$($f.Title)"] = $f }
+    $open = @('Fail', 'Warning')
+    $rank = @{ Fail = 0; Warning = 1; Pass = 2 }
+    foreach ($k in @($to.Keys | Sort-Object)) {
+        $t = $to[$k]
+        $item = "$($t.Id) $($t.Title)"
+        $ts = [string]$t.Status
+        if (-not $from.ContainsKey($k)) {
+            if ($ts -in $open) { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'New problem' -Direction 'worse' -Severity $t.Severity -After $ts }
+            continue
+        }
+        $f = $from[$k]
+        $fs = [string]$f.Status
+        if ($fs -eq $ts) {
+            # Usage lists and the KPI summary change with use rather than with configuration, so their wording is not compared.
+            if ($t.Topic -eq 18 -or $t.Id -eq '14.8') { continue }
+            $a = ConvertTo-StableValue $f.Value
+            $b = ConvertTo-StableValue $t.Value
+            if ($a -ne $b -and ($a -or $b)) {
+                Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Value changed' -Severity $t.Severity -Before (Get-DriftText $f.Value $false) -After (Get-DriftText $t.Value $Pair.To.IsCurrent)
+            }
+            continue
+        }
+        if ($ts -eq 'Accepted') { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Risk accepted' -Severity $t.Severity -Before $fs -After $ts; continue }
+        if ($fs -eq 'Accepted') {
+            if ($ts -in $open) { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Acceptance lapsed' -Direction 'worse' -Severity $t.Severity -Before $fs -After $ts }
+            elseif ($ts -eq 'Pass') { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Resolved' -Direction 'better' -Severity $t.Severity -Before $fs -After $ts }
+            continue
+        }
+        if ($ts -eq 'Unavailable') { Add-DriftEvent -List $List -Pair $Pair -Kind 'Coverage' -Id $t.Id -Item $item -Change 'Not verified now' -Severity $t.Severity -Before $fs -After $ts; continue }
+        if ($fs -eq 'Unavailable') {
+            if ($ts -in $open) { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'New problem' -Direction 'worse' -Severity $t.Severity -Before 'Not verified' -After $ts }
+            else { Add-DriftEvent -List $List -Pair $Pair -Kind 'Coverage' -Id $t.Id -Item $item -Change 'Verified now' -Severity $t.Severity -Before $fs -After $ts }
+            continue
+        }
+        if ($ts -in $open -and $fs -in $open) {
+            if ($rank[$ts] -lt $rank[$fs]) { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Got worse' -Direction 'worse' -Severity $t.Severity -Before $fs -After $ts }
+            else { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Improved' -Direction 'better' -Severity $t.Severity -Before $fs -After $ts }
+        }
+        elseif ($ts -in $open) { Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change 'Got worse' -Direction 'worse' -Severity $t.Severity -Before $fs -After $ts }
+        elseif ($fs -in $open) {
+            $change = if ($ts -eq 'Pass') { 'Resolved' } else { 'Improved' }
+            Add-DriftEvent -List $List -Pair $Pair -Kind 'Control' -Id $t.Id -Item $item -Change $change -Direction 'better' -Severity $t.Severity -Before $fs -After $ts
+        }
+    }
+    foreach ($k in @($from.Keys | Sort-Object)) {
+        if ($to.ContainsKey($k) -or $from[$k].Status -notin $open) { continue }
+        $f = $from[$k]
+        Add-DriftEvent -List $List -Pair $Pair -Kind 'Coverage' -Id $f.Id -Item "$($f.Id) $($f.Title)" -Change 'No longer reported' -Severity $f.Severity -Before ([string]$f.Status) -After 'not reported'
+    }
+}
+
+function Get-RowKey {
+    param($Row, [string[]]$Columns)
+    return (@($Columns | ForEach-Object { [string]$Row.$_ }) -join '|').ToLowerInvariant()
+}
+
+function ConvertTo-FriendlyName {
+    param([string]$Name)
+    $t = [regex]::Replace($Name, '(?<=[a-z0-9])(?=[A-Z])', ' ').ToLower()
+    if ($t.Length -eq 0) { return $t }
+    return $t.Substring(0, 1).ToUpper() + $t.Substring(1)
+}
+
+# "Column = value" pairs; a table with a single value column (setting and value) shows just the value.
+function Format-RowText {
+    param($Row, [string[]]$Columns, [bool]$Bare)
+    if ($Bare -and $Columns.Count -eq 1) { return [string]$Row.($Columns[0]) }
+    return (@($Columns | ForEach-Object { "$(ConvertTo-FriendlyName $_) = $($Row.$_)" }) -join '; ')
+}
+
+# Rows of the configuration tables: added, removed and changed rows, matched on the table's key columns.
+function Compare-TableSet {
+    param($Pair, $List)
+    foreach ($tk in @($Pair.To.Tables.Keys | Sort-Object)) {
+        if (-not $Pair.From.Tables.ContainsKey($tk)) { continue }
+        $a = $Pair.From.Tables[$tk]
+        $b = $Pair.To.Tables[$tk]
+        $keyCols = @($b.Spec.Key)
+        $oldRows = @($a.Rows)
+        $newRows = @($b.Rows)
+        $probe = @(@($oldRows) + @($newRows) | Select-Object -First 1)
+        # Nothing to compare when neither run has rows; a table whose rows lack the key columns comes from a script version with another layout.
+        if ($probe.Count -eq 0) { continue }
+        $names = @($probe[0].PSObject.Properties.Name)
+        if (@($keyCols | Where-Object { $names -notcontains $_ }).Count -gt 0) { continue }
+        $old = @{}; foreach ($r in $oldRows) { $key = Get-RowKey $r $keyCols; if (-not $old.ContainsKey($key)) { $old[$key] = $r } }
+        $new = @{}; foreach ($r in $newRows) { $key = Get-RowKey $r $keyCols; if (-not $new.ContainsKey($key)) { $new[$key] = $r } }
+        $label = [string]$b.Spec.Label
+        $id = [string]$b.Id
+        foreach ($key in @($new.Keys | Sort-Object)) {
+            $n = $new[$key]
+            $item = (@($keyCols | ForEach-Object { [string]$n.$_ }) -join ' / ')
+            $others = @($n.PSObject.Properties.Name | Where-Object { $keyCols -notcontains $_ })
+            if (-not $old.ContainsKey($key)) {
+                $text = Get-DriftText (Format-RowText $n $others ($others.Count -eq 1)) $Pair.To.IsCurrent
+                Add-DriftEvent -List $List -Pair $Pair -Kind $label -Id $id -Item $item -Change 'Added' -After $text
+                continue
+            }
+            $o = $old[$key]
+            $shared = @($others | Where-Object { $o.PSObject.Properties.Name -contains $_ })
+            $changed = @($shared | Where-Object { [string]$o.$_ -ne [string]$n.$_ })
+            if ($changed.Count -eq 0) { continue }
+            $before = Get-DriftText (Format-RowText $o $changed ($others.Count -eq 1)) $false
+            $after = Get-DriftText (Format-RowText $n $changed ($others.Count -eq 1)) $Pair.To.IsCurrent
+            Add-DriftEvent -List $List -Pair $Pair -Kind $label -Id $id -Item $item -Change 'Changed' -Before $before -After $after
+        }
+        foreach ($key in @($old.Keys | Sort-Object)) {
+            if ($new.ContainsKey($key)) { continue }
+            $o = $old[$key]
+            $item = (@($keyCols | ForEach-Object { [string]$o.$_ }) -join ' / ')
+            $others = @($o.PSObject.Properties.Name | Where-Object { $keyCols -notcontains $_ })
+            Add-DriftEvent -List $List -Pair $Pair -Kind $label -Id $id -Item $item -Change 'Removed' -Before (Get-DriftText (Format-RowText $o $others ($others.Count -eq 1)) $false)
+        }
+    }
+}
+
+# Environments and agents: added, removed and changed, matched on their ID. Whether a change is better or worse follows the change in their risk score.
+function Compare-EntitySet {
+    param($Pair, $List, $Spec)
+    $old = $Pair.From.($Spec.Member)
+    $new = $Pair.To.($Spec.Member)
+    # A run with no export (an older script version, or nothing was found) cannot be compared, and a list that is empty on one side only is a coverage change, not drift.
+    if ($null -eq $old -or $null -eq $new) { return }
+    $old = @($old); $new = @($new)
+    if ($old.Count -eq 0 -or $new.Count -eq 0) { return }
+    $keyOf = { param($r) $k = ([string]$r.($Spec.Key)).ToLower(); if ($k) { $k } else { ([string]$r.($Spec.Name)).ToLower() } }
+    $om = @{}; foreach ($r in $old) { $om[(& $keyOf $r)] = $r }
+    $nm = @{}; foreach ($r in $new) { $nm[(& $keyOf $r)] = $r }
+    $summary = { param($r) (@($Spec.Summary | Where-Object { $r.PSObject.Properties.Name -contains $_ } | ForEach-Object { "$(ConvertTo-FriendlyName $_) = $($r.$_)" }) -join '; ') }
+    foreach ($key in @($nm.Keys | Sort-Object)) {
+        $n = $nm[$key]
+        $name = [string]$n.($Spec.Name)
+        if (-not $om.ContainsKey($key)) {
+            Add-DriftEvent -List $List -Pair $Pair -Kind $Spec.Kind -Item $name -Change 'Added' -Severity ([string](Get-Prop $n 'Rating' '')) -After (& $summary $n)
+            continue
+        }
+        $o = $om[$key]
+        $changed = @($Spec.Config | Where-Object { $o.PSObject.Properties.Name -contains $_ -and $n.PSObject.Properties.Name -contains $_ -and [string]$o.$_ -ne [string]$n.$_ })
+        if ($changed.Count -eq 0) { continue }
+        $a = 0.0; $b = 0.0
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        $dir = 'neutral'
+        if ([double]::TryParse([string](Get-Prop $o 'RiskScore' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$a) -and [double]::TryParse([string](Get-Prop $n 'RiskScore' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$b)) {
+            if ($b -gt $a) { $dir = 'worse' } elseif ($b -lt $a) { $dir = 'better' }
+        }
+        $before = (@($changed | ForEach-Object { "$(ConvertTo-FriendlyName $_) = $($o.$_)" }) -join '; ')
+        $after = (@($changed | ForEach-Object { "$(ConvertTo-FriendlyName $_) = $($n.$_)" }) -join '; ')
+        Add-DriftEvent -List $List -Pair $Pair -Kind $Spec.Kind -Item $name -Change 'Changed' -Direction $dir -Severity ([string](Get-Prop $n 'Rating' '')) -Before $before -After $after
+    }
+    foreach ($key in @($om.Keys | Sort-Object)) {
+        if ($nm.ContainsKey($key)) { continue }
+        $o = $om[$key]
+        Add-DriftEvent -List $List -Pair $Pair -Kind $Spec.Kind -Item ([string]$o.($Spec.Name)) -Change 'Removed' -Severity ([string](Get-Prop $o 'Rating' '')) -Before (& $summary $o)
+    }
+}
+
+# A control that was fixed and then slipped back (Pass, Warning and Fail results only; Info and Not verified do not count).
+function Get-RecurringControl {
+    param($Runs)
+    $rank = @{ Fail = 0; Warning = 1; Pass = 2 }
+    $seq = @{}
+    $meta = @{}
+    foreach ($r in @($Runs)) {
+        foreach ($f in @($r.Findings)) {
+            $st = [string]$f.Status
+            if (-not $rank.ContainsKey($st)) { continue }
+            $k = "$($f.Id)|$($f.Title)"
+            if (-not $seq.ContainsKey($k)) { $seq[$k] = New-Object System.Collections.ArrayList }
+            [void]$seq[$k].Add($st)
+            $meta[$k] = $f
+        }
+    }
+    $out = New-Object System.Collections.ArrayList
+    foreach ($k in @($seq.Keys | Sort-Object)) {
+        $s = @($seq[$k])
+        if ($s.Count -lt 3) { continue }
+        $improved = $false; $slipped = 0
+        $trail = New-Object System.Collections.ArrayList
+        [void]$trail.Add($s[0])
+        for ($i = 1; $i -lt $s.Count; $i++) {
+            if ($rank[$s[$i]] -gt $rank[$s[$i - 1]]) { $improved = $true }
+            elseif ($rank[$s[$i]] -lt $rank[$s[$i - 1]] -and $improved) { $slipped++ }
+            if ($s[$i] -ne $s[$i - 1]) { [void]$trail.Add($s[$i]) }
+        }
+        if ($slipped -eq 0) { continue }
+        $m = $meta[$k]
+        [void]$out.Add([pscustomobject]@{ Id = [string]$m.Id; Control = [string]$m.Title; Severity = [string]$m.Severity; SlippedBack = $slipped; Trail = ($trail -join ' > '); Latest = [string]$s[-1] })
+    }
+    return @($out | Sort-Object @{ Expression = 'SlippedBack'; Descending = $true }, @{ Expression = { $SeverityOrder.IndexOf($_.Severity) } }, Id)
+}
+
+# Earlier runs plus this one, compared in pairs. Returns the model behind drift-report.html; Used is 0 when there is nothing to compare.
+function Get-DriftModel {
+    param([string]$Dir, $Current)
+    $model = [pscustomobject]@{
+        Root = ''; Looked = 0; Used = 0; Skipped = @(); Runs = @($Current); Current = $Current; Previous = $null; First = $null
+        Events = @(); Latest = @(); History = @(); Kpis = @(); Areas = @(); Recurring = @(); Tables = @(); Notes = @()
+    }
+    $root = Get-HistoryRoot -Dir $Dir
+    $model.Root = $root
+    if (-not $root) { return $model }
+    $skipped = New-Object System.Collections.ArrayList
+    $kept = New-Object System.Collections.ArrayList
+    foreach ($c in @(Get-RunCandidate -Root $root -CurrentDir $Dir)) {
+        $model.Looked++
+        $why = ''
+        if ($c.Problem) { $why = $c.Problem }
+        elseif ($c.Redacted) { $why = 'Made with -Redact: its pseudonyms change from run to run, so names cannot be compared' }
+        elseif (-not $Current.Tenant -or $c.Tenant -ine $Current.Tenant) { $why = 'A different tenant, or no tenant recorded' }
+        elseif ($c.When -gt $Current.When) { $why = 'Dated after this run' }
+        if ($why) { [void]$skipped.Add([pscustomobject]@{ Folder = $c.Name; Reason = $why }); continue }
+        [void]$kept.Add($c)
+    }
+    $sorted = @($kept | Sort-Object When -Descending)
+    foreach ($c in @($sorted | Select-Object -Skip $script:HistoryRunLimit)) { [void]$skipped.Add([pscustomobject]@{ Folder = $c.Name; Reason = "Older than the $($script:HistoryRunLimit) most recent runs (-MaxHistoryRuns)" }) }
+    $snaps = New-Object System.Collections.ArrayList
+    foreach ($c in @($sorted | Select-Object -First $script:HistoryRunLimit)) {
+        $r = Read-RunSnapshot -Candidate $c
+        if ($r.Snapshot) { [void]$snaps.Add($r.Snapshot) } else { [void]$skipped.Add([pscustomobject]@{ Folder = $c.Name; Reason = $r.Problem }) }
+    }
+    $model.Skipped = @($skipped)
+    $prior = @($snaps | Sort-Object When)
+    $model.Used = $prior.Count
+    if ($prior.Count -eq 0) { return $model }
+    if ($script:Redaction.Active) { Register-HistoryRedaction $prior }
+
+    $runs = @($prior) + @($Current)
+    $model.Runs = $runs
+    $model.First = $runs[0]
+    $model.Previous = $runs[$runs.Count - 2]
+    $events = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $runs.Count - 1; $i++) {
+        $pair = [pscustomobject]@{ Index = ($i + 1); From = $runs[$i]; To = $runs[$i + 1] }
+        Compare-FindingSet -Pair $pair -List $events
+        Compare-TableSet -Pair $pair -List $events
+        foreach ($spec in $DriftEntities) { Compare-EntitySet -Pair $pair -List $events -Spec $spec }
+    }
+    $model.Events = $events.ToArray()
+    $model.Latest = @($events | Where-Object { $_.Index -eq ($runs.Count - 1) })
+    $model.Recurring = @(Get-RecurringControl -Runs $runs)
+
+    $model.History = @($runs | ForEach-Object {
+            [pscustomobject][ordered]@{
+                Run = (Format-RunDate $_.When); Folder = $(if ($script:Redaction.Active) { '' } else { $_.Name }); ScriptVersion = $_.Version
+                Maturity = $_.Score; Band = $_.Band; RiskLevel = $_.Fix.Level; UrgentFixes = $_.Fix.Urgent; HighRiskFixes = $_.Fix.High; RecommendedFixes = $_.Fix.Fixes
+                Findings = $_.Total; Fail = $_.Counts.Fail; Warning = $_.Counts.Warning; Pass = $_.Counts.Pass; Info = $_.Counts.Info; NotVerified = $_.Counts.Unavailable; Accepted = $_.Counts.Accepted
+                ApiCalls = $_.ApiTotal; ApiCallsSucceeded = $(if ($_.ApiTotal -gt 0) { [int][math]::Round(100 * $_.ApiOk / $_.ApiTotal, 0) } else { $null }); Scope = $_.Scope; ThisRun = $(if ($_.IsCurrent) { 'Yes' } else { '' })
+            }
+        })
+
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $kpiNames = New-Object System.Collections.ArrayList
+    foreach ($r in @(@($Current) + @($prior | Sort-Object When -Descending))) { foreach ($n in $r.Kpis.Keys) { if (-not $kpiNames.Contains([string]$n)) { [void]$kpiNames.Add([string]$n) } } }
+    $model.Kpis = @(foreach ($n in $kpiNames) {
+            $vals = @($runs | ForEach-Object { if ($_.Kpis.Contains($n)) { $_.Kpis[$n] } else { $null } })
+            $now = $vals[$vals.Count - 1]
+            $was = $vals[$vals.Count - 2]
+            $change = ''
+            $cls = ''
+            $x = 0.0; $y = 0.0
+            if ($null -ne $now -and $null -ne $was -and [double]::TryParse([string]$was, [System.Globalization.NumberStyles]::Float, $inv, [ref]$x) -and [double]::TryParse([string]$now, [System.Globalization.NumberStyles]::Float, $inv, [ref]$y)) {
+                $delta = [math]::Round($y - $x, 1)
+                if ($delta -ne 0) {
+                    $change = $(if ($delta -gt 0) { '+' } else { '' }) + $delta.ToString($inv)
+                    $good = Get-KpiGoodDirection $n
+                    $cls = if (-not $good) { 'neutral' } elseif (($good -eq 'down') -eq ($delta -lt 0)) { 'good' } else { 'bad' }
+                }
+            }
+            [pscustomobject]@{ Metric = $n; Values = $vals; Now = $now; Was = $was; Change = $change; Class = $cls }
+        })
+    $model.Areas = @(foreach ($t in 1..18) {
+            $vals = @($runs | ForEach-Object { $_.AreaScore[$t] })
+            $now = $vals[$vals.Count - 1]
+            $was = $vals[$vals.Count - 2]
+            $first = $vals[0]
+            [pscustomobject]@{
+                Topic = $t; Name = $TopicNames[$t]; Values = $vals; Now = $now; Was = $was
+                Change = $(if ($null -ne $now -and $null -ne $was) { [int]$now - [int]$was } else { $null }); SinceFirst = $(if ($null -ne $now -and $null -ne $first) { [int]$now - [int]$first } else { $null })
+            }
+        })
+
+    # Which configuration tables could be compared with the previous run (a table needs a result in both runs).
+    $model.Tables = @(foreach ($label in @($DriftTables | ForEach-Object { $_.Label } | Select-Object -Unique)) {
+            $keys = @($Current.Tables.Keys | Where-Object { $_ -like "$label|*" -and $model.Previous.Tables.ContainsKey($_) })
+            $rowsNow = 0; foreach ($k in $keys) { $rowsNow += @($Current.Tables[$k].Rows).Count }
+            [pscustomobject]@{ Table = $label; Compared = $keys.Count; Rows = $rowsNow; Changes = @($model.Latest | Where-Object { $_.Kind -eq $label }).Count }
+        })
+
+    $notes = New-Object System.Collections.ArrayList
+    $versions = @($runs | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -Unique)
+    if ($versions.Count -gt 1) { [void]$notes.Add("The runs come from different script versions ($($versions -join ', ')). A check that was added, renamed or removed between versions shows up as a new problem or as no longer reported.") }
+    $scopes = @($runs | ForEach-Object { $_.Scope } | Select-Object -Unique)
+    if ($model.Previous.Scope -ne $Current.Scope) { [void]$notes.Add("This run and the previous run covered a different scope ($($Current.Scope) now, $($model.Previous.Scope) before), so a change in what could be verified is not drift.") }
+    elseif ($scopes.Count -gt 1) { [void]$notes.Add('Some earlier runs covered a different scope (see the Scope column of the run history), so a change in what could be verified is not drift.') }
+    $model.Notes = @($notes)
+    return $model
 }
 
 # ------------------------------------------------------------------ report: HTML building blocks
@@ -5487,8 +6177,9 @@ function Format-DonutSvg {
 }
 
 # Generic sortable table. Rows are objects; Columns picks and orders properties. BarColumn draws an in-cell bar; ChipColumn renders rating chips.
+# HtmlColumns holds markup the caller has already escaped (a chip or an arrow), so it is written as is.
 function Format-HtmlTable {
-    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string]$MoreLabel = 'rows')
+    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @())
     $items = @($Rows | Where-Object { $null -ne $_ })
     if ($items.Count -eq 0) { return '' }
     if (-not $Columns -or $Columns.Count -eq 0) { $Columns = @($items[0].PSObject.Properties.Name) }
@@ -5510,7 +6201,8 @@ function Format-HtmlTable {
         foreach ($c in $Columns) {
             $raw = $r.$c
             $txt = ConvertTo-CellText $raw
-            if ($BarColumn -and $c -eq $BarColumn -and $max -gt 0) {
+            if ($HtmlColumns -contains $c) { [void]$sb.Append("<td>$raw</td>") }
+            elseif ($BarColumn -and $c -eq $BarColumn -and $max -gt 0) {
                 $v = 0.0
                 [void][double]::TryParse([string]$raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)
                 $pct = [int][math]::Round(100 * $v / $max, 0)
@@ -6376,6 +7068,10 @@ function Write-Report {
     $health = Get-ApiHealth
     $manual = @($coverage | Where-Object { $_.Coverage -eq 'Manual' -or $_.Coverage -eq 'Attempted, unavailable' })
     $tenantLabel = if ($script:Auth.TenantGuid) { $script:Auth.TenantGuid } else { $TenantId }
+    $exec = $null
+    try { $exec = Get-ExecutiveOverview -Actions $actions -Overall $overall -Areas $areas -Roadmap $roadmap }
+    catch { Add-Limitation 'Executive overview' "The executive overview could not be built, so it was left out: $($_.Exception.Message)" }
+    $script:Executive = $exec
 
     # ---- machine-readable exports (existing columns first, new columns appended)
     $props = @('Key', 'Id', 'Topic', 'TopicName', 'Title', 'Status', 'Severity', 'Value', 'Detail', 'Recommendation', 'Source', 'EvidenceCount', 'EvidenceFile') +
@@ -6418,8 +7114,33 @@ function Write-Report {
     }
     if ($register.Count -gt 0) { Export-SafeCsv -Rows $register.ToArray() -Path (Join-Path $Dir 'findings-register.csv') }
     if ($script:HandoffEnabled) { Export-Handoff -Dir $Dir -Actions $actions -AgentRisk $agentRisk }
-    if ($agentRisk.Count -gt 0) { Export-SafeCsv -Rows ($agentRisk | Select-Object Agent, Environment, Owner, Authentication, Channels, Published, RiskScore, Rating, Signals, Credits30d, OwnerId, AgentId, EnvironmentId) -Path (Join-Path $Dir 'agent-risk-register.csv') }
-    if ($envProfile.Count -gt 0) { Export-SafeCsv -Rows ($envProfile | Select-Object Environment, Type, Managed, Group, SecurityGroup, Geo, Retention, State, Apps, Flows, Agents, Sites, ConversationAudit, DataverseAudit, SystemAdmins, RiskScore, Rating, Flags, EnvironmentId) -Path (Join-Path $Dir 'environment-profile.csv') }
+    if ($agentRisk.Count -gt 0) { Export-SafeCsv -Rows ($agentRisk | Select-Object -Property $AgentRiskColumns) -Path (Join-Path $Dir 'agent-risk-register.csv') }
+    if ($envProfile.Count -gt 0) { Export-SafeCsv -Rows ($envProfile | Select-Object -Property $EnvProfileColumns) -Path (Join-Path $Dir 'environment-profile.csv') }
+
+    # ---- earlier runs of this tenant next to this folder: combine their statistics with this run's (the tenant configuration drift model)
+    $script:DriftModel = $null
+    $drift = $null
+    if ($script:RunDrift) {
+        try {
+            $skipFlags = @{ SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra; SkipM365Copilot = [bool]$SkipM365Copilot; SkipDataverse = [bool]$SkipDataverse; SkipDeepScan = [bool]$SkipDeepScan; SkipUsage = [bool]$SkipUsage }
+            $curSnap = ConvertTo-RunSnapshot -Name ([System.IO.Path]::GetFileName(([string]$Dir).TrimEnd('\', '/'))) -When $Started.ToUniversalTime() -Version $ScriptVersion -Tenant ([string]$tenantLabel) -Customer ([string]$CustomerName) -Redacted ([bool]$script:Redaction.Active) `
+                -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod) `
+                -Envs $(if ($envProfile.Count -gt 0) { @(ConvertTo-CsvRowSet ($envProfile | Select-Object -Property $EnvProfileColumns)) } else { $null }) `
+                -Agents $(if ($agentRisk.Count -gt 0) { @(ConvertTo-CsvRowSet ($agentRisk | Select-Object -Property $AgentRiskColumns)) } else { $null }) `
+                -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true
+            $drift = Get-DriftModel -Dir $Dir -Current $curSnap
+            $script:DriftModel = $drift
+            if ($drift.Used -gt 0) {
+                Export-SafeCsv -Rows @($drift.History) -Path (Join-Path $Dir 'drift-history.csv')
+                $changeRows = @(Get-DriftChangeRow $drift)
+                if ($changeRows.Count -gt 0) { Export-SafeCsv -Rows $changeRows -Path (Join-Path $Dir 'drift-changes.csv') }
+            }
+        }
+        catch {
+            $drift = $null
+            Add-Limitation 'Drift report' "The tenant configuration drift report could not be built, so it was left out: $($_.Exception.Message)"
+        }
+    }
     $exSummary = $null
     if ($script:ExceptionsLoaded) {
         $er = @($script:ExceptionRows)
@@ -6432,6 +7153,25 @@ function Write-Report {
     }
     $summaryCounts = [ordered]@{ Total = $overall.Total }
     foreach ($k in $overall.Counts.Keys) { $summaryCounts[$k] = $overall.Counts[$k] }
+    $riskSummary = $null
+    if ($exec) {
+        $riskSummary = [ordered]@{
+            Level = $exec.Fix.Level; UrgentFixes = $exec.Fix.Urgent; HighRiskFixes = $exec.Fix.High; RecommendedFixes = $exec.Fix.Fixes; UrgentOrHighPercent = $exec.Fix.Share
+            NotVerifiedCriticalHigh = $exec.Fix.Verify; QuickWinsAmongUrgentOrHigh = $exec.QuickWins
+        }
+    }
+    $driftSummary = $null
+    if ($drift -and $drift.Used -gt 0) {
+        $tableKinds = @($DriftTables | ForEach-Object { $_.Label } | Select-Object -Unique)
+        $driftSummary = [ordered]@{
+            EarlierRuns = $drift.Used; FirstRun = (Format-RunDate $drift.First.When); PreviousRun = (Format-RunDate $drift.Previous.When)
+            ControlsGotWorse = @($drift.Latest | Where-Object { $_.Kind -eq 'Control' -and $_.Direction -eq 'worse' }).Count
+            ControlsImproved = @($drift.Latest | Where-Object { $_.Kind -eq 'Control' -and $_.Direction -eq 'better' }).Count
+            ConfigurationChanges = @($drift.Latest | Where-Object { $tableKinds -contains $_.Kind }).Count
+            EnvironmentChanges = @($drift.Latest | Where-Object { $_.Kind -eq 'Environment' }).Count
+            AgentChanges = @($drift.Latest | Where-Object { $_.Kind -eq 'Agent' }).Count
+        }
+    }
     $summary = [ordered]@{
         SchemaVersion = 1; ScriptVersion = $ScriptVersion; GeneratedAt = ($Started.ToUniversalTime().ToString('s') + 'Z'); Customer = $CustomerName; Tenant = $tenantLabel; RunBy = $script:Auth.User
         Redacted = [bool]$script:Redaction.Active
@@ -6440,6 +7180,8 @@ function Write-Report {
         Counts = $summaryCounts
         Areas = @($areas | Select-Object Topic, Name, Section, Score, Band, Fail, Warning,         Pass, Info, Unavailable, Accepted)
         Kpis = $script:Kpi
+        Risk = $riskSummary
+        Drift = $driftSummary
                 Exceptions = $exSummary
         Limitations = @($script:Limitations)
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
@@ -6461,10 +7203,16 @@ function Write-Report {
     ConvertTo-Json -InputObject $summaryOut -Depth 6 | Out-File -FilePath (Join-Path $Dir 'run-summary.json') -Encoding UTF8
 
     # ---- HTML
+    $pages = New-Object System.Collections.ArrayList
+    if ($exec) { [void]$pages.Add([pscustomobject]@{ File = 'executive-overview.html'; Label = 'Executive overview' }) }
+    if ($drift -and $drift.Used -gt 0) { [void]$pages.Add([pscustomobject]@{ File = 'drift-report.html'; Label = 'Tenant drift' }) }
     $m = @{
         Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
+        Exec = $exec; Drift = $drift; Pages = $pages.ToArray()
     }
+    # The extra pages are built before the report so a problem building one is listed under Limitations.
+    $pageHtml = Get-InsightPage $m
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style></head><body>")
     [void]$sb.Append((Get-HtmlHero $m))
@@ -6491,6 +7239,11 @@ function Write-Report {
         $htmlText = (Protect-Html $htmlText).Replace('<!--ppcs-redaction-banner-->', (Get-RedactionBanner 'Cover')).Replace('<!--ppcs-redaction-footer-->', (Get-RedactionBanner 'Footer'))
     }
     [System.IO.File]::WriteAllText($html, $htmlText, (New-Object System.Text.UTF8Encoding($true)))
+    $script:ExtraReports = [ordered]@{}
+    foreach ($file in @($pageHtml.Keys)) {
+        Write-HtmlPage -Path (Join-Path $Dir $file) -Html $pageHtml[$file]
+        $script:ExtraReports[$file] = Join-Path $Dir $file
+    }
 
     if ($script:Redaction.Active) {
         $check = Test-RedactionOutput -Dir $Dir
@@ -6570,23 +7323,29 @@ function Get-HtmlAbout {
 '@ + (Get-HtmlRelatedTool) + '</div>'
 }
 
+function Get-HtmlNavBar {
+    param($Items)
+    $links = (@($Items | ForEach-Object { $cls = if ([string]$_[0] -like '#*') { '' } else { " class='pg'" }; "<a$cls href='$($_[0])'>$($_[1])</a>" })) -join ''
+    return "<nav class='top' aria-label='Report sections'><div class='wrap'><div class='links'>$links</div><div class='tools'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printBtn'>Print</button></div></div></nav><dialog id='aboutDlg' class='about' aria-labelledby='aboutTitle'><div class='about-head'><h2 id='aboutTitle'>About this report</h2><button type='button' class='tool' id='aboutClose' aria-label='Close about'>Close</button></div>$(Get-HtmlAbout)</dialog>"
+}
+
 function Get-HtmlNav {
     param($M)
     $items = New-Object System.Collections.ArrayList
-    [void]$items.Add(@('summary', 'Summary'))
-    if ($M.Diff) { [void]$items.Add(@('changes', 'Since last run')) }
-    [void]$items.Add(@('starthere', 'Start here'))
-    [void]$items.Add(@('roadmap', 'Roadmap'))
-    if ($script:ExceptionsLoaded) { [void]$items.Add(@('accepted', 'Accepted risks')) }
-    [void]$items.Add(@('scorecard', 'Scorecard'))
-    if ($script:Usage.Count -gt 0) { [void]$items.Add(@('usage', 'Usage')) }
-    if (@($M.AgentRisk).Count -gt 0) { [void]$items.Add(@('agents', 'Agents')) }
-    if (@($M.EnvProfile).Count -gt 0) { [void]$items.Add(@('environments', 'Environments')) }
-    [void]$items.Add(@('findings', 'All findings'))
-    [void]$items.Add(@('manual', 'Manual checks'))
-    [void]$items.Add(@('appendix', 'Appendix'))
-    $links = (@($items | ForEach-Object { "<a href='#$($_[0])'>$($_[1])</a>" })) -join ''
-    return "<nav class='top' aria-label='Report sections'><div class='wrap'><div class='links'>$links</div><div class='tools'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printBtn'>Print</button></div></div></nav><dialog id='aboutDlg' class='about' aria-labelledby='aboutTitle'><div class='about-head'><h2 id='aboutTitle'>About this report</h2><button type='button' class='tool' id='aboutClose' aria-label='Close about'>Close</button></div>$(Get-HtmlAbout)</dialog>"
+    [void]$items.Add(@('#summary', 'Summary'))
+    if ($M.Diff) { [void]$items.Add(@('#changes', 'Since last run')) }
+    [void]$items.Add(@('#starthere', 'Start here'))
+    [void]$items.Add(@('#roadmap', 'Roadmap'))
+    if ($script:ExceptionsLoaded) { [void]$items.Add(@('#accepted', 'Accepted risks')) }
+    [void]$items.Add(@('#scorecard', 'Scorecard'))
+    if ($script:Usage.Count -gt 0) { [void]$items.Add(@('#usage', 'Usage')) }
+    if (@($M.AgentRisk).Count -gt 0) { [void]$items.Add(@('#agents', 'Agents')) }
+    if (@($M.EnvProfile).Count -gt 0) { [void]$items.Add(@('#environments', 'Environments')) }
+    [void]$items.Add(@('#findings', 'All findings'))
+    [void]$items.Add(@('#manual', 'Manual checks'))
+    [void]$items.Add(@('#appendix', 'Appendix'))
+    foreach ($p in @($M.Pages | Where-Object { $_ })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
+    return (Get-HtmlNavBar $items)
 }
 
 function Get-HtmlSummary {
@@ -6610,6 +7369,9 @@ function Get-HtmlSummary {
         [void]$parts.Add("$($o.Accepted) accepted risk(s)$accSev are left out of the score; see <a href='#accepted'>Accepted risks</a>.")
     }
     $headline = $parts -join ' '
+    $pageNote = ''
+    $pg = @($M.Pages | Where-Object { $_ })
+    if ($pg.Count -gt 0) { $pageNote = "<p class='small' style='margin:-8px 0 14px'>Also in this folder: " + ((@($pg | ForEach-Object { $note = if ($_.File -eq 'executive-overview.html') { ' (a short page for leadership)' } else { ' (what changed since earlier runs)' }; "<a href='$($_.File)'>$(Format-Html $_.Label)</a>$note" })) -join ' &middot; ') + '.</p>' }
 
     $matrix = New-Object System.Text.StringBuilder
     [void]$matrix.Append("<table class='matrix'><thead><tr><th scope='col'>Severity</th><th scope='col'>Fail</th><th scope='col'>Warning</th><th scope='col'>Not verified</th></tr></thead><tbody>")
@@ -6685,7 +7447,7 @@ function Get-HtmlSummary {
     if ($lims.Count -gt 8) { $limHtml += "<details><summary class='small'>$($lims.Count - 8) more</summary><ul>" + ((@($lims | Select-Object -Skip 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul></details>' }
 
     return @"
-<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>
+<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote
 <div class='grid g3'>
 <div class='box'><h3>Overall maturity</h3><div class='verdict b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><div><div class='big bandtxt'>$(Format-Html $o.Band.Name)</div>$cap<div class='small' style='margin-top:6px'>Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90+.</div></div></div><p class='headline'>$headline</p></div>
 <div class='box'><h3>Findings by status</h3><div class='donutbox'>$(Format-DonutSvg $c $o.Total)<ul class='legend'>$legend</ul></div></div>
@@ -7011,6 +7773,8 @@ function Get-HtmlAppendix {
 <h3>Files in this folder</h3>
 <table class="legendtbl"><tbody>
 <tr><th>report.html</th><td>This report. It is self-contained and works offline.</td></tr>
+<tr><th>executive-overview.html</th><td>A short page for leadership: the overall risk level, how many of the recommended fixes are urgent (Critical) or high risk (High), who has to act and how much work it is.</td></tr>
+<tr><th>drift-report.html, drift-history.csv, drift-changes.csv</th><td>The tenant configuration drift report: this run combined with the earlier runs of the same tenant found next to this folder (trend, controls that got worse, tenant setting, data policy, admin role, environment and agent changes). Written only when an earlier run is found; turned off with -SkipDrift.</td></tr>
 <tr><th>findings.csv, findings.json</th><td>Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).</td></tr>
 <tr><th>findings-register.csv</th><td>Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.</td></tr>
 <tr><th>agent-risk-register.csv, environment-profile.csv</th><td>Full risk views behind the Agents and Environments sections.</td></tr>
@@ -7027,6 +7791,590 @@ function Get-HtmlAppendix {
     if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
     [void]$sb.Append('</section>')
     return $sb.ToString()
+}
+
+# ------------------------------------------------------------------ report pages: executive overview and tenant configuration drift
+# Two standalone pages that share the report's look and are written next to report.html: executive-overview.html (every run) and drift-report.html
+# (when earlier runs of the tenant were found). Both link back to report.html and to each other.
+function Get-InsightCss {
+    return @'
+:root{--c-mod:#d99a00;--mod:#7a5200;--mod-bg:#fcf0c8}
+@media (prefers-color-scheme:dark){:root{--c-mod:#f2c14e;--mod:#f2c14e;--mod-bg:#3a3010}}
+.rk-critical{--rc:var(--c-fail);--rt:var(--fail);--rb:var(--fail-bg)}
+.rk-high{--rc:var(--c-warn);--rt:var(--warn);--rb:var(--warn-bg)}
+.rk-moderate{--rc:var(--c-mod);--rt:var(--mod);--rb:var(--mod-bg)}
+.rk-low{--rc:var(--c-pass);--rt:var(--pass);--rb:var(--pass-bg)}
+.rk-unrated{--rc:var(--c-na);--rt:var(--na);--rb:var(--na-bg)}
+.riskhero{display:grid;grid-template-columns:minmax(210px,290px) 1fr minmax(130px,150px);gap:24px;align-items:center}
+@media (max-width:900px){.riskhero{grid-template-columns:1fr}}
+.riskbadge{border:2px solid var(--rc);background:var(--rb);color:var(--rt);border-radius:16px;padding:18px 20px;text-align:center}
+.riskbadge .k{display:block;font-size:12px;letter-spacing:.6px;text-transform:uppercase;font-weight:700}
+.riskbadge .v{display:block;font-size:40px;font-weight:750;line-height:1.1;margin-top:4px}
+.riskmean{font-size:15px;margin:0 0 8px}
+.cautions{margin:8px 0 0;padding:0;list-style:none;font-size:12.5px;color:var(--muted)}
+.cautions li{margin:3px 0;padding-left:16px;position:relative}
+.cautions li:before{content:"!";position:absolute;left:0;font-weight:700;color:var(--c-warn)}
+.ringbox{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.r-Moderate{background:var(--mod-bg);color:var(--mod);box-shadow:inset 0 0 0 1px var(--c-mod)}
+.r-Unrated{background:var(--na-bg);color:var(--na)}
+.stack .u{background:var(--c-fail)}.stack .h{background:var(--c-warn)}.stack .m{background:var(--c-mod)}.stack .l{background:var(--c-na)}
+.stack.big{height:16px}
+.i-mod{background:var(--c-mod)}
+.dr-worse{background:var(--fail-bg);color:var(--fail)}.dr-better{background:var(--pass-bg);color:var(--pass)}.dr-neutral{background:var(--na-bg);color:var(--na)}
+.dl{font-weight:650;white-space:nowrap}.dl.good{color:var(--pass)}.dl.bad{color:var(--fail)}.dl.flat{color:var(--muted);font-weight:500}
+.tile .dl{display:block;font-size:11.5px;margin-top:2px}
+.twocol{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+@media (max-width:900px){.twocol{grid-template-columns:1fr}}
+td.hm{text-align:center;font-weight:650;min-width:56px}
+.hm-atrisk{background:var(--fail-bg);color:var(--fail)}.hm-developing{background:var(--warn-bg);color:var(--warn)}.hm-established{background:var(--info-bg);color:var(--info)}.hm-leading{background:var(--pass-bg);color:var(--pass)}.hm-none{background:var(--na-bg);color:var(--na)}
+svg.chart{width:100%;height:auto;max-width:720px;display:block}
+svg.chart .gl{stroke:var(--line);stroke-width:1}
+svg.chart text{fill:var(--muted);font-size:11px}
+svg.chart .ln{fill:none;stroke:var(--brand2);stroke-width:2.5;stroke-linejoin:round}
+svg.chart .pt{fill:var(--card);stroke:var(--brand2);stroke-width:2}
+svg.chart .pt.now{fill:var(--brand2)}
+svg.chart .bu{fill:var(--c-fail)}svg.chart .bh{fill:var(--c-warn)}svg.chart .bo{fill:var(--c-na)}
+svg.spark{width:84px;height:22px;vertical-align:middle}
+svg.spark polyline{fill:none;stroke:var(--brand2);stroke-width:1.8;stroke-linejoin:round}
+svg.spark circle{fill:var(--brand2)}
+nav.top a.pg{border:1px solid var(--line)}
+.chartnote{margin:6px 0 0;font-size:12px;color:var(--muted)}
+.notes{margin:0;padding-left:18px;font-size:13px}.notes li{margin:4px 0}
+details.sub{margin:10px 0}details.sub>summary{cursor:pointer;font-weight:650;color:var(--brand2);margin-bottom:6px}
+@media print{
+body.exec section.panel{break-inside:avoid;padding:12px 14px;margin:0 0 10px}
+body.exec .riskhero{grid-template-columns:190px 1fr 110px;gap:14px}
+body.exec .riskbadge{padding:10px}body.exec .riskbadge .v{font-size:28px}
+body.exec .twocol,body.drift .twocol{grid-template-columns:1fr 1fr}
+body.exec .tiles{grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px}
+body.exec .diffgrid{grid-template-columns:repeat(4,1fr);gap:8px}
+body.exec .fixlist{gap:6px}body.exec .fixlist li{padding:7px 9px}
+body.drift .tiles{break-inside:avoid}}
+'@
+}
+
+# Change text with an arrow, colored by whether the change is an improvement ($Good is 'up', 'down' or '' when the direction has no meaning).
+function Format-Delta {
+    param($Before, $Now, [string]$Good = '', [string]$Suffix = '')
+    if ($null -eq $Before -or $null -eq $Now) { return '' }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $x = 0.0; $y = 0.0
+    if (-not [double]::TryParse([string]$Before, [System.Globalization.NumberStyles]::Float, $inv, [ref]$x) -or -not [double]::TryParse([string]$Now, [System.Globalization.NumberStyles]::Float, $inv, [ref]$y)) { return '' }
+    $d = [math]::Round($y - $x, 1)
+    if ($d -eq 0) { return "<span class='dl flat'>no change</span>" }
+    $arrow = if ($d -gt 0) { '&#9650;' } else { '&#9660;' }
+    $cls = 'flat'
+    if ($Good) { $cls = if (($Good -eq 'up') -eq ($d -gt 0)) { 'good' } else { 'bad' } }
+    $sign = if ($d -gt 0) { '+' } else { '' }
+    return "<span class='dl $cls'>$arrow $sign$($d.ToString($inv))$Suffix</span>"
+}
+
+function Format-ChangeChip {
+    param([string]$Change, [string]$Direction)
+    $d = if ($Direction -in @('worse', 'better')) { $Direction } else { 'neutral' }
+    return "<span class='chip dr-$d'>$(Format-Html $Change)</span>"
+}
+
+# A small trend line for a table cell; empty when fewer than two runs have a number.
+function Format-SparklineSvg {
+    param($Values)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $pts = @(foreach ($v in @($Values)) { $d = 0.0; if ($null -ne $v -and [double]::TryParse([string]$v, [System.Globalization.NumberStyles]::Float, $inv, [ref]$d)) { $d } else { $null } })
+    $nums = @($pts | Where-Object { $null -ne $_ })
+    if ($nums.Count -lt 2) { return '' }
+    $min = ($nums | Measure-Object -Minimum).Minimum
+    $max = ($nums | Measure-Object -Maximum).Maximum
+    $span = if ($max -eq $min) { 1.0 } else { [double]($max - $min) }
+    $n = $pts.Count
+    $coords = New-Object System.Collections.ArrayList
+    $last = ''
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($null -eq $pts[$i]) { continue }
+        $px = ([math]::Round(3 + 78.0 * $i / [math]::Max(1, $n - 1), 1)).ToString($inv)
+        $py = ([math]::Round(19 - 16.0 * ($pts[$i] - $min) / $span, 1)).ToString($inv)
+        $last = "cx='$px' cy='$py'"
+        [void]$coords.Add("$px,$py")
+    }
+    return "<svg class='spark' viewBox='0 0 84 22' role='img' aria-label='Trend over the runs'><polyline points='$($coords -join ' ')'/><circle $last r='2.4'/></svg>"
+}
+
+# The x-axis labels of a chart, thinned so they never overlap.
+function Get-ChartLabelStep {
+    param([int]$Count, [double]$PlotWidth)
+    if ($Count -le 1) { return 1 }
+    return [int][math]::Max(1, [math]::Ceiling(78 / ($PlotWidth / ($Count - 1))))
+}
+
+function Format-LineChartSvg {
+    param($Values, $Labels, [string]$Title, [double]$Max = 100, [string]$Unit = '')
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $fmt = { param($v) ([math]::Round([double]$v, 1)).ToString($inv) }
+    $vals = @($Values)
+    $labels = @($Labels)
+    $n = $vals.Count
+    $w = 640.0; $h = 220.0; $left = 40.0; $right = 36.0; $top = 14.0; $bottom = 36.0
+    $plotW = $w - $left - $right
+    $plotH = $h - $top - $bottom
+    $xAt = { param($i) if ($n -le 1) { $left + $plotW / 2 } else { $left + $plotW * $i / ($n - 1) } }
+    $yAt = { param($v) $top + $plotH * (1 - [double]$v / $Max) }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<svg class='chart' viewBox='0 0 640 220' role='img' aria-label='$(Format-Html $Title)'><title>$(Format-Html $Title)</title>")
+    for ($g = 0; $g -le 4; $g++) {
+        $gv = $Max * $g / 4
+        $gy = & $yAt $gv
+        [void]$sb.Append("<line class='gl' x1='$(& $fmt $left)' y1='$(& $fmt $gy)' x2='$(& $fmt ($w - $right))' y2='$(& $fmt $gy)'/><text x='$(& $fmt ($left - 6))' y='$(& $fmt ($gy + 4))' text-anchor='end'>$(& $fmt $gv)</text>")
+    }
+    $step = Get-ChartLabelStep $n $plotW
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($i -ne ($n - 1) -and (($i % $step) -ne 0 -or ($n - 1 - $i) -lt [math]::Ceiling($step / 2))) { continue }
+        [void]$sb.Append("<text x='$(& $fmt (& $xAt $i))' y='$(& $fmt ($h - 14))' text-anchor='middle'>$(Format-Html $labels[$i])</text>")
+    }
+    $segments = New-Object System.Collections.ArrayList
+    $cur = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($null -eq $vals[$i]) {
+            if ($cur.Count -gt 0) { [void]$segments.Add($cur); $cur = New-Object System.Collections.ArrayList }
+            continue
+        }
+        [void]$cur.Add("$(& $fmt (& $xAt $i)),$(& $fmt (& $yAt $vals[$i]))")
+    }
+    if ($cur.Count -gt 0) { [void]$segments.Add($cur) }
+    foreach ($s in $segments) { if ($s.Count -gt 1) { [void]$sb.Append("<polyline class='ln' points='$($s -join ' ')'/>") } }
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($null -eq $vals[$i]) { continue }
+        $cls = if ($i -eq ($n - 1)) { 'pt now' } else { 'pt' }
+        [void]$sb.Append("<circle class='$cls' cx='$(& $fmt (& $xAt $i))' cy='$(& $fmt (& $yAt $vals[$i]))' r='4'><title>$(Format-Html $labels[$i]): $(& $fmt $vals[$i])$(Format-Html $Unit)</title></circle>")
+    }
+    [void]$sb.Append('</svg>')
+    return $sb.ToString()
+}
+
+# One stacked column per run: urgent fixes on top, then high-risk, then the rest.
+function Format-FixChartSvg {
+    param($Runs)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $fmt = { param($v) ([math]::Round([double]$v, 1)).ToString($inv) }
+    $items = @($Runs)
+    $labels = @(Get-RunLabel $items)
+    $n = $items.Count
+    $top = 14.0; $bottom = 36.0; $left = 40.0; $right = 16.0; $w = 640.0; $h = 220.0
+    $plotW = $w - $left - $right
+    $plotH = $h - $top - $bottom
+    $peak = 1
+    foreach ($r in $items) { if ([int]$r.Fix.Fixes -gt $peak) { $peak = [int]$r.Fix.Fixes } }
+    $ceil = [int]([math]::Ceiling($peak / 4.0) * 4)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<svg class='chart' viewBox='0 0 640 220' role='img' aria-label='Recommended fixes per run, split into urgent, high risk and other'><title>Recommended fixes per run</title>")
+    for ($g = 0; $g -le 4; $g++) {
+        $gv = $ceil * $g / 4
+        $gy = $top + $plotH * (1 - $g / 4.0)
+        [void]$sb.Append("<line class='gl' x1='$(& $fmt $left)' y1='$(& $fmt $gy)' x2='$(& $fmt ($w - $right))' y2='$(& $fmt $gy)'/><text x='$(& $fmt ($left - 6))' y='$(& $fmt ($gy + 4))' text-anchor='end'>$gv</text>")
+    }
+    $slot = $plotW / [math]::Max(1, $n)
+    $bw = [math]::Min(44.0, $slot * 0.6)
+    $step = Get-ChartLabelStep $n ($plotW - $slot)
+    $base = $top + $plotH
+    for ($i = 0; $i -lt $n; $i++) {
+        $r = $items[$i]
+        $cx = $left + $slot * ($i + 0.5)
+        $x0 = $cx - $bw / 2
+        $parts = @(@('bo', ([int]$r.Fix.Fixes - [int]$r.Fix.UrgentOrHigh), 'Other'), @('bh', [int]$r.Fix.High, 'High risk'), @('bu', [int]$r.Fix.Urgent, 'Urgent'))
+        $y = $base
+        foreach ($p in $parts) {
+            if ($p[1] -le 0) { continue }
+            $hh = $plotH * $p[1] / $ceil
+            $y -= $hh
+            [void]$sb.Append("<rect class='$($p[0])' x='$(& $fmt $x0)' y='$(& $fmt $y)' width='$(& $fmt $bw)' height='$(& $fmt $hh)'><title>$(Format-Html $labels[$i]): $($p[1]) $($p[2])</title></rect>")
+        }
+        if ($i -eq ($n - 1) -or (($i % $step) -eq 0 -and ($n - 1 - $i) -ge [math]::Ceiling($step / 2))) {
+            [void]$sb.Append("<text x='$(& $fmt $cx)' y='$(& $fmt ($h - 14))' text-anchor='middle'>$(Format-Html $labels[$i])</text>")
+        }
+    }
+    [void]$sb.Append('</svg>')
+    return $sb.ToString()
+}
+
+function Get-HtmlPageHero {
+    param([string]$Title, $M, [string]$Lead = '')
+    $subtitle = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; Power Platform and Copilot Studio review" } else { 'Power Platform and Copilot Studio review' }
+    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page summarizes findings about the tenant and can name users, environments and agents. Share it only with people who need it.</div>" }
+    return "<header class='hero'><div class='wrap'><p class='sub'>$subtitle</p><h1>$(Format-Html $Title)</h1><div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span>$Lead</div>$conf</div></header>"
+}
+
+function Get-HtmlPage {
+    param([string]$Title, [string]$Hero, [string]$Nav, [string]$Body, [string]$BodyClass)
+    $foot = "<footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer>"
+    return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>$(Format-Html $Title)</title><style>$(Get-ReportCss)$(Get-InsightCss)</style></head><body class='$BodyClass'>$Hero$Nav<main class='wrap'>$Body</main>$foot<script>$(Get-ReportJs)</script></body></html>"
+}
+
+function Write-HtmlPage {
+    param([string]$Path, [string]$Html)
+    $text = $Html
+    if ($script:Redaction.Active) {
+        # The banners are added after redaction so their wording can never be changed by it.
+        $text = (Protect-Html $text).Replace('<!--ppcs-redaction-banner-->', (Get-RedactionBanner 'Cover')).Replace('<!--ppcs-redaction-footer-->', (Get-RedactionBanner 'Footer'))
+    }
+    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($true)))
+}
+
+# ---- executive overview
+function Get-HtmlExecutive {
+    param($M)
+    $x = $M.Exec
+    $f = $x.Fix
+    $o = $M.Overall
+    $drift = $M.Drift
+    $prev = $null
+    if ($drift -and $drift.Used -gt 0) { $prev = $drift.Previous }
+    $levelName = if ($f.Level -eq 'Unrated') { 'Not rated' } else { $f.Level }
+    $scoreTxt = if ($null -ne $o.Score) { "$($o.Score)" } else { '&ndash;' }
+    $pctMark = if ($null -ne $o.Score) { "<small style='font-size:14px'>%</small>" } else { '' }
+    $ringP = if ($null -ne $o.Score) { [int]$o.Score } else { 0 }
+    if ($f.Level -eq 'Unrated') { $headline = "Only $($o.Scored) automated check(s) returned a result, so the tenant cannot be rated yet." }
+    elseif ($f.Fixes -eq 0) { $headline = 'The automated checks found no open gaps, so no fixes are recommended.' }
+    else {
+        $headline = "<b>$($f.UrgentOrHigh) of $($f.Fixes)</b> recommended fixes ($($f.Share)%) are urgent or high risk: <b>$($f.Urgent) urgent</b> ($($f.UrgentFail) failing, $($f.UrgentWarn) partly met) and <b>$($f.High) high risk</b> ($($f.HighFail) failing, $($f.HighWarn) partly met)."
+        if (@($x.Hot).Count -gt 0) { $headline += " $($x.QuickWins) of them are quick wins that an administrator can finish by changing a setting." }
+    }
+    $cautions = New-Object System.Collections.ArrayList
+    if ($o.Provisional) { [void]$cautions.Add("Provisional: $($o.UnverifiedAll) of $($o.Scored + $o.UnverifiedAll) checks could not be verified, so this result may change once the data is available.") }
+    if ($f.Verify -gt 0) { [void]$cautions.Add("$($f.Verify) Critical or High check(s) could not be verified. The real risk could be higher until they are checked.") }
+    if ($o.Accepted -gt 0) { [void]$cautions.Add("$($o.Accepted) accepted risk(s) ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High) are left out of these numbers.") }
+    $cautionHtml = if ($cautions.Count -gt 0) { "<ul class='cautions'>" + ((@($cautions | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul>' } else { '' }
+
+    $tileRows = New-Object System.Collections.ArrayList
+    [void]$tileRows.Add(@($f.Urgent, 'Urgent fixes (Critical)', $(if ($f.Urgent -gt 0) { 'bad' } else { 'good' }), $(if ($prev) { Format-Delta $prev.Fix.Urgent $f.Urgent 'down' } else { '' })))
+    [void]$tileRows.Add(@($f.High, 'High-risk fixes (High)', $(if ($f.High -gt 0) { 'warn' } else { 'good' }), $(if ($prev) { Format-Delta $prev.Fix.High $f.High 'down' } else { '' })))
+    [void]$tileRows.Add(@($f.Fixes, 'Recommended fixes in total', 'neutral', $(if ($prev) { Format-Delta $prev.Fix.Fixes $f.Fixes 'down' } else { '' })))
+    [void]$tileRows.Add(@($x.QuickWins, 'Urgent or high-risk quick wins', 'neutral', ''))
+    [void]$tileRows.Add(@($f.Verify, 'Critical or High checks not verified', $(if ($f.Verify -gt 0) { 'warn' } else { 'good' }), ''))
+    $tiles = "<div class='tiles' aria-label='Key numbers'>" + ((@($tileRows | ForEach-Object { "<div class='tile $($_[2])'><b>$($_[0])</b><span>$(Format-Html $_[1])</span>$($_[3])</div>" })) -join '') + '</div>'
+    $verdict = @"
+<section class='panel' id='overview'><h2>Overall risk</h2><p class='lead'>The overall level of risk and how much of the recommended work is urgent. Every number comes from the same findings as the full report.</p>
+<div class='riskhero rk-$($f.Key)'><div class='riskbadge'><span class='k'>Overall risk</span><span class='v'>$(Format-Html $levelName)</span></div>
+<div><p class='riskmean'>$headline</p><p class='small'>$(Format-Html $RiskMeaning[$f.Level])</p>$cautionHtml</div>
+<div class='ringbox b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><span>Maturity: $(Format-Html $o.Band.Name)</span></div></div>
+$tiles</section>
+"@
+
+    $seg = { param($n, $cls, $label) if ([int]$n -gt 0) { "<i class='$cls' style='flex:$([int]$n)' title='$($label): $([int]$n)'></i>" } else { '' } }
+    $bar = "<div class='stack big' role='img' aria-label='Urgent $($f.Urgent), high risk $($f.High), medium $($f.Medium), low $($f.Low)'>$(& $seg $f.Urgent 'u' 'Urgent')$(& $seg $f.High 'h' 'High risk')$(& $seg $f.Medium 'm' 'Medium')$(& $seg $f.Low 'l' 'Low')</div>"
+    $legend = "<ul class='legend'><li><i class='i-fail'></i><b>$($f.Urgent)</b> Urgent (Critical severity)</li><li><i class='i-warn'></i><b>$($f.High)</b> High risk (High severity)</li><li><i class='i-mod'></i><b>$($f.Medium)</b> Medium</li><li><i class='i-na'></i><b>$($f.Low)</b> Low</li></ul>"
+    $sevMeaning = @{ Critical = 'Urgent: contain within 30 days'; High = 'High risk: standardize within 60 days'; Medium = 'Plan within 90 days'; Low = 'Improve when convenient' }
+    $sevRows = @(foreach ($s in $SeverityOrder) {
+            $fails = @($M.Actions | Where-Object { $_.Finding.Status -eq 'Fail' -and $_.Finding.Severity -eq $s }).Count
+            $warns = @($M.Actions | Where-Object { $_.Finding.Status -eq 'Warning' -and $_.Finding.Severity -eq $s }).Count
+            $share = if ($f.Fixes -gt 0) { [int][math]::Round(100 * ($fails + $warns) / $f.Fixes, 0) } else { 0 }
+            [pscustomobject]@{ Severity = $s; 'What it means' = $sevMeaning[$s]; Failed = $fails; 'Partly met' = $warns; Total = ($fails + $warns); 'Share of all fixes' = "$share%" }
+        })
+    $fixes = "<section class='panel' id='fixes'><h2>Recommended fixes by urgency</h2><p class='lead'>A fix is an open gap: a control that failed or is only partly met. Urgent means Critical severity and high risk means High severity, the two groups the roadmap puts first. Findings that share a root cause count once.</p><div class='twocol'><div>$bar<p class='chartnote'>$($f.UrgentOrHigh) of $($f.Fixes) fixes are urgent or high risk ($($f.Share)%).</p></div><div>$legend</div></div>$(Format-HtmlTable -Rows $sevRows -Columns @('Severity', 'What it means', 'Failed', 'Partly met', 'Total', 'Share of all fixes') -ChipColumns @('Severity'))</section>"
+
+    $li = ''
+    $rank = 0
+    foreach ($r in @($x.Top)) {
+        $rank++
+        $fd = $r.Finding
+        $related = ''
+        if (@($r.Entry.Related).Count -gt 1) { $related = " <span class='small'>Also counted in $(Format-Html ((@($r.Entry.Related | Select-Object -Skip 1)) -join ', '))</span>" }
+        $val = Get-ShortText $(if ($fd.Value) { $fd.Value } else { $fd.Detail }) 190
+        $act = Get-FirstSentence $fd.Recommendation 220
+        $actHtml = if ($act) { "<div class='a'>$(Format-Html $act)</div>" } else { '' }
+        $whyTxt = Get-WhyText $fd
+        if ($act -and $whyTxt) { $actHtml += "<div class='w'>$(Format-Html $whyTxt)</div>" }
+        $actHtml += "<div class='rt'><b>Suggested owner:</b> $(Format-Html $r.Role) &middot; <b>Effort:</b> $(Format-Html $r.Effort)</div>"
+        $li += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusChip $fd.Status) $(Format-SeverityChip $fd.Severity) <a href='report.html#f-$($fd.Key)'>$(Format-Html $fd.Title)</a> <span class='fid'>$(Format-Html $fd.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
+    }
+    $more = @($x.Hot).Count - $rank
+    if ($li) { $topBody = "<ol class='fixlist'>$li</ol>" + $(if ($more -gt 0) { "<p class='small' style='margin-top:10px'>$more more urgent or high-risk fix(es) are listed in the roadmap of the <a href='report.html#roadmap'>full report</a>.</p>" } else { '' }) }
+    else { $topBody = '<p>No urgent or high-risk fixes are open.</p>' }
+    $top = "<section class='panel' id='top'><h2>Urgent and high-risk fixes</h2><p class='lead'>The most important fixes first: urgent (Critical) before high risk (High), failed controls before partly met ones. Each title opens the finding in the full report.</p>$topBody</section>"
+
+    $roleRows = @($x.ByRole | ForEach-Object { [pscustomobject]@{ 'Suggested owner' = $_.Role; Urgent = $_.Urgent; 'High risk' = $_.High; Total = $_.Total; 'Quick wins' = $_.QuickWins } })
+    $effortHelp = @{ 'Quick win' = 'a setting an administrator can change'; 'Policy or process change' = 'needs a decision or a procedure'; 'Project' = 'needs planning and time' }
+    $effortCards = "<div class='diffgrid'>" + ((@($x.ByEffort | ForEach-Object { "<div class='mini'><b>$($_.Count)</b><span>$(Format-Html $_.Effort): $(Format-Html $effortHelp[$_.Effort])</span></div>" })) -join '') + '</div>'
+    $ownersBody = if ($roleRows.Count -gt 0) { "$effortCards$(Format-HtmlTable -Rows $roleRows -Columns @('Suggested owner', 'Urgent', 'High risk', 'Total', 'Quick wins') -BarColumn 'Total')" } else { '<p class=''small''>No urgent or high-risk fixes, so no one needs to act urgently.</p>' }
+    $owners = "<section class='panel' id='owners'><h2>Who needs to act</h2><p class='lead'>The urgent and high-risk fixes by the role best placed to make them, and how much work they are. The suggested owner is a starting point; adjust it for your organization.</p>$ownersBody</section>"
+
+    $areaRows = @($x.ByArea | Select-Object -First 8 | ForEach-Object { [pscustomobject]@{ Area = "$($_.Topic). $($_.Name)"; Urgent = $_.Urgent; 'High risk' = $_.High; Total = $_.Total; Maturity = $(if ($null -ne $_.Score) { "$($_.Band) $($_.Score)%" } else { 'Not scored' }) } })
+    $areasBody = if ($areaRows.Count -gt 0) { Format-HtmlTable -Rows $areaRows -Columns @('Area', 'Urgent', 'High risk', 'Total', 'Maturity') -BarColumn 'Total' } else { "<p class='small'>No area has an urgent or high-risk fix.</p>" }
+    $areas = "<section class='panel' id='areas'><h2>Where the risk is concentrated</h2><p class='lead'>The assessment areas that hold the most urgent and high-risk fixes, with each area's maturity.</p>$areasBody</section>"
+
+    $planDefs = @(
+        @('Contain', 'Contain', 'Days 0-30', 'Critical gaps and partly met critical controls'),
+        @('Standardize', 'Standardize', 'Days 31-60', 'High-severity items and medium gaps'),
+        @('Automate', 'Automate and measure', 'Days 61-90', 'Medium partials and low gaps'),
+        @('Optimize', 'Optimize', 'Beyond 90 days', 'Low-severity improvements')
+    )
+    $planCards = "<div class='diffgrid'>" + ((@($planDefs | ForEach-Object { "<div class='mini'><b>$($x.Plan[$_[0]])</b><span>$(Format-Html $_[1]) ($(Format-Html $_[2])): $(Format-Html $_[3])</span></div>" })) -join '') + '</div>'
+    $plan = "<section class='panel' id='plan'><h2>30/60/90-day plan at a glance</h2><p class='lead'>How many fixes fall into each window of the roadmap. The full report lists every item with its owner and effort.</p>$planCards<p class='small'>See the <a href='report.html#roadmap'>roadmap</a> in the full report.</p></section>"
+
+    $trend = ''
+    if ($drift -and $drift.Used -gt 0) {
+        $trendRows = @($drift.History | Select-Object -Last 8 | ForEach-Object { [pscustomobject]@{ Run = $_.Run; 'Risk level' = $_.RiskLevel; Urgent = $_.UrgentFixes; 'High risk' = $_.HighRiskFixes; 'Recommended fixes' = $_.RecommendedFixes; 'Maturity %' = $_.Maturity } })
+        [array]::Reverse($trendRows)
+        $trend = "<section class='panel' id='trend'><h2>Trend</h2><p class='lead'>This run against the $($drift.Used) earlier run(s) of this tenant found next to it. The <a href='drift-report.html'>tenant configuration drift report</a> shows what changed.</p>$(Format-HtmlTable -Rows $trendRows -Columns @('Run', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Maturity %') -ChipColumns @('Risk level') -Class 'st')</section>"
+    }
+
+    $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
+    $covTotal = @($M.Coverage).Count
+    $okPct = if ($M.Health.Total -gt 0) { [int][math]::Round(100 * $M.Health.Ok / $M.Health.Total, 0) } else { 100 }
+    $covText = if ($covTotal -gt 0) { "$autoCov of $covTotal checklist items have an automated check; the rest need a manual review." } else { 'The checklist was not available, so coverage is not calculated.' }
+    $levels = "<ul><li><b>Critical</b>: an urgent control is failing.</li><li><b>High</b>: no urgent control is failing, but one is only partly met or a high-risk control is failing.</li><li><b>Moderate</b>: no urgent gap and no failing high-risk control, but a high-risk control is partly met or a medium-risk control is failing.</li><li><b>Low</b>: nothing above that is open.</li></ul>"
+    $scope = "<section class='panel' id='scope'><h2>How to read this overview</h2><ul class='notes'><li><b>Severity</b> is the checklist's default priority for the control: how serious it is if it is a gap. Adjust it for the customer's likelihood and impact.</li><li><b>Overall risk</b> is the worst open gap. $levels</li><li><b>Scope:</b> $(Format-Html $covText) $($M.Health.Ok) of $($M.Health.Total) API calls succeeded ($okPct%). Anything that could not be read is Not verified, never a pass.</li><li>Results are a point-in-time, read-only snapshot. The <a href='report.html'>full report</a> has every finding with its evidence, why it matters and Microsoft Learn links.</li></ul></section>"
+
+    $items = New-Object System.Collections.ArrayList
+    foreach ($i in @(@('#overview', 'Overview'), @('#fixes', 'Fixes'), @('#top', 'Top fixes'), @('#owners', 'Who acts'), @('#areas', 'Areas'), @('#plan', 'Plan'))) { [void]$items.Add($i) }
+    if ($trend) { [void]$items.Add(@('#trend', 'Trend')) }
+    [void]$items.Add(@('#scope', 'How to read'))
+    [void]$items.Add(@('report.html', 'Full report'))
+    foreach ($p in @($M.Pages | Where-Object { $_ -and $_.File -ne 'executive-overview.html' })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
+    $body = $verdict + $fixes + $top + $owners + $areas + $plan + $trend + $scope
+    return (Get-HtmlPage -Title 'Executive overview' -Hero (Get-HtmlPageHero 'Executive overview' $M) -Nav (Get-HtmlNavBar $items) -Body $body -BodyClass 'exec')
+}
+
+# ---- tenant configuration drift
+# "Got worse" and "New problem" are drift; the Coverage kind lists changes in what could be verified, which are not.
+function Get-HtmlDriftGlance {
+    param($D)
+    $cur = $D.Current
+    $prev = $D.Previous
+    $first = $D.First
+    $latest = @($D.Latest)
+    $tableKinds = @($DriftTables | ForEach-Object { $_.Label } | Select-Object -Unique)
+    $ctl = @($latest | Where-Object { $_.Kind -eq 'Control' })
+    $worse = @($ctl | Where-Object { $_.Direction -eq 'worse' }).Count
+    $better = @($ctl | Where-Object { $_.Direction -eq 'better' }).Count
+    $cfg = @($latest | Where-Object { $tableKinds -contains $_.Kind }).Count
+    $envE = @($latest | Where-Object { $_.Kind -eq 'Environment' })
+    $agE = @($latest | Where-Object { $_.Kind -eq 'Agent' })
+    $count = { param($list, $what) @($list | Where-Object { $_.Change -eq $what }).Count }
+    $tiles = New-Object System.Collections.ArrayList
+    $scoreNow = if ($null -ne $cur.Score) { "$($cur.Score)%" } else { 'n/a' }
+    [void]$tiles.Add(@($scoreNow, 'Maturity score', 'neutral', (Format-Delta $prev.Score $cur.Score 'up' ' points')))
+    [void]$tiles.Add(@($cur.Fix.UrgentOrHigh, 'Urgent and high-risk fixes', $(if ($cur.Fix.UrgentOrHigh -gt $prev.Fix.UrgentOrHigh) { 'bad' } elseif ($cur.Fix.UrgentOrHigh -lt $prev.Fix.UrgentOrHigh) { 'good' } else { 'neutral' }), (Format-Delta $prev.Fix.UrgentOrHigh $cur.Fix.UrgentOrHigh 'down')))
+    [void]$tiles.Add(@($worse, 'Controls that got worse', $(if ($worse -gt 0) { 'bad' } else { 'good' }), ''))
+    [void]$tiles.Add(@($better, 'Controls improved or resolved', $(if ($better -gt 0) { 'good' } else { 'neutral' }), ''))
+    [void]$tiles.Add(@($cfg, 'Tenant configuration changes', $(if ($cfg -gt 0) { 'warn' } else { 'good' }), ''))
+    [void]$tiles.Add(@("$(& $count $envE 'Added') / $(& $count $envE 'Removed') / $(& $count $envE 'Changed')", 'Environments added / removed / changed', $(if ($envE.Count -gt 0) { 'warn' } else { 'good' }), ''))
+    [void]$tiles.Add(@("$(& $count $agE 'Added') / $(& $count $agE 'Removed') / $(& $count $agE 'Changed')", 'Agents added / removed / changed', $(if ($agE.Count -gt 0) { 'warn' } else { 'good' }), ''))
+    $tileHtml = "<div class='tiles' aria-label='Changes since the previous run'>" + ((@($tiles | ForEach-Object { "<div class='tile $($_[2])'><b>$(Format-Html $_[0])</b><span>$(Format-Html $_[1])</span>$($_[3])</div>" })) -join '') + '</div>'
+    $net = ''
+    if ($D.Used -gt 1) {
+        $fs = if ($null -ne $first.Score) { "$($first.Score)%" } else { 'not rated' }
+        $net = "<p>Since the first run ($(Format-Html (Format-RunDate $first.When -DateOnly))): maturity $fs to $scoreNow, urgent and high-risk fixes $($first.Fix.UrgentOrHigh) to $($cur.Fix.UrgentOrHigh), recommended fixes $($first.Fix.Fixes) to $($cur.Fix.Fixes).</p>"
+    }
+    $range = "$($D.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
+    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$tileHtml$net</section>"
+}
+
+function Get-HtmlDriftTrend {
+    param($D)
+    $runs = @($D.Runs)
+    $labels = @(Get-RunLabel $runs)
+    $scores = @($runs | ForEach-Object { $_.Score })
+    $scoreChart = Format-LineChartSvg -Values $scores -Labels $labels -Title 'Maturity score per run' -Max 100 -Unit '%'
+    $fixChart = Format-FixChartSvg -Runs $runs
+    $legend = "<ul class='legend' style='display:flex;gap:16px;flex-wrap:wrap;margin-top:6px'><li><i class='i-fail'></i> Urgent</li><li><i class='i-warn'></i> High risk</li><li><i class='i-na'></i> Other fixes</li></ul>"
+    $rows = @($D.History | ForEach-Object {
+            [pscustomobject]@{
+                Run = $_.Run; Script = $_.ScriptVersion; 'Maturity %' = $_.Maturity; 'Risk level' = $_.RiskLevel; Urgent = $_.UrgentFixes; 'High risk' = $_.HighRiskFixes; 'Recommended fixes' = $_.RecommendedFixes
+                Fail = $_.Fail; Warning = $_.Warning; Pass = $_.Pass; 'Not verified' = $_.NotVerified; 'API calls ok %' = $_.ApiCallsSucceeded; Scope = $_.Scope; 'This run' = $_.ThisRun
+            }
+        })
+    [array]::Reverse($rows)
+    $tbl = Format-HtmlTable -Rows $rows -Columns @('Run', 'Script', 'Maturity %', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Fail', 'Warning', 'Pass', 'Not verified', 'API calls ok %', 'Scope', 'This run') -ChipColumns @('Risk level') -Class 'st' -Limit 12 -MoreLabel 'runs'
+    return "<section class='panel' id='trend'><h2>Trend across $($runs.Count) runs</h2><p class='lead'>The statistics of each run side by side. Each run is read from its own folder: run-summary.json and findings.json. The same table is in drift-history.csv.</p><div class='twocol'><div><h3 style='margin-top:0'>Maturity score</h3>$scoreChart</div><div><h3 style='margin-top:0'>Recommended fixes</h3>$fixChart$legend</div></div><h3>Run history</h3>$tbl</section>"
+}
+
+function Get-HtmlDriftControl {
+    param($D)
+    $ctl = @($D.Latest | Where-Object { $_.Kind -eq 'Control' })
+    $order = { $SeverityOrder.IndexOf([string]$_.Severity) }
+    $view = {
+        param($events, [bool]$values)
+        $rows = @($events | Sort-Object @{ Expression = $order }, Id | ForEach-Object {
+                [pscustomobject]@{ Control = $_.Item; Severity = $_.Severity; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After }
+            })
+        if ($values) { return (Format-HtmlTable -Rows $rows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -HtmlColumns @('Change') -WideColumns @('Control', 'Was', 'Now') -Limit 15 -MoreLabel 'changes') }
+        return (Format-HtmlTable -Rows $rows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -HtmlColumns @('Change') -WideColumns @('Control') -Limit 15 -MoreLabel 'changes')
+    }
+    $groups = @(
+        @('Got worse or new problems', @($ctl | Where-Object { $_.Direction -eq 'worse' }), $false, $true),
+        @('Improved or resolved', @($ctl | Where-Object { $_.Direction -eq 'better' }), $false, $true),
+        @('Risks accepted since the previous run', @($ctl | Where-Object { $_.Change -eq 'Risk accepted' }), $false, $false),
+        @('Value changed (same result, different configuration or count)', @($ctl | Where-Object { $_.Change -eq 'Value changed' }), $true, $false)
+    )
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='controls'><h2>Controls that drifted since the previous run</h2><p class='lead'>Each control is matched on its check ID and title. Pass, Warning and Fail are compared; a control that moved from Info or Not verified into Warning or Fail counts as a new problem. Usage lists and the KPI summary are left out of the value comparison because they change with use, not with configuration.</p>")
+    $any = $false
+    foreach ($g in $groups) {
+        $ev = @($g[1])
+        if ($ev.Count -eq 0) { continue }
+        $any = $true
+        $open = if ($g[3]) { ' open' } else { '' }
+        [void]$sb.Append("<details class='sub'$open><summary>$(Format-Html $g[0]) ($($ev.Count))</summary>$(& $view $ev ([bool]$g[2]))</details>")
+    }
+    if (-not $any) { [void]$sb.Append('<p>No control changed its result or its value since the previous run.</p>') }
+    $cov = @($D.Latest | Where-Object { $_.Kind -eq 'Coverage' })
+    if ($cov.Count -gt 0) {
+        $covRows = @($cov | Sort-Object @{ Expression = $order }, Id | ForEach-Object { [pscustomobject]@{ Control = $_.Item; Severity = $_.Severity; Change = $_.Change; Was = $_.Before; Now = $_.After } })
+        [void]$sb.Append("<details class='sub'><summary>Coverage changes, not drift ($($cov.Count))</summary><p class='small'>A control that could not be read (or was not run) in one of the two runs. Check the scope of each run in the run history before you read these as changes in the tenant.</p>$(Format-HtmlTable -Rows $covRows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -WideColumns @('Control') -Limit 15 -MoreLabel 'changes')</details>")
+    }
+    [void]$sb.Append('</section>')
+    return $sb.ToString()
+}
+
+function Get-HtmlDriftConfig {
+    param($D)
+    $kinds = @($DriftTables | ForEach-Object { $_.Label } | Select-Object -Unique)
+    $ev = @($D.Latest | Where-Object { $kinds -contains $_.Kind })
+    $body = ''
+    if ($ev.Count -gt 0) {
+        $rows = @($ev | Sort-Object Kind, Item | ForEach-Object { [pscustomobject]@{ Type = $_.Kind; Item = $_.Item; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After } })
+        $body = Format-HtmlTable -Rows $rows -Columns @('Type', 'Item', 'Change', 'Was', 'Now') -HtmlColumns @('Change') -WideColumns @('Item', 'Was', 'Now') -Limit 20 -MoreLabel 'changes'
+    }
+    else { $body = '<p>No change was found in the configuration tables that both runs could read.</p>' }
+    $cmp = Format-HtmlTable -Rows @($D.Tables | ForEach-Object { [pscustomobject]@{ Table = $_.Table; 'Compared in both runs' = $(if ($_.Compared -gt 0) { 'Yes' } else { 'Not in both runs' }); 'Rows now' = $(if ($_.Compared -gt 0) { $_.Rows } else { '' }); Changes = $(if ($_.Compared -gt 0) { $_.Changes } else { '' }) } }) -Columns @('Table', 'Compared in both runs', 'Rows now', 'Changes')
+    return "<section class='panel' id='config'><h2>Tenant configuration changes</h2><p class='lead'>The tenant settings, data policies, admin role members, Conditional Access policies, environment groups and environment settings that both runs could read, compared row by row. An empty list is only meaningful for a table that was compared in both runs.</p>$body<details class='sub'><summary>Which tables were compared</summary>$cmp</details></section>"
+}
+
+function Get-HtmlDriftEntity {
+    param($D, [string]$Kind, [string]$Id, [string]$Heading, [string]$Lead)
+    $ev = @($D.Latest | Where-Object { $_.Kind -eq $Kind })
+    if ($ev.Count -eq 0) { $body = "<p>No $($Kind.ToLower()) was added, removed or changed since the previous run, or the earlier run has no $($Kind.ToLower()) export to compare.</p>" }
+    else {
+        $rows = @($ev | Sort-Object @{ Expression = { switch ($_.Direction) { 'worse' { 0 } 'better' { 2 } default { 1 } } } }, Item | ForEach-Object { [pscustomobject]@{ $Kind = $_.Item; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After; Rating = $_.Severity } })
+        $body = Format-HtmlTable -Rows $rows -Columns @($Kind, 'Change', 'Was', 'Now', 'Rating') -HtmlColumns @('Change') -ChipColumns @('Rating') -WideColumns @('Was', 'Now') -Limit 20 -MoreLabel 'changes'
+    }
+    return "<section class='panel' id='$Id'><h2>$(Format-Html $Heading)</h2><p class='lead'>$(Format-Html $Lead)</p>$body</section>"
+}
+
+function Get-HtmlDriftRecurring {
+    param($D)
+    $rec = @($D.Recurring)
+    if ($rec.Count -eq 0) { return '' }
+    $rows = @($rec | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Control = $_.Control; Severity = $_.Severity; 'Slipped back' = $_.SlippedBack; 'Results over the runs' = $_.Trail; 'Latest result' = $_.Latest } })
+    return "<section class='panel' id='recurring'><h2>Controls that keep drifting</h2><p class='lead'>Controls that were fixed and then slipped back at least once across the runs. A fix that does not stay fixed needs an owner, a policy or automation, not another one-off change.</p>$(Format-HtmlTable -Rows $rows -Columns @('Id', 'Control', 'Severity', 'Slipped back', 'Results over the runs', 'Latest result') -ChipColumns @('Severity') -WideColumns @('Control') -Limit 15 -MoreLabel 'controls')</section>"
+}
+
+function Get-HtmlDriftKpi {
+    param($D)
+    $kpis = @($D.Kpis)
+    if ($kpis.Count -eq 0) { return '' }
+    $show = @($D.Runs | Select-Object -Last 6)
+    $cols = @(Get-RunLabel $show)
+    $rows = @(foreach ($k in $kpis) {
+            $o = [ordered]@{ Metric = $k.Metric }
+            $vals = @($k.Values)
+            $tail = @($vals | Select-Object -Last 6)
+            for ($i = 0; $i -lt $cols.Count; $i++) {
+                $v = if ($i -lt $tail.Count) { $tail[$i] } else { $null }
+                $o[$cols[$i]] = if ($null -eq $v) { '' } else { "$v" }
+            }
+            $o['Change'] = if ($k.Change) { "<span class='dl $(if ($k.Class -eq 'neutral') { 'flat' } else { $k.Class })'>$(Format-Html $k.Change)</span>" } else { '' }
+            $o['Trend'] = Format-SparklineSvg $vals
+            [pscustomobject]$o
+        })
+    $columns = @('Metric') + $cols + @('Change', 'Trend')
+    return "<section class='panel' id='kpis'><h2>Governance KPI trend</h2><p class='lead'>The governance KPIs of each run (the most recent $($show.Count) are shown). Change compares this run with the previous one: green is an improvement, red is a step backward. The same numbers are in run-summary.json.</p>$(Format-HtmlTable -Rows $rows -Columns $columns -HtmlColumns @('Change', 'Trend'))</section>"
+}
+
+function Get-HtmlDriftArea {
+    param($D)
+    $show = @($D.Runs | Select-Object -Last 6)
+    $showLabels = @(Get-RunLabel $show)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='areas'><h2>Maturity by assessment area</h2><p class='lead'>The score of each of the 18 areas in the most recent $($show.Count) runs, colored by maturity band (below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading). A blank cell means the area had no scored checks in that run.</p>")
+    [void]$sb.Append("<div class='tablewrap'><table class='data'><thead><tr><th scope='col'>Area</th>")
+    foreach ($l in $showLabels) { [void]$sb.Append("<th scope='col'>$(Format-Html $l)</th>") }
+    [void]$sb.Append("<th scope='col'>Change</th><th scope='col'>Since first run</th></tr></thead><tbody>")
+    foreach ($a in @($D.Areas)) {
+        [void]$sb.Append("<tr><td><b>$($a.Topic)</b> $(Format-Html $a.Name)</td>")
+        $tail = @($a.Values | Select-Object -Last 6)
+        for ($i = 0; $i -lt $show.Count; $i++) {
+            $v = if ($i -lt $tail.Count) { $tail[$i] } else { $null }
+            if ($null -eq $v) { [void]$sb.Append("<td class='hm hm-none'></td>"); continue }
+            $band = Get-MaturityBand ([int]$v) 0
+            [void]$sb.Append("<td class='hm hm-$($band.Key)'>$v%</td>")
+        }
+        [void]$sb.Append("<td>$(Format-Delta $a.Was $a.Now 'up' ' points')</td><td>$(if ($null -ne $a.SinceFirst) { Format-Delta 0 $a.SinceFirst 'up' ' points' } else { '' })</td></tr>")
+    }
+    [void]$sb.Append('</tbody></table></div></section>')
+    return $sb.ToString()
+}
+
+function Get-HtmlDriftHistory {
+    param($D)
+    $ev = @($D.Events | Where-Object { $_.Kind -ne 'Coverage' } | Sort-Object @{ Expression = 'Run'; Descending = $true }, Kind, Item | Select-Object -First 1500)
+    if ($ev.Count -eq 0) { return '' }
+    $rows = @($ev | ForEach-Object { [pscustomobject]@{ Run = (Format-RunDate $_.Run -DateOnly); Type = $_.Kind; Item = $_.Item; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After } })
+    $total = @($D.Events | Where-Object { $_.Kind -ne 'Coverage' }).Count
+    $cap = if ($total -gt $ev.Count) { " The newest $($ev.Count) of $total are shown; all of them are in drift-changes.csv." } else { ' The same list is in drift-changes.csv.' }
+    return "<section class='panel' id='history'><h2>Every change between runs</h2><p class='lead'>All the changes found between each pair of consecutive runs, newest first. Run is the date of the later run of the pair.$cap</p>$(Format-HtmlTable -Rows $rows -Columns @('Run', 'Type', 'Item', 'Change', 'Was', 'Now') -HtmlColumns @('Change') -WideColumns @('Item', 'Was', 'Now') -Class 'st' -Limit 25 -MoreLabel 'changes')</section>"
+}
+
+function Get-HtmlDriftNote {
+    param($D)
+    $items = New-Object System.Collections.ArrayList
+    $where = if ($script:Redaction.Active) { 'the folder that holds the earlier runs' } else { "<b>$(Format-Html $D.Root)</b>" }
+    [void]$items.Add("Earlier runs were looked for in $where`: $($D.Looked) folder(s) with a run summary, $($D.Used) used. Only runs of this tenant that were not made with -Redact are used, the most recent $($script:HistoryRunLimit) at most (-MaxHistoryRuns). Change the folder with -HistoryPath; turn this page off with -SkipDrift.")
+    foreach ($n in @($D.Notes)) { [void]$items.Add((Format-Html $n)) }
+    [void]$items.Add('Controls are matched on check ID and title, environments and agents on their ID, and configuration table rows on their key columns. Dates, times and "days from today" are ignored when two values are compared. The page counts a control that moved from Info or Not verified into Warning or Fail as a new problem, so its numbers can differ a little from Since the last run (-BaselinePath).')
+    [void]$items.Add('Earlier runs are only read. Nothing in them or in the tenant is changed.')
+    if ($script:Redaction.Active) { [void]$items.Add('Redacted output: the earlier wording of a value is not shown (it can name things that no longer exist). Names from earlier runs are replaced like every other name.') }
+    $skipHtml = ''
+    if (@($D.Skipped).Count -gt 0) {
+        $skipHtml = "<details class='sub'><summary>Folders that were looked at but not used ($(@($D.Skipped).Count))</summary>$(Format-HtmlTable -Rows @($D.Skipped | ForEach-Object { [pscustomobject]@{ Folder = $(if ($script:Redaction.Active) { '' } else { $_.Folder }); Reason = $_.Reason } }) -Columns @('Folder', 'Reason') -WideColumns @('Reason') -Limit 15 -MoreLabel 'folders')</details>"
+    }
+    $li = (@($items | ForEach-Object { "<li>$_</li>" })) -join ''
+    return "<section class='panel' id='notes'><h2>About this comparison</h2><ul class='notes'>$li</ul>$skipHtml</section>"
+}
+
+function Get-HtmlDrift {
+    param($M)
+    $d = $M.Drift
+    $sections = (Get-HtmlDriftGlance $d) + (Get-HtmlDriftTrend $d) + (Get-HtmlDriftControl $d) + (Get-HtmlDriftConfig $d) +
+    (Get-HtmlDriftEntity -D $d -Kind 'Environment' -Id 'environments' -Heading 'Environment changes' -Lead 'Environments that were added, removed or changed since the previous run: type, management, security group, retention, state, audit settings, System Administrator count and risk rating. Better or worse follows the change in the environment risk score.') +
+    (Get-HtmlDriftEntity -D $d -Kind 'Agent' -Id 'agents' -Heading 'Agent changes' -Lead 'Copilot Studio agents that were added, removed or changed since the previous run: name, environment, owner, authentication, channels, publishing and risk rating. Better or worse follows the change in the agent risk score.') +
+    (Get-HtmlDriftRecurring $d) + (Get-HtmlDriftKpi $d) + (Get-HtmlDriftArea $d) + (Get-HtmlDriftHistory $d) + (Get-HtmlDriftNote $d)
+    $items = New-Object System.Collections.ArrayList
+    foreach ($i in @(@('#glance', 'At a glance'), @('#trend', 'Trend'), @('#controls', 'Controls'), @('#config', 'Configuration'), @('#environments', 'Environments'), @('#agents', 'Agents'))) { [void]$items.Add($i) }
+    if (@($d.Recurring).Count -gt 0) { [void]$items.Add(@('#recurring', 'Keeps drifting')) }
+    foreach ($i in @(@('#kpis', 'KPIs'), @('#areas', 'Areas'), @('#history', 'All changes'), @('#notes', 'About'))) { [void]$items.Add($i) }
+    [void]$items.Add(@('report.html', 'Full report'))
+    foreach ($p in @($M.Pages | Where-Object { $_ -and $_.File -ne 'drift-report.html' })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
+    return (Get-HtmlPage -Title 'Tenant configuration drift' -Hero (Get-HtmlPageHero 'Tenant configuration drift' $M) -Nav (Get-HtmlNavBar $items) -Body $sections -BodyClass 'drift')
+}
+
+# Every change found between runs, one row each, for drift-changes.csv.
+function Get-DriftChangeRow {
+    param($D)
+    return @($D.Events | Sort-Object @{ Expression = 'Run'; Descending = $true }, Kind, Item | ForEach-Object {
+            [pscustomobject][ordered]@{
+                Run = (Format-RunDate $_.Run); ComparedWith = (Format-RunDate $_.Since); Type = $_.Kind; CheckId = $_.Id; Item = $_.Item; Change = $_.Change
+                Direction = $_.Direction; Severity = $_.Severity; Was = $_.Before; Now = $_.After
+            }
+        })
+}
+
+# Builds the extra pages, File => HTML. A page that fails to build is replaced by a short notice (and listed under Limitations), so a link in the report never leads nowhere.
+function Get-InsightPage {
+    param($M)
+    $pages = [ordered]@{}
+    foreach ($p in @($M.Pages | Where-Object { $_ })) {
+        $file = [string]$p.File
+        try { $pages[$file] = $(if ($file -eq 'drift-report.html') { Get-HtmlDrift $M } else { Get-HtmlExecutive $M }) }
+        catch {
+            Add-Limitation 'Report pages' "$($p.Label) could not be built, so the page only says so: $($_.Exception.Message)"
+            try {
+                $note = "<section class='panel'><h2>$(Format-Html $p.Label)</h2><p>This page could not be built. The reason is listed under Limitations in the <a href='report.html'>full report</a>.</p></section>"
+                $pages[$file] = Get-HtmlPage -Title ([string]$p.Label) -Hero (Get-HtmlPageHero ([string]$p.Label) $M) -Nav (Get-HtmlNavBar @(, @('report.html', 'Full report'))) -Body $note -BodyClass ''
+            }
+            catch { $pages[$file] = "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>$(Format-Html $p.Label)</title></head><body><p>This page could not be built. See the full report.</p></body></html>" }
+        }
+    }
+    return $pages
 }
 
 # ---- redaction (-Redact share-safe mode)
@@ -8002,7 +9350,30 @@ function Invoke-Review {
     $matText = if ($ov.Rated) { "$($ov.Band.Name) ($($ov.Score)%)$(if ($ov.Provisional) { ', provisional' })" } else { "not rated (only $($ov.Scored) check(s) returned a result)" }
     Write-Host "Maturity: $matText; Critical gaps: $($ov.CriticalFail); High gaps: $($ov.HighFail)" -ForegroundColor Green
     Write-Host "Report: $html"
-    if ($OpenReport) { Start-Process $html }
+    if ($script:ExtraReports.Contains('executive-overview.html') -and $script:Executive) {
+        $fx = $script:Executive.Fix
+        $riskText = if ($fx.Level -eq 'Unrated') { 'not rated' } else { $fx.Level }
+        Write-Information "Executive overview: $($script:ExtraReports['executive-overview.html'])" -InformationAction Continue
+        Write-Information "  Overall risk: $riskText. $($fx.Urgent) urgent and $($fx.High) high-risk fix(es) among $($fx.Fixes) recommended." -InformationAction Continue
+    }
+    if ($script:ExtraReports.Contains('drift-report.html')) {
+        $dm = $script:DriftModel
+        $dctl = @($dm.Latest | Where-Object { $_.Kind -eq 'Control' })
+        $scoreWas = if ($null -ne $dm.Previous.Score) { "$($dm.Previous.Score)%" } else { 'not rated' }
+        $scoreNow = if ($null -ne $dm.Current.Score) { "$($dm.Current.Score)%" } else { 'not rated' }
+        Write-Information "Tenant configuration drift: $($script:ExtraReports['drift-report.html'])" -InformationAction Continue
+        Write-Information "  Compared with $($dm.Used) earlier run(s) of this tenant. Since the previous run: maturity $scoreWas to $scoreNow; $(@($dctl | Where-Object { $_.Direction -eq 'worse' }).Count) control(s) got worse, $(@($dctl | Where-Object { $_.Direction -eq 'better' }).Count) improved." -InformationAction Continue
+    }
+    elseif (-not $script:RunDrift) { Write-Information 'Tenant configuration drift: skipped (-SkipDrift).' -InformationAction Continue }
+    elseif ($script:DriftModel) {
+        $why = if ($script:DriftModel.Root) { "no earlier run of this tenant was found in $($script:DriftModel.Root)" } else { 'the folder that holds earlier runs could not be found' }
+        if (@($script:DriftModel.Skipped).Count -gt 0) { $why += " ($(@($script:DriftModel.Skipped).Count) run folder(s) there were not used, for example: $(@($script:DriftModel.Skipped)[0].Reason))" }
+        Write-Information "Tenant configuration drift: not written because $why. Run the review again to build a history (see -HistoryPath)." -InformationAction Continue
+    }
+    if ($OpenReport) {
+        Start-Process $html
+        foreach ($p in @($script:ExtraReports.Values)) { Start-Process $p }
+    }
 }
 
 if (-not $env:PPCS_DOTSOURCE) { Invoke-Review }

@@ -10,7 +10,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 - **Say what you could not confirm.** If a setting might exist but the API data does not show it (for example HTTP endpoint filtering rules, or a missing flow trigger setting), report Warning or Info and say so. Never present "not seen" as "does not exist".
 - **US English** in all text.
 - **Opt-in sign-ins.** A check that needs a PowerShell module with its own sign-in (MSCommerce, MicrosoftTeams) runs only behind a switch (`-UseAdminModules`). It imports a module that is already installed, runs read cmdlets only, never installs a module or signs a session out, and states in the report when the module cannot confirm the tenant.
-- **Redactable output.** `-Redact` replaces names at the output boundary, so every file the script writes must go through it: write CSV with `Export-SafeCsv`, JSON through `Protect-Object` and HTML through `Protect-Html`, and build file names from redacted text (`Protect-Text`). A new evidence or usage column that holds a name of an environment, agent, app, flow, site, policy, group or person belongs in `$script:RedactionColumns` or `$script:RedactionUserColumns`. The check after writing scans every text file in the output folder, so a file that skips redaction shows up as a warning.
+- **Redactable output.** `-Redact` replaces names at the output boundary, so every file the script writes must go through it: write CSV with `Export-SafeCsv`, JSON through `Protect-Object` and HTML through `Protect-Html` (`Write-HtmlPage` does this for the extra pages next to `report.html`), and build file names from redacted text (`Protect-Text`). A new evidence or usage column that holds a name of an environment, agent, app, flow, site, policy, group or person belongs in `$script:RedactionColumns` or `$script:RedactionUserColumns`. The check after writing scans every text file in the output folder, so a file that skips redaction shows up as a warning.
 
 ## Script encoding
 
@@ -24,6 +24,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 4. **Add an owner rule** to `$OwnerRules` in `Get-OwnerRoute`: the role best placed to fix it and an effort level (Quick win, Policy or process change, Project), with the same ordering rule. A finding with no rule falls back to its area's default owner. A new role must also be added to `$OwnerRoles`, which builds the Owner filter in the report.
 5. **Update the README**: add an entry to the check reference under the right area (a bullet that starts with the ID, then the check title, how it is rated, Do and Why, Learn links). Keep the Do, Why and Learn text identical to the script. `tools\Test-ReadmeCoverage.ps1` skips a finding whose ID or title is built from a variable (for example a table-driven check), so check those entries by hand. If the check is the first to cover a checklist item (a new ID, or an ID listed in `-AlsoCovers`), update the item count under "What you get".
 6. **Update `CHANGELOG.md`** and bump `$ScriptVersion` for a user-visible change.
+7. **Drift report (optional).** A governance KPI needs nothing: it is added to `$script:Kpi` and shows in the KPI trend of the drift report, and `$KpiRules` says which direction is an improvement. A finding whose evidence is a configuration table (settings, policies, role members) shows up in the drift report when you add it to `$DriftTables` (finding ID, a title regular expression and the key columns that identify a row). Use a table whose columns are stable between runs; columns that change with use (counts of runs, last-modified dates) make every row look changed.
 
 ## Checks to run before a pull request
 
@@ -73,6 +74,8 @@ $script:Findings | Select-Object Id, Title, Status
 ```
 
 To test a failure, throw an exception from the fake `Invoke-WebRequest` that has a `Response.StatusCode` property (a small class made with `Add-Type` works), and replace `Start-Sleep` with an empty function when you test retries. Run the same test on PowerShell 7 and Windows PowerShell 5.1. It only shows how the script reads the answers you made up, so it does not replace a run against a real tenant.
+
+**Testing the drift report and the executive overview.** The drift report reads earlier run folders (`run-summary.json`, `findings.json`, `environment-profile.csv`, `agent-risk-register.csv` and the evidence files of the tables in `$DriftTables`), so the simplest test is to run the review twice into sibling folders. Without a tenant, dot-source the script as above, fill `$script:Findings` (with `Add-Finding`), `$script:Kpi`, `$script:EnvMap` and `$script:AgentView`, and call `Write-Report -Dir <folder> -Started <date>` once per run into folders under one parent folder, changing a few findings, settings and environments between runs. Set `$script:Auth.TenantGuid` so the runs match as one tenant, and test `-Redact` by setting `$script:Redaction.Active` before a run. Check that the new pages contain none of the real names.
 
 ## Contact
 
