@@ -47,3 +47,11 @@ jobs:
       - name: The checklist is present, current and complete
         shell: pwsh
         run: .\tools\Test-Checklist.ps1
+
+      - name: Evidence tables show the owner's friendly name (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-EvidenceOwner.ps1
+
+      - name: Evidence tables show the owner's friendly name (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-EvidenceOwner.ps1
