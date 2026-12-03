@@ -23,8 +23,9 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 3. **Add a Learn rule** to `$LearnRules` in `Get-LearnLinks`, with the same ordering rule. Use real `learn.microsoft.com` pages and confirm each URL returns HTTP 200 at that address (a page that has moved redirects, so use the new address).
 4. **Add an owner rule** to `$OwnerRules` in `Get-OwnerRoute`: the role best placed to fix it and an effort level (Quick win, Policy or process change, Project), with the same ordering rule. A finding with no rule falls back to its area's default owner. A new role must also be added to `$OwnerRoles`, which builds the Owner filter in the report.
 5. **Update the README**: add an entry to the check reference under the right area (a bullet that starts with the ID, then the check title, how it is rated, Do and Why, Learn links). Keep the Do, Why and Learn text identical to the script. `tools\Test-ReadmeCoverage.ps1` skips a finding whose ID or title is built from a variable (for example a table-driven check), so check those entries by hand. If the check is the first to cover a checklist item (a new ID, or an ID listed in `-AlsoCovers`), update the item count under "What you get".
-6. **Update `CHANGELOG.md`** and bump `$ScriptVersion` for a user-visible change.
-7. **Drift report (optional).** A governance KPI needs nothing: it is added to `$script:Kpi` and shows in the KPI trend of the drift report, and `$KpiRules` says which direction is an improvement. A finding whose evidence is a configuration table (settings, policies, role members) shows up in the drift report when you add it to `$DriftTables` (finding ID, a title regular expression and the key columns that identify a row). Use a table whose columns are stable between runs; columns that change with use (counts of runs, last-modified dates) make every row look changed.
+6. **Add the check to the table.** Add one row to `docs\check-reference.csv` (`Id`, `Check`, `Evaluates`, `Recommended`): `Check` must match the README entry title exactly, `Evaluates` says briefly what the check reads and tests, and `Recommended` is the setting that passes (use `N/A (informational)` when there is none, and `Recommended (optional)` for hardening each customer decides on). Then run `.\tools\Export-CheckTable.ps1`, which rewrites the "All checks at a glance" tables in `README.md` and `docs\check-reference.md` (area from the README heading, Learn more links from the README entry's first two Learn links). Never edit those tables by hand.
+7. **Update `CHANGELOG.md`** and bump `$ScriptVersion` for a user-visible change.
+8. **Drift report (optional).** A governance KPI needs nothing: it is added to `$script:Kpi` and shows in the KPI trend of the drift report, and `$KpiRules` says which direction is an improvement. A finding whose evidence is a configuration table (settings, policies, role members) shows up in the drift report when you add it to `$DriftTables` (finding ID, a title regular expression and the key columns that identify a row). Use a table whose columns are stable between runs; columns that change with use (counts of runs, last-modified dates) make every row look changed.
 
 ## Checks to run before a pull request
 
@@ -42,7 +43,10 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 # 3. Every finding in the script appears in the README reference
 .\tools\Test-ReadmeCoverage.ps1
 
-# 4. The checklist is present, matches the framework document and covers every check ID the script reports
+# 4. The check tables (README.md and docs\check-reference.md) are current; add -CheckLinks to also request every Learn link
+.\tools\Export-CheckTable.ps1 -Check
+
+# 5. The checklist is present, matches the framework document and covers every check ID the script reports
 .\tools\Test-Checklist.ps1
 ```
 

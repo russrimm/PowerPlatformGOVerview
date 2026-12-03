@@ -40,6 +40,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-ReadmeCoverage.ps1
 
+      - name: The check tables are current
+        shell: pwsh
+        run: .\tools\Export-CheckTable.ps1 -Check
+
       - name: The checklist is present, current and complete
         shell: pwsh
         run: .\tools\Test-Checklist.ps1
