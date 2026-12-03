@@ -6186,7 +6186,22 @@ footer.page{color:var(--muted);font-size:12px;text-align:center;padding:10px 0 3
 dialog.about{border:0;border-radius:16px;padding:20px 22px;width:min(560px,calc(100% - 28px));background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgba(0,20,40,.35)}
 dialog.about::backdrop{background:rgba(0,20,40,.55)}
 .about-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.about-head h2{margin:0;font-size:17px}
+html.js .rpage{display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
+nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;margin:2px 0 30px}
+html:not(.js) nav.pager{display:none}
+nav.pager a{display:flex;flex-direction:column;gap:2px;max-width:100%;padding:9px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);text-decoration:none;box-shadow:var(--shadow)}
+nav.pager a:hover{background:var(--soft)}
+nav.pager .k{font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
+nav.pager .t{font-size:14.5px;font-weight:650}
+nav.pager a.pager-next{margin-left:auto;align-items:flex-end;text-align:right;background:var(--brand);border-color:var(--brand);color:#fff}
+nav.pager a.pager-next:hover{background:var(--brand2);border-color:var(--brand2)}
+nav.pager a.pager-next .k{color:inherit;opacity:.85}
+nav.pager a:focus-visible,nav.top a:focus-visible{outline:3px solid var(--c-warn);outline-offset:2px}
+@media (prefers-color-scheme:dark){nav.pager a.pager-next,nav.pager a.pager-next:hover{color:#06182b}}
+@media (max-width:720px){nav.pager a{padding:8px 14px}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
 @media print{
+html.js .rpage{display:block!important}nav.pager{display:none!important}
 nav.top,.filters,button.more,.tool,a.perma{display:none!important}
 body{background:#fff;color:#000;font-size:11px}.hero{background:#00264d!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 section.panel{box-shadow:none;break-inside:auto}.finding,.acard,.rcol,.box{break-inside:avoid}
@@ -6204,7 +6219,21 @@ var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelect
 var links=$$('nav.top a[href^="#"]');
 var secs=links.map(function(a){return document.getElementById(a.getAttribute('href').slice(1))}).filter(Boolean);
 function onScroll(){var y=window.scrollY+110,cur=secs[0];secs.forEach(function(s){if(s.offsetTop<=y)cur=s});links.forEach(function(a){a.classList.toggle('on',!!cur&&a.getAttribute('href')==='#'+cur.id)})}
-window.addEventListener('scroll',onScroll,{passive:true});onScroll();
+var pages=$$('.rpage'),paged=false,curPage=null,baseTitle=document.title,live=$('#pageStatus');
+function jump(el,block,instant){var r=document.documentElement,p=r.style.scrollBehavior;if(instant)r.style.scrollBehavior='auto';el.scrollIntoView({block:block});r.style.scrollBehavior=p}
+function setPad(){var n=$('nav.top');document.documentElement.style.scrollPaddingTop=(n&&getComputedStyle(n).position==='sticky'?n.offsetHeight+8:8)+'px'}
+function showPage(pg){if(pg===curPage)return false;
+var key=pg.getAttribute('data-page'),label=key;
+pages.forEach(function(p){p.classList.toggle('on',p===pg)});curPage=pg;
+links.forEach(function(a){var on=a.getAttribute('href')==='#'+key;a.classList.toggle('on',on);if(on){a.setAttribute('aria-current','page');label=a.textContent.trim()}else a.removeAttribute('aria-current')});
+document.title=label+' - '+baseTitle;
+if(live)live.textContent=label+', topic '+(pages.indexOf(pg)+1)+' of '+pages.length;
+return true}
+var src=null,srcAt=0;
+document.addEventListener('click',function(e){src=e.target.closest?e.target.closest('a[href^="#"]'):null;srcAt=Date.now()},true);
+function focusOn(el){if(!el)return;if(!el.hasAttribute('tabindex'))el.tabIndex=-1;el.focus({preventScroll:true})}
+if(pages.length){try{paged=true;try{history.scrollRestoration='manual'}catch(x){}setPad();window.addEventListener('resize',setPad)}catch(x){paged=false;document.documentElement.classList.remove('js')}}
+if(!paged){window.addEventListener('scroll',onScroll,{passive:true});onScroll()}
 function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(!lim)return;var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}
 function sortTable(t,i,th){var tb=t.tBodies[0],rows=$$('tr',tb),dir=th.getAttribute('aria-sort')==='ascending'?'descending':'ascending';
 $$('th',t).forEach(function(x){x.removeAttribute('aria-sort')});th.setAttribute('aria-sort',dir);
@@ -6225,9 +6254,19 @@ var ex=$('#expandAll');if(ex)ex.addEventListener('click',function(){$$('details.
 var co=$('#collapseAll');if(co)co.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=false})});
 var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){x.classList.toggle('on',x.getAttribute('data-v')==='all')});applyFilters()});
 $$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var url=location.href.split('#')[0]+a.getAttribute('href');if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();navigator.clipboard.writeText(url).then(function(){a.textContent='\u2713';setTimeout(function(){a.textContent='#'},1200)},function(){})}})});
-function openTarget(){var h=location.hash.slice(1);if(!h)return;var el=document.getElementById(h);if(!el)return;var d=el.closest('details');while(d){d.open=true;d=d.parentElement?d.parentElement.closest('details'):null}
-if(el.hidden){el.hidden=false}el.scrollIntoView({block:'center'});if(el.classList.contains('finding')){el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
-window.addEventListener('hashchange',openTarget);openTarget();
+function reveal(el,block,instant){var d=el.closest('details');while(d){d.open=true;d=d.parentElement?d.parentElement.closest('details'):null}
+if(el.hidden){el.hidden=false}jump(el,block,instant);if(el.classList.contains('finding')){el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
+function route(first){var h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch(x){}
+var from=src&&Date.now()-srcAt<500?src:null;src=null;
+var el=h?document.getElementById(h):null;
+if(!paged){if(el)reveal(el,'center');return}
+var pg=el&&el.closest('.rpage');
+if(!pg){if(h&&!first)return;pg=pages[0];el=null}
+var changed=showPage(pg);
+if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
+if(from){if(from.closest('nav.top'))from.focus({preventScroll:true});else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}}
+window.addEventListener('hashchange',function(){route(false)});
+try{route(true)}catch(x){if(paged){paged=false;document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
 var was=[];window.addEventListener('beforeprint',function(){was=$$('details').map(function(d){return d.open});$$('details').forEach(function(d){d.open=true});$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
 window.addEventListener('afterprint',function(){$$('details').forEach(function(d,i){d.open=was[i]});$$('table[data-limit]').forEach(function(t){t.classList.remove('open');applyLimit(t)})});
 var ad=$('#aboutDlg'),ab=$('#aboutBtn'),ac=$('#aboutClose');
@@ -7341,22 +7380,27 @@ function Write-Report {
     # The extra pages are built before the report so a problem building one is listed under Limitations.
     $pageHtml = Get-InsightPage $m
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style></head><body>")
+    [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style><script>document.documentElement.className+=' js'</script></head><body>")
     [void]$sb.Append((Get-HtmlHero $m))
-    [void]$sb.Append((Get-HtmlNav $m))
-    [void]$sb.Append("<main class='wrap'>")
-    [void]$sb.Append((Get-HtmlSummary $m))
-    if ($diff) { [void]$sb.Append((Get-HtmlChanges $m)) }
-    [void]$sb.Append((Get-HtmlStartHere $m))
-    [void]$sb.Append((Get-HtmlRoadmap $m))
-    if ($script:ExceptionsLoaded) { [void]$sb.Append((Get-HtmlAcceptedRisk)) }
-    [void]$sb.Append((Get-HtmlScorecard $m))
-    [void]$sb.Append((Get-HtmlUsage))
-    [void]$sb.Append((Get-HtmlAgents $m))
-    [void]$sb.Append((Get-HtmlEnvironments $m))
-    [void]$sb.Append((Get-HtmlFindings $m))
-    [void]$sb.Append((Get-HtmlManual $m))
-    [void]$sb.Append((Get-HtmlAppendix $m))
+    # Each section is its own page. Without JavaScript the pages stay stacked, as before.
+    $sections = @(
+        @{ Id = 'summary'; Label = 'Summary'; Html = (Get-HtmlSummary $m) }
+        if ($diff) { @{ Id = 'changes'; Label = 'Since last run'; Html = (Get-HtmlChanges $m) } }
+        @{ Id = 'starthere'; Label = 'Start here'; Html = (Get-HtmlStartHere $m) }
+        @{ Id = 'roadmap'; Label = 'Roadmap'; Html = (Get-HtmlRoadmap $m) }
+        if ($script:ExceptionsLoaded) { @{ Id = 'accepted'; Label = 'Accepted risks'; Html = (Get-HtmlAcceptedRisk) } }
+        @{ Id = 'scorecard'; Label = 'Scorecard'; Html = (Get-HtmlScorecard $m) }
+        @{ Id = 'usage'; Label = 'Usage'; Html = (Get-HtmlUsage) }
+        @{ Id = 'agents'; Label = 'Agents'; Html = (Get-HtmlAgents $m) }
+        @{ Id = 'environments'; Label = 'Environments'; Html = (Get-HtmlEnvironments $m) }
+        @{ Id = 'findings'; Label = 'All findings'; Html = (Get-HtmlFindings $m) }
+        @{ Id = 'manual'; Label = 'Manual checks'; Html = (Get-HtmlManual $m) }
+        @{ Id = 'appendix'; Label = 'Appendix'; Html = (Get-HtmlAppendix $m) }
+    )
+    $sections = @($sections | Where-Object { $_.Html })
+    [void]$sb.Append((Get-HtmlNav $m $sections))
+    [void]$sb.Append("<main class='wrap'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
+    [void]$sb.Append((Get-HtmlPagedBody $sections))
     [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
 
     $html = Join-Path $Dir 'report.html'
@@ -7457,22 +7501,26 @@ function Get-HtmlNavBar {
 }
 
 function Get-HtmlNav {
-    param($M)
+    param($M, $Sections)
     $items = New-Object System.Collections.ArrayList
-    [void]$items.Add(@('#summary', 'Summary'))
-    if ($M.Diff) { [void]$items.Add(@('#changes', 'Since last run')) }
-    [void]$items.Add(@('#starthere', 'Start here'))
-    [void]$items.Add(@('#roadmap', 'Roadmap'))
-    if ($script:ExceptionsLoaded) { [void]$items.Add(@('#accepted', 'Accepted risks')) }
-    [void]$items.Add(@('#scorecard', 'Scorecard'))
-    if ($script:Usage.Count -gt 0) { [void]$items.Add(@('#usage', 'Usage')) }
-    if (@($M.AgentRisk).Count -gt 0) { [void]$items.Add(@('#agents', 'Agents')) }
-    if (@($M.EnvProfile).Count -gt 0) { [void]$items.Add(@('#environments', 'Environments')) }
-    [void]$items.Add(@('#findings', 'All findings'))
-    [void]$items.Add(@('#manual', 'Manual checks'))
-    [void]$items.Add(@('#appendix', 'Appendix'))
+    foreach ($s in @($Sections)) { [void]$items.Add(@("#$($s.Id)", $s.Label)) }
     foreach ($p in @($M.Pages | Where-Object { $_ })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
     return (Get-HtmlNavBar $items)
+}
+
+# Wraps each section in its own page with Previous and Next links in the order of the navigation bar. The last page has no Next link.
+function Get-HtmlPagedBody {
+    param($Sections)
+    $list = @($Sections)
+    $sb = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $links = ''
+        if ($i -gt 0) { $links += "<a class='pager-prev' rel='prev' href='#$($list[$i - 1].Id)'><span class='k'>Previous topic</span><span class='t'><span aria-hidden='true'>&larr; </span>$(Format-Html $list[$i - 1].Label)</span></a>" }
+        if ($i -lt $list.Count - 1) { $links += "<a class='pager-next' rel='next' href='#$($list[$i + 1].Id)'><span class='k'>Next topic</span><span class='t'>$(Format-Html $list[$i + 1].Label)<span aria-hidden='true'> &rarr;</span></span></a>" }
+        $pager = if ($links) { "<nav class='pager' aria-label='Previous and next topic'>$links</nav>" } else { '' }
+        [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$($list[$i].Html)$pager</div>")
+    }
+    return $sb.ToString()
 }
 
 function Get-HtmlSummary {

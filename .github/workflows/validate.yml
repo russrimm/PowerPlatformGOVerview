@@ -55,3 +55,11 @@ jobs:
       - name: Evidence tables show the owner's friendly name (Windows PowerShell 5.1)
         shell: powershell
         run: .\tools\Test-EvidenceOwner.ps1
+
+      - name: The report shows each section as its own page (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ReportPaging.ps1
+
+      - name: The report shows each section as its own page (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-ReportPaging.ps1

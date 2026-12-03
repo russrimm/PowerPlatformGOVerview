@@ -52,9 +52,16 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 6. Evidence tables of owned resources show the owner's friendly name (runs without a tenant)
 .\tools\Test-EvidenceOwner.ps1
+
+# 7. Each report section is its own page, with Next and Previous links in navigation order (runs without a tenant)
+.\tools\Test-ReportPaging.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
+
+## Report sections
+
+`report.html` shows one section at a time. `Write-Report` builds a `$sections` list (ID, navigation label, HTML) and from it the navigation bar (`Get-HtmlNav`) and the pages with their Next and Previous links (`Get-HtmlPagedBody`), so a new top-level section needs one entry there, in the position it should have in the navigation, and a `<section class='panel' id='...'>` whose `id` is the same as the entry's ID. Keep every element that an in-page link points to inside such a section, because the script switches to the page that holds the target before it scrolls. A section whose function returns an empty string is left out of both the navigation bar and the pages. Do not hide a page with a `hidden` attribute or a style outside the `html.js` rules: without JavaScript the pages must stay stacked, and printing shows them all.
 
 ## The checklist file
 
@@ -62,7 +69,7 @@ New functions should use singular nouns and avoid unused parameters so the lint 
 
 ## Testing
 
-There is no automated test suite for the checks. The one exception is `tools\Test-EvidenceOwner.ps1`, which runs the owner-name logic of the evidence tables against made-up Microsoft Graph answers (and runs in CI). Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run with tenant details removed.
+There is no automated test suite for the checks. The exceptions are `tools\Test-EvidenceOwner.ps1`, which runs the owner-name logic of the evidence tables against made-up Microsoft Graph answers, and `tools\Test-ReportPaging.ps1`, which writes reports from made-up findings and checks the page structure of `report.html` (both run in CI). Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run with tenant details removed.
 
 **Testing without a tenant.** Set `PPCS_DOTSOURCE` and dot-source the script to load its functions without starting a review, replace the two functions that reach the network, and call a check directly:
 
