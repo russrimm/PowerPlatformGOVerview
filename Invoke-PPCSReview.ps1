@@ -380,6 +380,7 @@ $script:AgentAccess = @{}
 $script:OrphanedAssets = @()
 $script:AgentCredits = @{}
 $script:OwnerNames = @{}
+$script:OwnerLookupFailed = $false
 $script:ExceptionRows = @()
 $script:ExceptionsLoaded = $false
 $script:Inventory = $null
@@ -1863,7 +1864,7 @@ function Test-Owners {
     for ($i = 0; $i -lt $ids.Count; $i += 1000) {
         $chunk = @($ids[$i..([Math]::Min($i + 999, $ids.Count - 1))])
         $r = Invoke-Api -Name 'Graph: directoryObjects/getByIds' -Method POST -Uri "https://$GraphHost/v1.0/directoryObjects/getByIds" -Body @{ ids = $chunk; types = @('user', 'servicePrincipal') } -Resource "https://$GraphHost"
-        if (-not $r.Ok) { Add-Unavailable '5.8' 'Owner lookup (orphaned assets)' $r $src; return }
+        if (-not $r.Ok) { $script:OwnerLookupFailed = $true; Add-Unavailable '5.8' 'Owner lookup (orphaned assets)' $r $src; return }
         foreach ($o in @(Get-Prop $r.Data 'value' @())) {
             $found[[string]$o.id] = $o
             $nm = [string](Get-Prop $o 'displayName' '')
@@ -4784,6 +4785,131 @@ function Add-ExceptionFinding {
 
 function Format-Html { param($s) return [System.Net.WebUtility]::HtmlEncode([string]$s) }
 
+# ------------------------------------------------------------------ owner names in evidence
+# An evidence table that lists owned resources shows each owner's friendly name. Names come from the owner lookup in Test-Owners and from
+# Resolve-EvidenceOwnerName (the same Microsoft Graph getByIds call, so no extra permission). An account that cannot be named shows its ID instead,
+# and OwnerId (CSV only; the report hides it) keeps the account ID next to a name.
+$script:GuidRegex = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
+# What the rows of an evidence table are, judged from the first row as the report does: Owner (an Owner column with account IDs), Agent, Flow or App
+# (a resource named with its environment; the owner comes from the inventory), Creator (an environment with CreatedById). $null means no owner to show,
+# including a table that already has its owner names.
+function Get-EvidenceOwnerKind {
+    param($Row)
+    if ($null -eq $Row -or $Row -is [string] -or $Row -is [ValueType]) { return $null }
+    $names = @($Row.PSObject.Properties.Name)
+    if ($names -contains 'OwnerId') { return $null }
+    if ($names -contains 'Owner') { return 'Owner' }
+    if ($names -contains 'Environment') { foreach ($k in @('Agent', 'Flow', 'App')) { if ($names -contains $k) { return $k } } }
+    if ($names -contains 'CreatedById' -and $names -notcontains 'CreatedBy') { return 'Creator' }
+    return $null
+}
+
+# The owner account ID of each agent, flow or app by name and environment, from the inventory this run read. A name that several resources share in one
+# environment with different owners has no single owner, so the lookup leaves it blank.
+function Get-EvidenceOwnerIndex {
+    param([string[]]$Kind)
+    $pairs = New-Object System.Collections.ArrayList
+    if ($Kind -contains 'Agent') {
+        foreach ($a in @($script:AgentView)) { [void]$pairs.Add(@('Agent', [string]$a.Agent, [string]$a.Environment, [string]$a.Owner)) }
+    }
+    foreach ($spec in @(@('Flow', 'Flows'), @('App', 'Apps'))) {
+        if ($Kind -notcontains $spec[0] -or -not $script:Inventory) { continue }
+        foreach ($r in @(Get-OkRows $script:Inventory[$spec[1]])) {
+            $envLabel = Get-EnvLabel $script:EnvMap (Get-Prop $r 'properties.environmentId' '')
+            [void]$pairs.Add(@($spec[0], [string](Get-Prop $r 'properties.displayName' $r.name), [string]$envLabel, [string](Get-Prop $r 'properties.ownerId' '')))
+        }
+    }
+    $index = @{}
+    foreach ($p in $pairs) {
+        $key = ('{0}|{1}|{2}' -f $p[0], $p[1], $p[2]).ToLower()
+        if (-not $index.ContainsKey($key)) { $index[$key] = New-Object System.Collections.ArrayList }
+        if ($index[$key] -notcontains $p[3]) { [void]$index[$key].Add($p[3]) }
+    }
+    return $index
+}
+
+function Get-EvidenceRowOwnerId {
+    param($Row, [string]$Kind, $Index)
+    if ($null -eq $Row -or $Row -is [string] -or $Row -is [ValueType]) { return '' }
+    if ($Kind -eq 'Owner') { return [string](Get-Prop $Row 'Owner' '') }
+    if ($Kind -eq 'Creator') { return [string](Get-Prop $Row 'CreatedById' '') }
+    $key = ('{0}|{1}|{2}' -f $Kind, (Get-Prop $Row $Kind ''), (Get-Prop $Row 'Environment' '')).ToLower()
+    $owners = @($Index[$key])
+    if ($owners.Count -eq 1 -and $owners[0]) { return [string]$owners[0] }
+    return ''
+}
+
+# Adds the owner's friendly name to every evidence table of owned resources (see Get-EvidenceOwnerKind). The rows are copied, never changed in place,
+# because some of them are shared with other checks. Running it again changes nothing.
+function Add-EvidenceOwner {
+    $plan = @{}
+    foreach ($f in @($script:Findings)) {
+        if ($f.EvidenceCount -le 0) { continue }
+        $k = Get-EvidenceOwnerKind (@($f.Evidence)[0])
+        if ($k) { $plan[[string]$f.Key] = $k }
+    }
+    if ($plan.Count -eq 0) { return }
+    $index = Get-EvidenceOwnerIndex -Kind @($plan.Values | Select-Object -Unique)
+    foreach ($f in @($script:Findings)) {
+        $kind = $plan[[string]$f.Key]
+        if (-not $kind) { continue }
+        $rows = @($f.Evidence)
+        $ids = @($rows | ForEach-Object { Get-EvidenceRowOwnerId -Row $_ -Kind $kind -Index $index })
+        $labels = @($ids | ForEach-Object { Resolve-OwnerLabel $_ })
+        $named = @(for ($i = 0; $i -lt $ids.Count; $i++) { if ($ids[$i] -match $script:GuidRegex -and $labels[$i] -ne $ids[$i]) { $i } }).Count -gt 0
+        $worthIt = if ($kind -eq 'Owner' -or $kind -eq 'Creator') { $named } else { @($ids | Where-Object { $_ }).Count -gt 0 }
+        if (-not $worthIt) { continue }
+        $out = New-Object System.Collections.ArrayList
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            if ($null -eq $rows[$i] -or $rows[$i] -is [string] -or $rows[$i] -is [ValueType]) { [void]$out.Add($rows[$i]); continue }
+            $o = [ordered]@{}
+            foreach ($p in $rows[$i].PSObject.Properties) { $o[$p.Name] = $p.Value }
+            $accountId = if ($ids[$i] -match $script:GuidRegex) { $ids[$i] } else { '' }
+            if ($kind -eq 'Creator') { $o['CreatedBy'] = $labels[$i] }
+            else {
+                $o['Owner'] = $labels[$i]
+                if ($named) { $o['OwnerId'] = $accountId }
+            }
+            [void]$out.Add([pscustomobject]$o)
+        }
+        $f.Evidence = @($out)
+    }
+}
+
+# One batched getByIds call per 1,000 accounts for the owners and creators in evidence that no earlier step named (for example who created an environment).
+# It is cosmetic, so it never adds a finding: when the lookup cannot run, evidence shows account IDs and a limitation says so.
+function Resolve-EvidenceOwnerName {
+    if ($SkipEntra -or $AuthMethod -eq 'Token' -or $script:OwnerLookupFailed) { return }
+    $ids = New-Object System.Collections.ArrayList
+    foreach ($f in @($script:Findings)) {
+        if ($f.EvidenceCount -le 0) { continue }
+        $kind = Get-EvidenceOwnerKind (@($f.Evidence)[0])
+        if ($kind -ne 'Owner' -and $kind -ne 'Creator') { continue }
+        foreach ($row in @($f.Evidence)) {
+            $id = (Get-EvidenceRowOwnerId -Row $row -Kind $kind -Index @{}).ToLower()
+            if ($id -match $script:GuidRegex -and -not $script:OwnerNames.ContainsKey($id) -and -not $ids.Contains($id)) { [void]$ids.Add($id) }
+        }
+    }
+    if ($ids.Count -eq 0) { return }
+    for ($i = 0; $i -lt $ids.Count; $i += 1000) {
+        $chunk = @($ids[$i..([Math]::Min($i + 999, $ids.Count - 1))])
+        $r = Invoke-Api -Name 'Graph: directoryObjects/getByIds (evidence owners)' -Method POST -Uri "https://$GraphHost/v1.0/directoryObjects/getByIds" -Body @{ ids = $chunk; types = @('user', 'servicePrincipal') } -Resource "https://$GraphHost"
+        if (-not $r.Ok) {
+            $script:OwnerLookupFailed = $true
+            Add-Limitation 'Ownership' "Friendly names for $($ids.Count) owner or creator account(s) in the evidence tables could not be read from Microsoft Graph (HTTP $($r.Status)), so those rows show the account ID."
+            return
+        }
+        foreach ($o in @(Get-Prop $r.Data 'value' @())) {
+            $upn = [string](Get-Prop $o 'userPrincipalName' '')
+            $nm = [string](Get-Prop $o 'displayName' '')
+            if (-not $nm) { $nm = $upn }
+            if ($nm) { $script:OwnerNames[([string]$o.id).ToLower()] = $nm }
+            if ($upn) { $script:OwnerUpns[([string]$o.id).ToLower()] = $upn }
+        }
+    }
+}
+
 function Save-Evidence {
     param([string]$Dir)
     foreach ($f in $script:Findings) {
@@ -7026,7 +7152,7 @@ function Format-FindingCard {
     }
     [void]$sb.Append('</div>')
     if ($F.EvidenceCount -gt 0) {
-        $cols = @($F.Evidence[0].PSObject.Properties.Name)
+        $cols = @($F.Evidence[0].PSObject.Properties.Name | Where-Object { $_ -ne 'OwnerId' })
         $shown = @($F.Evidence | Select-Object -First $HtmlEvidenceRows)
         $file = ''
         if ($F.EvidenceFile) { $file = " <a href='$(Format-Html $F.EvidenceFile)'>Open full list (CSV)</a>" }
@@ -7052,6 +7178,7 @@ function Write-Report {
     param([string]$Dir, $Started, [switch]$AfterRedactionCheck)
     $evDir = Join-Path $Dir 'evidence'
     New-Item -ItemType Directory -Force -Path $evDir | Out-Null
+    Add-EvidenceOwner
     if ($script:Redaction.Active) { Initialize-Redaction }
     Save-Evidence $evDir
 
@@ -9341,6 +9468,9 @@ function Invoke-Review {
         Add-Finding -Id '14.8' -Title 'Governance KPIs (this run)' -Status Info -Value $kv -Source 'derived from the checks above' `
             -Recommendation 'Track these monthly: managed environment %, unauthenticated agents, orphaned assets, maker-credential agents, tenant-wide shared agents.'
     }
+
+    try { Resolve-EvidenceOwnerName }
+    catch { Add-Limitation 'Ownership' "Friendly names for the owners in the evidence tables could not be looked up, so those rows show the account ID: $($_.Exception.Message)" }
 
     $html = Write-Report -Dir $OutputPath -Started $started
     $c = @{}; foreach ($s in 'Pass', 'Fail', 'Warning', 'Info', 'Unavailable', 'Accepted') { $c[$s] = @($script:Findings | Where-Object Status -eq $s).Count }

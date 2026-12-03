@@ -26,6 +26,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 6. **Add the check to the table.** Add one row to `docs\check-reference.csv` (`Id`, `Check`, `Evaluates`, `Recommended`): `Check` must match the README entry title exactly, `Evaluates` says briefly what the check reads and tests, and `Recommended` is the setting that passes (use `N/A (informational)` when there is none, and `Recommended (optional)` for hardening each customer decides on). Then run `.\tools\Export-CheckTable.ps1`, which rewrites the "All checks at a glance" tables in `README.md` and `docs\check-reference.md` (area from the README heading, Learn more links from the README entry's first two Learn links). Never edit those tables by hand.
 7. **Update `CHANGELOG.md`** and bump `$ScriptVersion` for a user-visible change.
 8. **Drift report (optional).** A governance KPI needs nothing: it is added to `$script:Kpi` and shows in the KPI trend of the drift report, and `$KpiRules` says which direction is an improvement. A finding whose evidence is a configuration table (settings, policies, role members) shows up in the drift report when you add it to `$DriftTables` (finding ID, a title regular expression and the key columns that identify a row). Use a table whose columns are stable between runs; columns that change with use (counts of runs, last-modified dates) make every row look changed.
+9. **Evidence of owned resources.** An evidence table whose rows are agents, flows or apps (an `Agent`, `Flow` or `App` column next to `Environment`) or that has an `Owner` column of account IDs gets the owner's friendly name from `Add-EvidenceOwner` when the report is written, so do not build the name into the check. Keep the rows plain (`Agent`, `Environment`, then your columns), keep an owner out of evidence that is not a list of owned resources, and never write `Owner` or `OwnerId` yourself on a table that `Add-EvidenceOwner` will handle. If the lookup needs accounts that Test-Owners does not read (for example the creator of an environment), the evidence needs a `CreatedById` column and `Resolve-EvidenceOwnerName` reads them in the same batched call.
 
 ## Checks to run before a pull request
 
@@ -48,6 +49,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 5. The checklist is present, matches the framework document and covers every check ID the script reports
 .\tools\Test-Checklist.ps1
+
+# 6. Evidence tables of owned resources show the owner's friendly name (runs without a tenant)
+.\tools\Test-EvidenceOwner.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
@@ -58,7 +62,7 @@ New functions should use singular nouns and avoid unused parameters so the lint 
 
 ## Testing
 
-There is no automated test suite. Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run with tenant details removed.
+There is no automated test suite for the checks. The one exception is `tools\Test-EvidenceOwner.ps1`, which runs the owner-name logic of the evidence tables against made-up Microsoft Graph answers (and runs in CI). Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run with tenant details removed.
 
 **Testing without a tenant.** Set `PPCS_DOTSOURCE` and dot-source the script to load its functions without starting a review, replace the two functions that reach the network, and call a check directly:
 
