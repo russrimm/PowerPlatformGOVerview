@@ -538,6 +538,47 @@ function Get-RetryAfterSeconds {
     return $Default
 }
 
+# Progress lines for long steps. $ProgressPreference is silent in this script, so these are plain lines that also read well in a transcript or a pipeline log.
+function Write-StepNote {
+    param([string]$Text)
+    Write-Information "  $Text" -InformationAction Continue
+}
+
+function Format-Elapsed {
+    param([TimeSpan]$Span)
+    if ($Span.TotalMinutes -ge 1) { return ('{0}m {1:00}s' -f [int][Math]::Floor($Span.TotalMinutes), $Span.Seconds) }
+    return ('{0} s' -f [int][Math]::Floor($Span.TotalSeconds))
+}
+
+function Format-ApiStatus {
+    param($Result)
+    if ($Result.Status) { return "HTTP $($Result.Status)" }
+    return 'no HTTP response'
+}
+
+# Text that comes from a service response is shortened and stripped of control characters before it reaches the console.
+function ConvertTo-ConsoleText {
+    param([string]$Text, [int]$Max = 60)
+    $t = ($Text -replace '[\x00-\x1F\x7F]', ' ').Trim()
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+# Waits out a throttling or server-error retry in slices of up to 10 seconds and says what it is waiting for, so a long Retry-After never looks like a hang.
+function Wait-ApiRetry {
+    param([int]$Seconds, [int]$Attempt, [int]$MaxAttempts, [int]$Status, [string]$Activity)
+    $prefix = if ($Activity) { "${Activity}: " } else { '' }
+    $why = if ($Status -eq 429) { 'the service is throttling requests' } else { 'the service returned a server error' }
+    Write-StepNote "${prefix}HTTP $Status, $why; waiting $Seconds s before retry $Attempt of $MaxAttempts."
+    $left = $Seconds
+    while ($left -gt 0) {
+        $slice = [Math]::Min($left, 10)
+        Start-Sleep -Seconds $slice
+        $left -= $slice
+        if ($left -gt 0) { Write-StepNote "${prefix}still waiting, $left s left before retry $Attempt of $MaxAttempts." }
+    }
+}
+
 function Add-ApiLog {
     param($Name, $Method, $Uri, $Status, $Ok, $Ms, $Rows, $Err, $RequestId = '')
     $safe = ($Uri -replace '\?.*$', '')
@@ -682,7 +723,8 @@ function Get-AccessTokenFor {
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
-        [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry
+        [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry,
+        [string]$Activity
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $token = Get-AccessTokenFor $Resource
@@ -696,7 +738,10 @@ function Invoke-Api {
     $next = $Uri
     $pages = 0
     $single = $null
+    $maxRetries = 4
     do {
+        # -Activity names the step for the console: a long paged read says which page it is on and how many rows it has so far.
+        if ($Activity -and $pages -gt 0) { Write-StepNote "${Activity}: reading page $($pages + 1), $($items.Count) row(s) so far, $(Format-Elapsed $sw.Elapsed) on this call..." }
         $attempt = 0
         $json = $null
         while ($true) {
@@ -710,10 +755,10 @@ function Invoke-Api {
             catch {
                 $status = Get-HttpStatus $_
                 # -NoServerRetry is for optional reads that have a fallback: a 5xx there should fall back at once, not wait through four retries.
-                if (($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt 4) {
+                if (($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt $maxRetries) {
                     $attempt++
                     $wait = Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)
-                    Start-Sleep -Seconds $wait
+                    Wait-ApiRetry -Seconds $wait -Attempt $attempt -MaxAttempts $maxRetries -Status $status -Activity $Activity
                     continue
                 }
                 $msg = Get-HttpErrorText $_
@@ -991,6 +1036,12 @@ function Test-TenantSettings {
             Rec = 'Recommended: keep the admin digest on so managed environment usage and recommendations reach admins. The digest is a Managed Environments feature, so each customer decides.' }
         @{ Id = '16.1'; Title = 'Model data sharing with Microsoft disabled'; Path = 'powerPlatform.modelExperimentation.enableModelDataSharing'; Want = $false; Default = $false; Sev = 'Medium'
             Rec = 'Leave Power Automate Copilot data sharing off unless approved by privacy and legal.' }
+        @{ Id = '8.4'; Title = 'Flow run resubmission by other users restricted'; Path = 'powerPlatform.powerAutomate.disableFlowRunResubmission'; Want = $true; Default = $true; Sev = 'Medium'; Optional = $true
+            Detail = 'When resubmission is allowed, users can resubmit other users'' runs of flows that start with an instant trigger, and a resubmitted run might use the data of the original run. Users can always resubmit their own runs. This reads disableFlowRunResubmission, which Microsoft documents as the Power Automate flow run resubmission tenant setting; true (the default) blocks it.'
+            Rec = 'Recommended: keep flow run resubmission blocked unless people need to resubmit other users'' runs, because a resubmission can use data from the original run (PPAC > Settings > Tenant settings > Power Automate flow run resubmission). Each customer decides.' }
+        @{ Id = '15.1'; Title = 'Add-on capacity allocation limited to admins'; Path = 'disableCapacityAllocationByEnvironmentAdmins'; Want = $true; Default = $false; Sev = 'Low'; Optional = $true
+            Detail = 'This reads disableCapacityAllocationByEnvironmentAdmins, which matches the Add-on capacity assignments tenant setting. When it is true, only specific admins (Power Platform administrators and Dynamics 365 administrators) can allocate purchased add-on capacity to an environment. Dataverse storage add-ons are not allocated to environments, so this setting does not affect them.'
+            Rec = 'Recommended: restrict who can allocate add-on capacity to Only specific admins, so purchased capacity such as AI Builder credits, app passes and portal page views is assigned on purpose (PPAC > Settings > Tenant settings > Add-on capacity assignments). Each customer decides.' }
     )
     foreach ($row in $rows) {
         $v = Get-Prop $s $row.Path $null
@@ -999,7 +1050,7 @@ function Test-TenantSettings {
         $ok = ([bool]$v -eq [bool]$row.Want)
         $st = if ($ok) { 'Pass' } elseif ($row.Optional) { 'Info' } else { 'Fail' }
         $val = "$($row.Path) = $v" + $(if (-not $explicit) { ' (not returned; service default)' } else { '' })
-        Add-Finding -Id $row.Id -Title $row.Title -Status $st -Value $val -Severity $row.Sev -Source $src -Recommendation $(if (-not $ok) { $row.Rec } else { '' })
+        Add-Finding -Id $row.Id -Title $row.Title -Status $st -Value $val -Severity $row.Sev -Source $src -Recommendation $(if (-not $ok) { $row.Rec } else { '' }) -Detail $(if ($row.ContainsKey('Detail')) { $row.Detail } else { '' })
     }
 }
 
@@ -1046,21 +1097,46 @@ function Test-TenantIsolation {
 }
 
 function Test-AdvisorRecommendations {
-    $r = Invoke-Api -Name 'Analytics: advisor recommendations' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Write-StepNote 'Advisor: reading recommendations. This can take several minutes in a large tenant or when the service throttles requests; the script is still working.'
+    $r = Invoke-Api -Name 'Analytics: advisor recommendations' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity 'Advisor: recommendations'
     $src = 'api.powerplatform.com analytics/advisorRecommendations (PPAC Actions page)'
     $names = @{}
-    $sc = Invoke-Api -Name 'Analytics: advisor scenarios' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/scenarios?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
+    Write-StepNote 'Advisor: reading scenario names...'
+    $sc = Invoke-Api -Name 'Analytics: advisor scenarios' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/scenarios?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity 'Advisor: scenario names'
     if ($sc.Ok) { foreach ($x in @($sc.Data)) { $names[[string](Get-Prop $x 'scenario' '')] = [string](Get-Prop $x 'scenarioName' '') } }
-    if (-not $r.Ok) { Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return }
+    else { Write-StepNote "Advisor: scenario names could not be read ($(Format-ApiStatus $sc)); scenario IDs are used instead." }
+    if (-not $r.Ok) {
+        $denied = if ($r.Status -eq 401 -or $r.Status -eq 403) { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' } else { '' }
+        Write-StepNote "Advisor: the recommendations call failed ($(Format-ApiStatus $r)).$denied The Advisor findings will be Not verified and the run continues."
+        Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return
+    }
     $recs = @($r.Data)
-    if ($recs.Count -eq 0) { Add-Finding -Id '2.6' -Title 'Advisor recommendations' -Status Pass -Value 'No active recommendations' -Source $src; return }
+    if ($r.Truncated) { Write-StepNote "Advisor: the recommendation list was cut short after $($recs.Count) item(s), so later recommendations are not included." }
+    if ($recs.Count -eq 0) {
+        Write-StepNote "Advisor: no active recommendations (checked in $(Format-Elapsed $timer.Elapsed))."
+        Add-Finding -Id '2.6' -Title 'Advisor recommendations' -Status Pass -Value 'No active recommendations' -Source $src; return
+    }
+    Write-StepNote "Advisor: found $($recs.Count) recommendation(s); reading the resources behind each one..."
+    $index = 0; $read = 0; $failed = 0
     foreach ($rec in $recs) {
+        $index++
         $count = [int](Get-Prop $rec 'details.resourceCount' 0)
         $scen = [string](Get-Prop $rec 'scenario' 'unknown')
         $raw = @()
         if ($count -gt 0) {
-            $res = Invoke-Api -Name "Analytics: resources for $scen" -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/$([uri]::EscapeDataString($scen))/resources?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
-            if ($res.Ok) { $raw = @($res.Data) }
+            $where = "Advisor: recommendation $index of $($recs.Count) ($(ConvertTo-ConsoleText $(if ($names[$scen]) { $names[$scen] } else { $scen })))"
+            Write-StepNote "${where}: reading $count resource(s); $read read so far, $(Format-Elapsed $timer.Elapsed) elapsed..."
+            $res = Invoke-Api -Name "Analytics: resources for $scen" -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/$([uri]::EscapeDataString($scen))/resources?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity $where
+            if ($res.Ok) {
+                $raw = @($res.Data)
+                $read += $raw.Count
+                if ($res.Truncated) { Write-StepNote "${where}: the resource list was cut short after $($raw.Count) resource(s), so it is incomplete." }
+            }
+            else {
+                $failed++
+                Write-StepNote "${where}: the resource call failed ($(Format-ApiStatus $res)); this recommendation is reported without its resource list and the run continues."
+            }
         }
         $script:AdvisorData[$scen] = [pscustomobject]@{ Scenario = $scen; Name = [string]$names[$scen]; Count = $count; Resources = $raw }
         $ev = @($raw | Select-Object -First $EvidenceRowLimit | ForEach-Object {
@@ -1072,9 +1148,8 @@ function Test-AdvisorRecommendations {
         Add-Finding -Id '2.6' -Title "Advisor recommendation: $title" -Status $st -Value "$count resource(s); last refreshed $(if ($refreshed) { $refreshed } else { 'n/a' })" `
             -Source $src -Evidence $ev -Recommendation $(if ($count -gt 0) { 'Open the Actions page in PPAC and remediate the listed resources (managed environments only).' } else { '' })
     }
+    Write-StepNote "Advisor: collected $read resource(s) across $($recs.Count) recommendation(s) in $(Format-Elapsed $timer.Elapsed)$(if ($failed) { "; $failed resource call(s) failed" })."
 }
-
-# ------------------------------------------------------------------ checks: environments
 function Test-Environments {
     param($EnvMap, $Inv)
     $src = 'api.powerplatform.com resourcequery + environmentmanagement'
@@ -1179,6 +1254,15 @@ function Test-Environments {
         -Evidence @(($empty + $badState) | Select-Object -Unique | ForEach-Object { [pscustomobject]@{ Environment = $_.Name; Type = $_.Type; State = $_.State; Created = $_.CreatedAt } }) `
         -Recommendation $(if ($st -ne 'Pass') { 'Retire environments with no apps, flows or agents and investigate environments that are not Ready.' } else { '' })
 
+    # 3.9 standard trial environments are disabled and deleted after 30 days and cannot be backed up, so anything built there is on borrowed time.
+    $trialWithAssets = @($trial | Where-Object { ($_.Apps + $_.Flows + $_.Agents + $_.Sites) -gt 0 })
+    $trialValue = if ($trial.Count -eq 0) { 'No trial environments' } else { "$($trialWithAssets.Count) of $($trial.Count) trial environment(s) hold apps, flows, agents or Power Pages sites" }
+    Add-Finding -Id '3.9' -Title 'Assets in trial environments' -Status $(if ($trialWithAssets.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $src `
+        -Value $trialValue `
+        -Evidence @($trialWithAssets | Sort-Object Name | ForEach-Object { [pscustomobject]@{ Environment = $_.Name; Type = $_.Type; Created = $_.CreatedAt; DaysSinceCreated = (Get-DaysSince $_.CreatedAt); Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites } }) `
+        -Detail 'Microsoft documents that a trial (standard) environment is disabled and deleted after 30 days (one 30-day extension is allowed), that trials cannot be backed up, restored or copied, and that converting one to production keeps it. Trial (subscription-based) environments follow their subscription instead and are not counted here.' `
+        -Recommendation $(if ($trialWithAssets.Count -gt 0) { 'Convert a trial environment that holds work you want to keep to production, or export its apps and flows to a governed environment, before the trial ends. Delete the ones nobody needs.' } else { '' })
+
     # 6.8 CMK / VNet
     $cmk = @($envs | Where-Object { $_.Cmk }); $vnet = @($envs | Where-Object { $_.Vnet })
     if ($withMgmt.Count -gt 0) {
@@ -1238,6 +1322,7 @@ function Test-EnvironmentSettings {
         $script:StepConfidence = 'Sample'
     }
     $rows = New-Object System.Collections.ArrayList
+    $sasRows = New-Object System.Collections.ArrayList
     $failures = 0
     foreach ($e in $targets) {
         $r = Invoke-Api -Name "EnvironmentManagement: settings ($($e.Name))" -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments/$($e.Id)/settings?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
@@ -1247,6 +1332,16 @@ function Test-EnvironmentSettings {
         $x = $s[0]
         foreach ($ai in @(Get-AiFeatureSettingRow $e $x)) { [void]$aiRows.Add($ai) }
         Add-EnvFact $e.Id 'ConvAudit' (Get-Prop $x 'copilotStudio_ConversationAuditLoggingEnabled' $null)
+        $sasRule = Get-Prop $x 'enableIpBasedStorageAccessSignatureRule' $null
+        $sasLog = Get-Prop $x 'loggingEnabledForIpBasedStorageAccessSignature' $null
+        $sasRanges = Get-Prop $x 'allowedIpRangeForStorageAccessSignatures' $null
+        [void]$sasRows.Add([pscustomobject]@{
+                Environment = $e.Name; Type = $e.Type
+                SasIpRule = $(if ($null -eq $sasRule) { 'Not reported' } elseif ([bool]$sasRule) { 'On' } else { 'Off' })
+                Mode = $(if ($null -eq (Get-Prop $x 'ipBasedStorageAccessSignatureMode' $null)) { 'Not reported' } else { [string](Get-Prop $x 'ipBasedStorageAccessSignatureMode' '') })
+                SasIpRanges = $(if ([string]::IsNullOrWhiteSpace([string]$sasRanges)) { 0 } else { @(([string]$sasRanges) -split ',' | Where-Object { $_.Trim() }).Count })
+                SasLogging = $(if ($null -eq $sasLog) { 'Not reported' } elseif ([bool]$sasLog) { 'On' } else { 'Off' })
+            })
         [void]$rows.Add([pscustomobject]@{
                 Environment = $e.Name; Type = $e.Type; Id = $e.Id
                 ConversationAuditLogging = Get-Prop $x 'copilotStudio_ConversationAuditLoggingEnabled' $null
@@ -1308,6 +1403,35 @@ function Test-EnvironmentSettings {
             -Value "$($pp.Count) environment(s) allow public non-production sites" -Evidence @($pp) `
             -Recommendation $(if ($pp.Count -gt 0) { 'Disallow public non-production sites to reduce unreviewed exposure.' } else { '' })
     }
+
+    # Storage Shared Access Signature (SAS) IP rule and call logging. Both are optional hardening, so the result is Pass when production is covered and Info otherwise.
+    $sasKnown = @($sasRows | Where-Object { $_.SasIpRule -ne 'Not reported' })
+    $sasProd = @($sasKnown | Where-Object Type -eq 'Production')
+    if ($sasKnown.Count -gt 0) {
+        $sasOn = @($sasProd | Where-Object SasIpRule -eq 'On')
+        $sasAllOn = @($sasKnown | Where-Object SasIpRule -eq 'On')
+        $st = if ($sasProd.Count -gt 0 -and $sasOn.Count -eq $sasProd.Count) { 'Pass' } else { 'Info' }
+        $val = if ($sasProd.Count -eq 0) { "No production environment among the $($sasKnown.Count) that reported the setting; the SAS IP rule is on in $($sasAllOn.Count)" }
+        else { "The SAS IP rule is on in $($sasOn.Count) of $($sasProd.Count) production environment(s) and in $($sasAllOn.Count) of $($sasKnown.Count) environments overall" }
+        Add-Finding -Id '6.6' -Title 'Storage Shared Access Signature (SAS) IP rule on production environments' -Status $st -Severity 'Low' -Source $src -Value "$val$note" `
+            -Evidence @($sasKnown | Select-Object Environment, Type, SasIpRule, Mode, SasIpRanges) `
+            -Detail 'This is optional and each customer decides. The rule limits which IP addresses can use the enterprise SAS tokens that Dataverse, Power Automate, custom connectors and Power Apps hand out. Mode is the number the service returns for the option chosen (IP binding, IP firewall, both, or either); Microsoft documents the four options but not the numbers, so it is shown as returned. IP binding does not work behind NAT, proxy pools or reverse proxies, and the firewall options need both IPv4 and IPv6 ranges.' `
+            -Recommendation $(if ($st -ne 'Pass' -and $sasProd.Count -gt 0) { 'Recommended: consider the Storage SAS IP rule for production environments that hold sensitive data. Allow *.api.powerplatformusercontent.com first, prefer the IP firewall options when users sit behind NAT or proxies, and test in a non-production environment (PPAC > environment > Settings > Product > Privacy + Security).' } else { '' })
+    }
+    $logKnown = @($sasRows | Where-Object { $_.SasLogging -ne 'Not reported' })
+    if ($logKnown.Count -gt 0) {
+        $logProd = @($logKnown | Where-Object Type -eq 'Production')
+        $logOn = @($logProd | Where-Object SasLogging -eq 'On')
+        $logAll = @($logKnown | Where-Object SasLogging -eq 'On')
+        $st = if ($logProd.Count -gt 0 -and $logOn.Count -eq $logProd.Count) { 'Pass' } else { 'Info' }
+        $val = if ($logProd.Count -eq 0) { "No production environment among the $($logKnown.Count) that reported the setting; SAS call logging is on in $($logAll.Count)" }
+        else { "SAS call logging is on in $($logOn.Count) of $($logProd.Count) production environment(s) and in $($logAll.Count) of $($logKnown.Count) environments overall" }
+        Add-Finding -Id '6.6' -Title 'Storage SAS call logging in production environments' -Status $st -Severity 'Low' -Source $src -Value "$val$note" `
+            -Evidence @($logKnown | Select-Object Environment, Type, SasLogging) `
+            -Detail 'This is optional and each customer decides. When on, the creation and use of SAS tokens is logged to Microsoft Purview, with the metadata of each event. It can be turned on without the SAS IP rule. Microsoft says Power Platform services were onboarding SAS call logging in 2024, so coverage can differ by service.' `
+            -Recommendation $(if ($st -ne 'Pass' -and $logProd.Count -gt 0) { 'Recommended: turn on logging of SAS calls for production environments so the creation and use of storage access tokens appears in Microsoft Purview audit (PPAC > environment > Settings > Product > Privacy + Security).' } else { '' })
+    }
+    if ($sasKnown.Count -eq 0 -and $logKnown.Count -eq 0) { Add-Limitation 'Environment settings' "The Storage SAS IP rule and call logging settings were not returned for any of the $($rows.Count) environments whose settings were read, so they are not assessed." }
 }
 
 # ------------------------------------------------------------------ Managed Environment configuration (sharing limits, solution checker)
@@ -1556,6 +1680,20 @@ function Get-DataPolicies {
     return $last
 }
 
+function Test-PolicyScope {
+    param($Policy, [string]$EnvId)
+    $key = { param($s) ([string]$s).ToLower() -replace '^default-', '' }
+    $scope = [string]$Policy.EnvironmentType
+    $ids = @($Policy.EnvironmentIds | ForEach-Object { & $key $_ })
+    if ($scope -match 'AllEnvironments') { return $true }
+    if ($scope -match 'ExceptEnvironments') { return ($ids -notcontains (& $key $EnvId)) }
+    if ($scope -match 'OnlyEnvironments|SingleEnvironment') {
+        if ($ids.Count -eq 0) { return $null }
+        return ($ids -contains (& $key $EnvId))
+    }
+    return $null
+}
+
 function Test-DataPolicies {
     param($EnvMap)
     $src = "$BapApiHost data policies (best effort; no api.powerplatform.com equivalent) or Get-DlpPolicy"
@@ -1600,6 +1738,27 @@ function Test-DataPolicies {
             Add-Finding -Id '4.5' -Title 'Restrictive policy (blocked default or many blocked connectors) on default environment' -Status $(if ($strict.Count -gt 0) { 'Pass' } else { 'Warning' }) -Source $src `
                 -Value "$($strict.Count) of $($eff.Count) effective polic(ies) are restrictive" `
                 -Recommendation $(if ($strict.Count -eq 0) { 'Use advanced connector policies (managed) or block new connectors by default for the default environment.' } else { '' })
+        }
+    }
+
+    # 4.4 for every environment: an environment that no data policy covers has no connector classification or blocking at all.
+    $allEnvs = @($EnvMap.Values)
+    if ($allEnvs.Count -gt 0) {
+        $unclear = @($policies | Where-Object { $_.EnvironmentType -notmatch 'AllEnvironments|ExceptEnvironments|OnlyEnvironments|SingleEnvironment' -or ($_.EnvironmentType -match 'OnlyEnvironments|SingleEnvironment' -and @($_.EnvironmentIds).Count -eq 0) })
+        $uncovered = @($allEnvs | Where-Object { $e0 = $_; @($policies | Where-Object { (Test-PolicyScope $_ $e0.Id) -eq $true }).Count -eq 0 } | Sort-Object Type, Name)
+        $uncoveredCore = @($uncovered | Where-Object { $_.Type -in @('Production', 'Sandbox', 'Default') })
+        $scopeDetail = 'A policy covers an environment when its scope is all environments, all environments except a list that does not name it, or a list that names it. Policies that the signed-in user cannot see are not counted, and a tenant administrator sees all of them.'
+        if ($uncovered.Count -gt 0 -and $unclear.Count -gt 0) {
+            Add-Finding -Id '4.4' -Title 'Environments with no effective data policy' -Status Unavailable -Severity 'High' -Source $src `
+                -Detail "$($unclear.Count) data policy/policies have a scope or environment list that this script cannot interpret, so it cannot tell whether the $($uncovered.Count) environment(s) without a recognized policy are covered. Check them in the Power Platform admin center (Security > Data and privacy > Data policy)."
+        }
+        else {
+            $st = if ($uncoveredCore.Count -gt 0) { 'Fail' } elseif ($uncovered.Count -gt 0) { 'Warning' } else { 'Pass' }
+            Add-Finding -Id '4.4' -Title 'Environments with no effective data policy' -Status $st -Severity 'High' -Source $src `
+                -Value "$($uncovered.Count) of $($allEnvs.Count) environment(s) are covered by no data policy ($($uncoveredCore.Count) of them production, sandbox or default)" `
+                -Evidence @($uncovered | ForEach-Object { [pscustomobject]@{ Environment = $_.Name; Type = $_.Type; Managed = $(if ($_.IsManaged) { 'Yes' } else { 'No' }); Policies = 0 } }) `
+                -Detail $scopeDetail `
+                -Recommendation $(if ($st -ne 'Pass') { 'Cover every environment with a data policy: add the listed environments to a policy, or remove them from the exclusions of a tenant-wide policy. A policy for all environments except a short, reviewed list is the usual baseline.' } else { '' })
         }
     }
 
@@ -1995,6 +2154,19 @@ function Test-Entra {
                 'Warning' { 'MFA policies exist but only cover selected users or roles. Extend them to all users, or document who is intentionally excluded.' }
                 default { 'Also verify exclusions, device compliance and legacy auth blocking manually.' }
             })
+        # Legacy authentication (Exchange ActiveSync and other legacy clients) cannot do MFA. The Microsoft template blocks both client types for all users and all cloud apps.
+        $blocks = { param($p) @(Get-Prop $p 'grantControls.builtInControls' @()) -contains 'block' }
+        $allApps = { param($p) @(Get-Prop $p 'conditions.applications.includeApplications' @()) -contains 'All' }
+        $blockAll = @($pol | Where-Object { (& $blocks $_) -and (& $allApps $_) -and (& $coversAllUsers $_) })
+        $clientTypes = @($blockAll | ForEach-Object { @(Get-Prop $_ 'conditions.clientAppTypes' @()) } | ForEach-Object { ([string]$_).ToLower() } | Select-Object -Unique)
+        $legacyTypes = @($clientTypes | Where-Object { $_ -in @('exchangeactivesync', 'other', 'all') })
+        $legacyBlocked = ($clientTypes -contains 'all') -or (($clientTypes -contains 'exchangeactivesync') -and ($clientTypes -contains 'other'))
+        $legacyPolicies = @($blockAll | Where-Object { @(Get-Prop $_ 'conditions.clientAppTypes' @()) | Where-Object { ([string]$_).ToLower() -in @('exchangeactivesync', 'other', 'all') } })
+        Add-Finding -Id '5.1' -Title 'Conditional Access blocks legacy authentication' -Status $(if ($legacyBlocked) { 'Pass' } else { 'Info' }) -Severity 'Medium' -Source $src `
+            -Value "Enabled policies that block access for all users and all cloud apps: $($blockAll.Count); legacy client types they cover: $(if ($legacyTypes.Count -gt 0) { $legacyTypes -join ', ' } else { 'none' })" `
+            -Evidence @($legacyPolicies | ForEach-Object { [pscustomobject]@{ Policy = $_.displayName; State = $_.state; ClientAppTypes = (@(Get-Prop $_ 'conditions.clientAppTypes' @()) -join ', '); ExcludedUsersAndGroups = (@(Get-Prop $_ 'conditions.users.excludeUsers' @()).Count + @(Get-Prop $_ 'conditions.users.excludeGroups' @()).Count) } }) `
+            -Detail 'Legacy authentication protocols do not support multifactor authentication, so Microsoft recommends blocking them with a Conditional Access policy for all users and all cloud apps that covers Exchange ActiveSync and other legacy clients (a break-glass account is usually excluded). Microsoft Entra security defaults also block legacy authentication, and this script does not read them, so an Info result is not proof that legacy authentication is allowed.' `
+            -Recommendation $(if (-not $legacyBlocked) { 'Recommended: block legacy authentication with a Conditional Access policy (all users, all cloud apps, client apps Exchange ActiveSync and other clients, grant Block), or confirm that security defaults are on. Microsoft has also deprecated the legacy Office365 authentication type for Dataverse.' } else { '' })
     }
     else { Add-Unavailable '5.1' 'Conditional Access policies' $ca $src }
 }
@@ -2993,7 +3165,7 @@ function Test-DeepAgents {
             $cfg = $null
             try { if ($bot.configuration) { $cfg = $bot.configuration | ConvertFrom-Json } } catch { Write-Verbose "Agent configuration for $id is not valid JSON." }
             $comps = if ($byBot.ContainsKey($id)) { @($byBot[$id]) } else { @() }
-            $http = 0; $hosts = @{}; $dynamic = $false; $mcp = 0; $skills = 0; $triggers = @(); $sp = @{}; $pub = @{}; $classicPublic = $false; $secretComps = @()
+            $http = 0; $hosts = @{}; $plainHosts = @{}; $dynamic = $false; $mcp = 0; $skills = 0; $triggers = @(); $sp = @{}; $pub = @{}; $classicPublic = $false; $secretComps = @()
             foreach ($comp in $comps) {
                 $data = [string](Get-Prop $comp 'data' '')
                 if (-not $data) { continue }
@@ -3001,7 +3173,7 @@ function Test-DeepAgents {
                     $http += ([regex]::Matches($data, 'HttpRequestAction')).Count
                     foreach ($m in [regex]::Matches($data, '(?im)^\s*url:\s*(.+)$')) {
                         $u = $m.Groups[1].Value.Trim().Trim('"', "'")
-                        if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1 } else { $dynamic = $true } }
+                        if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1; if ($u -match '(?i)^http://' -and $hh -notmatch '^(localhost|127\.0\.0\.1)(:\d+)?$') { $plainHosts[$hh] = 1 } } else { $dynamic = $true } }
                     }
                 }
                 if ($data -match 'InvokeExternalAgentTaskAction') { $mcp += ([regex]::Matches($data, 'InvokeExternalAgentTaskAction')).Count }
@@ -3025,7 +3197,7 @@ function Test-DeepAgents {
             $ai = Get-Prop $cfg 'aISettings'
             [void]$rows.Add([pscustomobject]@{
                     Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id
-                    HttpNodes = $http; HttpHosts = (($hosts.Keys | Sort-Object) -join ', '); DynamicHttpUrl = $dynamic
+                    HttpNodes = $http; HttpHosts = (($hosts.Keys | Sort-Object) -join ', '); DynamicHttpUrl = $dynamic; PlainHttpHosts = (($plainHosts.Keys | Sort-Object) -join ', ')
                     McpActions = $mcp; Skills = $skills; Triggers = (($triggers | Sort-Object -Unique) -join ', '); Autonomous = ($triggers.Count -gt 0)
                     SharePointSites = (($sp.Keys | Sort-Object) -join '; '); PublicSites = (($pub.Keys | Sort-Object) -join ', '); ClassicPublicSource = $classicPublic
                     ModelKnowledge = [bool](Get-Prop $ai 'useModelKnowledge' (Get-Prop $cfg 'useModelKnowledge' $false)); FileAnalysis = [bool](Get-Prop $ai 'isFileAnalysisEnabled' (Get-Prop $cfg 'isFileAnalysisEnabled' $false))
@@ -3049,6 +3221,12 @@ function Test-DeepAgents {
     Add-Finding -Id '9.7' -Title 'Possible hard-coded secrets in agent topics (heuristic)' -Status $(if ($secretRows.Count -gt 0) { 'Fail' } else { 'Pass' }) -Severity 'Critical' -Source $src -Confidence Heuristic `
         -Value "$($secretRows.Count) agent(s) with a key, token or password-like literal in topic YAML (values are not recorded)" -Evidence $secretRows.ToArray() `
         -Recommendation $(if ($secretRows.Count -gt 0) { 'Move secrets to Azure Key Vault-backed environment variables or managed identity and rotate the exposed values.' } else { '' })
+    $plainA = @($rows | Where-Object PlainHttpHosts)
+    Add-Finding -Id '11.7' -Title 'Agents calling endpoints over unencrypted HTTP (heuristic)' -Status $(if ($plainA.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $src -Confidence Heuristic `
+        -Value "$($plainA.Count) agent(s) with an HTTP request node that has a static http:// address (localhost is ignored); $note" `
+        -Evidence @($plainA | Select-Object Agent, Environment, @{ Name = 'HttpHosts'; Expression = { $_.PlainHttpHosts } }, Auth) `
+        -Detail 'Only addresses written into a topic are found, so an address built at run time (a variable or a formula) is not seen. Only the host is recorded, never the full address.' `
+        -Recommendation $(if ($plainA.Count -gt 0) { 'Use an https:// address for each HTTP request node so the request and its data are encrypted in transit, or ask the owner of the endpoint to offer HTTPS.' } else { '' })
     $know = @($rows | Where-Object { $_.SharePointSites -or $_.PublicSites -or $_.ClassicPublicSource })
     Add-Finding -Id '10.1' -Title 'Knowledge sources referenced by agents' -Status Info -Source $src -Value "$($know.Count) of $($rows.Count) agents reference SharePoint or public websites" `
         -Evidence @($know | Select-Object Agent, Environment, SharePointSites, PublicSites, ClassicPublicSource) -Recommendation 'Review permissions and sensitivity labels on each referenced SharePoint site before agents can search it.'
@@ -3169,12 +3347,36 @@ function Test-AgentAccessControl {
 }
 
 # ---- flows: definition scan (Dataverse workflows)
+# Collects the actions of a flow definition that return a secret (Azure Key Vault Get secret, or the Dataverse unbound action RetrieveEnvironmentVariableSecretValue)
+# and whether their outputs are hidden from the run history (runtimeConfiguration.secureData.properties lists outputs).
+function Find-SecretAction {
+    param($Node, [string]$Name, [System.Collections.ArrayList]$Found)
+    if ($null -eq $Node -or $Node -is [string] -or $Node -is [ValueType]) { return }
+    if ($Node -is [System.Collections.IEnumerable] -and $Node -isnot [System.Management.Automation.PSCustomObject]) {
+        foreach ($i in $Node) { Find-SecretAction $i $Name $Found }
+        return
+    }
+    $inputs = Get-Prop $Node 'inputs'
+    if ($null -ne $inputs -and $null -ne (Get-Prop $Node 'type')) {
+        $op = [string](Get-Prop $inputs 'host.operationId' '')
+        $api = ([string](Get-Prop $inputs 'host.apiId' '')) + ' ' + ([string](Get-Prop $inputs 'host.connectionName' ''))
+        $kind = ''
+        if ($op -eq 'GetSecret' -and $api -match 'keyvault') { $kind = 'Azure Key Vault: Get secret' }
+        elseif ($op -match 'PerformUnboundAction' -and ((ConvertTo-Json $inputs -Depth 6 -Compress) -match 'RetrieveEnvironmentVariableSecretValue')) { $kind = 'Dataverse: RetrieveEnvironmentVariableSecretValue' }
+        if ($kind) {
+            $secure = @(Get-Prop $Node 'runtimeConfiguration.secureData.properties' @())
+            [void]$Found.Add([pscustomobject]@{ Action = $Name; Kind = $kind; SecureOutputs = ($secure -contains 'outputs') })
+        }
+    }
+    foreach ($p in $Node.PSObject.Properties) { Find-SecretAction $p.Value $p.Name $Found }
+}
 function Test-DeepFlows {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
     if ($targets.Count -eq 0) { return }
     $src = 'Dataverse workflows table (cloud flow definitions)'
     $httpTrig = New-Object System.Collections.ArrayList; $secrets = New-Object System.Collections.ArrayList; $ext = New-Object System.Collections.ArrayList; $susp = New-Object System.Collections.ArrayList
+    $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
     $scanned = 0; $total = 0; $failed = 0
     $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
     foreach ($e in $targets) {
@@ -3204,6 +3406,21 @@ function Test-DeepFlows {
                 if ($hh -and $hh -notmatch $MicrosoftHostPattern) { $hosts[$hh] = 1 }
             }
             if ($hosts.Count -gt 0) { [void]$ext.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; ExternalHosts = (($hosts.Keys | Sort-Object) -join ', ') }) }
+            $plain = @{}
+            foreach ($m in [regex]::Matches($cd, '(?i)"uri"\s*:\s*"http://([^"/:?#]+)')) {
+                $hh = $m.Groups[1].Value.ToLower()
+                if ($hh -and $hh -notmatch '^(localhost|127\.0\.0\.1|\[::1\])$') { $plain[$hh] = 1 }
+            }
+            if ($plain.Count -gt 0) { [void]$plainHttp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; HttpHosts = (($plain.Keys | Sort-Object) -join ', ') }) }
+            # The definition is parsed only when it names an action that returns a secret.
+            if ($cd -match 'GetSecret|RetrieveEnvironmentVariableSecretValue') {
+                try {
+                    $found = New-Object System.Collections.ArrayList
+                    Find-SecretAction ($cd | ConvertFrom-Json) '' $found
+                    foreach ($a in $found) { [void]$secretActions.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Action = $a.Action; Kind = $a.Kind; SecureOutputs = $(if ($a.SecureOutputs) { 'On' } else { 'Off' }) }) }
+                }
+                catch { $secretUnread++; Write-Verbose "The definition of flow '$name' could not be parsed: $($_.Exception.Message)" }
+            }
         }
     }
     if ($scanned -eq 0) {
@@ -3226,6 +3443,28 @@ function Test-DeepFlows {
         -Recommendation $(if ($ext.Count -gt 0) { 'Confirm each destination is approved and covered by connector endpoint filtering.' } else { '' })
     Add-Finding -Id '8.8' -Title 'Suspended flows' -Status $(if ($susp.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $src -Value "$($susp.Count) suspended flow(s)" -Evidence $susp.ToArray() `
         -Recommendation $(if ($susp.Count -gt 0) { 'Fix or retire suspended flows; Power Automate suspends flows after repeated failures.' } else { '' })
+
+    # 8.5 an action that returns a secret shows it in the run history unless its secure outputs setting is on.
+    $exposed = @($secretActions | Where-Object SecureOutputs -eq 'Off')
+    if ($exposed.Count -eq 0 -and $secretUnread -gt 0) {
+        Add-Finding -Id '8.5' -Title 'Secret-reading flow actions without secure outputs (heuristic)' -Status Unavailable -Severity 'High' -Source $src `
+            -Detail "$secretUnread flow definition(s) that mention a secret-reading action could not be parsed, so this script cannot tell whether their outputs are hidden from the run history. $note"
+    }
+    else {
+        $secretFlows = @($secretActions | Select-Object -ExpandProperty Flow -Unique).Count
+        $exposedFlows = @($exposed | Select-Object -ExpandProperty Flow -Unique).Count
+        Add-Finding -Id '8.5' -Title 'Secret-reading flow actions without secure outputs (heuristic)' -Status $(if ($exposed.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src -Confidence Heuristic `
+            -Value "$($exposed.Count) of $($secretActions.Count) secret-reading action(s) in $secretFlows flow(s) have secure outputs off, in $exposedFlows flow(s) (secret values are never read or recorded); $note$(if ($secretUnread -gt 0) { "; $secretUnread definition(s) could not be parsed" })" `
+            -Evidence @($secretActions | Sort-Object SecureOutputs, Environment, Flow | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'The actions checked are the Azure Key Vault Get secret action and the Dataverse unbound action RetrieveEnvironmentVariableSecretValue, which Microsoft documents for secrets in environment variables. Without Secure outputs, the secret appears in the run history and in the audit logs for anyone who can open the run. Secure inputs on the action that then uses the secret is also recommended; this script does not test it. Only actions that appear in the flow definition are found.' `
+            -Recommendation $(if ($exposed.Count -gt 0) { 'Turn on Secure outputs (and Secure inputs on the action that uses the secret) for every action that returns a secret: open the action, select Settings, and turn on the toggles under Security.' } else { '' })
+    }
+
+    # 8.6 a static http:// address sends the request without transport encryption.
+    Add-Finding -Id '8.6' -Title 'Flows calling endpoints over unencrypted HTTP (heuristic)' -Status $(if ($plainHttp.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $src -Confidence Heuristic `
+        -Value "$($plainHttp.Count) flow(s) with a static http:// address (localhost is ignored); $note" -Evidence @($plainHttp | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'Only addresses written into the flow definition are found, so an address built at run time or read from a variable is not seen. Only the host is recorded, never the full address.' `
+        -Recommendation $(if ($plainHttp.Count -gt 0) { 'Use an https:// address for each destination so the request and its data are encrypted in transit, or ask the owner of the endpoint to offer HTTPS.' } else { '' })
 }
 
 # ---- production least privilege
@@ -6447,15 +6686,18 @@ $WhyRules = @(
     @{ Id = '^3\.6$'; Why = 'Environment routing sends new makers to their own governed developer environments instead of the shared default environment.' }
     @{ Id = '^3\.7$'; Why = 'Grouping environments lets you apply rules in bulk and keep production separate from experimentation.' }
     @{ Id = '^3\.8$'; Why = 'A security group limits who can enter a Dataverse environment, so access is intentional rather than tenant-wide.' }
+    @{ Id = '^3\.9$'; Title = '^Assets in trial'; Why = 'A standard trial environment is disabled and deleted after 30 days and cannot be backed up, so the apps, flows and agents built there are lost unless someone moves them.' }
     @{ Id = '^3\.9$'; Why = 'Empty, trial or unhealthy environments use capacity and widen the attack surface without delivering value.' }
     @{ Id = '^4\.2$'; Why = 'Consumer and external-service connectors in the Business group let business data flow to personal or untrusted services.' }
     @{ Id = '^4\.3$'; Why = 'The default group decides how every new connector is treated, and Blocked or Non-business is the safer default.' }
+    @{ Id = '^4\.4$'; Title = 'no effective data policy'; Why = 'An environment that no data policy covers has no connector classification or blocking, so makers there can combine any connectors and send business data to any service.' }
     @{ Id = '^4\.6$'; Title = 'HTTP'; Why = 'The HTTP connector can send data to any endpoint, so block it or limit it to approved endpoints.' }
     @{ Id = '^4\.6$'; Why = 'Custom and third-party connectors reach outside Microsoft services and need review for authentication and ownership.' }
     @{ Id = '^4\.7$'; Why = 'The unauthenticated chat connector lets agents answer anyone who finds them, and blocking it enforces sign-in tenant-wide.' }
     @{ Id = '^4\.8$'; Why = 'Classifying the connectors that agents use controls where agent data and triggers can flow.' }
     @{ Id = '^4\.12$'; Why = 'Desktop flows can touch local apps and data, so data policies should cover them too.' }
     @{ Id = '^4\.'; Why = 'Data policies stop business data from flowing to consumer or untrusted services, and a tenant baseline covers new environments automatically.' }
+    @{ Id = '^5\.1$'; Title = 'legacy authentication'; Why = 'Legacy authentication protocols cannot ask for multifactor authentication, so a guessed or stolen password is enough to sign in, which makes them a common route for password spray and credential stuffing.' }
     @{ Id = '^5\.1$'; Why = 'MFA and Conditional Access protect makers, admins and agent users from stolen or phished credentials.' }
     @{ Id = '^5\.3$'; Why = 'Authentication rules make sure every agent in the group requires users to sign in.' }
     @{ Id = '^5\.4$'; Title = 'Application users and the roles'; Why = 'Application users act without a person signing in, so each one that holds a role needs an owner, a reason and only the access it uses.' }
@@ -6473,6 +6715,8 @@ $WhyRules = @(
     @{ Id = '^6\.4$'; Why = 'Auditing is the evidence trail for who accessed or changed data, and it has to be on before an incident happens.' }
     @{ Id = '^6\.5$'; Title = 'Bot Transcript Viewer'; Why = 'Holders of this role can read conversation transcripts, which can contain personal data, so the group should stay small and reviewed.' }
     @{ Id = '^6\.5$'; Why = 'Conversation transcripts can hold personal data, so retention and access should be limited to what the business needs.' }
+    @{ Id = '^6\.6$'; Title = 'SAS call logging'; Why = 'Logging SAS calls to Microsoft Purview gives an audit trail of who created and used storage access links, which an investigation depends on.' }
+    @{ Id = '^6\.6$'; Title = 'Shared Access Signature'; Why = 'A storage access signature is a link that opens a file to whoever holds it, so limiting which IP addresses can use one stops a leaked link from working from another network.' }
     @{ Id = '^6\.6$'; Title = 'IP firewall'; Why = 'The IP firewall rejects Dataverse requests, and replayed tokens, that come from outside the IP ranges you approve.' }
     @{ Id = '^6\.6$'; Title = 'cookie binding'; Why = 'Binding the session cookie to the sign-in IP address stops a stolen cookie from being replayed from another network.' }
     @{ Id = '^6\.6$'; Title = 'Content security policy'; Why = 'A content security policy limits what scripts, frames and connections apps can use, which reduces cross-site scripting and clickjacking risk.' }
@@ -6494,6 +6738,9 @@ $WhyRules = @(
     @{ Id = '^8\.1$'; Why = 'Business-critical flows in the default environment lack ownership, isolation and lifecycle control.' }
     @{ Id = '^8\.2$'; Why = 'A flow started by an HTTP request can be called by anyone who has the URL, so access and input need to be restricted.' }
     @{ Id = '^8\.3$'; Why = 'Secrets stored in flow definitions can be read by anyone with access to the flow and are hard to rotate.' }
+    @{ Id = '^8\.4$'; Why = 'Resubmitting a run restarts it with the data of the original run, so letting other people resubmit runs lets them reach data they might not otherwise see.' }
+    @{ Id = '^8\.5$'; Why = 'A secret that an action returns is written to the run history and the audit logs unless secure outputs is on, so everyone who can open the run could read it.' }
+    @{ Id = '^8\.6$'; Title = 'unencrypted HTTP'; Why = 'A request sent over http:// is not encrypted in transit, so anyone on the network path can read or change the data and any credentials in it.' }
     @{ Id = '^8\.6$'; Title = 'service endpoints'; Why = 'A service endpoint or webhook sends Dataverse record data to another system whenever something changes, so each destination should be known and approved.' }
     @{ Id = '^8\.6$'; Why = 'Flows and apps that send data to external services can move business data outside approved boundaries.' }
     @{ Id = '^8\.8$'; Why = 'A suspended flow usually means repeated failures, so the process it automates is silently not running.' }
@@ -6520,6 +6767,7 @@ $WhyRules = @(
     @{ Id = '^11\.4$'; Why = 'Autonomous agents act without a person present, so they need a reviewed identity, limits and monitoring.' }
     @{ Id = '^11\.5$'; Why = 'MCP servers and external agents extend an agent''s reach into systems you may not control.' }
     @{ Id = '^11\.8$'; Why = 'Connected agents and skills pass data between agents, so each hop needs to be trusted.' }
+    @{ Id = '^11\.7$'; Title = 'unencrypted HTTP'; Why = 'A request sent over http:// is not encrypted in transit, so anyone on the network path can read or change the data and any credentials in it.' }
     @{ Id = '^11\.'; Why = 'Tools let an agent take actions, so credential mode, scope and approval decide how much damage a bad prompt can do.' }
     @{ Id = '^12\.'; Why = 'Weaker content moderation raises the chance of harmful or off-topic responses.' }
     @{ Id = '^13\.1$'; Title = 'default publisher'; Why = 'Solutions under the default publisher get a generic prefix, so their components cannot be traced to a team or product and are harder to move between environments.' }
@@ -6528,6 +6776,7 @@ $WhyRules = @(
     @{ Id = '^14\.3$'; Why = 'The weekly admin digest keeps new risks in front of admins without anyone having to go looking.' }
     @{ Id = '^14\.8$'; Why = 'Tracking these indicators over time shows whether governance is improving.' }
     @{ Id = '^15\.3$'; Why = 'Running out of Dataverse capacity blocks new data and can stop apps from working.' }
+    @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Why = 'Add-on capacity is bought once and then assigned to environments, so deciding who can assign it keeps paid capacity from being spread across environments with nobody owning the choice.' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Why = 'A spending policy is what gives people access to Cowork, so who the policies cover is who can use it, however small the credit limit is.' }
     @{ Id = '^15\.2$'; Title = 'no monthly limit'; Why = 'Without a monthly limit, pay-as-you-go use can keep growing, so a limit is the control that keeps spending predictable.' }
     @{ Id = '^15\.2$'; Title = 'policy alerts'; Why = 'Alerts tell admins that spending is near the limit, so they hear about it before the limit is reached instead of after.' }
@@ -6684,6 +6933,15 @@ $Learn = @{
     PackageApi     = @('Agent 365 Package Management API overview', 'microsoft-365/copilot/extensibility/api/admin-settings/package/overview')
     CopilotLicense = @('License options for Microsoft Copilot', 'copilot/plan/copilot-license-options')
     CopilotUsageReport = @('Microsoft Copilot usage report', 'microsoft-365/admin/activity-reports/microsoft-365-copilot-usage')
+    ManageDlp      = @('Manage data policies', 'power-platform/admin/prevent-data-loss')
+    LegacyAuthCA   = @('Block legacy authentication with Conditional Access', 'entra/identity/conditional-access/policy-block-legacy-authentication')
+    Office365Auth  = @('Use of Office365 authentication with Microsoft Dataverse', 'power-apps/developer/data-platform/authenticate-office365-deprecation')
+    SasIp          = @('Storage Shared Access Signature (SAS) IP restriction', 'power-platform/admin/security/data-storage#storage-shared-access-signature-sas-ip-restriction')
+    FlowResubmit   = @('Cancel or resubmit flow runs in bulk', 'power-automate/how-tos-bulk-resubmit')
+    CapacityAddOn  = @('Capacity add-ons', 'power-platform/admin/capacity-add-on')
+    TrialEnv       = @('About trial environments', 'power-platform/admin/trial-environments')
+    SensitiveInput = @('Manage sensitive input like passwords', 'power-automate/how-tos-use-sensitive-input')
+    EncryptionWaf  = @('Recommendations for data encryption', 'power-platform/well-architected/security/encryption')
     CopilotHub     = @('Track, manage, and scale Copilot adoption in the Power Platform', 'power-platform/admin/copilot/copilot-hub')
     PagesCopilotHub = @('Copilot hub for Power Pages', 'power-pages/admin/copilot-hub')
     CSCopilotFeatures = @('Manage Copilot features in Customer Service', 'dynamics365/customer-service/administer/configure-copilot-features')
@@ -6711,11 +6969,14 @@ $LearnRules = @(
     @{ Id = '^3\.[45]$'; Links = 'ManagedOverview', 'ManagedEnable', 'EnvStrategy' }
     @{ Id = '^3\.6$'; Links = 'Routing', 'SecureDefault' }
     @{ Id = '^3\.7$'; Links = 'EnvGroups', 'EnvGroupRules' }
+    @{ Id = '^3\.9$'; Title = '^Assets in trial'; Links = 'TrialEnv', 'EnvCreate', 'EnvStrategy' }
     @{ Id = '^3\.[89]$'; Links = 'EnvOverview', 'EnvCreate', 'EnvStrategy' }
+    @{ Id = '^4\.4$'; Title = 'no effective data policy'; Links = 'DlpStrategy', 'ManageDlp', 'DLP' }
     @{ Id = '^4\.6$'; Title = 'HTTP'; Links = 'EndpointFilter', 'DLP', 'ConnClass' }
     @{ Id = '^4\.6$'; Links = 'CustomConn', 'ConnClass', 'DLP' }
     @{ Id = '^4\.[78]$'; Links = 'CSDlp', 'ConnClass', 'DLP' }
     @{ Id = '^4\.'; Links = 'DLP', 'DlpStrategy', 'ConnClass' }
+    @{ Id = '^5\.1$'; Title = 'legacy authentication'; Links = 'LegacyAuthCA', 'Office365Auth', 'CA' }
     @{ Id = '^5\.1$'; Links = 'CA', 'CATemplates', 'SecOverview' }
     @{ Id = '^5\.3$'; Links = 'EnvGroupRules', 'CSAuth' }
     @{ Id = '^5\.8$'; Links = 'Inventory', 'InventoryApi', 'CSQuarantine' }
@@ -6731,6 +6992,8 @@ $LearnRules = @(
     @{ Id = '^6\.4$'; Links = 'Auditing', 'AdminLogs' }
     @{ Id = '^6\.5$'; Title = 'transcript retention'; Links = 'CSTranscripts', 'BulkDelete' }
     @{ Id = '^6\.5$'; Links = 'CSTranscripts', 'SecRoles' }
+    @{ Id = '^6\.6$'; Title = 'SAS call logging'; Links = 'SasIp', 'AdminLogs' }
+    @{ Id = '^6\.6$'; Title = 'Shared Access Signature'; Links = 'SasIp', 'PrivacySecurity', 'IdentityAccess' }
     @{ Id = '^6\.6$'; Title = 'IP firewall'; Links = 'IpFirewall', 'IdentityAccess', 'ManagedOverview' }
     @{ Id = '^6\.6$'; Title = 'cookie binding'; Links = 'CookieBinding', 'IdentityAccess', 'ManagedOverview' }
     @{ Id = '^6\.6$'; Title = 'Content security policy'; Links = 'CSP', 'PrivacySecurity' }
@@ -6752,6 +7015,9 @@ $LearnRules = @(
     @{ Id = '^8\.1$'; Links = 'Inventory', 'SecureDefault' }
     @{ Id = '^8\.2$'; Links = 'HttpAuth', 'SecureInputs' }
     @{ Id = '^8\.3$'; Links = 'KeyVaultEnv', 'Secrets', 'SecureInputs' }
+    @{ Id = '^8\.4$'; Links = 'FlowResubmit', 'TenantSettings' }
+    @{ Id = '^8\.5$'; Links = 'SecureInputs', 'KeyVaultEnv', 'SensitiveInput' }
+    @{ Id = '^8\.6$'; Title = 'unencrypted HTTP'; Links = 'EncryptionWaf', 'EndpointFilter', 'DLP' }
     @{ Id = '^8\.6$'; Title = 'service endpoints'; Links = 'UseWebhooks', 'RegisterWebhook', 'Secrets' }
     @{ Id = '^8\.6$'; Links = 'DlpStrategy', 'EndpointFilter', 'ConnClass' }
     @{ Id = '^8\.8$'; Links = 'FlowLimits', 'Advisor' }
@@ -6777,6 +7043,7 @@ $LearnRules = @(
     @{ Id = '^11\.4$'; Links = 'CSTriggers', 'CSTools', 'CSSecurity' }
     @{ Id = '^11\.5$'; Links = 'CSMcp', 'CSOtherAgents', 'CSTools' }
     @{ Id = '^11\.8$'; Links = 'CSOtherAgents', 'CSTools', 'CSSecurity' }
+    @{ Id = '^11\.7$'; Title = 'unencrypted HTTP'; Links = 'EncryptionWaf', 'CSDlp', 'EndpointFilter' }
     @{ Id = '^11\.'; Links = 'CSTools', 'CSDlp', 'CSSecurity' }
     @{ Id = '^12\.'; Links = 'CSGenAnswers', 'CSSecurity' }
     @{ Id = '^13\.1$'; Title = 'Agents'; Links = 'CSSolutions', 'ALM' }
@@ -6785,6 +7052,7 @@ $LearnRules = @(
     @{ Id = '^14\.1$'; Links = 'AdminLogs', 'CSTranscripts', 'CSAnalytics' }
     @{ Id = '^14\.3$'; Links = 'TenantSettings', 'EnvGroupRules' }
     @{ Id = '^14\.8$'; Links = 'GovernScale', 'AdminBP' }
+    @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Links = 'CapacityAddOn', 'TenantSettings' }
     @{ Id = '^15\.3$'; Links = 'Capacity', 'TenantSettings' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Links = 'CoworkAccess', 'CoworkGovern', 'CoworkUsage' }
     @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Links = 'CreditsManage', 'CreditsOverview', 'CostMgmtApi' }
@@ -6879,6 +7147,8 @@ $OwnerRules = @(
     @{ Id = '^6\.4$'; Role = 'Security and compliance'; Effort = 'Quick win' }
     @{ Id = '^6\.5$'; Title = 'Who can read'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^6\.5$'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
+    @{ Id = '^6\.6$'; Title = 'SAS call logging'; Role = 'Environment admin'; Effort = 'Quick win' }
+    @{ Id = '^6\.6$'; Title = 'Shared Access Signature'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^6\.6$'; Title = 'IP firewall'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^6\.6$'; Role = 'Environment admin'; Effort = 'Quick win' }
     @{ Id = '^6\.7$'; Role = 'Power Platform admin'; Effort = 'Project' }
@@ -6896,6 +7166,9 @@ $OwnerRules = @(
     @{ Id = '^8\.2$'; Title = 'definition scan'; Role = 'Environment admin'; Effort = 'Quick win' }
     @{ Id = '^8\.2$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^8\.3$'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
+    @{ Id = '^8\.4$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
+    @{ Id = '^8\.5$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
+    @{ Id = '^8\.6$'; Title = 'unencrypted HTTP'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^8\.6$'; Title = 'service endpoints'; Role = 'Environment admin'; Effort = 'Policy or process change' }
     @{ Id = '^8\.6$'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^8\.8$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
@@ -6911,6 +7184,7 @@ $OwnerRules = @(
     @{ Id = '^10\.'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^11\.1$'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^11\.2$'; Title = 'Computer use'; Role = 'Environment admin'; Effort = 'Quick win' }
+    @{ Id = '^11\.7$'; Title = 'unencrypted HTTP'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^11\.[234]$'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
     @{ Id = '^11\.[58]$'; Title = 'Connected agents and code interpreter'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^11\.[58]$'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
@@ -6922,6 +7196,7 @@ $OwnerRules = @(
     @{ Id = '^14\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^14\.'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^15\.3$'; Title = 'Storage warning'; Role = 'Power Platform admin'; Effort = 'Quick win' }
+    @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.2$'; Title = 'no monthly limit|policy alerts'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
     @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
