@@ -34,7 +34,7 @@
     Automated Power Platform and Copilot Studio security / best-practice review.
 
 .DESCRIPTION
-    Runs read-only checks against a tenant and writes an HTML, CSV and JSON report with
+    Runs read-only checks against a tenant and writes an HTML report, a Word report, a PowerPoint deck, and CSV and JSON files with
     Pass / Fail / Warning / Info results mapped to the review checklist (PPCS-Checklist.csv).
     Checks that cannot be automated are listed as "Manual" so nothing is silently skipped.
 
@@ -80,7 +80,9 @@
 
     The script never changes anything in the tenant.
 
-.PARAMETER AuthMethod
+    The same results are written as report.html, report.docx (a Word report) and report.pptx (a PowerPoint deck), so the numbers in
+    the three always match. Use -Format to write only the ones you need. The Word and PowerPoint files are built in PowerShell: no
+    Office, module or download is needed to create them.
     DeviceCode (default, no modules needed), Az (uses Az.Accounts), or Token (supply -AccessToken for the
     Power Platform API only; Graph/BAP/Dataverse checks are then skipped).
     The inventory API supports delegated user sign-in only (service principals get 403).
@@ -157,6 +159,18 @@
 
 .PARAMETER OutputPath
     Folder for the report and exports. Default .\PPCS-Review-<timestamp>.
+
+.PARAMETER Format
+    The report documents to write: All (the default), Html, Docx or Pptx. Give one value or several, for example -Format Docx or
+    -Format Html,Pptx. All writes report.html (with executive-overview.html, and drift-report.html when earlier runs are found),
+    report.docx and report.pptx. Html is the interactive report and its two extra pages, Docx is a Word report with a contents list,
+    every finding and its evidence for reading and editing, and Pptx is a deck with speaker notes for a readout. The CSV and JSON
+    files, api-log.csv and the other data files are written whatever -Format says. The two extra HTML pages belong to Html, so they
+    are not written without it. The Word and PowerPoint files are built from the same results as report.html, need no Office, module
+    or download to create, and follow -Redact like every other file. If one of them cannot be written, the run goes on, writes
+    the rest and records a limitation. With -OpenReport the first document that was written opens: HTML, then Word, then PowerPoint.
+    When you start the script with powershell.exe -File or pwsh -File, a comma-separated list is not split into values: give one
+    value, or start the script from a PowerShell prompt or with -Command.
 
 .PARAMETER ChecklistPath
     The framework checklist CSV (Id, Topic, Feature, Check, Verify, Target, Priority). Default PPCS-Checklist.csv
@@ -249,10 +263,17 @@
     Evidence rows written per finding CSV. Default 500. The report shows the first 50.
 
 .PARAMETER OpenReport
-    Open the report when the run finishes.
+    Open the report when the run finishes: report.html with its extra pages, or, when -Format leaves HTML out, the first document
+    that was written (Word, then PowerPoint).
 
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -OpenReport
+
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -Format Docx -OpenReport
+
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -Format Html,Pptx -CustomerName Contoso -PreparedBy 'Jane Doe'
 
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -SkipDataverse -SkipEntra
@@ -268,7 +289,8 @@
 
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
-        report.html, findings.csv, findings.json, findings-register.csv (framework template, owner/date blank),
+        report.html, report.docx, report.pptx (which of the three depends on -Format; all by default), findings.csv, findings.json,
+        findings-register.csv (framework template, owner/date blank),
         agent-risk-register.csv, environment-profile.csv, run-summary.json, checklist-coverage.csv, api-log.csv,
         usage-*.csv, evidence\*.csv, accepted-risks.csv (only with -ExceptionsPath)
         Hand-off (off with -SkipHandoff): owner-outreach.csv (one row per asset owner with the assets to fix and the recommended
@@ -310,6 +332,7 @@ param(
     [ValidatePattern('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')][string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
     [string]$AccessToken,
     [string]$OutputPath,
+    [ValidateSet('All', 'Html', 'Docx', 'Pptx')][string[]]$Format = 'All',
     [string]$ChecklistPath,
     [string]$PowerPlatformApiHost = 'api.powerplatform.com',
     [string]$BapApiHost = 'api.bap.microsoft.com',
@@ -398,6 +421,8 @@ $script:HistoryRunLimit = $MaxHistoryRuns
 $script:DriftModel = $null
 $script:Executive = $null
 $script:ExtraReports = [ordered]@{}
+# The Word and PowerPoint files this run wrote (Docx and Pptx, path by format).
+$script:OfficeFiles = [ordered]@{}
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -7588,6 +7613,7 @@ function Format-FindingCard {
 
 function Write-Report {
     param([string]$Dir, $Started, [switch]$AfterRedactionCheck)
+    $fmt = Get-ReportFormat
     $evDir = Join-Path $Dir 'evidence'
     New-Item -ItemType Directory -Force -Path $evDir | Out-Null
     Add-EvidenceOwner
@@ -7680,6 +7706,19 @@ function Write-Report {
             Add-Limitation 'Drift report' "The tenant configuration drift report could not be built, so it was left out: $($_.Exception.Message)"
         }
     }
+    # The model every report format is written from. The extra HTML pages belong to the HTML format, so they are listed only when it is written.
+    $pages = New-Object System.Collections.ArrayList
+    if ($fmt.Html) {
+        if ($exec) { [void]$pages.Add([pscustomobject]@{ File = 'executive-overview.html'; Label = 'Executive overview' }) }
+        if ($drift -and $drift.Used -gt 0) { [void]$pages.Add([pscustomobject]@{ File = 'drift-report.html'; Label = 'Tenant drift' }) }
+    }
+    $m = @{
+        Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
+        AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
+        Exec = $exec; Drift = $drift; Pages = $pages.ToArray()
+    }
+    # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
+    $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
     $exSummary = $null
     if ($script:ExceptionsLoaded) {
         $er = @($script:ExceptionRows)
@@ -7724,8 +7763,9 @@ function Write-Report {
                 Exceptions = $exSummary
         Limitations = @($script:Limitations)
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
+        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
-            AuthMethod = $AuthMethod; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
+            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
@@ -7741,53 +7781,48 @@ function Write-Report {
     }
     ConvertTo-Json -InputObject $summaryOut -Depth 6 | Out-File -FilePath (Join-Path $Dir 'run-summary.json') -Encoding UTF8
 
-    # ---- HTML
-    $pages = New-Object System.Collections.ArrayList
-    if ($exec) { [void]$pages.Add([pscustomobject]@{ File = 'executive-overview.html'; Label = 'Executive overview' }) }
-    if ($drift -and $drift.Used -gt 0) { [void]$pages.Add([pscustomobject]@{ File = 'drift-report.html'; Label = 'Tenant drift' }) }
-    $m = @{
-        Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
-        AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
-        Exec = $exec; Drift = $drift; Pages = $pages.ToArray()
-    }
-    # The extra pages are built before the report so a problem building one is listed under Limitations.
-    $pageHtml = Get-InsightPage $m
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style><script>$($script:JsMarker)</script></head><body>")
-    [void]$sb.Append((Get-HtmlHero $m))
-    # Each section is its own page. Without JavaScript the pages stay stacked, as before.
-    $sections = @(
-        @{ Id = 'summary'; Label = 'Summary'; Html = (Get-HtmlSummary $m) }
-        if ($diff) { @{ Id = 'changes'; Label = 'Since last run'; Html = (Get-HtmlChanges $m) } }
-        @{ Id = 'starthere'; Label = 'Start here'; Html = (Get-HtmlStartHere $m) }
-        @{ Id = 'roadmap'; Label = 'Roadmap'; Html = (Get-HtmlRoadmap $m) }
-        if ($script:ExceptionsLoaded) { @{ Id = 'accepted'; Label = 'Accepted risks'; Html = (Get-HtmlAcceptedRisk) } }
-        @{ Id = 'scorecard'; Label = 'Scorecard'; Html = (Get-HtmlScorecard $m) }
-        @{ Id = 'usage'; Label = 'Usage'; Html = (Get-HtmlUsage) }
-        @{ Id = 'agents'; Label = 'Agents'; Html = (Get-HtmlAgents $m) }
-        @{ Id = 'environments'; Label = 'Environments'; Html = (Get-HtmlEnvironments $m) }
-        @{ Id = 'findings'; Label = 'All findings'; Html = (Get-HtmlFindings $m) }
-        @{ Id = 'manual'; Label = 'Manual checks'; Html = (Get-HtmlManual $m) }
-        @{ Id = 'appendix'; Label = 'Appendix'; Html = (Get-HtmlAppendix $m) }
-    )
-    $sections = @($sections | Where-Object { $_.Html })
-    [void]$sb.Append((Get-HtmlNav $m $sections))
-    [void]$sb.Append("<main class='wrap'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
-    [void]$sb.Append((Get-HtmlPagedBody $sections))
-    [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
-
-    $html = Join-Path $Dir 'report.html'
-    $htmlText = $sb.ToString()
-    if ($script:Redaction.Active) {
-        # The banners are added after redaction so their wording can never be changed by it.
-        $htmlText = (Protect-Html $htmlText).Replace('<!--ppcs-redaction-banner-->', (Get-RedactionBanner 'Cover')).Replace('<!--ppcs-redaction-footer-->', (Get-RedactionBanner 'Footer'))
-    }
-    $htmlText = $htmlText.Replace('<!--ppcs-csp-->', (Get-CspMeta))
-    [System.IO.File]::WriteAllText($html, $htmlText, (New-Object System.Text.UTF8Encoding($true)))
+    # ---- HTML (report.html, executive-overview.html and drift-report.html: written when -Format is All or Html)
+    $html = $null
     $script:ExtraReports = [ordered]@{}
-    foreach ($file in @($pageHtml.Keys)) {
-        Write-HtmlPage -Path (Join-Path $Dir $file) -Html $pageHtml[$file]
-        $script:ExtraReports[$file] = Join-Path $Dir $file
+    if ($fmt.Html) {
+        # The extra pages are built before the report so a problem building one is listed under Limitations.
+        $pageHtml = Get-InsightPage $m
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style><script>$($script:JsMarker)</script></head><body>")
+        [void]$sb.Append((Get-HtmlHero $m))
+        # Each section is its own page. Without JavaScript the pages stay stacked, as before.
+        $sections = @(
+            @{ Id = 'summary'; Label = 'Summary'; Html = (Get-HtmlSummary $m) }
+            if ($diff) { @{ Id = 'changes'; Label = 'Since last run'; Html = (Get-HtmlChanges $m) } }
+            @{ Id = 'starthere'; Label = 'Start here'; Html = (Get-HtmlStartHere $m) }
+            @{ Id = 'roadmap'; Label = 'Roadmap'; Html = (Get-HtmlRoadmap $m) }
+            if ($script:ExceptionsLoaded) { @{ Id = 'accepted'; Label = 'Accepted risks'; Html = (Get-HtmlAcceptedRisk) } }
+            @{ Id = 'scorecard'; Label = 'Scorecard'; Html = (Get-HtmlScorecard $m) }
+            @{ Id = 'usage'; Label = 'Usage'; Html = (Get-HtmlUsage) }
+            @{ Id = 'agents'; Label = 'Agents'; Html = (Get-HtmlAgents $m) }
+            @{ Id = 'environments'; Label = 'Environments'; Html = (Get-HtmlEnvironments $m) }
+            @{ Id = 'findings'; Label = 'All findings'; Html = (Get-HtmlFindings $m) }
+            @{ Id = 'manual'; Label = 'Manual checks'; Html = (Get-HtmlManual $m) }
+            @{ Id = 'appendix'; Label = 'Appendix'; Html = (Get-HtmlAppendix $m) }
+        )
+        $sections = @($sections | Where-Object { $_.Html })
+        [void]$sb.Append((Get-HtmlNav $m $sections))
+        [void]$sb.Append("<main class='wrap'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
+        [void]$sb.Append((Get-HtmlPagedBody $sections))
+        [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
+
+        $html = Join-Path $Dir 'report.html'
+        $htmlText = $sb.ToString()
+        if ($script:Redaction.Active) {
+            # The banners are added after redaction so their wording can never be changed by it.
+            $htmlText = (Protect-Html $htmlText).Replace('<!--ppcs-redaction-banner-->', (Get-RedactionBanner 'Cover')).Replace('<!--ppcs-redaction-footer-->', (Get-RedactionBanner 'Footer'))
+        }
+        $htmlText = $htmlText.Replace('<!--ppcs-csp-->', (Get-CspMeta))
+        [System.IO.File]::WriteAllText($html, $htmlText, (New-Object System.Text.UTF8Encoding($true)))
+        foreach ($file in @($pageHtml.Keys)) {
+            Write-HtmlPage -Path (Join-Path $Dir $file) -Html $pageHtml[$file]
+            $script:ExtraReports[$file] = Join-Path $Dir $file
+        }
     }
 
     if ($script:Redaction.Active) {
@@ -8315,13 +8350,17 @@ function Get-HtmlAppendix {
     }
     $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
+    $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }) }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
-    [void]$sb.Append(@'
+    $officeRows = ''
+    if ($script:OfficeFiles.Contains('Docx')) { $officeRows += '<tr><th>report.docx</th><td>The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and this appendix. Built from the same results, so the numbers match this report.</td></tr>' }
+    if ($script:OfficeFiles.Contains('Pptx')) { $officeRows += '<tr><th>report.pptx</th><td>The same results as a PowerPoint deck with speaker notes, for a readout with leadership.</td></tr>' }
+    [void]$sb.Append((@'
 <h3>Files in this folder</h3>
 <table class="legendtbl"><tbody>
-<tr><th>report.html</th><td>This report. It is self-contained and works offline.</td></tr>
+<tr><th>report.html</th><td>This report. It is self-contained and works offline.</td></tr><!--office-files-->
 <tr><th>executive-overview.html</th><td>A short page for leadership: the overall risk level, how many of the recommended fixes are urgent (Critical) or high risk (High), who has to act and how much work it is.</td></tr>
 <tr><th>drift-report.html, drift-history.csv, drift-changes.csv</th><td>The tenant configuration drift report: this run combined with the earlier runs of the same tenant found next to this folder (trend, controls that got worse, tenant setting, data policy, admin role, environment and agent changes). Written only when an earlier run is found; turned off with -SkipDrift.</td></tr>
 <tr><th>findings.csv, findings.json</th><td>Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).</td></tr>
@@ -8334,7 +8373,7 @@ function Get-HtmlAppendix {
 <tr><th>accepted-risks.csv</th><td>Every row of the exceptions file with its state, the findings it accepted, owner, approver and expiry (only with -ExceptionsPath).</td></tr>
 <tr><th>run-summary.json, api-log.csv</th><td>Scores, KPIs, limitations and parameters for this run, and the log of every API call.</td></tr>
 </tbody></table>
-'@)
+'@).Replace('<!--office-files-->', $officeRows))
     $log = @($script:ApiLog | Sort-Object @{ Expression = { if ($_.Ok) { 1 } else { 0 } } }, Name | Select-Object Name, Method, Endpoint, Status, Ok, Rows, Ms, Error, RequestId)
     [void]$sb.Append("<h3>Related tools</h3>" + (Get-HtmlRelatedTool))
     if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
@@ -8927,6 +8966,2338 @@ function Get-InsightPage {
     return $pages
 }
 
+# ------------------------------------------------------------------ Office report documents (Word and PowerPoint)
+# report.docx and report.pptx are written from the same report model as report.html. An Office Open XML file is a ZIP archive of XML parts,
+# so System.IO.Compression and string building are enough: no Office, COM automation, module or download is needed.
+# Safety rules: every string goes through Get-OfficePlain (redaction first, then illegal XML characters, bidirectional controls and runs of
+# whitespace are removed) and ConvertTo-XmlEscaped; a hyperlink exists only for an allowlisted https address (Test-OfficeLinkUrl); a file has
+# no macros, embedded objects, images, external templates or fields other than TOC, PAGE and NUMPAGES, and every part is checked to be
+# well-formed XML before the file is written.
+
+# Which report documents this run writes (-Format). An empty list means All.
+function Get-ReportFormat {
+    $f = @($Format | Where-Object { $_ })
+    $all = ($f.Count -eq 0) -or ($f -contains 'All')
+    return [ordered]@{ Html = ($all -or ($f -contains 'Html')); Docx = ($all -or ($f -contains 'Docx')); Pptx = ($all -or ($f -contains 'Pptx')) }
+}
+
+$script:OfficeColor = @{ Ink = '14202E'; Muted = '52606F'; Line = 'DBE3EC'; Soft = 'EAF1F9'; Band = 'F6F8FB'; Brand = '0F5FA8'; Accent = '0F6CBD'; White = 'FFFFFF' }
+# Fill and Text are the light chip colors (text on a tint), Solid is the strong color used for bars and the gauge, SolidText is the text color on it.
+$script:OfficeTone = @{
+    Fail = @{ Fill = 'FEE4E2'; Text = 'B42318'; Solid = 'D92D20'; SolidText = 'FFFFFF'; Label = 'Fail' }
+    Warning = @{ Fill = 'FEF0C7'; Text = '93370D'; Solid = 'F79009'; SolidText = '2D1A00'; Label = 'Warning' }
+    Pass = @{ Fill = 'D1FADF'; Text = '05603A'; Solid = '12B76A'; SolidText = '0B1B33'; Label = 'Pass' }
+    Info = @{ Fill = 'CFF9FE'; Text = '155E75'; Solid = '1B9AAA'; SolidText = '0B1B33'; Label = 'Info' }
+    Unavailable = @{ Fill = 'EAECF0'; Text = '475467'; Solid = '98A2B3'; SolidText = '0B1B33'; Label = 'Not verified' }
+    Accepted = @{ Fill = 'EBE9FE'; Text = '5925DC'; Solid = '6B7FD7'; SolidText = '0B1B33'; Label = 'Accepted risk' }
+    Manual = @{ Fill = 'EAECF0'; Text = '475467'; Solid = '98A2B3'; SolidText = '0B1B33'; Label = 'Manual' }
+    Critical = @{ Fill = 'B42318'; Text = 'FFFFFF'; Solid = 'B42318'; SolidText = 'FFFFFF'; Label = 'Critical' }
+    High = @{ Fill = 'C4320A'; Text = 'FFFFFF'; Solid = 'C4320A'; SolidText = 'FFFFFF'; Label = 'High' }
+    Medium = @{ Fill = 'FEC84B'; Text = '3B2300'; Solid = 'FEC84B'; SolidText = '3B2300'; Label = 'Medium' }
+    Low = @{ Fill = 'D0D5DD'; Text = '344054'; Solid = 'D0D5DD'; SolidText = '344054'; Label = 'Low' }
+    Moderate = @{ Fill = 'FEC84B'; Text = '3B2300'; Solid = 'FEC84B'; SolidText = '3B2300'; Label = 'Moderate' }
+    Unrated = @{ Fill = 'EAECF0'; Text = '475467'; Solid = '98A2B3'; SolidText = '0B1B33'; Label = 'Not rated' }
+    None = @{ Fill = 'EAECF0'; Text = '475467'; Solid = '98A2B3'; SolidText = '0B1B33'; Label = 'None' }
+    'At risk' = @{ Fill = 'D92D20'; Text = 'FFFFFF'; Solid = 'D92D20'; SolidText = 'FFFFFF'; Label = 'At risk' }
+    Developing = @{ Fill = 'F79009'; Text = '2D1A00'; Solid = 'F79009'; SolidText = '2D1A00'; Label = 'Developing' }
+    Established = @{ Fill = '1B9AAA'; Text = '0B1B33'; Solid = '1B9AAA'; SolidText = '0B1B33'; Label = 'Established' }
+    Leading = @{ Fill = '12B76A'; Text = '0B1B33'; Solid = '12B76A'; SolidText = '0B1B33'; Label = 'Leading' }
+    'Not rated' = @{ Fill = 'EAECF0'; Text = '475467'; Solid = '98A2B3'; SolidText = '0B1B33'; Label = 'Not rated' }
+}
+$script:OfficeXmlHeader = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + "`n"
+# Only these hosts can become hyperlinks: Microsoft Learn (every link in the report) and the Agent Governance Navigator named in the report.
+$script:OfficeLinkHost = @('learn.microsoft.com', 'akadrno.github.io')
+$script:OfficeRegex = @{
+    Space = New-Object System.Text.RegularExpressions.Regex('[\x00-\x20\x7F-\x9F\u2028\u2029]+')
+    Bidi = New-Object System.Text.RegularExpressions.Regex('[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]')
+    Lone = New-Object System.Text.RegularExpressions.Regex('[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uFFFE\uFFFF]')
+}
+
+# The one place a string becomes document text. In -Redact mode names are replaced before the text is cut, so a cut can never leave half a name behind.
+# Control characters, line breaks and runs of spaces become one space; bidirectional controls and characters that XML 1.0 forbids (lone surrogates) are removed,
+# and a valid surrogate pair (an emoji, for example) is kept.
+function Get-OfficePlain {
+    param($Value, [int]$Max = 0)
+    if ($null -eq $Value) { return '' }
+    $s = [string]$Value
+    if ($s.Length -eq 0) { return '' }
+    if ($script:Redaction.Active) { $s = Protect-Text $s }
+    $rx = $script:OfficeRegex
+    $s = $rx.Lone.Replace($rx.Bidi.Replace($rx.Space.Replace($s, ' '), ''), '').Trim()
+    if ($Max -gt 1 -and $s.Length -gt $Max) {
+        $cut = $Max - 1
+        if ([char]::IsHighSurrogate($s[$cut - 1])) { $cut-- }
+        $s = $s.Substring(0, $cut).TrimEnd() + [string][char]0x2026
+    }
+    return $s
+}
+
+function ConvertTo-XmlEscaped {
+    param([string]$Text)
+    return $Text.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;').Replace('"', '&quot;').Replace("'", '&apos;')
+}
+
+# Text for a table cell or a slide: the same conversions as the HTML tables (dates, booleans, lists, owner names), then the safe text.
+function Get-OfficeCell {
+    param($Value, [int]$Max = 0)
+    return (Get-OfficePlain (ConvertTo-CellText $Value) -Max $Max)
+}
+
+# Only https addresses on an allowlisted host become hyperlinks (never javascript:, file:, data: or an address from the tenant).
+function Test-OfficeLinkUrl {
+    param([string]$Url)
+    $u = $null
+    if ([string]::IsNullOrWhiteSpace($Url) -or $Url.Length -gt 400 -or $Url -match '[\x00-\x20\x7F"<>\\^`{|}]') { return $false }
+    if (-not [uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$u)) { return $false }
+    return ($u.Scheme -eq 'https' -and -not $u.UserInfo -and $u.IsDefaultPort -and ($script:OfficeLinkHost -contains $u.Host.ToLowerInvariant()))
+}
+
+# Registers an allowlisted address in the relationship list of one part and returns its relationship ID, or '' when the address is not allowed.
+function Get-OfficeLinkId {
+    param([string]$Url, $Links, [int]$First = 100)
+    if (-not (Test-OfficeLinkUrl $Url)) { return '' }
+    $abs = ([uri]$Url).AbsoluteUri
+    if (-not $Links.Contains($abs)) { $Links[$abs] = 'rId' + ($First + $Links.Count) }
+    return [string]$Links[$abs]
+}
+
+function Test-OfficeXml {
+    param([string]$Name, [string]$Xml)
+    $settings = New-Object System.Xml.XmlReaderSettings
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $reader = [System.Xml.XmlReader]::Create((New-Object System.IO.StringReader($Xml)), $settings)
+    try { while ($reader.Read()) { } }
+    catch { throw "The generated part $Name is not well-formed XML, so the file was not written: $($_.Exception.Message)" }
+    finally { $reader.Dispose() }
+}
+
+# Writes the parts (name => XML text) as an Office-compatible ZIP: UTF-8 without a byte order mark, [Content_Types].xml first, forward-slash names,
+# a fixed time stamp (same data, same bytes) and no ZIP64. The file is written beside the target and moved into place, so a failure never leaves a half-written file.
+function Write-OfficePackage {
+    param([string]$Path, $Parts)
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($name in $Parts.Keys) { Test-OfficeXml -Name $name -Xml ([string]$Parts[$name]) }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $tmp = $Path + '.tmp'
+    $stream = $null
+    $zip = $null
+    try {
+        $stream = New-Object System.IO.FileStream($tmp, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+        foreach ($name in $Parts.Keys) {
+            $bytes = $utf8.GetBytes([string]$Parts[$name])
+            $entry = $zip.CreateEntry([string]$name, [System.IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = New-Object System.DateTimeOffset(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+            $es = $entry.Open()
+            try { $es.Write($bytes, 0, $bytes.Length) } finally { $es.Dispose() }
+        }
+        $zip.Dispose()
+        $zip = $null
+        $stream = $null
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    }
+    catch {
+        if ($zip) { $zip.Dispose() } elseif ($stream) { $stream.Dispose() }
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+}
+
+# Document properties shared by both files (title, subject, author, dates, language). Names go through the same redaction as the content.
+function Get-OfficeCoreXml {
+    param($Info)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $when = $Info.Started.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $inv)
+    $x = { param($v, [int]$max = 250) ConvertTo-XmlEscaped (Get-OfficePlain $v -Max $max) }
+    return $script:OfficeXmlHeader + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
+    "<dc:title>$(& $x $Info.Title)</dc:title><dc:subject>$(& $x $Info.Subject)</dc:subject><dc:creator>$(& $x $Info.Author)</dc:creator>" +
+    "<cp:keywords>Power Platform; Copilot Studio; governance; security review</cp:keywords><dc:description>$(& $x $Info.Description 400)</dc:description><cp:lastModifiedBy>$(& $x $Info.Author)</cp:lastModifiedBy>" +
+    "<dcterms:created xsi:type=""dcterms:W3CDTF"">$when</dcterms:created><dcterms:modified xsi:type=""dcterms:W3CDTF"">$when</dcterms:modified><dc:language>en-US</dc:language></cp:coreProperties>"
+}
+
+function Get-OfficeAppXml {
+    param([string]$Extra = '')
+    return $script:OfficeXmlHeader + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Invoke-PPCSReview</Application>' + $Extra + '</Properties>'
+}
+
+# The facts both documents show on the cover and in the properties.
+function Get-OfficeInfo {
+    param($M)
+    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $customer = [string]$CustomerName
+    $title = 'Power Platform and Copilot Studio review'
+    $subject = if ($customer) { "Security, best-practice and risk review for $customer" } else { 'Security, best-practice and risk review' }
+    return [pscustomobject]@{
+        Title = $title; Subject = $subject; Customer = $customer; Author = [string]$by; Tenant = [string]$M.TenantLabel; Started = $M.Started
+        Description = "Generated by Invoke-PPCSReview v$ScriptVersion. Read-only, point-in-time review of a Power Platform and Copilot Studio tenant."
+    }
+}
+
+# ---- Word report (report.docx)
+# Page: US Letter with 0.75 inch side margins, so the text area is 7 inches (10080 twips). Everything is drawn with real styles, tables with
+# repeated header rows and runs with shading, so there are no images and no text boxes to describe.
+$script:DocxWidth = 10080
+$script:DocxState = $null
+
+# A rough page count (Word counts exactly when the file is opened): lines of text and table rows are added up in points.
+function Add-DocxHeight {
+    param([double]$Points)
+    if ($script:DocxState.Mute) { return }
+    $script:DocxState.Height += $Points
+}
+
+function Add-DocxPageBreak {
+    $st = $script:DocxState
+    if ($st.Height -le 0) { return }
+    $usable = 675.0
+    $st.Pages += [Math]::Max(1, [int][Math]::Ceiling($st.Height / $usable))
+    $st.Height = 0.0
+}
+
+function Get-DocxLineCount {
+    param([int]$Chars, [double]$WidthTwips, [double]$Points = 10)
+    $perLine = [Math]::Max(4, [Math]::Floor(($WidthTwips / 20.0) / ($Points * 0.52)))
+    return [Math]::Max(1, [int][Math]::Ceiling($Chars / $perLine))
+}
+
+function Get-DocxRun {
+    param($Text, [switch]$Bold, [switch]$Italic, [string]$Color = '', [int]$Size = 0, [string]$Fill = '', [switch]$Caps, [int]$Max = 0, [string]$Link = '', [switch]$Pad, [string]$Style = '')
+    $raw = if ($null -eq $Text) { '' } else { [string]$Text }
+    $t = Get-OfficePlain $Text -Max $Max
+    if ($t.Length -eq 0) { return '' }
+    # One space at either end is kept, so a label such as 'Why: ' still has its space before the next run.
+    $lead = if ($raw.Length -gt 0 -and $raw[0] -eq ' ') { ' ' } else { '' }
+    $trail = if ($raw.Length -gt 0 -and $raw[$raw.Length - 1] -eq ' ') { ' ' } else { '' }
+    $linkId = ''
+    if ($Link) { $linkId = Get-OfficeLinkId -Url $Link -Links $script:DocxLinks }
+    $rpr = ''
+    if ($linkId) { $rpr += '<w:rStyle w:val="Hyperlink"/>' } elseif ($Style) { $rpr += "<w:rStyle w:val=""$Style""/>" }
+    if ($Bold) { $rpr += '<w:b/><w:bCs/>' }
+    if ($Italic) { $rpr += '<w:i/><w:iCs/>' }
+    if ($Caps) { $rpr += '<w:caps/>' }
+    if ($Color -and -not $linkId) { $rpr += "<w:color w:val=""$Color""/>" }
+    if ($Size -gt 0) { $rpr += "<w:sz w:val=""$Size""/><w:szCs w:val=""$Size""/>" }
+    if ($Fill) { $rpr += "<w:shd w:val=""clear"" w:color=""auto"" w:fill=""$Fill""/>" }
+    if ($rpr) { $rpr = "<w:rPr>$rpr</w:rPr>" }
+    $edge = if ($Pad) { '&#160;' } else { '' }
+    $run = "<w:r>$rpr<w:t xml:space=""preserve"">$edge$lead$(ConvertTo-XmlEscaped $t)$trail$edge</w:t></w:r>"
+    if ($linkId) { return "<w:hyperlink r:id=""$linkId"" w:history=""1"">$run</w:hyperlink>" }
+    return $run
+}
+
+# A chip: the label in a shaded run, always with the text (color is never the only signal).
+function Get-DocxChip {
+    param([string]$Tone, [string]$Label = '')
+    $t = $script:OfficeTone[$Tone]
+    if (-not $t) { $t = $script:OfficeTone['Info'] }
+    if (-not $Label) { $Label = $t.Label }
+    return (Get-DocxRun $Label -Bold -Color $t.Text -Fill $t.Fill -Size 17 -Pad)
+}
+
+function Get-DocxPara {
+    param([string]$Runs = '', [string]$Style = '', [string]$Align = '', [int]$Before = -1, [int]$After = -1, [switch]$KeepNext, [switch]$KeepLines, [string]$Fill = '', [string]$BorderLeft = '', [int]$Indent = 0, [int]$Num = 0, [int]$Chars = 0, [double]$Points = 10, [double]$Width = 10080)
+    $ppr = ''
+    if ($Style) { $ppr += "<w:pStyle w:val=""$Style""/>" }
+    if ($KeepNext) { $ppr += '<w:keepNext/>' }
+    if ($KeepLines) { $ppr += '<w:keepLines/>' }
+    if ($Num -gt 0) { $ppr += "<w:numPr><w:ilvl w:val=""0""/><w:numId w:val=""$Num""/></w:numPr>" }
+    if ($BorderLeft) { $ppr += "<w:pBdr><w:left w:val=""single"" w:sz=""24"" w:space=""8"" w:color=""$BorderLeft""/></w:pBdr>" }
+    if ($Fill) { $ppr += "<w:shd w:val=""clear"" w:color=""auto"" w:fill=""$Fill""/>" }
+    if ($Before -ge 0 -or $After -ge 0) {
+        $sp = ''
+        if ($Before -ge 0) { $sp += " w:before=""$Before""" }
+        if ($After -ge 0) { $sp += " w:after=""$After""" }
+        $ppr += "<w:spacing$sp/>"
+    }
+    if ($Indent -gt 0) { $ppr += "<w:ind w:left=""$Indent""/>" }
+    if ($Align) { $ppr += "<w:jc w:val=""$Align""/>" }
+    if ($ppr) { $ppr = "<w:pPr>$ppr</w:pPr>" }
+    $lines = Get-DocxLineCount -Chars $Chars -WidthTwips ($Width - $Indent) -Points $Points
+    Add-DocxHeight ($lines * $Points * 1.3 + [Math]::Max(0, $After) / 20.0)
+    return "<w:p>$ppr$Runs</w:p>"
+}
+
+# One paragraph of plain text, optionally bold, in a paragraph style.
+function Get-DocxText {
+    param($Text, [string]$Style = '', [switch]$Bold, [switch]$Italic, [string]$Color = '', [int]$Size = 0, [int]$Max = 0, [string]$Align = '', [int]$Before = -1, [int]$After = -1, [switch]$KeepNext, [string]$Fill = '', [string]$BorderLeft = '', [int]$Num = 0, [int]$Indent = 0)
+    $t = Get-OfficePlain $Text -Max $Max
+    $pts = if ($Size -gt 0) { $Size / 2.0 } else { 10 }
+    return (Get-DocxPara -Runs (Get-DocxRun $t -Bold:$Bold -Italic:$Italic -Color $Color -Size $Size) -Style $Style -Align $Align -Before $Before -After $After -KeepNext:$KeepNext -Fill $Fill -BorderLeft $BorderLeft -Num $Num -Indent $Indent -Chars $t.Length -Points $pts)
+}
+
+# A heading with a bookmark so the contents list can link to it. Heading 1 starts a new page (set in the style).
+function Get-DocxHeading {
+    param($Text, [int]$Level = 1, [switch]$NoToc)
+    $st = $script:DocxState
+    $st.Bookmark++
+    $name = '_Toc{0:D6}' -f (100000 + $st.Bookmark)
+    $plain = Get-OfficePlain $Text -Max 120
+    if ($Level -eq 1) { Add-DocxPageBreak }
+    if ($Level -le 2 -and -not $NoToc) { [void]$st.Toc.Add([pscustomobject]@{ Level = $Level; Text = $plain; Anchor = $name }) }
+    Add-DocxHeight (@(0, 40, 26, 20)[$Level])
+    return "<w:p><w:pPr><w:pStyle w:val=""Heading$Level""/></w:pPr><w:bookmarkStart w:id=""$($st.Bookmark)"" w:name=""$name""/><w:r><w:t xml:space=""preserve"">$(ConvertTo-XmlEscaped $plain)</w:t></w:r><w:bookmarkEnd w:id=""$($st.Bookmark)""/></w:p>"
+}
+
+# One table cell. A cell is plain text, or a hashtable with Text, Bold, Color, Fill, Align, Size, Max, Span, or Xml (finished paragraphs that replace the text).
+function Get-DocxCell {
+    param($Cell, [int]$Width, [string]$Fill = '', [string]$Color = '', [switch]$Bold, [int]$Size = 0, [string]$Align = '', [int]$MaxChars = 0)
+    $text = $Cell; $cfill = $Fill; $ccolor = $Color; $cbold = [bool]$Bold; $calign = $Align; $csize = $Size; $span = 1; $xml = ''; $max = $MaxChars; $keep = $false
+    if ($Cell -is [System.Collections.IDictionary]) {
+        $text = $Cell['Text']
+        if ($Cell.Contains('Fill')) { $cfill = [string]$Cell['Fill'] }
+        if ($Cell.Contains('Color')) { $ccolor = [string]$Cell['Color'] }
+        if ($Cell.Contains('Bold')) { $cbold = [bool]$Cell['Bold'] }
+        if ($Cell.Contains('Align')) { $calign = [string]$Cell['Align'] }
+        if ($Cell.Contains('Size')) { $csize = [int]$Cell['Size'] }
+        if ($Cell.Contains('Span')) { $span = [int]$Cell['Span'] }
+        if ($Cell.Contains('Xml')) { $xml = [string]$Cell['Xml'] }
+        if ($Cell.Contains('Max')) { $max = [int]$Cell['Max'] }
+        if ($Cell.Contains('KeepNext')) { $keep = [bool]$Cell['KeepNext'] }
+    }
+    $tcpr = "<w:tcW w:w=""$Width"" w:type=""dxa""/>"
+    if ($span -gt 1) { $tcpr += "<w:gridSpan w:val=""$span""/>" }
+    if ($cfill) { $tcpr += "<w:shd w:val=""clear"" w:color=""auto"" w:fill=""$cfill""/>" }
+    if ($Cell -is [System.Collections.IDictionary] -and $Cell.Contains('Pad')) { $pad = [int]$Cell['Pad']; $tcpr += "<w:tcMar><w:top w:w=""$pad"" w:type=""dxa""/><w:left w:w=""$pad"" w:type=""dxa""/><w:bottom w:w=""$pad"" w:type=""dxa""/><w:right w:w=""$pad"" w:type=""dxa""/></w:tcMar>" }
+    if ($Cell -is [System.Collections.IDictionary] -and $Cell.Contains('VAlign')) { $tcpr += "<w:vAlign w:val=""$($Cell['VAlign'])""/>" }
+    if (-not $xml) {
+        $t = Get-OfficeCell $text -Max $max
+        $xml = Get-DocxPara -Runs (Get-DocxRun $t -Bold:$cbold -Color $ccolor -Size $csize) -Style 'TableText' -Align $calign -KeepNext:$keep -Chars $t.Length -Points 8.5 -Width ($Width - 160)
+        $script:DocxState.RowLines = [Math]::Max([int]$script:DocxState.RowLines, (Get-DocxLineCount -Chars $t.Length -WidthTwips ($Width - 160) -Points 8.5))
+    }
+    return "<w:tc><w:tcPr>$tcpr</w:tcPr>$xml</w:tc>"
+}
+
+# A table with a repeated header row, rows that do not split across pages, a caption and a description for screen readers.
+function Get-DocxTable {
+    param([object[]]$Columns, [object[]]$Rows, [string]$Caption = '', [string]$Description = '', [switch]$NoHeader, [switch]$NoBand, [int]$Size = 0, [int]$RowHeight = 0)
+    $rowList = @($Rows | Where-Object { $null -ne $_ })
+    if ($Columns.Count -eq 0) { return '' }
+    $sum = 0; foreach ($c in $Columns) { $sum += [int]$c.Width }
+    $scale = $script:DocxWidth / [double]$sum
+    $widths = @($Columns | ForEach-Object { [int][Math]::Floor([int]$_.Width * $scale) })
+    $sb = New-Object System.Text.StringBuilder
+    $cap = ConvertTo-XmlEscaped (Get-OfficePlain $Caption -Max 200)
+    $desc = ConvertTo-XmlEscaped (Get-OfficePlain $Description -Max 400)
+    [void]$sb.Append("<w:tbl><w:tblPr><w:tblStyle w:val=""PPCSTable""/><w:tblW w:w=""$($script:DocxWidth)"" w:type=""dxa""/><w:tblLayout w:type=""fixed""/><w:tblLook w:val=""04A0"" w:firstRow=""1"" w:lastRow=""0"" w:firstColumn=""0"" w:lastColumn=""0"" w:noHBand=""0"" w:noVBand=""1""/>")
+    if ($cap) { [void]$sb.Append("<w:tblCaption w:val=""$cap""/>") }
+    if ($desc) { [void]$sb.Append("<w:tblDescription w:val=""$desc""/>") }
+    [void]$sb.Append('</w:tblPr><w:tblGrid>')
+    foreach ($w in $widths) { [void]$sb.Append("<w:gridCol w:w=""$w""/>") }
+    [void]$sb.Append('</w:tblGrid>')
+    $script:DocxState.Tables++
+    $script:DocxState.Mute = $true
+    $tableHeight = 8.0
+    if (-not $NoHeader) {
+        [void]$sb.Append('<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>')
+        for ($i = 0; $i -lt $Columns.Count; $i++) {
+            $title = Get-OfficePlain $Columns[$i].Title -Max 60
+            $al = if ($Columns[$i].Align) { [string]$Columns[$i].Align } else { '' }
+            [void]$sb.Append("<w:tc><w:tcPr><w:tcW w:w=""$($widths[$i])"" w:type=""dxa""/><w:shd w:val=""clear"" w:color=""auto"" w:fill=""$($script:OfficeColor.Brand)""/><w:vAlign w:val=""center""/></w:tcPr>$(Get-DocxPara -Runs (Get-DocxRun $title -Bold -Color $script:OfficeColor.White -Size 17) -Style 'TableText' -Align $al -Chars $title.Length -Points 8.5 -Width ($widths[$i] - 160))</w:tc>")
+        }
+        [void]$sb.Append('</w:tr>')
+        $tableHeight += 16
+    }
+    $n = 0
+    foreach ($r in $rowList) {
+        $n++
+        $script:DocxState.RowLines = 1
+        $fill = if (-not $NoBand -and ($n % 2) -eq 0) { $script:OfficeColor.Band } else { '' }
+        $trh = if ($RowHeight -gt 0) { "<w:trHeight w:val=""$RowHeight"" w:hRule=""atLeast""/>" } else { '' }
+        [void]$sb.Append("<w:tr><w:trPr><w:cantSplit/>$trh</w:trPr>")
+        $cells = @($r)
+        $ci = 0
+        for ($i = 0; $i -lt $Columns.Count -and $ci -lt $cells.Count; $i++) {
+            $cell = $cells[$ci]
+            $ci++
+            $span = 1
+            $w = $widths[$i]
+            if ($cell -is [System.Collections.IDictionary] -and $cell.Contains('Span')) { $span = [int]$cell['Span']; for ($k = 1; $k -lt $span -and ($i + $k) -lt $widths.Count; $k++) { $w += $widths[$i + $k] } }
+            $al = if ($Columns[$i].Align) { [string]$Columns[$i].Align } else { '' }
+            [void]$sb.Append((Get-DocxCell -Cell $cell -Width $w -Fill $fill -Align $al -Size $Size))
+            $i += ($span - 1)
+        }
+        [void]$sb.Append('</w:tr>')
+        $tableHeight += [Math]::Max(1, [int]$script:DocxState.RowLines) * 8.5 * 1.25 + 7
+    }
+    [void]$sb.Append('</w:tbl>')
+    [void]$sb.Append('<w:p><w:pPr><w:pStyle w:val="Spacer"/></w:pPr></w:p>')
+    $script:DocxState.Mute = $false
+    Add-DocxHeight ($tableHeight + [Math]::Max(0, $script:DocxState.ExtraHeight))
+    $script:DocxState.ExtraHeight = 0
+    return $sb.ToString()
+}
+
+# ---- DOCX report content
+function Get-DocxStatusCell {
+    param([string]$Status)
+    $t = $script:OfficeTone[$Status]
+    if (-not $t) { $t = $script:OfficeTone['Info'] }
+    return @{ Text = $t.Label; Fill = $t.Fill; Color = $t.Text; Bold = $true }
+}
+
+function Get-DocxToneCell {
+    param([string]$Tone, [string]$Text = '')
+    $t = $script:OfficeTone[$Tone]
+    if (-not $t) { $t = $script:OfficeTone['Info'] }
+    if (-not $Text) { $Text = $t.Label }
+    return @{ Text = $Text; Fill = $t.Fill; Color = $t.Text; Bold = $true }
+}
+
+# A note box: shaded, with a colored bar on the left.
+function Get-DocxNote {
+    param([string]$Text, [string]$Tone = 'Info', [string]$Label = '')
+    $t = $script:OfficeTone[$Tone]
+    $runs = ''
+    if ($Label) { $runs += Get-DocxRun "$Label " -Bold -Color $script:OfficeColor.Ink }
+    $runs += Get-DocxRun $Text -Color $script:OfficeColor.Ink
+    return (Get-DocxPara -Runs $runs -Style 'Note' -Fill $t.Fill -BorderLeft $t.Solid -Chars ($Text.Length + $Label.Length) -Width 9800)
+}
+
+# A strip of big numbers (one row). Each tile is @{ Value; Label; Tone }.
+function Get-DocxTile {
+    param([object[]]$Tiles, [string]$Caption)
+    $n = $Tiles.Count
+    $w = [int][Math]::Floor($script:DocxWidth / $n)
+    $cols = @(1..$n | ForEach-Object { @{ Title = ''; Width = $w } })
+    $script:DocxState.Mute = $true
+    $cells = @(foreach ($t in $Tiles) {
+            $tone = $script:OfficeTone[[string]$t.Tone]
+            if (-not $tone) { $tone = $script:OfficeTone['Info'] }
+            $vsize = if ($t.Size) { [int]$t.Size } else { 40 }
+            $labelColor = if ($tone.Text -eq 'FFFFFF') { 'FFFFFF' } else { $script:OfficeColor.Ink }
+            $xml = (Get-DocxPara -Runs (Get-DocxRun $t.Value -Bold -Size $vsize -Color $tone.Text) -Style 'TileValue' -Chars 6 -Points 20) + (Get-DocxPara -Runs (Get-DocxRun $t.Label -Size 17 -Color $labelColor) -Style 'TileLabel' -Chars ([string]$t.Label).Length -Points 8.5 -Width ($w - 160))
+            @{ Xml = $xml; Fill = $tone.Fill }
+        })
+    $script:DocxState.Mute = $false
+    $script:DocxState.ExtraHeight = 36
+    return (Get-DocxTable -Columns $cols -Rows @(, $cells) -NoHeader -NoBand -Caption $Caption -Description $Caption)
+}
+
+# A stacked bar built from one table row: each segment is as wide as its share of the total, and shows its count.
+function Get-DocxStackedBar {
+    param([object[]]$Segments, [string]$Caption)
+    $total = 0; foreach ($s in $Segments) { $total += [int]$s.Count }
+    if ($total -le 0) { return '' }
+    $live = @($Segments | Where-Object { [int]$_.Count -gt 0 })
+    $cols = @($live | ForEach-Object { @{ Title = ''; Width = [Math]::Max(300, [int][Math]::Round(10000.0 * [int]$_.Count / $total)) } })
+    $cells = @($live | ForEach-Object {
+            $t = $script:OfficeTone[[string]$_.Tone]
+            $share = [int]$_.Count / [double]$total
+            $label = if ($share -ge 0.06) { "$($_.Count)" } else { '' }
+            @{ Text = $label; Fill = $t.Solid; Color = $t.SolidText; Bold = $true; Align = 'center'; Size = 17 }
+        })
+    return (Get-DocxTable -Columns $cols -Rows @(, $cells) -NoHeader -NoBand -Caption $Caption -Description $Caption)
+}
+
+# A cell made of several short lines: each line is @{ Text; Bold; Color; Size; Max }.
+function Get-DocxCellLine {
+    param([object[]]$Lines, [int]$Width = 3000)
+    $xml = ''
+    foreach ($l in @($Lines | Where-Object { $_ })) {
+        $t = Get-OfficeCell $l.Text -Max ([int]$l.Max)
+        if (-not $t) { continue }
+        $color = if ($l.Color) { [string]$l.Color } else { '' }
+        $size = if ($l.Size) { [int]$l.Size } else { 0 }
+        $xml += Get-DocxPara -Runs (Get-DocxRun $t -Bold:([bool]$l.Bold) -Color $color -Size $size) -Style 'TableText' -Chars $t.Length -Points 8.5 -Width ($Width - 160)
+        $script:DocxState.RowLines = [int]$script:DocxState.RowLines + (Get-DocxLineCount -Chars $t.Length -WidthTwips ($Width - 160) -Points 8.5)
+    }
+    if (-not $xml) { $xml = Get-DocxPara -Runs '' -Style 'TableText' }
+    return $xml
+}
+
+function Get-OfficeHeadline {
+    param($O)
+    $parts = New-Object System.Collections.ArrayList
+    if (-not $O.Rated) { [void]$parts.Add('Most checks could not be verified in this run, so no conclusion about the tenant should be drawn yet.') }
+    elseif ($O.CriticalFail -gt 0 -or $O.HighFail -gt 0) { [void]$parts.Add("$($O.CriticalFail) Critical and $($O.HighFail) High gap(s) are open.") }
+    else { [void]$parts.Add('No Critical or High gaps were found by the automated checks.') }
+    if ($O.CriticalWarn -gt 0) { [void]$parts.Add("$($O.CriticalWarn) Critical control(s) are only partly met.") }
+    if ($O.Unverified -gt 0) { [void]$parts.Add("$($O.Unverified) Critical or High check(s) could not be verified.") }
+    if ($O.Accepted -gt 0) {
+        $accSev = if ($O.AcceptedCritical -gt 0 -or $O.AcceptedHigh -gt 0) { " ($($O.AcceptedCritical) Critical, $($O.AcceptedHigh) High)" } else { '' }
+        [void]$parts.Add("$($O.Accepted) accepted risk(s)$accSev are left out of the score.")
+    }
+    return ($parts -join ' ')
+}
+
+# The notes under the score: capped by a Critical gap, not rated, or provisional. Each item is @{ Tone; Label; Text }.
+function Get-OfficeScoreNote {
+    param($O)
+    $notes = New-Object System.Collections.ArrayList
+    if ($O.Band.Capped) { [void]$notes.Add(@{ Tone = 'Warning'; Label = 'Capped.'; Text = 'Rated no higher than Developing while a Critical gap is open.' }) }
+    if (-not $O.Rated) { [void]$notes.Add(@{ Tone = 'Unavailable'; Label = 'Not rated.'; Text = "Only $($O.Scored) automated check(s) returned a result (at least $MinScoredChecks are needed), so no maturity band is shown. Fix the access or data problems listed in the appendix and run again." }) }
+    elseif ($O.Provisional) { [void]$notes.Add(@{ Tone = 'Unavailable'; Label = 'Provisional.'; Text = "$($O.UnverifiedAll) of $($O.Scored + $O.UnverifiedAll) checks could not be verified, so this rating may change once the data is available." }) }
+    return @($notes)
+}
+
+function Get-DocxStyleXml {
+    $c = $script:OfficeColor
+    $font = '<w:rFonts w:ascii="Segoe UI" w:hAnsi="Segoe UI" w:eastAsia="Segoe UI" w:cs="Segoe UI"/>'
+    $heading = { param($id, $name, $outline, $size, $color, $before, $after, $extra) "<w:style w:type=""paragraph"" w:styleId=""$id""><w:name w:val=""$name""/><w:basedOn w:val=""Normal""/><w:next w:val=""Normal""/><w:uiPriority w:val=""9""/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>$extra<w:spacing w:before=""$before"" w:after=""$after""/><w:outlineLvl w:val=""$outline""/></w:pPr><w:rPr><w:b/><w:bCs/><w:color w:val=""$color""/><w:sz w:val=""$size""/><w:szCs w:val=""$size""/></w:rPr></w:style>" }
+    $para = { param($id, $name, $ppr, $rpr, $based) "<w:style w:type=""paragraph"" w:customStyle=""1"" w:styleId=""$id""><w:name w:val=""$name""/><w:basedOn w:val=""$based""/><w:qFormat/><w:pPr>$ppr</w:pPr><w:rPr>$rpr</w:rPr></w:style>" }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append($script:OfficeXmlHeader + '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">')
+    [void]$sb.Append("<w:docDefaults><w:rPrDefault><w:rPr>$font<w:color w:val=""$($c.Ink)""/><w:sz w:val=""20""/><w:szCs w:val=""20""/><w:lang w:val=""en-US"" w:eastAsia=""en-US"" w:bidi=""ar-SA""/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=""120"" w:line=""264"" w:lineRule=""auto""/></w:pPr></w:pPrDefault></w:docDefaults>")
+    [void]$sb.Append('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>')
+    [void]$sb.Append('<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style>')
+    [void]$sb.Append('<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>')
+    [void]$sb.Append('<w:style w:type="numbering" w:default="1" w:styleId="NoList"><w:name w:val="No List"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/></w:style>')
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""Title""><w:name w:val=""Title""/><w:basedOn w:val=""Normal""/><w:next w:val=""Normal""/><w:uiPriority w:val=""10""/><w:qFormat/><w:pPr><w:spacing w:before=""0"" w:after=""120"" w:line=""240"" w:lineRule=""auto""/></w:pPr><w:rPr><w:b/><w:bCs/><w:color w:val=""$($c.Brand)""/><w:sz w:val=""64""/><w:szCs w:val=""64""/></w:rPr></w:style>")
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""Subtitle""><w:name w:val=""Subtitle""/><w:basedOn w:val=""Normal""/><w:next w:val=""Normal""/><w:uiPriority w:val=""11""/><w:qFormat/><w:pPr><w:spacing w:after=""120""/></w:pPr><w:rPr><w:color w:val=""$($c.Muted)""/><w:sz w:val=""28""/><w:szCs w:val=""28""/></w:rPr></w:style>")
+    [void]$sb.Append((& $heading 'Heading1' 'heading 1' 0 36 $c.Brand 0 160 "<w:pageBreakBefore/><w:pBdr><w:bottom w:val=""single"" w:sz=""8"" w:space=""4"" w:color=""$($c.Brand)""/></w:pBdr>"))
+    [void]$sb.Append((& $heading 'Heading2' 'heading 2' 1 28 $c.Brand 280 100 ''))
+    [void]$sb.Append((& $heading 'Heading3' 'heading 3' 2 22 $c.Ink 200 60 ''))
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""TOCHeading""><w:name w:val=""TOC Heading""/><w:basedOn w:val=""Normal""/><w:next w:val=""Normal""/><w:uiPriority w:val=""39""/><w:qFormat/><w:pPr><w:keepNext/><w:pageBreakBefore/><w:pBdr><w:bottom w:val=""single"" w:sz=""8"" w:space=""4"" w:color=""$($c.Brand)""/></w:pBdr><w:spacing w:before=""0"" w:after=""200""/></w:pPr><w:rPr><w:b/><w:bCs/><w:color w:val=""$($c.Brand)""/><w:sz w:val=""36""/><w:szCs w:val=""36""/></w:rPr></w:style>")
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""TOC1""><w:name w:val=""toc 1""/><w:basedOn w:val=""Normal""/><w:next w:val=""Normal""/><w:autoRedefine/><w:uiPriority w:val=""39""/><w:unhideWhenUsed/><w:pPr><w:tabs><w:tab w:val=""right"" w:leader=""dot"" w:pos=""10080""/></w:tabs><w:spacing w:before=""100"" w:after=""20"" w:line=""240"" w:lineRule=""auto""/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val=""20""/><w:szCs w:val=""20""/></w:rPr></w:style>")
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""TOC2""><w:name w:val=""toc 2""/><w:basedOn w:val=""Normal""/><w:next w:val=""Normal""/><w:autoRedefine/><w:uiPriority w:val=""39""/><w:unhideWhenUsed/><w:pPr><w:tabs><w:tab w:val=""right"" w:leader=""dot"" w:pos=""10080""/></w:tabs><w:spacing w:before=""0"" w:after=""0"" w:line=""240"" w:lineRule=""auto""/><w:ind w:left=""280""/></w:pPr><w:rPr><w:sz w:val=""18""/><w:szCs w:val=""18""/></w:rPr></w:style>")
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""Header""><w:name w:val=""header""/><w:basedOn w:val=""Normal""/><w:uiPriority w:val=""99""/><w:unhideWhenUsed/><w:pPr><w:pBdr><w:bottom w:val=""single"" w:sz=""4"" w:space=""4"" w:color=""$($c.Line)""/></w:pBdr><w:tabs><w:tab w:val=""right"" w:pos=""10080""/></w:tabs><w:spacing w:after=""0"" w:line=""240"" w:lineRule=""auto""/></w:pPr><w:rPr><w:color w:val=""$($c.Muted)""/><w:sz w:val=""16""/><w:szCs w:val=""16""/></w:rPr></w:style>")
+    [void]$sb.Append("<w:style w:type=""paragraph"" w:styleId=""Footer""><w:name w:val=""footer""/><w:basedOn w:val=""Normal""/><w:uiPriority w:val=""99""/><w:unhideWhenUsed/><w:pPr><w:pBdr><w:top w:val=""single"" w:sz=""4"" w:space=""4"" w:color=""$($c.Line)""/></w:pBdr><w:tabs><w:tab w:val=""right"" w:pos=""10080""/></w:tabs><w:spacing w:after=""0"" w:line=""240"" w:lineRule=""auto""/></w:pPr><w:rPr><w:color w:val=""$($c.Muted)""/><w:sz w:val=""16""/><w:szCs w:val=""16""/></w:rPr></w:style>")
+    [void]$sb.Append((& $para 'Lead' 'Lead' '<w:spacing w:after="160"/>' "<w:color w:val=""$($c.Muted)""/><w:sz w:val=""21""/><w:szCs w:val=""21""/>" 'Normal'))
+    [void]$sb.Append((& $para 'Small' 'Small' '<w:spacing w:after="80" w:line="240" w:lineRule="auto"/>' "<w:color w:val=""$($c.Muted)""/><w:sz w:val=""17""/><w:szCs w:val=""17""/>" 'Normal'))
+    [void]$sb.Append((& $para 'Label' 'Label' '<w:keepNext/><w:spacing w:before="100" w:after="20" w:line="240" w:lineRule="auto"/>' "<w:b/><w:bCs/><w:caps/><w:color w:val=""$($c.Muted)""/><w:sz w:val=""15""/><w:szCs w:val=""15""/>" 'Normal'))
+    [void]$sb.Append((& $para 'CardBody' 'Card Body' '<w:spacing w:after="60" w:line="259" w:lineRule="auto"/><w:ind w:left="160"/>' '<w:sz w:val="19"/><w:szCs w:val="19"/>' 'Normal'))
+    [void]$sb.Append((& $para 'Note' 'Note' '<w:keepLines/><w:spacing w:before="60" w:after="140" w:line="259" w:lineRule="auto"/><w:ind w:left="160" w:right="160"/>' '<w:sz w:val="19"/><w:szCs w:val="19"/>' 'Normal'))
+    [void]$sb.Append((& $para 'TableText' 'Table Text' '<w:spacing w:before="20" w:after="20" w:line="240" w:lineRule="auto"/>' '<w:sz w:val="17"/><w:szCs w:val="17"/>' 'Normal'))
+    [void]$sb.Append((& $para 'TileValue' 'Tile Value' '<w:keepNext/><w:spacing w:before="80" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/>' '' 'Normal'))
+    [void]$sb.Append((& $para 'TileLabel' 'Tile Label' '<w:spacing w:before="0" w:after="80" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/>' '' 'Normal'))
+    [void]$sb.Append((& $para 'Spacer' 'Spacer' '<w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/>' '<w:sz w:val="8"/><w:szCs w:val="8"/>' 'Normal'))
+    [void]$sb.Append((& $para 'ListBullet' 'List Bullet' '<w:spacing w:after="60"/>' '' 'Normal'))
+    [void]$sb.Append("<w:style w:type=""character"" w:styleId=""Hyperlink""><w:name w:val=""Hyperlink""/><w:basedOn w:val=""DefaultParagraphFont""/><w:uiPriority w:val=""99""/><w:unhideWhenUsed/><w:rPr><w:color w:val=""$($c.Accent)""/><w:u w:val=""single""/></w:rPr></w:style>")
+    [void]$sb.Append("<w:style w:type=""table"" w:customStyle=""1"" w:styleId=""PPCSTable""><w:name w:val=""PPCS Table""/><w:basedOn w:val=""TableNormal""/><w:uiPriority w:val=""59""/><w:pPr><w:spacing w:after=""0"" w:line=""240"" w:lineRule=""auto""/></w:pPr><w:tblPr><w:tblBorders><w:top w:val=""single"" w:sz=""4"" w:space=""0"" w:color=""$($c.Line)""/><w:left w:val=""single"" w:sz=""4"" w:space=""0"" w:color=""$($c.Line)""/><w:bottom w:val=""single"" w:sz=""4"" w:space=""0"" w:color=""$($c.Line)""/><w:right w:val=""single"" w:sz=""4"" w:space=""0"" w:color=""$($c.Line)""/><w:insideH w:val=""single"" w:sz=""4"" w:space=""0"" w:color=""$($c.Line)""/><w:insideV w:val=""single"" w:sz=""4"" w:space=""0"" w:color=""$($c.Line)""/></w:tblBorders><w:tblCellMar><w:top w:w=""40"" w:type=""dxa""/><w:left w:w=""80"" w:type=""dxa""/><w:bottom w:w=""40"" w:type=""dxa""/><w:right w:w=""80"" w:type=""dxa""/></w:tblCellMar></w:tblPr></w:style>")
+    [void]$sb.Append('</w:styles>')
+    return $sb.ToString()
+}
+
+# The header and footer repeat the report title and the page number (the cover page has neither).
+function Get-DocxHeaderFooterXml {
+    param($Info, [string]$Kind)
+    $ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    $c = $script:OfficeColor
+    $sub = if ($Info.Customer) { $Info.Customer } else { $Info.Tenant }
+    if ($Kind -eq 'header') {
+        $p = Get-DocxPara -Runs ((Get-DocxRun $Info.Title -Bold -Color $c.Brand) + '<w:r><w:tab/></w:r>' + (Get-DocxRun $sub -Max 60)) -Style 'Header'
+        return $script:OfficeXmlHeader + "<w:hdr $ns>$p</w:hdr>"
+    }
+    $left = if ($script:Redaction.Active) { 'Redacted for sharing. Read-only, point-in-time review.' } else { "Confidential. Read-only, point-in-time review. Invoke-PPCSReview v$ScriptVersion" }
+    $page = '<w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+    $p = Get-DocxPara -Runs ((Get-DocxRun $left) + '<w:r><w:tab/></w:r>' + $page) -Style 'Footer'
+    return $script:OfficeXmlHeader + "<w:ftr $ns>$p</w:ftr>"
+}
+
+# The contents list is a real TOC field whose stored result is already filled in (linked entries, no page numbers), so it reads correctly the moment
+# the file opens and nothing has to be updated. Update field in Word adds page numbers. The field is a plain TOC field: no switch fetches anything.
+function Get-DocxToc {
+    $st = $script:DocxState
+    $sb = New-Object System.Text.StringBuilder
+    $first = $true
+    foreach ($e in $st.Toc) {
+        $lead = ''
+        if ($first) { $lead = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-2" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'; $first = $false }
+        [void]$sb.Append("<w:p><w:pPr><w:pStyle w:val=""TOC$($e.Level)""/></w:pPr>$lead<w:hyperlink w:anchor=""$($e.Anchor)"" w:history=""1""><w:r><w:t xml:space=""preserve"">$(ConvertTo-XmlEscaped $e.Text)</w:t></w:r></w:hyperlink></w:p>")
+    }
+    if ($first) { return '' }
+    [void]$sb.Append('<w:p><w:pPr><w:pStyle w:val="Spacer"/></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>')
+    return $sb.ToString()
+}
+
+$script:OfficeSep = ' ' + [string][char]0xB7 + ' '
+
+function Get-DocxCover {
+    param($M, $Info)
+    $o = $M.Overall
+    $c = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    $title = Get-OfficePlain $Info.Title
+    $sub = if ($Info.Customer) { $Info.Customer } else { $Info.Tenant }
+    $banner = (Get-DocxPara -Runs (Get-DocxRun 'Security, best-practice and risk review' -Bold -Caps -Size 18 -Color 'D6E8FA') -After 200 -Chars 40 -Points 9) +
+    (Get-DocxPara -Runs (Get-DocxRun $title -Bold -Size 68 -Color $c.White) -Style 'Title' -Chars $title.Length -Points 34 -After 160) +
+    (Get-DocxPara -Runs (Get-DocxRun $sub -Size 30 -Color $c.White -Max 80) -Chars 40 -Points 15 -After 0)
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 10080 }) -Rows @(, @(@{ Xml = $banner; Fill = $c.Brand; Pad = 420; VAlign = 'center' })) -NoHeader -NoBand -RowHeight 3300 -Caption 'Report title'))
+    $scoreText = if ($null -ne $o.Score) { "$($o.Score)%" } else { 'n/a' }
+    $fix = if ($M.Exec) { $M.Exec.Fix } else { $null }
+    $level = if ($fix) { [string]$fix.Level } else { 'Unrated' }
+    $open = [int]$o.Counts.Fail + [int]$o.Counts.Warning
+    [void]$sb.Append((Get-DocxTile -Caption 'Result at a glance' -Tiles @(
+                @{ Value = $scoreText; Label = "Maturity: $($o.Band.Name)"; Tone = $o.Band.Name }
+                @{ Value = $(if ($level -eq 'Unrated') { 'Not rated' } else { $level }); Label = 'Overall risk level'; Tone = $level; Size = 32 }
+                @{ Value = "$open"; Label = 'Open gaps (Fail and Warning)'; Tone = $(if ($open -gt 0) { 'Warning' } else { 'Pass' }) }
+                @{ Value = "$($o.Counts.Unavailable)"; Label = 'Checks that could not be verified'; Tone = 'Unavailable' }
+            )))
+    $facts = New-Object System.Collections.ArrayList
+    [void]$facts.Add(@('Tenant', $Info.Tenant))
+    if ($Info.Customer) { [void]$facts.Add(@('Customer', $Info.Customer)) }
+    [void]$facts.Add(@('Prepared by', $Info.Author))
+    [void]$facts.Add(@('Run', $M.Started.ToString('yyyy-MM-dd HH:mm')))
+    [void]$facts.Add(@('Access', 'Read-only. The script never changes anything in the tenant.'))
+    [void]$facts.Add(@('Script', "Invoke-PPCSReview v$ScriptVersion"))
+    $rows = @($facts | ForEach-Object { , @(@{ Text = $_[0]; Bold = $true; Fill = $c.Soft }, $_[1]) })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 1800 }, @{ Title = ''; Width = 8280 }) -Rows $rows -NoHeader -NoBand -Caption 'Report details' -Description 'Tenant, customer, author, run date, access and script version.'))
+    if ($script:Redaction.Active) { [void]$sb.Append((Get-DocxNote -Tone 'Accepted' -Label 'Redacted for sharing.' -Text 'Names, accounts, IDs and URLs from the tenant were replaced with consistent pseudonyms (for example Environment 001 and User 001). Counts, ratings and scores are unchanged. Redaction is best effort, so review the file before you share it.')) }
+    else { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Confidential.' -Text 'This report names users, environments and agents from the tenant. Share it only with people who need it.')) }
+    [void]$sb.Append((Get-DocxText 'Not an official Microsoft product. This is a personal project, provided as is, without warranty. Findings are point-in-time guidance: validate them against current Microsoft documentation before you act on them.' -Style 'Small' -Before 120))
+    return $sb.ToString()
+}
+
+function Get-DocxSummary {
+    param($M)
+    $o = $M.Overall
+    $c = $o.Counts
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Executive summary' 1))
+    [void]$sb.Append((Get-DocxText 'Where the tenant stands, what to fix first, and how much to trust the result.' -Style 'Lead'))
+    $fix = if ($M.Exec) { $M.Exec.Fix } else { $null }
+    $scoreText = if ($null -ne $o.Score) { "$($o.Score)%" } else { 'n/a' }
+    $level = if ($fix) { [string]$fix.Level } else { 'Unrated' }
+    $tiles = @(
+        @{ Value = $scoreText; Label = "Overall maturity: $($o.Band.Name)"; Tone = $o.Band.Name }
+        @{ Value = $(if ($level -eq 'Unrated') { 'Not rated' } else { $level }); Label = 'Overall risk level'; Tone = $level; Size = 32 }
+        @{ Value = "$($o.CriticalFail)"; Label = 'Critical gaps (Fail)'; Tone = $(if ($o.CriticalFail -gt 0) { 'Fail' } else { 'Pass' }) }
+        @{ Value = "$($o.HighFail)"; Label = 'High gaps (Fail)'; Tone = $(if ($o.HighFail -gt 0) { 'Warning' } else { 'Pass' }) }
+    )
+    [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Key results'))
+    foreach ($n in @(Get-OfficeScoreNote $o)) { [void]$sb.Append((Get-DocxNote -Tone $n.Tone -Label $n.Label -Text $n.Text)) }
+    [void]$sb.Append((Get-DocxText (Get-OfficeHeadline $o) -Bold -After 120))
+    if ($fix) {
+        [void]$sb.Append((Get-DocxText $RiskMeaning[$fix.Level] -After 80))
+        if ($fix.Level -ne 'Unrated') { [void]$sb.Append((Get-DocxText "$($fix.Urgent) urgent (Critical) and $($fix.High) high-risk (High) fix(es) among $($fix.Fixes) recommended; $($fix.Verify) more could not be verified." -Style 'Small')) }
+    }
+    [void]$sb.Append((Get-DocxScoreText))
+
+    [void]$sb.Append((Get-DocxHeading 'Findings by status' 2))
+    $segments = @(foreach ($s in 'Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') { @{ Tone = $s; Count = [int]$c[$s] } })
+    [void]$sb.Append((Get-DocxStackedBar -Segments $segments -Caption ('Findings by status: ' + ((@($segments | Where-Object { $_.Count -gt 0 } | ForEach-Object { "$($script:OfficeTone[$_.Tone].Label) $($_.Count)" })) -join ', '))))
+    $meaning = @{
+        Fail = 'The control is absent or ineffective.'; Warning = 'The control exists but is inconsistent, incomplete or only partly evidenced.'; Pass = 'The automated test passed.'
+        Info = 'Context or inventory. Not scored.'; Unavailable = 'The data could not be read. Treat it as unknown, never as a pass.'; Accepted = 'A gap the customer accepted on purpose. Not scored.'
+    }
+    $legend = @(foreach ($s in 'Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') {
+            if ($s -eq 'Accepted' -and [int]$c[$s] -eq 0) { continue }
+            , @((Get-DocxStatusCell $s), @{ Text = "$($c[$s])"; Bold = $true; Align = 'right' }, $meaning[$s])
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Status'; Width = 1500 }, @{ Title = 'Findings'; Width = 1000; Align = 'right' }, @{ Title = 'Meaning'; Width = 7580 }) -Rows $legend -Caption 'Findings by status' -Description 'Number of findings in each status with its meaning.'))
+
+    [void]$sb.Append((Get-DocxHeading 'Open items by severity' 3))
+    $matrix = @(foreach ($sev in $SeverityOrder) {
+            $cells = @((Get-DocxToneCell $sev))
+            foreach ($st in 'Fail', 'Warning', 'Unavailable') {
+                $n = @($script:Findings | Where-Object { $_.Severity -eq $sev -and $_.Status -eq $st }).Count
+                $tone = if ($n -eq 0) { $null } else { $script:OfficeTone[$st] }
+                $cells += , $(if ($tone) { @{ Text = "$n"; Fill = $tone.Fill; Color = $tone.Text; Bold = $true; Align = 'center' } } else { @{ Text = '0'; Align = 'center'; Color = $oc.Muted } })
+            }
+            , $cells
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Severity'; Width = 2000 }, @{ Title = 'Fail'; Width = 1800; Align = 'center' }, @{ Title = 'Warning'; Width = 1800; Align = 'center' }, @{ Title = 'Not verified'; Width = 1800; Align = 'center' }) -Rows $matrix -Caption 'Open items by severity' -Description 'Number of Fail, Warning and Not verified findings at each severity.'))
+
+    if ($script:Kpi.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Governance KPIs' 3))
+        $kpiTone = @{ good = 'Pass'; warn = 'Warning'; bad = 'Fail'; neutral = 'Info' }
+        $kpiWord = @{ good = 'On track'; warn = 'Watch'; bad = 'Needs attention'; neutral = 'Context' }
+        $kpiRows = @(foreach ($k in $script:Kpi.Keys) {
+                $cls = Get-KpiClass $k $script:Kpi[$k]
+                $pct = if ($k -match '%$') { '%' } else { '' }
+                , @(($k -replace '\s*%$', ''), @{ Text = "$($script:Kpi[$k])$pct"; Bold = $true; Align = 'right' }, (Get-DocxToneCell $kpiTone[$cls] $kpiWord[$cls]))
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 6000 }, @{ Title = 'Value'; Width = 1500; Align = 'right' }, @{ Title = 'Signal'; Width = 2580 }) -Rows $kpiRows -Caption 'Governance KPIs' -Description 'Governance measures from this run with a signal for each.'))
+    }
+
+    [void]$sb.Append((Get-DocxHeading 'Fix these first' 2))
+    $fixRows = @()
+    $rank = 0
+    foreach ($e in @($M.Actions | Select-Object -First 8)) {
+        $rank++
+        $f = $e.Finding
+        $route = Get-OwnerRoute $f
+        $val = if ($f.Value) { $f.Value } else { $f.Detail }
+        $related = if (@($e.Related).Count -gt 1) { "Also counted in $((@($e.Related | Select-Object -Skip 1)) -join ', ')" } else { '' }
+        $act = Get-FirstSentence $f.Recommendation 220
+        $why = Get-WhyText $f
+        $fixRows += , @(
+            @{ Text = "$rank"; Bold = $true; Align = 'center' }
+            @{ Xml = (Get-DocxCellLine -Width 3300 -Lines @(@{ Text = $f.Title; Bold = $true; Max = 140 }, @{ Text = "$($f.Id)$($script:OfficeSep)$val"; Color = $oc.Muted; Max = 190 }, @{ Text = $related; Color = $oc.Muted; Size = 15 })) }
+            (Get-DocxStatusCell $f.Status)
+            (Get-DocxToneCell $f.Severity)
+            @{ Xml = (Get-DocxCellLine -Width 3400 -Lines @(@{ Text = $act; Max = 220 }, @{ Text = $(if ($act -and $why) { "Why: $why" } else { '' }); Color = $oc.Muted; Max = 220 })) }
+            @{ Xml = (Get-DocxCellLine -Width 1500 -Lines @(@{ Text = $route.Role }, @{ Text = $route.Effort; Color = $oc.Muted })) }
+        )
+    }
+    if ($fixRows.Count -gt 0) {
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 350; Align = 'center' }, @{ Title = 'Finding'; Width = 3300 }, @{ Title = 'Status'; Width = 900 }, @{ Title = 'Severity'; Width = 850 }, @{ Title = 'Recommended action'; Width = 3400 }, @{ Title = 'Suggested owner'; Width = 1500 }) -Rows $fixRows -Caption 'Fix these first' -Description 'The highest-priority open findings with the recommended action and the suggested owner.'))
+        [void]$sb.Append((Get-DocxText "$(@($M.Actions).Count) item(s) need action or verification. The roadmap groups all of them." -Style 'Small'))
+    }
+    else { [void]$sb.Append((Get-DocxText 'No open gaps were found by the automated checks.')) }
+
+    [void]$sb.Append((Get-DocxHeading 'Scope and confidence' 2))
+    $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
+    $covTotal = @($M.Coverage).Count
+    $confCounts = [ordered]@{ Configuration = 0; Sample = 0; Heuristic = 0; NotVerified = 0 }
+    foreach ($f in $script:Findings) { if ($confCounts.Contains([string]$f.Confidence)) { $confCounts[[string]$f.Confidence] = 1 + [int]$confCounts[[string]$f.Confidence] } }
+    $scopeRows = @(
+        , @('Checklist items covered by automation', "$autoCov of $covTotal")
+        , @('API calls that succeeded', "$($M.Health.Ok) of $($M.Health.Total)")
+        , @('Confirmed by configuration', "$($confCounts['Configuration'])")
+        , @('Confirmed by sample (covers part of the tenant)', "$($confCounts['Sample'])")
+        , @('Heuristic (pattern-based, verify before reporting)', "$($confCounts['Heuristic'])")
+        , @('Not verified', "$($confCounts['NotVerified'])")
+    )
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'How complete is this picture'; Width = 7000 }, @{ Title = 'Findings'; Width = 3080; Align = 'right' }) -Rows $scopeRows -Caption 'Scope and confidence' -Description 'Automation coverage, API success and the confidence of the findings.'))
+    if ($covTotal -gt 0) { [void]$sb.Append((Get-DocxText "$($covTotal - $autoCov) checklist item(s) need a manual review (see Manual checks)." -Style 'Small')) }
+    [void]$sb.Append((Get-DocxText 'Limitations to keep in mind' -Bold -KeepNext -After 60))
+    $lims = New-Object System.Collections.ArrayList
+    [void]$lims.Add('Point-in-time, read-only snapshot. A Pass means the specific automated test passed, not that the whole checklist item is met.')
+    [void]$lims.Add('Advisor-based usage covers managed environments only; flow runs and app sharing counts are sampled.')
+    foreach ($l in @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] })) { [void]$lims.Add("$($l.Area): $($l.Text)") }
+    if ($c.Unavailable -gt 0) { [void]$lims.Add("$($c.Unavailable) finding(s) could not be verified; treat them as unknown, not as passes (see Data collection health in the appendix).") }
+    foreach ($l in @($lims | Select-Object -First 8)) { [void]$sb.Append((Get-DocxText $l -Style 'ListBullet' -Num 1 -Max 600)) }
+    if ($lims.Count -gt 8) { [void]$sb.Append((Get-DocxText "$($lims.Count - 8) more limitation(s) are listed in the appendix." -Style 'Small')) }
+    return $sb.ToString()
+}
+
+function Get-DocxScoreText {
+    return (Get-DocxText 'Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90 and above.' -Style 'Small')
+}
+
+function Get-DocxChange {
+    param($M)
+    $d = $M.Diff
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Since the last run' 1))
+    $when = if ($d.When) { Get-OfficePlain (ConvertTo-CellText $d.When) } else { 'an earlier run' }
+    $scoreNote = ''
+    if ($null -ne $d.BeforeScore -and $null -ne $M.Overall.Score) {
+        $delta = [int]$M.Overall.Score - [int]$d.BeforeScore
+        $sign = if ($delta -gt 0) { '+' } else { '' }
+        $scoreNote = " Overall score $($d.BeforeScore)% to $($M.Overall.Score)% ($sign$delta points)."
+    }
+    [void]$sb.Append((Get-DocxText "Compared with the run from $when.$scoreNote Findings are matched on check ID and title." -Style 'Lead'))
+    $tiles = @(
+        @{ Value = "$(@($d.New).Count)"; Label = 'New problems'; Tone = $(if (@($d.New).Count -gt 0) { 'Fail' } else { 'Pass' }) }
+        @{ Value = "$(@($d.Regressed).Count)"; Label = 'Got worse'; Tone = $(if (@($d.Regressed).Count -gt 0) { 'Warning' } else { 'Pass' }) }
+        @{ Value = "$(@($d.Improved).Count)"; Label = 'Improved'; Tone = 'Pass' }
+        @{ Value = "$(@($d.Resolved).Count)"; Label = 'Resolved'; Tone = 'Pass' }
+        @{ Value = "$($d.Unchanged)"; Label = 'Unchanged'; Tone = 'Info' }
+    )
+    if (@($d.Accepted).Count -gt 0) { $tiles += @{ Value = "$(@($d.Accepted).Count)"; Label = 'Risks accepted'; Tone = 'Accepted' } }
+    [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Changes since the last run'))
+    foreach ($p in @(@('Findings that got worse', $d.Regressed), @('New problems', $d.New), @('Findings that improved', $d.Improved), @('Findings resolved', $d.Resolved), @('Risks accepted since the last run', $d.Accepted), @('No longer reported (check was not run or no longer applies)', $d.Gone))) {
+        $list = @($p[1])
+        if ($list.Count -eq 0) { continue }
+        [void]$sb.Append((Get-DocxHeading "$($p[0]) ($($list.Count))" 3))
+        $rows = @($list | Select-Object -First 25 | ForEach-Object { , @($_.Id, @{ Text = $_.Title; Max = 160 }, (Get-DocxStatusCell $(if ($_.Was) { [string]$_.Was } else { 'Info' })), (Get-DocxStatusCell ([string]$_.Now)), (Get-DocxToneCell $_.Severity)) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 700 }, @{ Title = 'Finding'; Width = 5700 }, @{ Title = 'Was'; Width = 1200 }, @{ Title = 'Now'; Width = 1200 }, @{ Title = 'Severity'; Width = 1000 }) -Rows $rows -Caption $p[0] -Description "Findings that changed since the last run: $($p[0])."))
+        if ($list.Count -gt 25) { [void]$sb.Append((Get-DocxText "Showing the first 25 of $($list.Count). The full comparison is in findings.json." -Style 'Small')) }
+    }
+    if (@($d.Kpis).Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Governance KPIs' 3))
+        $rows = @($d.Kpis | ForEach-Object { , @($_.Metric, @{ Text = $_.Before; Align = 'right' }, @{ Text = $_.Now; Align = 'right' }, @{ Text = $_.Change; Align = 'right'; Bold = $true }) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 5400 }, @{ Title = 'Before'; Width = 1500; Align = 'right' }, @{ Title = 'Now'; Width = 1500; Align = 'right' }, @{ Title = 'Change'; Width = 1680; Align = 'right' }) -Rows $rows -Caption 'Governance KPIs since the last run'))
+    }
+    return $sb.ToString()
+}
+
+function Get-DocxDrift {
+    param($M)
+    $dm = $M.Drift
+    $sb = New-Object System.Text.StringBuilder
+    $cur = $dm.Current; $prev = $dm.Previous; $first = $dm.First
+    $ctl = @($dm.Latest | Where-Object { $_.Kind -eq 'Control' })
+    $worse = @($ctl | Where-Object { $_.Direction -eq 'worse' })
+    $better = @($ctl | Where-Object { $_.Direction -eq 'better' })
+    $tableKinds = @($DriftTables | ForEach-Object { $_.Label } | Select-Object -Unique)
+    $cfg = @($dm.Latest | Where-Object { $tableKinds -contains $_.Kind }).Count
+    [void]$sb.Append((Get-DocxHeading 'Tenant configuration drift' 1))
+    $range = "$($dm.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
+    [void]$sb.Append((Get-DocxText "This run compared with $range of this tenant. Drift means a control that got worse, a new problem, or a change in the tenant's configuration. The full detail is in drift-history.csv and drift-changes.csv." -Style 'Lead'))
+    $scoreNow = if ($null -ne $cur.Score) { "$($cur.Score)%" } else { 'n/a' }
+    $tiles = @(
+        @{ Value = $scoreNow; Label = "Maturity score (previous run: $(if ($null -ne $prev.Score) { "$($prev.Score)%" } else { 'not rated' }))"; Tone = $cur.Band }
+        @{ Value = "$($cur.Fix.UrgentOrHigh)"; Label = 'Urgent and high-risk fixes'; Tone = $(if ($cur.Fix.UrgentOrHigh -gt $prev.Fix.UrgentOrHigh) { 'Fail' } elseif ($cur.Fix.UrgentOrHigh -lt $prev.Fix.UrgentOrHigh) { 'Pass' } else { 'Info' }) }
+        @{ Value = "$($worse.Count)"; Label = 'Controls that got worse'; Tone = $(if ($worse.Count -gt 0) { 'Fail' } else { 'Pass' }) }
+        @{ Value = "$($better.Count)"; Label = 'Controls improved or resolved'; Tone = $(if ($better.Count -gt 0) { 'Pass' } else { 'Info' }) }
+        @{ Value = "$cfg"; Label = 'Tenant configuration changes'; Tone = $(if ($cfg -gt 0) { 'Warning' } else { 'Pass' }) }
+    )
+    [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Drift at a glance'))
+    [void]$sb.Append((Get-DocxHeading 'Run history' 3))
+    $hist = @($dm.History | Select-Object -Last 8)
+    [array]::Reverse($hist)
+    $rows = @($hist | ForEach-Object { , @($_.Run, @{ Text = $_.Maturity; Align = 'right' }, $_.RiskLevel, @{ Text = $_.UrgentFixes; Align = 'right' }, @{ Text = $_.HighRiskFixes; Align = 'right' }, @{ Text = $_.Fail; Align = 'right' }, @{ Text = $_.Warning; Align = 'right' }, @{ Text = $_.Pass; Align = 'right' }, @{ Text = $_.NotVerified; Align = 'right' }, $_.ThisRun) })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Run'; Width = 2000 }, @{ Title = 'Maturity %'; Width = 900; Align = 'right' }, @{ Title = 'Risk level'; Width = 1100 }, @{ Title = 'Urgent'; Width = 800; Align = 'right' }, @{ Title = 'High risk'; Width = 900; Align = 'right' }, @{ Title = 'Fail'; Width = 700; Align = 'right' }, @{ Title = 'Warning'; Width = 900; Align = 'right' }, @{ Title = 'Pass'; Width = 700; Align = 'right' }, @{ Title = 'Not verified'; Width = 1100; Align = 'right' }, @{ Title = 'This run'; Width = 800 }) -Rows $rows -Caption 'Run history' -Description 'Maturity score, risk level and finding counts for each run, newest first.'))
+    if ($worse.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading "Controls that got worse ($($worse.Count))" 3))
+        $rows = @($worse | Select-Object -First 20 | ForEach-Object { , @($_.Id, @{ Text = $_.Item; Max = 140 }, @{ Text = $_.Change; Max = 80 }, (Get-DocxToneCell $(if ($_.Severity) { [string]$_.Severity } else { 'Info' }) $(if ($_.Severity) { [string]$_.Severity } else { 'n/a' }))) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 700 }, @{ Title = 'Control'; Width = 5500 }, @{ Title = 'Change'; Width = 2600 }, @{ Title = 'Severity'; Width = 1280 }) -Rows $rows -Caption 'Controls that got worse' -Description 'Controls whose result got worse since the previous run.'))
+        if ($worse.Count -gt 20) { [void]$sb.Append((Get-DocxText "Showing the first 20 of $($worse.Count). Every change is in drift-changes.csv." -Style 'Small')) }
+    }
+    foreach ($n in @($dm.Notes)) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Text ([string]$n))) }
+    return $sb.ToString()
+}
+
+function Get-DocxStartHere {
+    param($M)
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Start here: the highest-value checks' 1))
+    [void]$sb.Append((Get-DocxText 'If time is short, these cover the controls that most often turn a configuration gap into a data exposure or an uncontrolled action. Each row rolls up the automated findings that map to it. The last two rank by real usage.' -Style 'Lead'))
+    $rows = @(foreach ($r in $M.StartHere) {
+            $w = $r.Worst
+            $found = @()
+            if ($w) {
+                $txt = if ($w.Value) { $w.Value } else { $w.Detail }
+                $found += @{ Text = $txt; Max = 170 }
+                if (@($r.ManualIds).Count -gt 0) { $found += @{ Text = "Also review manually: $((@($r.ManualIds)) -join ', ')"; Color = $oc.Muted; Size = 15 } }
+            }
+            else { $found += @{ Text = 'Not automated. Review manually.'; Color = $oc.Muted } }
+            $res = if ($r.Status -eq 'Manual') { Get-DocxToneCell 'Manual' } else { Get-DocxStatusCell $r.Status }
+            $resLines = @(@{ Text = $res.Text; Bold = $true; Color = $res.Color })
+            if ($r.Unverified -gt 0 -and $r.Status -ne 'Unavailable') { $resLines += @{ Text = "$($r.Unverified) not verified"; Color = $oc.Muted; Size = 15 } }
+            $res.Xml = Get-DocxCellLine -Width 1100 -Lines $resLines
+            , @(
+                @{ Text = "$($r.N)"; Align = 'center'; Bold = $true }
+                @{ Xml = (Get-DocxCellLine -Width 3300 -Lines @(@{ Text = $r.Check; Bold = $true }, @{ Text = $r.Question; Color = $oc.Muted; Size = 15; Max = 200 })) }
+                $res
+                @{ Xml = (Get-DocxCellLine -Width 3400 -Lines $found) }
+                @{ Text = "$($r.Area)"; Align = 'center' }
+                (@($r.Ids) -join ', ')
+            )
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 350; Align = 'center' }, @{ Title = 'Check'; Width = 3300 }, @{ Title = 'Result'; Width = 1100 }, @{ Title = 'What we found'; Width = 3400 }, @{ Title = 'Area'; Width = 550; Align = 'center' }, @{ Title = 'Checklist items'; Width = 1380 }) -Rows $rows -Caption 'Start here' -Description 'The highest-value checks with the result and what was found for each.'))
+    return $sb.ToString()
+}
+
+function Get-DocxRoadmap {
+    param($M)
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    $defs = @(
+        @{ K = 'Contain'; T = 'Contain'; W = 'Days 0-30'; D = 'Critical gaps and partly met critical controls' }
+        @{ K = 'Standardize'; T = 'Standardize'; W = 'Days 31-60'; D = 'High-severity items and medium gaps' }
+        @{ K = 'Automate'; T = 'Automate and measure'; W = 'Days 61-90'; D = 'Medium partials and low gaps' }
+        @{ K = 'Optimize'; T = 'Optimize'; W = 'Beyond 90 days'; D = 'Low-severity improvements' }
+    )
+    [void]$sb.Append((Get-DocxHeading 'Suggested 30/60/90-day roadmap' 1))
+    $critManual = @($M.Manual | Where-Object { $_.Priority -eq 'Critical' }).Count
+    $manualNote = if (@($M.Manual).Count -gt 0) { " Plan time for the $(@($M.Manual).Count) manual checklist item(s) too, $critManual of them Critical." } else { '' }
+    $handoff = if ($script:HandoffEnabled) { ' To hand the work over, use owner-outreach.csv (who to notify) and workitems-azure-devops.csv or workitems-jira.csv (tracker import) in the report folder.' } else { '' }
+    [void]$sb.Append((Get-DocxText "Open findings placed by severity and status: Critical goes to Contain, High and medium gaps to Standardize, the rest to later windows. Each item names the role best placed to fix it and how much work it is. Adjust each item for the customer's likelihood and impact.$manualNote$handoff" -Style 'Lead'))
+    foreach ($d in $defs) {
+        $items = @($M.Roadmap[$d.K])
+        [void]$sb.Append((Get-DocxHeading "$($d.T): $($d.W) ($($items.Count))" 2))
+        [void]$sb.Append((Get-DocxText $d.D -Style 'Small' -KeepNext))
+        if ($items.Count -eq 0) { [void]$sb.Append((Get-DocxText 'Nothing in this window.')); continue }
+        $rows = @(foreach ($e in $items) {
+                $f = $e.Finding
+                $route = Get-OwnerRoute $f
+                $verify = if ($f.Status -eq 'Unavailable') { 'Verify: ' } else { '' }
+                $also = if (@($e.Related).Count -gt 1) { "+$(@($e.Related).Count - 1) related" } else { '' }
+                , @(
+                    $f.Id
+                    @{ Xml = (Get-DocxCellLine -Width 5200 -Lines @(@{ Text = "$verify$($f.Title)"; Bold = $true; Max = 150 }, @{ Text = $also; Color = $oc.Muted; Size = 15 })) }
+                    (Get-DocxStatusCell $f.Status)
+                    (Get-DocxToneCell $f.Severity)
+                    @{ Xml = (Get-DocxCellLine -Width 2200 -Lines @(@{ Text = $route.Role }, @{ Text = $route.Effort; Color = $oc.Muted })) }
+                )
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 650 }, @{ Title = 'Finding'; Width = 5200 }, @{ Title = 'Status'; Width = 1000 }, @{ Title = 'Severity'; Width = 900 }, @{ Title = 'Suggested owner and effort'; Width = 2200 }) -Rows $rows -Caption $d.T -Description "Roadmap window $($d.W): $($d.D)."))
+    }
+    return $sb.ToString()
+}
+
+function Get-DocxAcceptedRisk {
+    $oc = $script:OfficeColor
+    $rows = @($script:ExceptionRows)
+    $acc = @($script:Findings | Where-Object { $_.Status -eq 'Accepted' } | Sort-Object @{ Expression = { $SeverityOrder.IndexOf([string]$_.Severity) } }, @{ Expression = { [version]($_.Id + '.0') } }, Key)
+    $needs = @($rows | Where-Object { $_.State -in @('Invalid', 'No match', 'Nothing to accept') }).Count
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Accepted risks' 1))
+    [void]$sb.Append((Get-DocxText "Gaps the customer has accepted on purpose, read from $([System.IO.Path]::GetFileName($ExceptionsPath)). They are left out of the score, Fix these first and the roadmap, but stay listed here until they expire. An expired row no longer applies, so its finding is open again. The script sees only this file, not exemptions granted elsewhere." -Style 'Lead'))
+    [void]$sb.Append((Get-DocxTile -Caption 'Accepted risks at a glance' -Tiles @(
+                @{ Value = "$($acc.Count)"; Label = 'Findings accepted (not scored)'; Tone = 'Accepted' }
+                @{ Value = "$(@($rows | Where-Object { $_.State -eq 'Active' }).Count)"; Label = 'Active exceptions'; Tone = 'Info' }
+                @{ Value = "$(@($rows | Where-Object { $_.State -eq 'Expiring soon' }).Count)"; Label = "Expire within $ExceptionExpiringDays days"; Tone = 'Warning' }
+                @{ Value = "$(@($rows | Where-Object { $_.State -eq 'Expired' }).Count)"; Label = 'Expired (finding open again)'; Tone = 'Fail' }
+                @{ Value = "$needs"; Label = 'Rows to fix or remove'; Tone = $(if ($needs -gt 0) { 'Warning' } else { 'Pass' }) }
+            )))
+    if ($acc.Count -gt 0) {
+        $table = @(foreach ($f in $acc) {
+                $ac = $f.Acceptance
+                , @(
+                    @{ Xml = (Get-DocxCellLine -Width 2800 -Lines @(@{ Text = $f.Title; Bold = $true; Max = 130 }, @{ Text = $f.Id; Color = $oc.Muted })) }
+                    (Get-DocxToneCell $f.Severity)
+                    $f.AcceptedFrom
+                    @{ Text = $(if ($ac) { $ac.Reason }); Max = 400 }
+                    $(if ($ac) { $ac.Owner })
+                    $(if ($ac -and $ac.Expires) { $ac.Expires } else { 'No expiry' })
+                )
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Finding'; Width = 2800 }, @{ Title = 'Severity'; Width = 900 }, @{ Title = 'Was'; Width = 800 }, @{ Title = 'Reason'; Width = 3200 }, @{ Title = 'Owner'; Width = 1400 }, @{ Title = 'Expires'; Width = 980 }) -Rows $table -Caption 'Accepted risks' -Description 'Findings accepted in the exceptions file with the reason, owner and expiry.'))
+    }
+    else { [void]$sb.Append((Get-DocxText 'No finding is accepted in this run.' -Style 'Small')) }
+    if ($rows.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading "Exception register ($($rows.Count))" 3))
+        $reg = @($rows | Select-Object -First 40 | ForEach-Object {
+                , @("$($_.Row)", @{ Text = $(if ($_.Findings) { $_.Findings } else { (($_.Id, $_.Title) -join ' ').Trim() }); Max = 120 }, $_.State, @{ Text = $_.Reason; Max = 220 }, $_.Owner, (Format-ExceptionDate $_.Expires))
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Row'; Width = 500 }, @{ Title = 'Finding'; Width = 2800 }, @{ Title = 'State'; Width = 1100 }, @{ Title = 'Reason'; Width = 3200 }, @{ Title = 'Owner'; Width = 1400 }, @{ Title = 'Expires'; Width = 1080 }) -Rows $reg -Caption 'Exception register' -Description 'Every row of the exceptions file with its state.'))
+        if ($rows.Count -gt 40) { [void]$sb.Append((Get-DocxText "Showing the first 40 of $($rows.Count) rows. The full register is in accepted-risks.csv." -Style 'Small')) }
+    }
+    return $sb.ToString()
+}
+
+function Get-DocxScorecard {
+    param($M)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Scorecard by assessment area' 1))
+    [void]$sb.Append((Get-DocxText 'Each area is scored from its automated checks and placed in a maturity band. Areas with a Critical gap are held at Developing.' -Style 'Lead'))
+    foreach ($sec in $SectionOrder) {
+        $as = @($M.Areas | Where-Object { $_.Section -eq $sec })
+        if ($as.Count -eq 0) { continue }
+        $topics = @($as | ForEach-Object { $_.Topic })
+        $secF = @($script:Findings | Where-Object { $topics -contains $_.Topic })
+        $secScore = Get-MaturityScore $secF
+        $secBand = Get-MaturityBand $secScore @($secF | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'Critical' }).Count
+        $secTxt = if ($null -ne $secScore) { "$($secBand.Name), $secScore%" } else { 'no scored checks' }
+        [void]$sb.Append((Get-DocxHeading "$sec ($secTxt)" 3))
+        $rows = @(foreach ($a in $as) {
+                $band = if ($null -ne $a.Score) { Get-DocxToneCell $a.Band "$($a.Band) $($a.Score)%" } else { Get-DocxToneCell 'Manual' 'Not scored' }
+                $cnt = { param($n, $tone) if ([int]$n -gt 0) { $t = $script:OfficeTone[$tone]; @{ Text = "$n"; Fill = $t.Fill; Color = $t.Text; Bold = $true; Align = 'center' } } else { @{ Text = '0'; Align = 'center'; Color = $script:OfficeColor.Muted } } }
+                , @(
+                    @{ Text = "$($a.Topic). $($a.Name)"; Bold = $true }
+                    $band
+                    (& $cnt $a.Fail 'Fail'); (& $cnt $a.Warning 'Warning'); (& $cnt $a.Pass 'Pass'); (& $cnt $a.Info 'Info'); (& $cnt $a.Unavailable 'Unavailable'); (& $cnt $a.Accepted 'Accepted')
+                )
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Area'; Width = 3500 }, @{ Title = 'Maturity'; Width = 1700 }, @{ Title = 'Fail'; Width = 620; Align = 'center' }, @{ Title = 'Warning'; Width = 820; Align = 'center' }, @{ Title = 'Pass'; Width = 620; Align = 'center' }, @{ Title = 'Info'; Width = 620; Align = 'center' }, @{ Title = 'Not verified'; Width = 1000; Align = 'center' }, @{ Title = 'Accepted'; Width = 900; Align = 'center' }) -Rows $rows -Caption "Scorecard: $sec" -Description "Maturity band and finding counts for each area in $sec."))
+    }
+    [void]$sb.Append((Get-DocxScoreText))
+    return $sb.ToString()
+}
+
+$script:DocxEvidenceRows = 10
+
+# A table from objects: the columns are sized from the text they hold, long text is cut with an ellipsis, and a rating column gets a colored cell with the rating written out.
+function Get-DocxDataTable {
+    param($Rows, [string[]]$Columns, [int]$Limit = 0, [int]$MaxChars = 90, [string]$Caption = '', [string]$Description = '', [string[]]$ToneColumns = @(), [string[]]$RightColumns = @(), [string[]]$WideColumns = @(), [int]$Size = 0, [string]$DetailColumn = '')
+    $items = @($Rows | Where-Object { $null -ne $_ })
+    if ($items.Count -eq 0) { return '' }
+    if ($Limit -gt 0) { $items = @($items | Select-Object -First $Limit) }
+    $sample = @($items | Select-Object -First 15)
+    $spec = @(foreach ($c in $Columns) {
+            $title = [string]$c
+            $word = ($title -split '\s+' | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+            $sum = 0
+            foreach ($r in $sample) {
+                $v = ConvertTo-CellText $r.$c
+                $sum += $v.Length
+                foreach ($w in ($v -split '\s+')) { if ($w.Length -gt $word) { $word = $w.Length } }
+            }
+            $avg = if ($sample.Count -gt 0) { $sum / [double]$sample.Count } else { 0 }
+            $cap = if ($WideColumns -contains $c) { 70 } else { 34 }
+            # Need is the width that keeps the longest word on one line; Want is the width the typical text would like.
+            $need = 260 + 95 * [Math]::Min($word, 26)
+            $want = [Math]::Max($need, 260 + 80 * [Math]::Min([Math]::Max($title.Length, $avg), $cap))
+            @{ Title = $c; Need = $need; Want = $want; Align = $(if ($RightColumns -contains $c) { 'right' } else { '' }) }
+        })
+    $needSum = 0; $extraSum = 0
+    foreach ($s in $spec) { $needSum += $s.Need; $extraSum += ($s.Want - $s.Need) }
+    $room = [Math]::Max(0, 10080 - $needSum)
+    $cols = @(foreach ($s in $spec) {
+            $share = if ($extraSum -gt 0) { $room * ($s.Want - $s.Need) / [double]$extraSum } else { $room / [double]$spec.Count }
+            @{ Title = $s.Title; Width = [int]($s.Need + $share); Align = $s.Align }
+        })
+    # With -DetailColumn the long text of each item goes into a second row that spans the table, so the other columns stay narrow.
+    $n = 0
+    $table = @(foreach ($r in $items) {
+            $n++
+            $fill = if (($n % 2) -eq 0) { $script:OfficeColor.Band } else { '' }
+            $detail = if ($DetailColumn) { ConvertTo-CellText $r.$DetailColumn } else { '' }
+            $cells = @(foreach ($c in $Columns) {
+                    $v = ConvertTo-CellText $r.$c
+                    if ($ToneColumns -contains $c -and $v -and $script:OfficeTone.ContainsKey($v)) { Get-DocxToneCell $v $v }
+                    elseif ($RightColumns -contains $c) { @{ Text = $v; Align = 'right'; Max = $MaxChars; Fill = $fill; KeepNext = [bool]$detail } }
+                    else { @{ Text = $v; Max = $MaxChars; Fill = $fill; KeepNext = [bool]$detail } }
+                })
+            , $cells
+            if ($detail) { , @(@{ Text = "$DetailColumn`: $detail"; Span = $Columns.Count; Color = $script:OfficeColor.Muted; Size = 16; Max = 420; Fill = $fill }) }
+        })
+    return (Get-DocxTable -Columns $cols -Rows $table -Caption $Caption -Description $Description -Size $Size -NoBand:([bool]$DetailColumn))
+}
+
+function Get-DocxUsage {
+    if ($script:Usage.Count -eq 0) { return '' }
+    $usageCols = @{
+        UnusedApps = @('Name', 'Environment', 'Owner', 'LastAccessed', 'Users30d')
+        UnusedSites = @('Name', 'Environment', 'Owner', 'LastAccessed')
+        TopUsedAssets = @('Name', 'Environment', 'Owner', 'Users30d', 'OpenRecommendations')
+        TopAgents = @('Agent', 'Environment', 'Owner', 'CreditsConsumed')
+        TopFlows = @('Flow', 'Environment', 'Owner', 'Runs', 'Failed', 'LastRun')
+        UnusedFlows = @('Flow', 'Environment', 'Owner', 'LastRun', 'LastModified')
+        UnusedAgents = @('Agent', 'Environment', 'Owner', 'Channels', 'LastPublished')
+        TopSharedApps = @('App', 'Environment', 'Owner', 'SharedUsers', 'SharedGroups', 'LastModified')
+    }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Usage and adoption: highest used and not used' 1))
+    [void]$sb.Append((Get-DocxText "Usage multiplies impact. The busiest apps, flows and agents get the strongest controls first; assets nobody uses add exposure and cost, so they are quarantined and retired. Look-back: $UsageLookbackDays days. Full lists are in the usage-*.csv files." -Style 'Lead'))
+    $render = {
+        param($Lists)
+        foreach ($u in $Lists) {
+            $rows = @($u.Rows)
+            [void]$sb.Append((Get-DocxHeading "$($u.Title) ($($rows.Count))" 3))
+            [void]$sb.Append((Get-DocxText $u.Note -Style 'Small' -KeepNext))
+            if ($rows.Count -eq 0) { [void]$sb.Append((Get-DocxText 'None found.' -Style 'Small')); continue }
+            $first = $rows[0]
+            $cols = if ($usageCols.ContainsKey($u.Key)) { @($usageCols[$u.Key] | Where-Object { $first.PSObject.Properties[$_] }) } else { @($first.PSObject.Properties.Name | Select-Object -First 6) }
+            $num = @($cols | Where-Object { $_ -match '^(Users30d|Runs|Failed|CreditsConsumed|SharedUsers|SharedGroups|OpenRecommendations)$' })
+            [void]$sb.Append((Get-DocxDataTable -Rows $rows -Columns $cols -Limit 10 -MaxChars 70 -RightColumns $num -Caption $u.Title -Description $u.Note))
+            if ($rows.Count -gt 10) { [void]$sb.Append((Get-DocxText "Showing the first 10 of $($rows.Count). The full list is in usage-$($u.Key).csv." -Style 'Small')) }
+        }
+    }
+    $top = @($script:Usage.Values | Where-Object { $_.Group -eq 'top' })
+    $unused = @($script:Usage.Values | Where-Object { $_.Group -ne 'top' })
+    if ($top.Count -gt 0) { [void]$sb.Append((Get-DocxHeading 'Highest used: protect first' 2)); & $render $top }
+    if ($unused.Count -gt 0) { [void]$sb.Append((Get-DocxHeading 'Not used: retire candidates' 2)); & $render $unused }
+    return $sb.ToString()
+}
+
+function Get-DocxAgent {
+    param($M)
+    $rows = @($M.AgentRisk)
+    if ($rows.Count -eq 0) { return '' }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Agent risk register' 1))
+    [void]$sb.Append((Get-DocxText 'Every agent scored from the signals the script collected: authentication, channels, sharing, tool credentials, autonomy, knowledge and ownership. Compounding signals add up, so the top of the list is where exposure, reach and action risk meet. Credits show 30-day Copilot credit use, a proxy for how much the agent is used.' -Style 'Lead'))
+    $tiles = @(foreach ($r in @('Critical', 'High', 'Medium', 'Low', 'None')) {
+            $n = @($rows | Where-Object { $_.Rating -eq $r }).Count
+            $tone = switch ($r) { 'Critical' { if ($n -gt 0) { 'Fail' } else { 'Pass' } } 'High' { if ($n -gt 0) { 'Warning' } else { 'Pass' } } default { 'Info' } }
+            @{ Value = "$n"; Label = $(if ($r -eq 'None') { 'No risk signals' } else { "$r risk" }); Tone = $tone }
+        })
+    [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Agents by risk rating'))
+    $view = @($rows | Select-Object -First 40 | ForEach-Object { [pscustomobject]@{ Agent = $_.Agent; Environment = $_.Environment; Owner = $_.Owner; 'Sign-in' = $_.Authentication; Published = $_.Published; Rating = $_.Rating; Score = $_.RiskScore; Signals = $_.Signals } })
+    $more = if ($rows.Count -gt 40) { "Showing the 40 highest of $($rows.Count); the full register is in agent-risk-register.csv." } else { 'The full register is in agent-risk-register.csv.' }
+    [void]$sb.Append((Get-DocxText "Points per signal are listed in each Signals line (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium. $more" -Style 'Small'))
+    [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Sign-in', 'Published', 'Rating', 'Score') -DetailColumn 'Signals' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Score') -Size 17 -Caption 'Agent risk register' -Description 'Agents sorted by risk score; the signals behind each score are listed under each agent.'))
+    return $sb.ToString()
+}
+
+function Get-DocxEnvironment {
+    param($M)
+    $rows = @($M.EnvProfile)
+    if ($rows.Count -eq 0) { return '' }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Environment profile' 1))
+    [void]$sb.Append((Get-DocxText 'Every environment on one line with the signals that decide its risk: management, security group, audit, admin count, assets and agent exposure. Sorted by risk. Assets shows apps / flows / agents / sites. Audit shows Copilot Studio conversation audit logging / Dataverse auditing (n/a when the environment could not be read). Admins counts interactive System Administrators.' -Style 'Lead'))
+    $view = @($rows | Select-Object -First 40 | ForEach-Object {
+            [pscustomobject]@{
+                Environment = $_.Environment; Type = $_.Type; Managed = $_.Managed; 'Security group' = $_.SecurityGroup
+                Assets = "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)"; Audit = "$($_.ConversationAudit) / $($_.DataverseAudit)"
+                Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags
+            }
+        })
+    $more = if ($rows.Count -gt 40) { " Showing the 40 highest of $($rows.Count)." } else { '' }
+    [void]$sb.Append((Get-DocxText "Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.$more" -Style 'Small'))
+    [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk') -DetailColumn 'Flags' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Admins', 'Risk') -Size 17 -Caption 'Environment profile' -Description 'Environments sorted by risk; the flags behind each rating are listed under each environment.'))
+    return $sb.ToString()
+}
+
+# ---- findings
+function Get-DocxEvidenceTable {
+    param($F)
+    $all = @($F.Evidence[0].PSObject.Properties.Name | Where-Object { $_ -ne 'OwnerId' })
+    if ($all.Count -eq 0) { return '' }
+    $cols = @($all | Select-Object -First 6)
+    if ($all -contains 'Owner' -and $cols -notcontains 'Owner') { $cols = @($cols | Select-Object -First 5) + 'Owner' }
+    $shown = @($F.Evidence | Select-Object -First $script:DocxEvidenceRows)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun "Evidence: $($F.EvidenceCount) row(s)" -Bold -Size 17 -Color $script:OfficeColor.Muted) -Style 'Label' -Chars 30))
+    [void]$sb.Append((Get-DocxDataTable -Rows $shown -Columns $cols -MaxChars 110 -WideColumns @('Name', 'Agent', 'App', 'Flow', 'Detail', 'Value', 'Owner', 'Environment') -Size 16 -Caption "Evidence for $($F.Id) $($F.Title)" -Description "The first rows of evidence behind finding $($F.Id)."))
+    $notes = @()
+    if ($F.EvidenceCount -gt $shown.Count) { $notes += "Showing the first $($shown.Count) of $($F.EvidenceCount) row(s)." }
+    if ($all.Count -gt $cols.Count) { $notes += "$($all.Count - $cols.Count) more column(s) are in the CSV." }
+    if ($F.EvidenceFile) { $notes += "Full list: $($F.EvidenceFile)" }
+    if ($notes.Count -gt 0) { [void]$sb.Append((Get-DocxText ($notes -join ' ') -Style 'Small' -Max 400)) }
+    return $sb.ToString()
+}
+
+function Get-DocxFindingCard {
+    param($F)
+    $oc = $script:OfficeColor
+    $route = Get-OwnerRoute $F
+    $cl = $script:Checklist[$F.Id]
+    $bar = $script:OfficeTone[[string]$F.Status].Solid
+    $confLabel = switch ($F.Confidence) { 'NotVerified' { 'Not verified' } default { [string]$F.Confidence } }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading "$($F.Id)  $($F.Title)" 3))
+    $chips = (Get-DocxChip $F.Status) + (Get-DocxRun ' ') + (Get-DocxChip $F.Severity) + (Get-DocxRun ' ') + (Get-DocxRun "Confidence: $confLabel" -Size 16 -Color $oc.Muted)
+    [void]$sb.Append((Get-DocxPara -Runs $chips -Style 'CardBody' -KeepNext -BorderLeft $bar -Chars 60))
+    if ($F.Status -eq 'Accepted' -and $F.Acceptance) {
+        $ac = $F.Acceptance
+        $parts = New-Object System.Collections.ArrayList
+        [void]$parts.Add("Was $($F.AcceptedFrom). Reason: $($ac.Reason)")
+        if ($ac.Owner) { [void]$parts.Add("Owner: $($ac.Owner)") }
+        if ($ac.ApprovedBy) { [void]$parts.Add("Approved by $($ac.ApprovedBy)$(if ($ac.Approved) { ' on ' + $ac.Approved })") }
+        if ($ac.Expires) { [void]$parts.Add("Expires $($ac.Expires)") }
+        if ($ac.Notes) { [void]$parts.Add([string]$ac.Notes) }
+        [void]$sb.Append((Get-DocxNote -Tone 'Accepted' -Label 'Accepted risk.' -Text ($parts -join '. ')))
+    }
+    $found = if ($F.Value) { $F.Value } else { '' }
+    [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun 'What we found') -Style 'Label' -BorderLeft $bar -Indent 160 -Chars 14))
+    if ($found) { [void]$sb.Append((Get-DocxText $found -Style 'CardBody' -BorderLeft $bar -Max 1500)) }
+    if ($F.Detail) { [void]$sb.Append((Get-DocxText $F.Detail -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted -Max 1500)) }
+    if (-not $found -and -not $F.Detail) { [void]$sb.Append((Get-DocxText 'No further detail.' -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted)) }
+    if ($F.Recommendation) {
+        [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun 'Recommended action') -Style 'Label' -BorderLeft $bar -Indent 160 -Chars 18))
+        [void]$sb.Append((Get-DocxText $F.Recommendation -Style 'CardBody' -BorderLeft $bar -Max 1500))
+        $why = Get-WhyText $F
+        if ($why) { [void]$sb.Append((Get-DocxPara -Runs ((Get-DocxRun 'Why: ' -Bold -Color $oc.Accent) + (Get-DocxRun $why -Color $oc.Muted -Max 800)) -Style 'CardBody' -BorderLeft $bar -Chars ($why.Length + 5))) }
+        [void]$sb.Append((Get-DocxPara -Runs ((Get-DocxRun 'Suggested owner: ' -Bold -Color $oc.Accent) + (Get-DocxRun "$($route.Role)$($script:OfficeSep)" -Color $oc.Muted) + (Get-DocxRun 'Effort: ' -Bold -Color $oc.Accent) + (Get-DocxRun $route.Effort -Color $oc.Muted)) -Style 'CardBody' -BorderLeft $bar -Chars 60))
+    }
+    if ($F.EvidenceCount -gt 0) { [void]$sb.Append((Get-DocxEvidenceTable $F)) }
+    if ($cl) {
+        $about = @(@('What to check', $cl.Check), @('How to verify', $cl.Verify), @('Target state', $cl.Target))
+        foreach ($opt in @('Why', 'Reference', 'Framework')) { if ($cl.PSObject.Properties[$opt] -and $cl.$opt) { $about += , @($opt, $cl.$opt) } }
+        [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun "About this control: $($F.Id) $($cl.Feature)" -Max 140) -Style 'Label' -Chars 60))
+        foreach ($a in $about) { if ($a[1]) { [void]$sb.Append((Get-DocxPara -Runs ((Get-DocxRun "$($a[0]): " -Bold -Size 17) + (Get-DocxRun $a[1] -Size 17 -Max 500)) -Style 'Small' -Chars ([string]$a[1]).Length)) } }
+    }
+    $learn = @(Get-LearnLinks $F)
+    if ($learn.Count -gt 0) {
+        $runs = Get-DocxRun 'Microsoft Learn: ' -Bold -Size 17 -Color $oc.Muted
+        $i = 0
+        foreach ($l in $learn) { if ($i -gt 0) { $runs += Get-DocxRun $script:OfficeSep -Size 17 -Color $oc.Muted }; $runs += Get-DocxRun $l.Title -Size 17 -Link $l.Url -Max 110; $i++ }
+        [void]$sb.Append((Get-DocxPara -Runs $runs -Style 'Small' -Chars 120))
+    }
+    $also = if (@($F.AlsoCovers).Count -gt 0) { "$($script:OfficeSep)Also covers $((@($F.AlsoCovers)) -join ', ')" } else { '' }
+    [void]$sb.Append((Get-DocxText "Source: $($F.Source)$also" -Style 'Small' -Size 15 -Max 300 -After 160))
+    return $sb.ToString()
+}
+
+function Get-DocxFinding {
+    $all = @($script:Findings)
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'All findings' 1))
+    [void]$sb.Append((Get-DocxText "Every automated result, grouped by assessment area and ordered by priority. Findings that need action or verification come first, each with its evidence; passing and informational findings follow as a short table. $($all.Count) finding(s) in total." -Style 'Lead'))
+    $statusRank = { param($s) switch ($s) { 'Fail' { 0 } 'Warning' { 1 } 'Unavailable' { 2 } 'Accepted' { 3 } 'Pass' { 4 } default { 5 } } }
+    $topics = @($all | ForEach-Object { if ($_.Topic -ge 1 -and $_.Topic -le 18) { $_.Topic } else { 0 } } | Sort-Object -Unique)
+    foreach ($t in $topics) {
+        $fs = @($all | Where-Object { if ($t -eq 0) { $_.Topic -lt 1 -or $_.Topic -gt 18 } else { $_.Topic -eq $t } })
+        if ($fs.Count -eq 0) { continue }
+        $cnt = Get-StatusCounts $fs
+        $score = Get-MaturityScore $fs
+        $band = Get-MaturityBand $score @($fs | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'Critical' }).Count
+        $name = if ($t -eq 0) { 'Other' } else { $TopicNames[$t] }
+        [void]$sb.Append((Get-DocxHeading "$t. $name" 2))
+        $runs = ''
+        foreach ($p in @(@('Fail', 'fail'), @('Warning', 'warning'), @('Unavailable', 'not verified'), @('Accepted', 'accepted'), @('Pass', 'pass'), @('Info', 'info'))) {
+            if ([int]$cnt[$p[0]] -gt 0) { $runs += (Get-DocxChip $p[0] "$($cnt[$p[0]]) $($p[1])") + (Get-DocxRun ' ') }
+        }
+        if ($null -ne $score) { $runs += Get-DocxChip $band.Name "$($band.Name) $score%" }
+        [void]$sb.Append((Get-DocxPara -Runs $runs -KeepNext -After 80 -Chars 80))
+        if ($t -ge 1 -and $t -le 18) { [void]$sb.Append((Get-DocxText $TopicWhy[$t] -Style 'Small')) }
+        $ordered = @($fs | Sort-Object @{ Expression = { & $statusRank $_.Status } }, @{ Expression = { Get-PriorityRank $_ } }, @{ Expression = { [version]($_.Id + '.0') } }, Key)
+        $actionable = @($ordered | Where-Object { $_.Status -in @('Fail', 'Warning', 'Unavailable', 'Accepted') })
+        $quiet = @($ordered | Where-Object { $_.Status -in @('Pass', 'Info') })
+        foreach ($f in $actionable) { [void]$sb.Append((Get-DocxFindingCard $f)) }
+        if ($quiet.Count -gt 0) {
+            [void]$sb.Append((Get-DocxHeading "Passing and informational findings ($($quiet.Count))" 3 -NoToc))
+            $rows = @(foreach ($f in $quiet) {
+                    $res = if ($f.Value) { $f.Value } else { $f.Detail }
+                    $lines = @(@{ Text = $res; Max = 220 })
+                    if ($f.EvidenceCount -gt 0) { $lines += @{ Text = "Evidence: $($f.EvidenceCount) row(s)$(if ($f.EvidenceFile) { ' in ' + $f.EvidenceFile })"; Color = $oc.Muted; Size = 15; Max = 160 } }
+                    , @($f.Id, @{ Text = $f.Title; Max = 150 }, (Get-DocxStatusCell $f.Status), @{ Xml = (Get-DocxCellLine -Width 4800 -Lines $lines) })
+                })
+            [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 650 }, @{ Title = 'Finding'; Width = 3300 }, @{ Title = 'Status'; Width = 900 }, @{ Title = 'Result'; Width = 5230 }) -Rows $rows -Caption "Passing and informational findings: $name" -Description "Findings in $name that passed or give context."))
+        }
+    }
+    return $sb.ToString()
+}
+
+function Get-DocxManual {
+    param($M)
+    $sb = New-Object System.Text.StringBuilder
+    $items = @($M.Manual)
+    [void]$sb.Append((Get-DocxHeading "Checklist items needing manual review ($($items.Count))" 1))
+    if (@($M.Coverage).Count -eq 0) {
+        [void]$sb.Append((Get-DocxText 'The checklist file was not found, so the framework items that automation cannot cover are not listed here and findings without their own severity default to Medium. Get PPCS-Checklist.csv from the repository (or rebuild it with tools\Export-Checklist.ps1), keep it next to the script, and run again.' -Style 'Lead'))
+        return $sb.ToString()
+    }
+    [void]$sb.Append((Get-DocxText 'These checklist items have no automated test, or the test could not run. Nothing is silently skipped: review each one with the customer, using the how-to-verify guidance.' -Style 'Lead'))
+    $prio = { param($p) switch ($p) { 'Critical' { 0 } 'High' { 1 } 'Medium' { 2 } default { 3 } } }
+    foreach ($t in (@($items | ForEach-Object { [int]$_.Topic } | Sort-Object -Unique))) {
+        $grp = @($items | Where-Object { [int]$_.Topic -eq $t } | Sort-Object @{ Expression = { & $prio $_.Priority } }, @{ Expression = { [version]($_.Id + '.0') } })
+        $crit = @($grp | Where-Object { $_.Priority -eq 'Critical' }).Count
+        $critText = if ($crit -gt 0) { ", $crit Critical" } else { '' }
+        [void]$sb.Append((Get-DocxHeading "$t. $($TopicNames[$t]) ($($grp.Count) item(s)$critText)" 3 -NoToc))
+        $rows = @(foreach ($g in $grp) {
+                , @(
+                    $g.Id
+                    (Get-DocxToneCell $(if ($script:OfficeTone.ContainsKey([string]$g.Priority)) { [string]$g.Priority } else { 'Low' }) ([string]$g.Priority))
+                    @{ Xml = (Get-DocxCellLine -Width 2700 -Lines @(@{ Text = $g.Feature; Bold = $true; Max = 100 }, @{ Text = $g.Check; Color = $script:OfficeColor.Muted; Max = 260 })) }
+                    @{ Text = $g.Verify; Max = 300 }
+                    @{ Text = $g.Target; Max = 220 }
+                    @{ Text = $g.Coverage; Max = 40 }
+                )
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 600 }, @{ Title = 'Priority'; Width = 850 }, @{ Title = 'Feature and what to check'; Width = 2700 }, @{ Title = 'How to verify'; Width = 2700 }, @{ Title = 'Target state'; Width = 2000 }, @{ Title = 'Status'; Width = 1230 }) -Rows $rows -Caption "Manual checks: $($TopicNames[$t])" -Description "Checklist items in area $t that need a manual review."))
+    }
+    return $sb.ToString()
+}
+
+# The files a run writes, as shown in the appendix: name and purpose.
+function Get-ReportFileRow {
+    $rows = New-Object System.Collections.ArrayList
+    $fmt = Get-ReportFormat
+    if ($fmt.Html) {
+        [void]$rows.Add(@('report.html', 'The full report as one self-contained page that works offline.'))
+        [void]$rows.Add(@('executive-overview.html', 'A short page for leadership: the overall risk level, how many of the recommended fixes are urgent or high risk, who has to act and how much work it is.'))
+        [void]$rows.Add(@('drift-report.html', 'The tenant configuration drift report. Written only when an earlier run of the same tenant is found (see -HistoryPath); turned off with -SkipDrift.'))
+    }
+    if ($fmt.Docx) { [void]$rows.Add(@('report.docx', 'The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and the appendix.')) }
+    if ($fmt.Pptx) { [void]$rows.Add(@('report.pptx', 'The same results as a PowerPoint deck with speaker notes, for a readout with leadership.')) }
+    [void]$rows.Add(@('findings.csv, findings.json', 'Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).'))
+    [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
+    [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
+    if ($script:HandoffEnabled) {
+        [void]$rows.Add(@('owner-outreach.csv', 'One row per asset owner with the assets that need attention and the recommended action.'))
+        [void]$rows.Add(@('workitems-azure-devops.csv, workitems-jira.csv', 'The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira.'))
+    }
+    [void]$rows.Add(@('usage-*.csv, evidence\*.csv', 'Full lists behind the usage tables and the evidence shown under each finding.'))
+    [void]$rows.Add(@('checklist-coverage.csv', 'Every checklist item with its coverage: automated, attempted but unavailable, or manual.'))
+    if ($script:ExceptionsLoaded) { [void]$rows.Add(@('accepted-risks.csv', 'Every row of the exceptions file with its state, the findings it accepted, owner, approver and expiry.')) }
+    [void]$rows.Add(@('run-summary.json, api-log.csv', 'Scores, KPIs, limitations and parameters for this run, and the log of every API call.'))
+    return @($rows)
+}
+
+function Get-DocxAppendix {
+    param($M)
+    $h = $M.Health
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Appendix' 1))
+    [void]$sb.Append((Get-DocxText 'How to read the results, what could not be read and why, and what was run.' -Style 'Lead'))
+    [void]$sb.Append((Get-DocxHeading 'How to read this report' 2))
+    $legend = @(
+        , @((Get-DocxStatusCell 'Fail'), 'Gap (0)', 'The control is absent or ineffective. Raise a finding.')
+        , @((Get-DocxStatusCell 'Warning'), 'Partial (1)', 'The control exists but is inconsistent, incomplete or only partly evidenced.')
+        , @((Get-DocxStatusCell 'Pass'), 'Meets (2)', 'The automated test passed. This is not proof that the whole checklist item is satisfied.')
+        , @((Get-DocxStatusCell 'Info'), 'Not scored', 'Context or inventory. It does not change the score.')
+        , @((Get-DocxStatusCell 'Unavailable'), 'Not verified', 'The data could not be read (permissions, preview endpoint or the tenant lacks the feature). Treat it as unknown, never as a pass.')
+        , @((Get-DocxStatusCell 'Accepted'), 'Not scored', 'A Fail or Warning the customer accepted in the exceptions file (-ExceptionsPath). It is left out of the score and the roadmap, and stays listed under Accepted risks until it expires.')
+    )
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Result'; Width = 1500 }, @{ Title = 'Framework term'; Width = 1400 }, @{ Title = 'Meaning'; Width = 7180 }) -Rows $legend -Caption 'Result meanings' -Description 'What Fail, Warning, Pass, Info, Not verified and Accepted risk mean.'))
+    [void]$sb.Append((Get-DocxHeading 'Severity, confidence and scoring' 2))
+    $score = @(
+        , @(@{ Text = 'Severity'; Bold = $true; Fill = $oc.Soft }, "The checklist's default priority: the severity if the check is a gap. Adjust it with likelihood and impact for the customer (an unauthenticated agent that only reads public content ranks below one that reaches HR data). Severity is shown only on items that need action or verification.")
+        , @(@{ Text = 'Confidence'; Bold = $true; Fill = $oc.Soft }, 'Configuration: read directly from the service. Sample: covers only part of the tenant because of a scan cap or sampling. Heuristic: pattern-based detection such as secret scanning or write-like tool names, so verify before reporting. Not verified: could not be read.')
+        , @(@{ Text = 'Score'; Bold = $true; Fill = $oc.Soft }, 'Points divided by twice the number of scored checks (Pass 2, Warning 1, Fail 0). Bands: below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading. An area or the overall result is held at Developing while it has a Critical gap. Accepted risks are not scored and do not count as open gaps.')
+        , @(@{ Text = 'Risk ratings'; Bold = $true; Fill = $oc.Soft }, 'Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.')
+    )
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 1500 }, @{ Title = ''; Width = 8580 }) -Rows $score -NoHeader -NoBand -Caption 'Severity, confidence and scoring'))
+    [void]$sb.Append((Get-DocxHeading 'Data collection health' 2))
+    [void]$sb.Append((Get-DocxText "$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is in api-log.csv (request IDs help when opening a support case)." -Style 'Small'))
+    $hostRows = @($h.Hosts | ForEach-Object { , @($_.Host, @{ Text = $_.Calls; Align = 'right' }, @{ Text = $_.Succeeded; Align = 'right' }, @{ Text = $_.Failed; Align = 'right' }, @{ Text = "$($_.SuccessRate)%"; Align = 'right' }) })
+    if ($hostRows.Count -gt 0) { [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Service'; Width = 4000 }, @{ Title = 'Calls'; Width = 1500; Align = 'right' }, @{ Title = 'Succeeded'; Width = 1500; Align = 'right' }, @{ Title = 'Failed'; Width = 1500; Align = 'right' }, @{ Title = 'Success rate'; Width = 1580; Align = 'right' }) -Rows $hostRows -Caption 'API calls by service')) }
+    if (@($h.Causes).Count -gt 0) {
+        [void]$sb.Append((Get-DocxText 'Why some data is missing' -Bold -KeepNext -After 60))
+        $causeRows = @($h.Causes | Select-Object -First 15 | ForEach-Object { , @($_.Host, @{ Text = $_.Cause; Max = 120 }, @{ Text = $_.Calls; Align = 'right' }, @{ Text = $_.Error; Max = 140 }, @{ Text = $_.WhatToDo; Max = 260 }) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Service'; Width = 1500 }, @{ Title = 'Cause'; Width = 1800 }, @{ Title = 'Calls'; Width = 600; Align = 'right' }, @{ Title = 'Server message'; Width = 2800 }, @{ Title = 'What to do'; Width = 3380 }) -Rows $causeRows -Caption 'Why some data is missing'))
+    }
+    [void]$sb.Append((Get-DocxHeading 'Limitations' 2))
+    $lims = @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] })
+    if ($lims.Count -eq 0) { [void]$sb.Append((Get-DocxText 'No limitation was recorded beyond the general ones: this is a point-in-time, read-only snapshot.' -Style 'Small')) }
+    foreach ($l in $lims) { [void]$sb.Append((Get-DocxText "$($l.Area): $($l.Text)" -Style 'ListBullet' -Num 1 -Max 900)) }
+    [void]$sb.Append((Get-DocxHeading 'Run parameters' 2))
+    $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
+    $fmt = Get-ReportFormat
+    $formats = @(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { $fmt[$_[0]] } | ForEach-Object { $_[1] }) -join ', '
+    $pr = @(
+        , @('Authentication method', $AuthMethod)
+        , @('Report formats', $formats)
+        , @('Look-back (days)', "$UsageLookbackDays")
+        , @('Stale after (days)', "$StaleDays")
+        , @('Dataverse environments scanned (max)', "$MaxDataverseEnvironments")
+        , @('Environment settings calls (max)', "$MaxEnvironmentSettingsCalls")
+        , @('Flow run sample (max flows)', "$FlowRunSampleLimit")
+        , @('Agent components per environment (max)', "$MaxAgentComponentsPerEnvironment")
+        , @('Flow definitions per environment (max)', "$MaxFlowDefinitionsPerEnvironment")
+        , @('Teams per environment (max)', "$MaxTeamsPerEnvironment")
+        , @('Evidence rows per CSV (max)', "$EvidenceRowLimit")
+        , @('Checklist source', $script:ChecklistSource)
+        , @('Exceptions file', $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }))
+        , @('Developer environment deadline', $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'))
+        , @('Skipped steps', $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }))
+        , @('Admin modules (opt-in)', $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }))
+    )
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Setting'; Width = 4200 }, @{ Title = 'Value'; Width = 5880 }) -Rows $pr -Caption 'Run parameters' -Description 'The settings this run used.'))
+    [void]$sb.Append((Get-DocxHeading 'Files in this folder' 2))
+    $files = @(Get-ReportFileRow | ForEach-Object { , @(@{ Text = $_[0]; Bold = $true }, $_[1]) })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'File'; Width = 3300 }, @{ Title = 'What it is'; Width = 6780 }) -Rows $files -Caption 'Files in this folder' -Description 'The files this run wrote and what each one is for.'))
+    [void]$sb.Append((Get-DocxHeading 'About this report' 2))
+    [void]$sb.Append((Get-DocxText 'This is a personal project, not an official Microsoft product. It is not supported or endorsed by Microsoft. Created by Russ Rimmerman to help customers evaluate the current state of their overall Power Platform governance.' -Bold))
+    [void]$sb.Append((Get-DocxText 'The script, reports, and related information are provided as is, without warranty of any kind, express or implied, including warranties of merchantability or fitness for a particular purpose. Findings are point-in-time informational guidance, not a guarantee of security or compliance. Validate findings against current Microsoft documentation before acting on them.'))
+    [void]$sb.Append((Get-DocxText 'Next step: contact your Microsoft Customer Success Account Manager (CSAM) to schedule a review of these findings with a Microsoft Cloud Solution Architect (CSA). The script itself is still an unsupported personal project; the review is a conversation about your findings, not support for the script.'))
+    [void]$sb.Append((Get-DocxText 'Microsoft and the names of Microsoft products and services referenced here are trademarks or registered trademarks of Microsoft Corporation. Other trademarks are the property of their respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos.' -Style 'Small'))
+    [void]$sb.Append((Get-DocxPara -Runs ((Get-DocxRun 'Related tool: ' -Bold -Size 17) + (Get-DocxRun 'Agent Governance Navigator' -Size 17 -Link $script:NavigatorUrl) + (Get-DocxRun ', an independent web tool by GitHub user akadrno that helps you choose the Microsoft tools, admin centers and products to govern, secure and manage your agents. It is a separate third-party project, not part of this script and not an official Microsoft product.' -Size 17)) -Style 'Small' -Chars 300))
+    return $sb.ToString()
+}
+
+function Get-DocxSection {
+    param([string]$Name, [scriptblock]$Build)
+    try { return [string](& $Build) }
+    catch {
+        $script:DocxState.Mute = $false
+        Add-Limitation 'Word report' "The $Name section could not be built, so the Word report only says so: $($_.Exception.Message)"
+        return (Get-DocxHeading $Name 1) + (Get-DocxNote -Tone 'Warning' -Label 'Not available.' -Text 'This section could not be built. The reason is listed under Limitations in the appendix.')
+    }
+}
+
+# Builds report.docx from the report model and writes it. Returns the facts the console shows.
+function Write-DocxReport {
+    param([string]$Path, $Model)
+    $info = Get-OfficeInfo $Model
+    $ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    $script:DocxLinks = [ordered]@{}
+    $script:DocxState = @{ Height = 0.0; Pages = 0; Bookmark = 0; Toc = (New-Object System.Collections.ArrayList); Tables = 0; Mute = $false; RowLines = 1; ExtraHeight = 0 }
+    $cover = Get-DocxCover $Model $info
+    Add-DocxPageBreak
+    $plan = New-Object System.Collections.ArrayList
+    [void]$plan.Add(@('Executive summary', { Get-DocxSummary $Model }))
+    if ($Model.Diff) { [void]$plan.Add(@('Since the last run', { Get-DocxChange $Model })) }
+    if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$plan.Add(@('Tenant configuration drift', { Get-DocxDrift $Model })) }
+    [void]$plan.Add(@('Start here', { Get-DocxStartHere $Model }))
+    [void]$plan.Add(@('Roadmap', { Get-DocxRoadmap $Model }))
+    if ($script:ExceptionsLoaded) { [void]$plan.Add(@('Accepted risks', { Get-DocxAcceptedRisk })) }
+    [void]$plan.Add(@('Scorecard', { Get-DocxScorecard $Model }))
+    [void]$plan.Add(@('Usage and adoption', { Get-DocxUsage }))
+    [void]$plan.Add(@('Agent risk register', { Get-DocxAgent $Model }))
+    [void]$plan.Add(@('Environment profile', { Get-DocxEnvironment $Model }))
+    [void]$plan.Add(@('All findings', { Get-DocxFinding }))
+    [void]$plan.Add(@('Manual checks', { Get-DocxManual $Model }))
+    [void]$plan.Add(@('Appendix', { Get-DocxAppendix $Model }))
+    $sections = New-Object System.Text.StringBuilder
+    foreach ($p in $plan) { [void]$sections.Append((Get-DocxSection -Name $p[0] -Build $p[1])) }
+    $st = $script:DocxState
+    $st.Mute = $true
+    $header = Get-DocxHeaderFooterXml $info 'header'
+    $footer = Get-DocxHeaderFooterXml $info 'footer'
+    $st.Mute = $false
+    $toc = Get-DocxToc
+    $tocPages = [Math]::Max(1, [int][Math]::Ceiling($st.Toc.Count * 14.0 / 640.0))
+    $pages = $st.Pages + $(if ($st.Height -gt 0) { [Math]::Max(1, [int][Math]::Ceiling($st.Height / 675.0)) } else { 0 }) + $tocPages
+
+    $tocHead = '<w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>Contents</w:t></w:r></w:p>' + (Get-DocxText 'Select an entry to jump to it. To add page numbers, right-click the list in Word and choose Update Field.' -Style 'Small' -After 160)
+    $sect = '<w:sectPr><w:headerReference w:type="default" r:id="rId4"/><w:footerReference w:type="default" r:id="rId5"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1260" w:right="1080" w:bottom="1080" w:left="1080" w:header="540" w:footer="480" w:gutter="0"/><w:titlePg/></w:sectPr>'
+    $document = $script:OfficeXmlHeader + "<w:document $ns><w:body>$cover$tocHead$toc$($sections.ToString())$sect</w:body></w:document>"
+
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $docRels = New-Object System.Text.StringBuilder
+    [void]$docRels.Append($script:OfficeXmlHeader + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
+    [void]$docRels.Append("<Relationship Id=""rId1"" Type=""$rel/styles"" Target=""styles.xml""/><Relationship Id=""rId2"" Type=""$rel/settings"" Target=""settings.xml""/><Relationship Id=""rId3"" Type=""$rel/numbering"" Target=""numbering.xml""/><Relationship Id=""rId4"" Type=""$rel/header"" Target=""header1.xml""/><Relationship Id=""rId5"" Type=""$rel/footer"" Target=""footer1.xml""/>")
+    foreach ($url in $script:DocxLinks.Keys) { [void]$docRels.Append("<Relationship Id=""$($script:DocxLinks[$url])"" Type=""$rel/hyperlink"" Target=""$(ConvertTo-XmlEscaped $url)"" TargetMode=""External""/>") }
+    [void]$docRels.Append('</Relationships>')
+
+    $parts = [ordered]@{}
+    $parts['[Content_Types].xml'] = $script:OfficeXmlHeader + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>'
+    $parts['_rels/.rels'] = $script:OfficeXmlHeader + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>'
+    $parts['docProps/core.xml'] = Get-OfficeCoreXml $info
+    $parts['docProps/app.xml'] = Get-OfficeAppXml
+    $parts['word/document.xml'] = $document
+    $parts['word/_rels/document.xml.rels'] = $docRels.ToString()
+    $parts['word/styles.xml'] = Get-DocxStyleXml
+    $parts['word/settings.xml'] = $script:OfficeXmlHeader + '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:characterSpacingControl w:val="doNotCompress"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><w:themeFontLang w:val="en-US"/></w:settings>'
+    $parts['word/numbering.xml'] = $script:OfficeXmlHeader + '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="&#8226;"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="360" w:hanging="240"/></w:pPr><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    $parts['word/header1.xml'] = $header
+    $parts['word/footer1.xml'] = $footer
+    Write-OfficePackage -Path $Path -Parts $parts
+    return [pscustomobject]@{ Path = $Path; Pages = $pages; Tables = $st.Tables; Links = $script:DocxLinks.Count; Bytes = (Get-Item -LiteralPath $Path).Length }
+}
+
+function Write-OfficeReport {
+    param([string]$Dir, $Model)
+    $fmt = Get-ReportFormat
+    $made = [ordered]@{}
+    $kinds = @(
+        @{ Key = 'Docx'; File = 'report.docx'; Name = 'Word report'; Start = 'Writing the Word report...'; Unit = 'page(s)' }
+        @{ Key = 'Pptx'; File = 'report.pptx'; Name = 'PowerPoint deck'; Start = 'Writing the PowerPoint deck...'; Unit = 'slide(s)' }
+    )
+    foreach ($k in $kinds) {
+        if (-not $fmt[$k.Key]) { continue }
+        $path = Join-Path $Dir $k.File
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        Write-StepNote $k.Start
+        try {
+            $r = if ($k.Key -eq 'Docx') { Write-DocxReport -Path $path -Model $Model } else { Write-PptxReport -Path $path -Model $Model }
+            $made[$k.Key] = $path
+            $kb = [int][Math]::Max(1, [Math]::Round($r.Bytes / 1024.0))
+            $about = if ($k.Key -eq 'Docx') { "about $($r.Pages) page(s), counted without opening Word" } else { "$($r.Pages) slide(s)" }
+            Write-StepNote "$($k.Name) written: $about, $($r.Tables) table(s), $kb KB, in $(Format-Elapsed $sw.Elapsed)."
+        }
+        catch {
+            Write-Verbose $_.ScriptStackTrace
+            foreach ($left in @($path, "$path.tmp")) { if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force -ErrorAction SilentlyContinue } }
+            Add-Limitation $k.Name "The $($k.Name) could not be written, so it was left out. The other report files are not affected: $($_.Exception.Message)"
+            Write-Warning "The $($k.Name) could not be written and was left out: $(ConvertTo-ConsoleText $_.Exception.Message 200). The other report files were still written."
+        }
+    }
+    return $made
+}
+
+# ---- PowerPoint deck (report.pptx)
+# 16:9 (13.333 x 7.5 inches). Every slide has a real title placeholder, a footer with the report title and a slide number placeholder; charts are
+# drawn from shapes (grouped, with alt text) using the real numbers; long tables are split across slides and long text is cut with an ellipsis,
+# so nothing runs off a slide (the full text is in the Word and HTML reports). Each slide has short speaker notes.
+$script:PptxDeck = $null
+$script:PptxSlide = $null
+
+function ConvertTo-Emu {
+    param([double]$Inches)
+    return [int64][Math]::Round($Inches * 914400)
+}
+
+# Characters that fit on one line of a text box or cell of the given width at the given font size (Segoe UI averages about 0.52 em per character).
+function Get-PptxCharLimit {
+    param([double]$Width, [double]$Size = 11, [int]$Lines = 1)
+    return [Math]::Max(6, [int][Math]::Floor(($Width - 0.2) * 72.0 / ($Size * 0.55)) * $Lines)
+}
+
+function Initialize-PptxSlide {
+    $script:PptxSlide = @{ NextId = 10; Links = [ordered]@{} }
+}
+
+function Get-PptxId {
+    return [int]($script:PptxSlide.NextId++)
+}
+
+function Get-PptxRun {
+    param($Text, [double]$Size = 14, [switch]$Bold, [switch]$Italic, [string]$Color = '', [int]$Max = 0, [string]$Link = '')
+    $raw = if ($null -eq $Text) { '' } else { [string]$Text }
+    $t = Get-OfficePlain $Text -Max $Max
+    if ($t.Length -eq 0) { return '' }
+    $lead = if ($raw.Length -gt 0 -and $raw[0] -eq ' ') { ' ' } else { '' }
+    $trail = if ($raw.Length -gt 0 -and $raw[$raw.Length - 1] -eq ' ') { ' ' } else { '' }
+    $attr = "lang=""en-US"" sz=""$([int][Math]::Round($Size * 100))"""
+    if ($Bold) { $attr += ' b="1"' }
+    if ($Italic) { $attr += ' i="1"' }
+    $inner = ''
+    if ($Color) { $inner += "<a:solidFill><a:srgbClr val=""$Color""/></a:solidFill>" }
+    if ($Link) {
+        $id = Get-OfficeLinkId -Url $Link -Links $script:PptxSlide.Links -First 10
+        if ($id) { $inner += "<a:hlinkClick r:id=""$id""/>" }
+    }
+    return "<a:r><a:rPr $attr>$inner</a:rPr><a:t>$lead$(ConvertTo-XmlEscaped $t)$trail</a:t></a:r>"
+}
+
+function Get-PptxPara {
+    param([string]$Runs = '', [string]$Align = 'l', [double]$Before = 0, [double]$After = 0, [switch]$Bullet, [double]$Size = 14)
+    $attr = " algn=""$Align"""
+    $bu = '<a:buNone/>'
+    if ($Bullet) { $attr += ' marL="228600" indent="-228600"'; $bu = '<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>' }
+    $sp = "<a:spcBef><a:spcPts val=""$([int]($Before * 100))""/></a:spcBef><a:spcAft><a:spcPts val=""$([int]($After * 100))""/></a:spcAft>"
+    return "<a:p><a:pPr$attr>$sp$bu</a:pPr>$Runs<a:endParaRPr lang=""en-US"" sz=""$([int][Math]::Round($Size * 100))""/></a:p>"
+}
+
+# One paragraph with one run (the usual case).
+function Get-PptxText {
+    param($Text, [double]$Size = 14, [switch]$Bold, [switch]$Italic, [string]$Color = '', [int]$Max = 0, [string]$Align = 'l', [double]$Before = 0, [double]$After = 0, [switch]$Bullet)
+    return (Get-PptxPara -Runs (Get-PptxRun $Text -Size $Size -Bold:$Bold -Italic:$Italic -Color $Color -Max $Max) -Align $Align -Before $Before -After $After -Bullet:$Bullet -Size $Size)
+}
+
+# A shape or text box. Fill and Line are hex colors; Paras is finished paragraph XML; Descr is the alt text.
+function Get-PptxShape {
+    param([double]$X, [double]$Y, [double]$W, [double]$H, [string]$Name = 'Text', [string]$Descr = '', [string]$Fill = '', [string]$Line = '', [string]$Geom = 'rect', [string]$Paras = '', [string]$Anchor = 't', [double]$Inset = 0.06, [string]$Adj = '', [double]$LineWidth = 0.75, [switch]$TextBox)
+    $id = Get-PptxId
+    $cnv = if ($TextBox) { '<p:cNvSpPr txBox="1"/>' } else { '<p:cNvSpPr/>' }
+    $fillXml = if ($Fill) { "<a:solidFill><a:srgbClr val=""$Fill""/></a:solidFill>" } else { '<a:noFill/>' }
+    $lineXml = if ($Line) { "<a:ln w=""$([int]($LineWidth * 12700))""><a:solidFill><a:srgbClr val=""$Line""/></a:solidFill></a:ln>" } else { '<a:ln><a:noFill/></a:ln>' }
+    $ins = ConvertTo-Emu $Inset
+    if (-not $Paras) { $Paras = '<a:p><a:endParaRPr lang="en-US"/></a:p>' }
+    $descr = if ($Descr) { " descr=""$(ConvertTo-XmlEscaped (Get-OfficePlain $Descr -Max 600))""" } else { '' }
+    return "<p:sp><p:nvSpPr><p:cNvPr id=""$id"" name=""$(ConvertTo-XmlEscaped (Get-OfficePlain $Name -Max 80)) $id""$descr/>$cnv<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=""$(ConvertTo-Emu $X)"" y=""$(ConvertTo-Emu $Y)""/><a:ext cx=""$(ConvertTo-Emu $W)"" cy=""$(ConvertTo-Emu $H)""/></a:xfrm><a:prstGeom prst=""$Geom""><a:avLst>$Adj</a:avLst></a:prstGeom>$fillXml$lineXml</p:spPr><p:txBody><a:bodyPr wrap=""square"" lIns=""$ins"" tIns=""$ins"" rIns=""$ins"" bIns=""$ins"" rtlCol=""0"" anchor=""$Anchor""><a:noAutofit/></a:bodyPr><a:lstStyle/>$Paras</p:txBody></p:sp>"
+}
+
+# Shapes that make one chart share a group, so the chart has one alt text and one place in the reading order.
+function Get-PptxGroup {
+    param([double]$X, [double]$Y, [double]$W, [double]$H, [string]$Name, [string]$Descr, [string]$Children)
+    $id = Get-PptxId
+    $off = "<a:off x=""$(ConvertTo-Emu $X)"" y=""$(ConvertTo-Emu $Y)""/><a:ext cx=""$(ConvertTo-Emu $W)"" cy=""$(ConvertTo-Emu $H)""/>"
+    $chOff = "<a:chOff x=""$(ConvertTo-Emu $X)"" y=""$(ConvertTo-Emu $Y)""/><a:chExt cx=""$(ConvertTo-Emu $W)"" cy=""$(ConvertTo-Emu $H)""/>"
+    return "<p:grpSp><p:nvGrpSpPr><p:cNvPr id=""$id"" name=""$(ConvertTo-XmlEscaped (Get-OfficePlain $Name -Max 80)) $id"" descr=""$(ConvertTo-XmlEscaped (Get-OfficePlain $Descr -Max 900))""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>$off$chOff</a:xfrm></p:grpSpPr>$Children</p:grpSp>"
+}
+
+function Get-PptxTableCell {
+    param($Cell, [double]$Size, [string]$Fill, [string]$Color, [switch]$Bold, [string]$Align = 'l', [int]$Max = 0)
+    $text = $Cell
+    if ($Cell -is [System.Collections.IDictionary]) {
+        $text = $Cell['Text']
+        if ($Cell.Contains('Fill')) { $Fill = [string]$Cell['Fill'] }
+        if ($Cell.Contains('Color')) { $Color = [string]$Cell['Color'] }
+        if ($Cell.Contains('Bold')) { $Bold = [bool]$Cell['Bold'] }
+        if ($Cell.Contains('Align')) { $Align = [string]$Cell['Align'] }
+    }
+    $t = Get-OfficeCell $text -Max $Max
+    $run = Get-PptxRun $t -Size $Size -Bold:$Bold -Color $Color
+    $para = Get-PptxPara -Runs $run -Align $Align -Size $Size
+    $ln = { param($side) "<a:$side w=""6350""><a:solidFill><a:srgbClr val=""$($script:OfficeColor.Line)""/></a:solidFill></a:$side>" }
+    $fillXml = if ($Fill) { "<a:solidFill><a:srgbClr val=""$Fill""/></a:solidFill>" } else { '<a:noFill/>' }
+    return "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>$para</a:txBody><a:tcPr marL=""73152"" marR=""73152"" marT=""36576"" marB=""36576"" anchor=""ctr"">$(& $ln 'lnL')$(& $ln 'lnR')$(& $ln 'lnT')$(& $ln 'lnB')$fillXml</a:tcPr></a:tc>"
+}
+
+# A real table (header row marked, so screen readers read the columns). Widths are in inches. A cell is text or @{ Text; Fill; Color; Bold; Align }.
+function Get-PptxTable {
+    param([double]$X, [double]$Y, [double[]]$Widths, [string[]]$Headers, [object[]]$Rows, [double]$RowHeight = 0.42, [double]$Size = 11, [string]$Name = 'Table', [string]$Descr = '', [int[]]$CellLines)
+    $id = Get-PptxId
+    $oc = $script:OfficeColor
+    $total = 0.0; foreach ($w in $Widths) { $total += $w }
+    $grid = (@($Widths | ForEach-Object { "<a:gridCol w=""$(ConvertTo-Emu $_)""/>" })) -join ''
+    $sb = New-Object System.Text.StringBuilder
+    $headH = 0.4
+    [void]$sb.Append("<a:tr h=""$(ConvertTo-Emu $headH)"">")
+    for ($i = 0; $i -lt $Headers.Count; $i++) { [void]$sb.Append((Get-PptxTableCell -Cell $Headers[$i] -Size $Size -Fill $oc.Brand -Color $oc.White -Bold -Max 40)) }
+    [void]$sb.Append('</a:tr>')
+    $n = 0
+    $height = $headH
+    foreach ($r in @($Rows)) {
+        $n++
+        $fill = if (($n % 2) -eq 0) { $oc.Band } else { 'FFFFFF' }
+        [void]$sb.Append("<a:tr h=""$(ConvertTo-Emu $RowHeight)"">")
+        $cells = @($r)
+        for ($i = 0; $i -lt $Widths.Count; $i++) {
+            $cell = if ($i -lt $cells.Count) { $cells[$i] } else { '' }
+            $cl = if ($CellLines -and $i -lt $CellLines.Count) { $CellLines[$i] } else { 2 }
+            $align = 'l'
+            [void]$sb.Append((Get-PptxTableCell -Cell $cell -Size $Size -Fill $fill -Color $oc.Ink -Align $align -Max (Get-PptxCharLimit $Widths[$i] $Size $cl)))
+        }
+        [void]$sb.Append('</a:tr>')
+        $height += $RowHeight
+    }
+    $descr = if ($Descr) { " descr=""$(ConvertTo-XmlEscaped (Get-OfficePlain $Descr -Max 600))""" } else { '' }
+    return "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=""$id"" name=""$(ConvertTo-XmlEscaped (Get-OfficePlain $Name -Max 80)) $id""$descr/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=""1""/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=""$(ConvertTo-Emu $X)"" y=""$(ConvertTo-Emu $Y)""/><a:ext cx=""$(ConvertTo-Emu $total)"" cy=""$(ConvertTo-Emu $height)""/></p:xfrm><a:graphic><a:graphicData uri=""http://schemas.openxmlformats.org/drawingml/2006/table""><a:tbl><a:tblPr firstRow=""1"" bandRow=""1""/><a:tblGrid>$grid</a:tblGrid>$($sb.ToString())</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+}
+
+# ---- reusable pieces: tiles, a gauge, a stacked bar
+# A tile: a rounded rectangle with a big value and a label. Tone picks the colors.
+function Get-PptxTile {
+    param([double]$X, [double]$Y, [double]$W, [double]$H, [string]$Value, [string]$Label, [string]$Tone = 'Info', [double]$ValueSize = 30)
+    $t = $script:OfficeTone[$Tone]
+    if (-not $t) { $t = $script:OfficeTone['Info'] }
+    $dark = ($t.Text -eq 'FFFFFF')
+    $labelColor = if ($dark) { 'FFFFFF' } else { $script:OfficeColor.Ink }
+    $paras = (Get-PptxText $Value -Size $ValueSize -Bold -Color $t.Text -Align 'ctr' -After 2) + (Get-PptxText $Label -Size 11 -Color $labelColor -Align 'ctr' -Max (Get-PptxCharLimit $W 11 2))
+    return (Get-PptxShape -X $X -Y $Y -W $W -H $H -Name 'Tile' -Descr "$Label`: $Value" -Fill $t.Fill -Geom 'roundRect' -Adj '<a:gd name="adj" fmla="val 8000"/>' -Paras $paras -Anchor 'ctr')
+}
+
+# A half-ring gauge: a gray track and a colored arc whose length is the score. The text in the middle is the score and the band.
+function Get-PptxGauge {
+    param([double]$X, [double]$Y, [double]$Size, $Score, [string]$Band, [string]$Tone)
+    $t = $script:OfficeTone[$Tone]
+    if (-not $t) { $t = $script:OfficeTone['Unrated'] }
+    $kids = Get-PptxShape -X $X -Y $Y -W $Size -H $Size -Name 'Gauge track' -Fill 'DBE3EC' -Geom 'blockArc' -Adj '<a:gd name="adj1" fmla="val 10800000"/><a:gd name="adj2" fmla="val 0"/><a:gd name="adj3" fmla="val 18000"/>'
+    $label = 'not rated'
+    if ($null -ne $Score) {
+        $label = "$Score%"
+        $end = [int][Math]::Min(21599999, 10800000 + [Math]::Round(10800000.0 * [Math]::Max(1, [double]$Score) / 100.0))
+        if ($end -ge 21600000) { $end = 21599999 }
+        $kids += Get-PptxShape -X $X -Y $Y -W $Size -H $Size -Name 'Gauge value' -Fill $t.Solid -Geom 'blockArc' -Adj "<a:gd name=""adj1"" fmla=""val 10800000""/><a:gd name=""adj2"" fmla=""val $end""/><a:gd name=""adj3"" fmla=""val 18000""/>"
+    }
+    $paras = (Get-PptxText $label -Size 40 -Bold -Color $script:OfficeColor.Ink -Align 'ctr') + (Get-PptxText $Band -Size 16 -Color $script:OfficeColor.Muted -Align 'ctr')
+    $kids += Get-PptxShape -X ($X + $Size * 0.2) -Y ($Y + $Size * 0.28) -W ($Size * 0.6) -H ($Size * 0.26) -Name 'Gauge label' -Paras $paras -Anchor 'ctr' -TextBox
+    $desc = if ($null -ne $Score) { "Gauge: maturity score $Score percent, band $Band." } else { 'Gauge: the tenant is not rated because too few checks returned a result.' }
+    return (Get-PptxGroup -X $X -Y $Y -W $Size -H $Size -Name 'Maturity gauge' -Descr $desc -Children $kids)
+}
+
+# A stacked horizontal bar with its legend. Segments are @{ Tone; Count }.
+function Get-PptxStackedBar {
+    param([double]$X, [double]$Y, [double]$W, [double]$H, [object[]]$Segments, [string]$Name = 'Findings by status')
+    $total = 0; foreach ($s in $Segments) { $total += [int]$s.Count }
+    $kids = ''
+    $cx = $X
+    $live = @($Segments | Where-Object { [int]$_.Count -gt 0 })
+    foreach ($s in $live) {
+        $t = $script:OfficeTone[[string]$s.Tone]
+        $segW = [Math]::Max(0.06, $W * [int]$s.Count / [double][Math]::Max(1, $total))
+        $label = if ($segW -ge 0.5) { Get-PptxText "$($s.Count)" -Size 12 -Bold -Color $t.SolidText -Align 'ctr' } else { '' }
+        $kids += Get-PptxShape -X $cx -Y $Y -W $segW -H $H -Name "$($t.Label) segment" -Fill $t.Solid -Paras $label -Anchor 'ctr' -Inset 0.01
+        $cx += $segW
+    }
+    $desc = 'Stacked bar of findings by status: ' + ((@($live | ForEach-Object { "$($script:OfficeTone[[string]$_.Tone].Label) $($_.Count)" })) -join ', ') + '.'
+    return (Get-PptxGroup -X $X -Y $Y -W $W -H $H -Name $Name -Descr $desc -Children $kids)
+}
+
+# A legend row of colored squares with labels (decorative: the numbers are also in the table or bar it explains).
+function Get-PptxLegend {
+    param([double]$X, [double]$Y, [object[]]$Items, [double]$Gap = 1.55)
+    $out = ''
+    $cx = $X
+    foreach ($i in $Items) {
+        $t = $script:OfficeTone[[string]$i.Tone]
+        $out += Get-PptxShape -X $cx -Y ($Y + 0.04) -W 0.16 -H 0.16 -Name 'Legend key' -Fill $t.Solid
+        $out += Get-PptxShape -X ($cx + 0.2) -Y $Y -W ($Gap - 0.2) -H 0.24 -Name 'Legend label' -Paras (Get-PptxText "$($i.Label)" -Size 11 -Color $script:OfficeColor.Muted -Max 24) -Anchor 'ctr' -Inset 0.01 -TextBox
+        $cx += $Gap
+    }
+    return $out
+}
+
+# Writes the slide and its notes into the deck. Layout 'title' is the title slide (Subtitle fills its subtitle placeholder); anything else is Title Only.
+function Add-PptxSlide {
+    param([string]$Title, [string]$Shapes = '', [string[]]$Notes = @(), [string]$Layout = 'content', [string]$Subtitle = '')
+    $deck = $script:PptxDeck
+    $n = $deck.Slides.Count + 1
+    $titleText = ConvertTo-XmlEscaped (Get-OfficePlain $Title -Max 110)
+    $isTitle = ($Layout -eq 'title')
+    $phType = if ($isTitle) { 'ctrTitle' } else { 'title' }
+    $sp = "<p:sp><p:nvSpPr><p:cNvPr id=""2"" name=""Title 1""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""$phType""/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=""en-US""/><a:t>$titleText</a:t></a:r></a:p></p:txBody></p:sp>"
+    if ($isTitle) {
+        $sub = ConvertTo-XmlEscaped (Get-OfficePlain $Subtitle -Max 160)
+        $sp += "<p:sp><p:nvSpPr><p:cNvPr id=""3"" name=""Subtitle 2""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""subTitle"" idx=""1""/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=""en-US""/><a:t>$sub</a:t></a:r></a:p></p:txBody></p:sp>"
+    }
+    $sp += $Shapes
+    if (-not $isTitle) {
+        $ftr = ConvertTo-XmlEscaped (Get-OfficePlain $deck.Info.Title)
+        $sp += "<p:sp><p:nvSpPr><p:cNvPr id=""4"" name=""Footer Placeholder 3""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""ftr"" sz=""quarter"" idx=""11""/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=""en-US""/><a:t>$ftr</a:t></a:r></a:p></p:txBody></p:sp>"
+        $sp += "<p:sp><p:nvSpPr><p:cNvPr id=""5"" name=""Slide Number Placeholder 4""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""sldNum"" sz=""quarter"" idx=""12""/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id=""{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}"" type=""slidenum""><a:rPr lang=""en-US""/><a:t>$n</a:t></a:fld><a:endParaRPr lang=""en-US""/></a:p></p:txBody></p:sp>"
+    }
+    $xml = $script:OfficeXmlHeader + '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' + $sp + '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
+    $np = ''
+    foreach ($line in @($Notes | Where-Object { $_ })) { $np += "<a:p><a:r><a:rPr lang=""en-US""/><a:t>$(ConvertTo-XmlEscaped (Get-OfficePlain $line -Max 900))</a:t></a:r></a:p>" }
+    if (-not $np) { $np = '<a:p><a:endParaRPr lang="en-US"/></a:p>' }
+    [void]$deck.Slides.Add(@{ Xml = $xml; Notes = $np; Links = $script:PptxSlide.Links; Layout = $(if ($isTitle) { 1 } else { 2 }); Title = $Title })
+    Initialize-PptxSlide
+}
+
+function Get-PptxNamespace {
+    return 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+}
+
+$script:PptxGroupHeader = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+
+function Get-PptxThemeXml {
+    param([string]$Name)
+    $c = $script:OfficeColor
+    $fills = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>' * 3
+    $lines = (@(6350, 12700, 19050) | ForEach-Object { "<a:ln w=""$_"" cap=""flat"" cmpd=""sng"" algn=""ctr""><a:solidFill><a:schemeClr val=""phClr""/></a:solidFill><a:prstDash val=""solid""/><a:miter lim=""800000""/></a:ln>" }) -join ''
+    $effects = '<a:effectStyle><a:effectLst/></a:effectStyle>' * 3
+    return $script:OfficeXmlHeader + "<a:theme xmlns:a=""http://schemas.openxmlformats.org/drawingml/2006/main"" name=""$Name""><a:themeElements><a:clrScheme name=""$Name""><a:dk1><a:srgbClr val=""$($c.Ink)""/></a:dk1><a:lt1><a:srgbClr val=""FFFFFF""/></a:lt1><a:dk2><a:srgbClr val=""$($c.Brand)""/></a:dk2><a:lt2><a:srgbClr val=""$($c.Soft)""/></a:lt2><a:accent1><a:srgbClr val=""$($c.Accent)""/></a:accent1><a:accent2><a:srgbClr val=""1B9AAA""/></a:accent2><a:accent3><a:srgbClr val=""12B76A""/></a:accent3><a:accent4><a:srgbClr val=""F79009""/></a:accent4><a:accent5><a:srgbClr val=""D92D20""/></a:accent5><a:accent6><a:srgbClr val=""6B7FD7""/></a:accent6><a:hlink><a:srgbClr val=""$($c.Accent)""/></a:hlink><a:folHlink><a:srgbClr val=""5925DC""/></a:folHlink></a:clrScheme><a:fontScheme name=""$Name""><a:majorFont><a:latin typeface=""Segoe UI Semibold""/><a:ea typeface=""""/><a:cs typeface=""""/></a:majorFont><a:minorFont><a:latin typeface=""Segoe UI""/><a:ea typeface=""""/><a:cs typeface=""""/></a:minorFont></a:fontScheme><a:fmtScheme name=""$Name""><a:fillStyleLst>$fills</a:fillStyleLst><a:lnStyleLst>$lines</a:lnStyleLst><a:effectStyleLst>$effects</a:effectStyleLst><a:bgFillStyleLst>$fills</a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>"
+}
+
+function Get-PptxPlaceholder {
+    param([int]$Id, [string]$Name, [string]$Ph, [string]$Geometry = '', [string]$Body = '<a:bodyPr/>', [string]$Lst = '<a:lstStyle/>', [string]$Text = 'Click to edit Master title style')
+    $sp = if ($Geometry) { "<p:spPr>$Geometry</p:spPr>" } else { '<p:spPr/>' }
+    return "<p:sp><p:nvSpPr><p:cNvPr id=""$Id"" name=""$Name""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph $Ph/></p:nvPr></p:nvSpPr>$sp<p:txBody>$Body$Lst<a:p><a:r><a:rPr lang=""en-US""/><a:t>$Text</a:t></a:r><a:endParaRPr lang=""en-US""/></a:p></p:txBody></p:sp>"
+}
+
+function Get-PptxXfrm {
+    param([double]$X, [double]$Y, [double]$W, [double]$H)
+    return "<a:xfrm><a:off x=""$(ConvertTo-Emu $X)"" y=""$(ConvertTo-Emu $Y)""/><a:ext cx=""$(ConvertTo-Emu $W)"" cy=""$(ConvertTo-Emu $H)""/></a:xfrm><a:prstGeom prst=""rect""><a:avLst/></a:prstGeom>"
+}
+
+function Get-PptxMasterXml {
+    $c = $script:OfficeColor
+    $ns = Get-PptxNamespace
+    $bar = "<p:sp><p:nvSpPr><p:cNvPr id=""7"" name=""Top bar""/><p:cNvSpPr/><p:nvPr userDrawn=""1""/></p:nvSpPr><p:spPr>$(Get-PptxXfrm 0 0 13.333 0.09)<a:solidFill><a:srgbClr val=""$($c.Brand)""/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=""en-US""/></a:p></p:txBody></p:sp>"
+    $rule = "<p:sp><p:nvSpPr><p:cNvPr id=""8"" name=""Footer rule""/><p:cNvSpPr/><p:nvPr userDrawn=""1""/></p:nvSpPr><p:spPr>$(Get-PptxXfrm 0.55 7.0 12.23 0.012)<a:solidFill><a:srgbClr val=""$($c.Line)""/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=""en-US""/></a:p></p:txBody></p:sp>"
+    $title = Get-PptxPlaceholder -Id 2 -Name 'Title Placeholder 1' -Ph 'type="title"' -Geometry (Get-PptxXfrm 0.55 0.3 12.23 0.85) -Body '<a:bodyPr vert="horz" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="ctr"><a:normAutofit/></a:bodyPr>'
+    $body = Get-PptxPlaceholder -Id 3 -Name 'Text Placeholder 2' -Ph 'type="body" idx="1"' -Geometry (Get-PptxXfrm 0.55 1.3 12.23 5.5) -Body '<a:bodyPr vert="horz" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0"><a:normAutofit/></a:bodyPr>' -Text 'Click to edit Master text styles'
+    $footLst = "<a:lstStyle><a:lvl1pPr algn=""l""><a:defRPr sz=""1000""><a:solidFill><a:srgbClr val=""$($c.Muted)""/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>"
+    $numLst = "<a:lstStyle><a:lvl1pPr algn=""r""><a:defRPr sz=""1000""><a:solidFill><a:srgbClr val=""$($c.Muted)""/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>"
+    $ftr = Get-PptxPlaceholder -Id 4 -Name 'Footer Placeholder 3' -Ph 'type="ftr" sz="quarter" idx="3"' -Geometry (Get-PptxXfrm 0.55 7.05 9 0.3) -Body '<a:bodyPr vert="horz" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="ctr"/>' -Lst $footLst -Text 'Footer'
+    $num = Get-PptxPlaceholder -Id 5 -Name 'Slide Number Placeholder 4' -Ph 'type="sldNum" sz="quarter" idx="4"' -Geometry (Get-PptxXfrm 11.78 7.05 1 0.3) -Body '<a:bodyPr vert="horz" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="ctr"/>' -Lst $numLst -Text '&#8249;#&#8250;'
+    $title = $title.Replace('<a:lstStyle/>', '<a:lstStyle/>')
+    $lvl = { param($n, $marL, $sz) "<a:lvl${n}pPr marL=""$marL"" indent=""0"" algn=""l"" defTabSz=""914400"" rtl=""0"" eaLnBrk=""1"" latinLnBrk=""0"" hangingPunct=""1""><a:spcBef><a:spcPts val=""600""/></a:spcBef><a:buNone/><a:defRPr sz=""$sz"" kern=""1200""><a:solidFill><a:schemeClr val=""tx1""/></a:solidFill><a:latin typeface=""+mn-lt""/><a:ea typeface=""+mn-ea""/><a:cs typeface=""+mn-cs""/></a:defRPr></a:lvl${n}pPr>" }
+    $titleStyle = '<p:titleStyle><a:lvl1pPr algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:spcBef><a:spcPct val="0"/></a:spcBef><a:buNone/><a:defRPr sz="2800" b="0" kern="1200"><a:solidFill><a:schemeClr val="tx2"/></a:solidFill><a:latin typeface="+mj-lt"/><a:ea typeface="+mj-ea"/><a:cs typeface="+mj-cs"/></a:defRPr></a:lvl1pPr></p:titleStyle>'
+    $bodyStyle = "<p:bodyStyle>$(& $lvl 1 0 1800)$(& $lvl 2 457200 1600)$(& $lvl 3 914400 1400)</p:bodyStyle>"
+    $otherStyle = '<p:otherStyle><a:defPPr><a:defRPr lang="en-US"/></a:defPPr><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1800" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:otherStyle>'
+    return $script:OfficeXmlHeader + "<p:sldMaster $ns><p:cSld><p:bg><p:bgRef idx=""1001""><a:schemeClr val=""bg1""/></p:bgRef></p:bg><p:spTree>$($script:PptxGroupHeader)$bar$rule$title$body$ftr$num</p:spTree></p:cSld><p:clrMap bg1=""lt1"" tx1=""dk1"" bg2=""lt2"" tx2=""dk2"" accent1=""accent1"" accent2=""accent2"" accent3=""accent3"" accent4=""accent4"" accent5=""accent5"" accent6=""accent6"" hlink=""hlink"" folHlink=""folHlink""/><p:sldLayoutIdLst><p:sldLayoutId id=""2147483649"" r:id=""rId1""/><p:sldLayoutId id=""2147483650"" r:id=""rId2""/></p:sldLayoutIdLst><p:txStyles>$titleStyle$bodyStyle$otherStyle</p:txStyles></p:sldMaster>"
+}
+
+function Get-PptxLayoutXml {
+    param([ValidateSet('Title', 'TitleOnly')][string]$Kind)
+    $c = $script:OfficeColor
+    $ns = Get-PptxNamespace
+    if ($Kind -eq 'Title') {
+        $ctr = Get-PptxPlaceholder -Id 2 -Name 'Title 1' -Ph 'type="ctrTitle"' -Geometry (Get-PptxXfrm 0.8 1.9 11.7 2.0) -Body '<a:bodyPr anchor="b"><a:normAutofit/></a:bodyPr>' -Lst '<a:lstStyle><a:lvl1pPr algn="l"><a:defRPr sz="4400"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>' -Text 'Click to edit Master title style'
+        $sub = Get-PptxPlaceholder -Id 3 -Name 'Subtitle 2' -Ph 'type="subTitle" idx="1"' -Geometry (Get-PptxXfrm 0.8 4.1 11.7 1.0) -Body '<a:bodyPr><a:normAutofit/></a:bodyPr>' -Lst '<a:lstStyle><a:lvl1pPr marL="0" indent="0" algn="l"><a:buNone/><a:defRPr sz="2200"><a:solidFill><a:srgbClr val="D6E8FA"/></a:solidFill></a:defRPr></a:lvl1pPr></a:lstStyle>' -Text 'Click to edit Master subtitle style'
+        return $script:OfficeXmlHeader + "<p:sldLayout $ns type=""title"" preserve=""1"" showMasterSp=""0""><p:cSld name=""Title Slide""><p:bg><p:bgPr><a:solidFill><a:srgbClr val=""$($c.Brand)""/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>$($script:PptxGroupHeader)$ctr$sub</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
+    }
+    $t = Get-PptxPlaceholder -Id 2 -Name 'Title 1' -Ph 'type="title"'
+    $f = Get-PptxPlaceholder -Id 3 -Name 'Footer Placeholder 2' -Ph 'type="ftr" sz="quarter" idx="11"' -Text 'Footer'
+    $n = Get-PptxPlaceholder -Id 4 -Name 'Slide Number Placeholder 3' -Ph 'type="sldNum" sz="quarter" idx="12"' -Text '&#8249;#&#8250;'
+    return $script:OfficeXmlHeader + "<p:sldLayout $ns type=""titleOnly"" preserve=""1""><p:cSld name=""Title Only""><p:spTree>$($script:PptxGroupHeader)$t$f$n</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
+}
+
+function Get-PptxNotesMasterXml {
+    $ns = Get-PptxNamespace
+    $img = "<p:sp><p:nvSpPr><p:cNvPr id=""2"" name=""Slide Image Placeholder 1""/><p:cNvSpPr><a:spLocks noGrp=""1"" noRot=""1"" noChangeAspect=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""sldImg"" idx=""2""/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=""685800"" y=""1143000""/><a:ext cx=""5486400"" cy=""3086100""/></a:xfrm><a:prstGeom prst=""rect""><a:avLst/></a:prstGeom><a:noFill/><a:ln w=""12700""><a:solidFill><a:prstClr val=""black""/></a:solidFill></a:ln></p:spPr></p:sp>"
+    $body = "<p:sp><p:nvSpPr><p:cNvPr id=""3"" name=""Notes Placeholder 2""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""body"" sz=""quarter"" idx=""3""/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=""685800"" y=""4400550""/><a:ext cx=""5486400"" cy=""3600450""/></a:xfrm><a:prstGeom prst=""rect""><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert=""horz"" lIns=""91440"" tIns=""45720"" rIns=""91440"" bIns=""45720"" rtlCol=""0""/><a:lstStyle/><a:p><a:pPr lvl=""0""/><a:r><a:rPr lang=""en-US""/><a:t>Click to edit Master text styles</a:t></a:r></a:p></p:txBody></p:sp>"
+    $style = '<p:notesStyle><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:notesStyle>'
+    return $script:OfficeXmlHeader + "<p:notesMaster $ns><p:cSld><p:bg><p:bgRef idx=""1001""><a:schemeClr val=""bg1""/></p:bgRef></p:bg><p:spTree>$($script:PptxGroupHeader)$img$body</p:spTree></p:cSld><p:clrMap bg1=""lt1"" tx1=""dk1"" bg2=""lt2"" tx2=""dk2"" accent1=""accent1"" accent2=""accent2"" accent3=""accent3"" accent4=""accent4"" accent5=""accent5"" accent6=""accent6"" hlink=""hlink"" folHlink=""folHlink""/>$style</p:notesMaster>"
+}
+
+function Get-PptxNotesXml {
+    param([string]$Paragraphs)
+    $ns = Get-PptxNamespace
+    $img = '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>'
+    $body = "<p:sp><p:nvSpPr><p:cNvPr id=""3"" name=""Notes Placeholder 2""/><p:cNvSpPr><a:spLocks noGrp=""1""/></p:cNvSpPr><p:nvPr><p:ph type=""body"" idx=""1""/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>$Paragraphs</p:txBody></p:sp>"
+    return $script:OfficeXmlHeader + "<p:notes $ns><p:cSld><p:spTree>$($script:PptxGroupHeader)$img$body</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"
+}
+
+function Get-PptxChip {
+    param([double]$X, [double]$Y, [double]$W, [string]$Tone, [string]$Label = '', [double]$H = 0.32, [double]$Size = 11)
+    $t = $script:OfficeTone[$Tone]
+    if (-not $t) { $t = $script:OfficeTone['Info'] }
+    if (-not $Label) { $Label = $t.Label }
+    return (Get-PptxShape -X $X -Y $Y -W $W -H $H -Name 'Chip' -Descr $Label -Fill $t.Fill -Geom 'roundRect' -Adj '<a:gd name="adj" fmla="val 30000"/>' -Paras (Get-PptxText $Label -Size $Size -Bold -Color $t.Text -Align 'ctr' -Max (Get-PptxCharLimit $W $Size 1)) -Anchor 'ctr' -Inset 0.02)
+}
+
+function Get-PptxCount {
+    param($Rows, [scriptblock]$Where)
+    return @($Rows | Where-Object $Where).Count
+}
+
+function Add-PptxTitleSlide {
+    param($M)
+    $info = $script:PptxDeck.Info
+    $sub = if ($info.Customer) { $info.Customer } else { 'Security, best-practice and risk review' }
+    $shapes = Get-PptxShape -X 0.8 -Y 2.4 -W 8 -H 0.4 -Name 'Eyebrow' -Paras (Get-PptxPara -Runs (Get-PptxRun 'Security, best-practice and risk review' -Size 14 -Bold -Color 'D6E8FA') -Size 14) -TextBox -Inset 0
+    $facts = (Get-PptxText "Tenant: $($info.Tenant)" -Size 14 -Color 'FFFFFF' -After 4 -Max 90) + (Get-PptxText "Prepared by: $($info.Author)" -Size 14 -Color 'FFFFFF' -After 4 -Max 90) + (Get-PptxText "Run: $($M.Started.ToString('yyyy-MM-dd HH:mm'))   |   Read-only review   |   Invoke-PPCSReview v$ScriptVersion" -Size 14 -Color 'FFFFFF' -After 4)
+    $shapes += Get-PptxShape -X 0.8 -Y 5.55 -W 11.7 -H 1.2 -Name 'Report details' -Paras $facts -TextBox -Inset 0
+    $note = if ($script:Redaction.Active) { 'Redacted for sharing: names, accounts, IDs and URLs from the tenant were replaced with pseudonyms.' } else { 'Confidential: this deck names users, environments and agents from the tenant.' }
+    $shapes += Get-PptxShape -X 0.8 -Y 6.85 -W 11.7 -H 0.4 -Name 'Confidentiality' -Paras (Get-PptxText $note -Size 12 -Color 'D6E8FA') -TextBox -Inset 0
+    $who = if ($info.Customer) { $info.Customer } else { 'this tenant' }
+    Add-PptxSlide -Layout 'title' -Title $info.Title -Subtitle $sub -Shapes $shapes -Notes @(
+        "Okay, welcome everyone. This is the readout from the Power Platform and Copilot Studio review for $who.",
+        'Everything in this deck comes from one read-only run of the script. Nothing in the tenant was changed, and the numbers match the Word and HTML reports you got with it.',
+        'I will start with where things stand, then what to fix first, and we will finish with the plan. Stop me any time.'
+    )
+}
+
+function Add-PptxAgendaSlide {
+    param([string[]]$Items)
+    $oc = $script:OfficeColor
+    $shapes = ''
+    $perCol = [Math]::Max(1, [int][Math]::Ceiling($Items.Count / 2.0))
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $col = [Math]::Floor($i / $perCol)
+        $row = $i % $perCol
+        $x = 0.8 + $col * 6.2
+        $y = 1.5 + $row * 0.66
+        $shapes += Get-PptxShape -X $x -Y $y -W 0.46 -H 0.46 -Name 'Number' -Fill $oc.Brand -Geom 'ellipse' -Paras (Get-PptxText "$($i + 1)" -Size 14 -Bold -Color 'FFFFFF' -Align 'ctr') -Anchor 'ctr' -Inset 0
+        $shapes += Get-PptxShape -X ($x + 0.65) -Y $y -W 5.2 -H 0.46 -Name 'Agenda item' -Paras (Get-PptxText $Items[$i] -Size 18 -Color $oc.Ink -Max 48) -Anchor 'ctr' -TextBox -Inset 0
+    }
+    Add-PptxSlide -Title 'Agenda' -Shapes $shapes -Notes @('Here is the road map for the next half hour. Executive summary first, then the fixes in priority order, then the detail you can dip into.', 'If we run short on time, the first five items are the ones that matter most.')
+}
+
+function Add-PptxSummarySlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $o = $M.Overall
+    $fix = if ($M.Exec) { $M.Exec.Fix } else { $null }
+    $level = if ($fix) { [string]$fix.Level } else { 'Unrated' }
+    $shapes = Get-PptxGauge -X 0.8 -Y 1.5 -Size 4.4 -Score $o.Score -Band $o.Band.Name -Tone $o.Band.Name
+    $under = (Get-PptxText 'Overall maturity' -Size 12 -Bold -Color $oc.Muted -Align 'ctr' -After 4) + (Get-PptxText (Get-OfficeHeadline $o) -Size 14 -Bold -Color $oc.Ink -Align 'ctr' -After 6 -Max 230)
+    foreach ($n in @(Get-OfficeScoreNote $o)) { $under += Get-PptxText "$($n.Label) $($n.Text)" -Size 11 -Color $oc.Muted -Align 'ctr' -Max 200 }
+    $shapes += Get-PptxShape -X 0.8 -Y 3.85 -W 4.4 -H 2.9 -Name 'Headline' -Paras $under -TextBox -Inset 0
+    $open = [int]$o.Counts.Fail + [int]$o.Counts.Warning
+    $tiles = @(
+        @{ V = $(if ($level -eq 'Unrated') { 'Not rated' } else { $level }); L = 'Overall risk level'; T = $level; S = 26 }
+        @{ V = "$($o.CriticalFail)"; L = 'Critical gaps (Fail)'; T = $(if ($o.CriticalFail -gt 0) { 'Fail' } else { 'Pass' }); S = 34 }
+        @{ V = "$($o.HighFail)"; L = 'High gaps (Fail)'; T = $(if ($o.HighFail -gt 0) { 'Warning' } else { 'Pass' }); S = 34 }
+        @{ V = "$open"; L = 'Open gaps (Fail and Warning)'; T = $(if ($open -gt 0) { 'Warning' } else { 'Pass' }); S = 34 }
+    )
+    for ($i = 0; $i -lt 4; $i++) {
+        $x = 5.9 + ($i % 2) * 3.45
+        $y = 1.5 + [Math]::Floor($i / 2) * 1.6
+        $shapes += Get-PptxTile -X $x -Y $y -W 3.25 -H 1.4 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize $tiles[$i].S
+    }
+    $meaning = if ($fix) { $RiskMeaning[$fix.Level] } else { '' }
+    $detail = (Get-PptxText $meaning -Size 13 -Color $oc.Ink -After 6 -Max 230)
+    if ($fix -and $fix.Level -ne 'Unrated') { $detail += Get-PptxText "$($fix.Urgent) urgent (Critical) and $($fix.High) high-risk (High) fix(es) among $($fix.Fixes) recommended; $($fix.Verify) more could not be verified." -Size 12 -Color $oc.Muted -Max 200 }
+    $shapes += Get-PptxShape -X 5.9 -Y 4.8 -W 6.7 -H 1.9 -Name 'Risk summary' -Paras $detail -TextBox -Inset 0
+    $scoreWord = if ($null -ne $o.Score) { "$($o.Score) percent, $($o.Band.Name)" } else { 'not rated' }
+    Add-PptxSlide -Title 'Executive summary' -Shapes $shapes -Notes @(
+        "So the headline: the overall maturity score is $scoreWord, and the overall risk level is $(if ($level -eq 'Unrated') { 'not rated' } else { $level }).",
+        "That comes from $($o.Scored) automated checks scored the same way every time: pass is 2 points, warning is 1, fail is 0.",
+        "There are $($o.CriticalFail) critical and $($o.HighFail) high gaps open right now. Those are the ones to talk about first.",
+        'The score cannot go above Developing while a critical gap is open, so it is not something we can argue our way around.'
+    )
+}
+
+function Add-PptxGlanceSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $c = $M.Overall.Counts
+    $segs = @(foreach ($s in 'Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') { @{ Tone = $s; Count = [int]$c[$s] } })
+    $shapes = Get-PptxStackedBar -X 0.55 -Y 1.5 -W 12.23 -H 0.6 -Segments $segs
+    $shapes += Get-PptxLegend -X 0.55 -Y 2.2 -Items @(foreach ($s in $segs) { if ($s.Tone -eq 'Accepted' -and $s.Count -eq 0) { continue }; @{ Tone = $s.Tone; Label = "$($script:OfficeTone[$s.Tone].Label) ($($s.Count))" } }) -Gap 1.95
+    $meaning = @{ Fail = 'The control is absent or ineffective.'; Warning = 'Exists, but inconsistent or incomplete.'; Pass = 'The automated test passed.'; Info = 'Context or inventory. Not scored.'; Unavailable = 'Could not be read. Treat as unknown.'; Accepted = 'Accepted on purpose. Not scored.' }
+    $rows = @(foreach ($s in 'Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') {
+            if ($s -eq 'Accepted' -and [int]$c[$s] -eq 0) { continue }
+            $t = $script:OfficeTone[$s]
+            , @(@{ Text = $t.Label; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = "$($c[$s])"; Bold = $true; Align = 'r' }, $meaning[$s])
+        })
+    $shapes += Get-PptxTable -X 0.55 -Y 2.85 -Widths @(1.6, 1.0, 3.9) -Headers @('Status', 'Findings', 'Meaning') -Rows $rows -RowHeight 0.5 -Size 12 -Name 'Findings by status' -Descr 'Number of findings in each status with its meaning.' -CellLines @(1, 1, 2)
+    $matrix = @(foreach ($sev in $SeverityOrder) {
+            $cells = @((@{ Text = $sev; Fill = $script:OfficeTone[$sev].Fill; Color = $script:OfficeTone[$sev].Text; Bold = $true }))
+            foreach ($st in 'Fail', 'Warning', 'Unavailable') {
+                $n = @($script:Findings | Where-Object { $_.Severity -eq $sev -and $_.Status -eq $st }).Count
+                $t = $script:OfficeTone[$st]
+                $cells += , $(if ($n -gt 0) { @{ Text = "$n"; Fill = $t.Fill; Color = $t.Text; Bold = $true; Align = 'ctr' } } else { @{ Text = '0'; Align = 'ctr'; Color = $oc.Muted } })
+            }
+            , $cells
+        })
+    $shapes += Get-PptxTable -X 7.5 -Y 2.85 -Widths @(1.6, 1.2, 1.2, 1.2) -Headers @('Severity', 'Fail', 'Warning', 'Not verified') -Rows $matrix -RowHeight 0.5 -Size 12 -Name 'Open items by severity' -Descr 'Number of Fail, Warning and Not verified findings at each severity.' -CellLines @(1, 1, 1, 1)
+    $shapes += Get-PptxShape -X 7.5 -Y 5.35 -W 5.2 -H 1.2 -Name 'Reading note' -Paras (Get-PptxText 'Open items by severity: severity is the checklist priority if the control is a gap. Not verified means the data could not be read, so it is unknown, not a pass.' -Size 11 -Color $oc.Muted) -TextBox -Inset 0
+    $unav = [int]$c['Unavailable']
+    Add-PptxSlide -Title 'Findings at a glance' -Shapes $shapes -Notes @(
+        "We looked at $($M.Overall.Total) findings in total: $($c.Fail) fail, $($c.Warning) warning, $($c.Pass) pass and $($c.Info) that are just context.",
+        $(if ($unav -gt 0) { "$unav could not be verified, usually a permissions thing. Please treat those as unknown, not as good news." } else { 'Everything we tried to read came back, so there is nothing to treat as unknown here.' }),
+        'The table on the right is the one I look at first: critical and high severity items that are failing.'
+    )
+}
+
+function Add-PptxFixSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $items = @($M.Actions | Select-Object -First 5)
+    $shapes = ''
+    if ($items.Count -eq 0) {
+        $shapes += Get-PptxShape -X 0.55 -Y 1.6 -W 12.23 -H 1.0 -Name 'No open gaps' -Paras (Get-PptxText 'No open gaps were found by the automated checks.' -Size 20 -Color $oc.Ink) -TextBox
+    }
+    $i = 0
+    foreach ($e in $items) {
+        $f = $e.Finding
+        $y = 1.4 + $i * 1.07
+        $route = Get-OwnerRoute $f
+        $shapes += Get-PptxShape -X 0.55 -Y $y -W 12.23 -H 0.97 -Name 'Priority card' -Fill $oc.Band -Line $oc.Line
+        $shapes += Get-PptxShape -X 0.75 -Y ($y + 0.24) -W 0.48 -H 0.48 -Name 'Rank' -Fill $oc.Brand -Geom 'ellipse' -Paras (Get-PptxText "$($i + 1)" -Size 14 -Bold -Color 'FFFFFF' -Align 'ctr') -Anchor 'ctr' -Inset 0
+        $text = (Get-PptxText "$($f.Id)  $($f.Title)" -Size 15 -Bold -Color $oc.Ink -Max 78 -After 2) + (Get-PptxText (Get-FirstSentence $f.Recommendation 160) -Size 12 -Color $oc.Muted -Max 125)
+        $shapes += Get-PptxShape -X 1.45 -Y ($y + 0.08) -W 7.5 -H 0.82 -Name 'Priority text' -Paras $text -Anchor 'ctr' -TextBox -Inset 0
+        $shapes += Get-PptxChip -X 9.2 -Y ($y + 0.14) -W 1.3 -Tone $f.Severity
+        $shapes += Get-PptxChip -X 10.65 -Y ($y + 0.14) -W 1.5 -Tone $f.Status
+        $shapes += Get-PptxShape -X 9.2 -Y ($y + 0.54) -W 3.45 -H 0.36 -Name 'Owner' -Paras (Get-PptxText "$($route.Role) - $($route.Effort)" -Size 11 -Color $oc.Muted -Max 52) -Anchor 'ctr' -TextBox -Inset 0
+        $i++
+    }
+    $first = if ($items.Count -gt 0) { $items[0].Finding.Title } else { 'nothing' }
+    Add-PptxSlide -Title 'What to fix first' -Shapes $shapes -Notes @(
+        "These are the top $($items.Count) items, ranked: critical failures first, then critical partials, then high failures.",
+        "Number one is $first. Each card says who is best placed to fix it and how much work it is, so you can hand it straight to the right person.",
+        "There are $(@($M.Actions).Count) items that need action or a check in total. The roadmap on the next slide groups all of them."
+    )
+}
+
+function Add-PptxRoadmapSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $defs = @(
+        @{ K = 'Contain'; T = 'Contain'; W = 'Days 0-30'; Tone = 'Fail' }
+        @{ K = 'Standardize'; T = 'Standardize'; W = 'Days 31-60'; Tone = 'Warning' }
+        @{ K = 'Automate'; T = 'Automate and measure'; W = 'Days 61-90'; Tone = 'Info' }
+        @{ K = 'Optimize'; T = 'Optimize'; W = 'Beyond 90 days'; Tone = 'Pass' }
+    )
+    $shapes = ''
+    $i = 0
+    foreach ($d in $defs) {
+        $x = 0.55 + $i * 3.07
+        $items = @($M.Roadmap[$d.K])
+        $t = $script:OfficeTone[$d.Tone]
+        $head = (Get-PptxText "$($d.T) ($($items.Count))" -Size 15 -Bold -Color $t.SolidText -After 2 -Max 30) + (Get-PptxText $d.W -Size 11 -Color $t.SolidText)
+        $shapes += Get-PptxShape -X $x -Y 1.45 -W 2.9 -H 0.85 -Name "$($d.T) heading" -Fill $t.Solid -Paras $head -Anchor 'ctr' -Inset 0.12
+        $body = ''
+        foreach ($e in @($items | Select-Object -First 6)) { $body += Get-PptxText "$($e.Finding.Id)  $($e.Finding.Title)" -Size 11 -Color $oc.Ink -After 5 -Max (Get-PptxCharLimit 2.7 11 2) -Bullet }
+        if ($items.Count -eq 0) { $body = Get-PptxText 'Nothing in this window.' -Size 12 -Color $oc.Muted }
+        if ($items.Count -gt 6) { $body += Get-PptxText "+ $($items.Count - 6) more in the Word report" -Size 11 -Italic -Color $oc.Muted }
+        $shapes += Get-PptxShape -X $x -Y 2.3 -W 2.9 -H 4.45 -Name "$($d.T) items" -Fill $oc.Band -Line $oc.Line -Paras $body -Inset 0.12
+        $i++
+    }
+    $manual = @($M.Manual).Count
+    Add-PptxSlide -Title 'Suggested 30/60/90-day roadmap' -Shapes $shapes -Notes @(
+        "This is the plan, in four windows. Critical goes into Contain, the first 30 days. High and medium gaps go into Standardize.",
+        "Contain has $(@($M.Roadmap['Contain']).Count) items and Standardize has $(@($M.Roadmap['Standardize']).Count). That is the real workload for the next two months.",
+        $(if ($manual -gt 0) { "Please also plan time for the $manual checklist items that need a manual review. The script cannot see those." } else { 'There are no manual checklist items left to plan for.' })
+    )
+}
+
+function Add-PptxStartHereSlide {
+    param($M)
+    $rows = @(foreach ($r in $M.StartHere) {
+            $w = $r.Worst
+            $found = if ($w) { if ($w.Value) { $w.Value } else { $w.Detail } } else { 'Not automated. Review manually.' }
+            $res = if ($r.Status -eq 'Manual') { Get-DocxToneCell 'Manual' } else { Get-DocxStatusCell $r.Status }
+            , @(@{ Text = "$($r.N)"; Align = 'ctr'; Bold = $true }, @{ Text = $r.Check; Bold = $true }, @{ Text = $res.Text; Fill = $res.Fill; Color = $res.Color; Bold = $true }, $found, @{ Text = "$($r.Area)"; Align = 'ctr' })
+        })
+    $pages = @(for ($i = 0; $i -lt $rows.Count; $i += 8) { , @($rows[$i..([Math]::Min($i + 7, $rows.Count - 1))]) })
+    $p = 0
+    foreach ($page in $pages) {
+        $p++
+        $title = if ($pages.Count -gt 1) { "Start here: the highest-value checks ($p of $($pages.Count))" } else { 'Start here: the highest-value checks' }
+        $shapes = Get-PptxTable -X 0.55 -Y 1.4 -Widths @(0.5, 3.3, 1.35, 6.4, 0.68) -Headers @('#', 'Check', 'Result', 'What we found', 'Area') -Rows $page -RowHeight 0.62 -Size 11 -Name 'Start here' -Descr 'The highest-value checks with the result and what was found for each.' -CellLines @(1, 2, 1, 2, 1)
+        Add-PptxSlide -Title $title -Shapes $shapes -Notes @(
+            'If we only had time to look at sixteen things, these are the sixteen. They are the controls that most often turn a small configuration gap into a data exposure.',
+            'Each row rolls up every finding that maps to it, and shows the worst one. Anything marked manual is something the script cannot check for you.'
+        )
+    }
+}
+
+function Add-PptxScorecardSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $areas = @($M.Areas)
+    $kids = ''
+    $desc = New-Object System.Collections.ArrayList
+    $i = 0
+    foreach ($a in $areas) {
+        $y = 1.4 + $i * 0.285
+        $tone = $script:OfficeTone[[string]$a.Band]
+        if (-not $tone) { $tone = $script:OfficeTone['Not rated'] }
+        $kids += Get-PptxShape -X 0.55 -Y $y -W 4.7 -H 0.26 -Name 'Area' -Paras (Get-PptxText "$($a.Topic). $($a.Name)" -Size 11 -Color $oc.Ink -Max 52) -Anchor 'ctr' -TextBox -Inset 0
+        $kids += Get-PptxShape -X 5.35 -Y ($y + 0.04) -W 4.2 -H 0.18 -Name 'Track' -Fill 'DBE3EC'
+        $label = 'not scored'
+        if ($null -ne $a.Score) {
+            $w = [Math]::Max(0.05, 4.2 * [double]$a.Score / 100.0)
+            $kids += Get-PptxShape -X 5.35 -Y ($y + 0.04) -W $w -H 0.18 -Name 'Score bar' -Fill $tone.Solid
+            $label = "$($a.Score)%"
+        }
+        $kids += Get-PptxShape -X 9.65 -Y $y -W 0.8 -H 0.26 -Name 'Score' -Paras (Get-PptxText $label -Size 11 -Bold -Color $oc.Ink -Align 'r' -Max 12) -Anchor 'ctr' -TextBox -Inset 0
+        $kids += Get-PptxShape -X 10.55 -Y $y -W 2.2 -H 0.26 -Name 'Counts' -Paras (Get-PptxText "$($a.Band)  |  $($a.Fail) fail, $($a.Warning) warn" -Size 10 -Color $oc.Muted -Max 34) -Anchor 'ctr' -TextBox -Inset 0
+        [void]$desc.Add("$($a.Name) $label")
+        $i++
+    }
+    $chart = Get-PptxGroup -X 0.55 -Y 1.4 -W 12.2 -H ($areas.Count * 0.285) -Name 'Scorecard chart' -Descr ('Bar chart of the maturity score for each of the 18 assessment areas: ' + ($desc -join '; ') + '.') -Children $kids
+    $legend = Get-PptxLegend -X 0.55 -Y 6.62 -Items @(@{ Tone = 'At risk'; Label = 'At risk (below 40)' }, @{ Tone = 'Developing'; Label = 'Developing (40-69)' }, @{ Tone = 'Established'; Label = 'Established (70-89)' }, @{ Tone = 'Leading'; Label = 'Leading (90+)' }) -Gap 2.3
+    $scored = @($areas | Where-Object { $null -ne $_.Score })
+    $low = @($scored | Sort-Object Score | Select-Object -First 2 | ForEach-Object { $_.Name })
+    $high = @($scored | Sort-Object Score -Descending | Select-Object -First 1 | ForEach-Object { $_.Name })
+    Add-PptxSlide -Title 'Scorecard by assessment area' -Shapes ($chart + $legend) -Notes @(
+        'Same scoring, one bar per area. Longer and greener is better.',
+        $(if ($low.Count -gt 0) { "The weakest areas are $($low -join ' and '). That is where I would put effort first." } else { 'No area has enough scored checks to rate yet.' }),
+        $(if ($high.Count -gt 0) { "The strongest is $($high[0]), so there is something to build on." } else { '' }),
+        'An area with a critical gap is held at Developing, whatever its raw score says.'
+    )
+}
+
+function Add-PptxChangesSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $d = $M.Diff
+    $tiles = @(
+        @{ V = "$(@($d.New).Count)"; L = 'New problems'; T = $(if (@($d.New).Count -gt 0) { 'Fail' } else { 'Pass' }) }
+        @{ V = "$(@($d.Regressed).Count)"; L = 'Got worse'; T = $(if (@($d.Regressed).Count -gt 0) { 'Warning' } else { 'Pass' }) }
+        @{ V = "$(@($d.Improved).Count)"; L = 'Improved'; T = 'Pass' }
+        @{ V = "$(@($d.Resolved).Count)"; L = 'Resolved'; T = 'Pass' }
+        @{ V = "$($d.Unchanged)"; L = 'Unchanged'; T = 'Info' }
+    )
+    $shapes = ''
+    $w = (12.23 - 0.2 * ($tiles.Count - 1)) / $tiles.Count
+    for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * ($w + 0.2)) -Y 1.45 -W $w -H 1.25 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
+    $worse = @(@($d.Regressed) + @($d.New) | Select-Object -First 6)
+    if ($worse.Count -gt 0) {
+        $rows = @($worse | ForEach-Object { , @($_.Id, $_.Title, @{ Text = $(if ($_.Was) { [string]$_.Was } else { 'new' }); Bold = $true }, @{ Text = [string]$_.Now; Bold = $true }, $_.Severity) })
+        $shapes += Get-PptxTable -X 0.55 -Y 3.0 -Widths @(0.8, 6.6, 1.5, 1.5, 1.83) -Headers @('ID', 'Finding that got worse or is new', 'Was', 'Now', 'Severity') -Rows $rows -RowHeight 0.52 -Size 12 -Name 'Changes' -Descr 'Findings that got worse or are new since the last run.' -CellLines @(1, 1, 1, 1, 1)
+    }
+    else { $shapes += Get-PptxShape -X 0.55 -Y 3.1 -W 12.23 -H 0.8 -Name 'No regressions' -Paras (Get-PptxText 'Nothing got worse and there are no new problems since the last run.' -Size 18 -Color $oc.Ink) -TextBox }
+    $scoreNote = if ($null -ne $d.BeforeScore -and $null -ne $M.Overall.Score) { "Overall score $($d.BeforeScore)% to $($M.Overall.Score)%." } else { '' }
+    Add-PptxSlide -Title 'Since the last run' -Shapes $shapes -Notes @(
+        "This compares today's run with the last one. $scoreNote",
+        "$(@($d.New).Count) new problems and $(@($d.Regressed).Count) findings that got worse. Those two numbers are the ones to ask about.",
+        "$(@($d.Improved).Count) improved and $(@($d.Resolved).Count) are fully resolved, so some of the earlier work is paying off."
+    )
+}
+
+function Add-PptxDriftSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $dm = $M.Drift
+    $runs = @($dm.Runs | Select-Object -Last 10)
+    $labels = @(Get-RunLabel $runs)
+    $kids = ''
+    $desc = New-Object System.Collections.ArrayList
+    $slot = 7.2 / [Math]::Max(1, $runs.Count)
+    for ($i = 0; $i -lt $runs.Count; $i++) {
+        $r = $runs[$i]
+        $x = 0.8 + $i * $slot
+        $label = if ($i -lt $labels.Count) { [string]$labels[$i] } else { '' }
+        if ($null -ne $r.Score) {
+            $h = [Math]::Max(0.05, 2.9 * [double]$r.Score / 100.0)
+            $tone = $script:OfficeTone[[string]$r.Band]
+            if (-not $tone) { $tone = $script:OfficeTone['Not rated'] }
+            $kids += Get-PptxShape -X ($x + $slot * 0.2) -Y (4.7 - $h) -W ($slot * 0.6) -H $h -Name 'Run bar' -Fill $tone.Solid
+            $kids += Get-PptxShape -X $x -Y (4.7 - $h - 0.34) -W $slot -H 0.3 -Name 'Run score' -Paras (Get-PptxText "$($r.Score)%" -Size 11 -Bold -Color $oc.Ink -Align 'ctr') -Anchor 'b' -TextBox -Inset 0
+            [void]$desc.Add("$label $($r.Score) percent")
+        }
+        else { [void]$desc.Add("$label not rated") }
+        $kids += Get-PptxShape -X $x -Y 4.75 -W $slot -H 0.5 -Name 'Run label' -Paras (Get-PptxText $label -Size 10 -Color $oc.Muted -Align 'ctr' -Max 14) -TextBox -Inset 0
+    }
+    $kids += Get-PptxShape -X 0.8 -Y 4.7 -W 7.2 -H 0.02 -Name 'Baseline' -Fill $oc.Line
+    $shapes = Get-PptxShape -X 0.55 -Y 1.35 -W 7.6 -H 0.4 -Name 'Chart title' -Paras (Get-PptxText 'Maturity score per run' -Size 14 -Bold -Color $oc.Ink) -TextBox -Inset 0
+    $shapes += Get-PptxGroup -X 0.8 -Y 1.8 -W 7.2 -H 3.5 -Name 'Maturity trend' -Descr ('Bar chart of the maturity score for each run, oldest first: ' + ($desc -join '; ') + '.') -Children $kids
+    $ctl = @($dm.Latest | Where-Object { $_.Kind -eq 'Control' })
+    $worse = @($ctl | Where-Object { $_.Direction -eq 'worse' }).Count
+    $better = @($ctl | Where-Object { $_.Direction -eq 'better' }).Count
+    $tableKinds = @($DriftTables | ForEach-Object { $_.Label } | Select-Object -Unique)
+    $cfg = @($dm.Latest | Where-Object { $tableKinds -contains $_.Kind }).Count
+    $shapes += Get-PptxTile -X 8.6 -Y 1.45 -W 2.0 -H 1.4 -Value "$worse" -Label 'Controls that got worse' -Tone $(if ($worse -gt 0) { 'Fail' } else { 'Pass' }) -ValueSize 30
+    $shapes += Get-PptxTile -X 10.75 -Y 1.45 -W 2.0 -H 1.4 -Value "$better" -Label 'Controls improved' -Tone $(if ($better -gt 0) { 'Pass' } else { 'Info' }) -ValueSize 30
+    $shapes += Get-PptxTile -X 8.6 -Y 3.0 -W 4.15 -H 1.3 -Value "$cfg" -Label 'Tenant configuration changes' -Tone $(if ($cfg -gt 0) { 'Warning' } else { 'Pass' }) -ValueSize 30
+    $notes = ''
+    foreach ($n in @($dm.Notes | Select-Object -First 2)) { $notes += Get-PptxText ([string]$n) -Size 11 -Color $oc.Muted -After 4 -Max 210 }
+    if ($notes) { $shapes += Get-PptxShape -X 8.6 -Y 4.45 -W 4.15 -H 2.3 -Name 'Drift notes' -Paras $notes -TextBox -Inset 0 }
+    Add-PptxSlide -Title 'Tenant configuration drift' -Shapes $shapes -Notes @(
+        "We found $($dm.Used) earlier run(s) of this tenant, so we can show the trend instead of a single snapshot.",
+        "Since the previous run, $worse controls got worse and $better improved, and there were $cfg changes to the tenant configuration itself.",
+        'Drift is the interesting part: a control that quietly got worse is usually a change someone made without telling anyone.'
+    )
+}
+
+function Add-PptxAcceptedSlide {
+    $oc = $script:OfficeColor
+    $rows = @($script:ExceptionRows)
+    $acc = @($script:Findings | Where-Object { $_.Status -eq 'Accepted' } | Sort-Object @{ Expression = { $SeverityOrder.IndexOf([string]$_.Severity) } }, @{ Expression = { [version]($_.Id + '.0') } }, Key)
+    $tiles = @(
+        @{ V = "$($acc.Count)"; L = 'Findings accepted (not scored)'; T = 'Accepted' }
+        @{ V = "$(@($rows | Where-Object { $_.State -eq 'Active' }).Count)"; L = 'Active exceptions'; T = 'Info' }
+        @{ V = "$(@($rows | Where-Object { $_.State -eq 'Expiring soon' }).Count)"; L = "Expire within $ExceptionExpiringDays days"; T = 'Warning' }
+        @{ V = "$(@($rows | Where-Object { $_.State -eq 'Expired' }).Count)"; L = 'Expired (open again)'; T = 'Fail' }
+    )
+    $shapes = ''
+    for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 1.45 -W 2.9 -H 1.25 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
+    if ($acc.Count -gt 0) {
+        $table = @($acc | Select-Object -First 5 | ForEach-Object { $ac = $_.Acceptance; , @($_.Id, $_.Title, @{ Text = $_.Severity; Bold = $true }, $(if ($ac) { $ac.Reason }), $(if ($ac) { $ac.Owner }), $(if ($ac -and $ac.Expires) { $ac.Expires } else { 'No expiry' })) })
+        $shapes += Get-PptxTable -X 0.55 -Y 3.0 -Widths @(0.7, 3.2, 1.1, 4.2, 1.7, 1.33) -Headers @('ID', 'Accepted finding', 'Severity', 'Reason', 'Owner', 'Expires') -Rows $table -RowHeight 0.62 -Size 11 -Name 'Accepted risks' -Descr 'Findings accepted in the exceptions file with the reason, owner and expiry.' -CellLines @(1, 2, 1, 2, 1, 1)
+    }
+    else { $shapes += Get-PptxShape -X 0.55 -Y 3.1 -W 12.23 -H 0.8 -Name 'None accepted' -Paras (Get-PptxText 'No finding is accepted in this run.' -Size 18 -Color $oc.Ink) -TextBox }
+    Add-PptxSlide -Title 'Accepted risks' -Shapes $shapes -Notes @(
+        'These are gaps you chose to live with, written down in the exceptions file. They are left out of the score and the roadmap on purpose.',
+        'The important part is the expiry date. When a row expires the finding comes straight back as an open gap, so nothing is accepted forever by accident.'
+    )
+}
+
+function Add-PptxUsageSlide {
+    $oc = $script:OfficeColor
+    $get = { param($k) if ($script:Usage.Contains($k)) { @($script:Usage[$k].Rows) } else { @() } }
+    $tiles = New-Object System.Collections.ArrayList
+    foreach ($p in @(@('UnusedApps', 'Apps not used'), @('UnusedFlows', 'Flows with no recent runs'), @('UnusedAgents', 'Published agents with no use'), @('UnusedSites', 'Sites without traffic'))) {
+        if ($script:Usage.Contains($p[0])) { $n = (& $get $p[0]).Count; [void]$tiles.Add(@{ V = "$n"; L = $p[1]; T = $(if ($n -gt 0) { 'Warning' } else { 'Pass' }) }) }
+    }
+    $shapes = ''
+    $w = if ($tiles.Count -gt 0) { (12.23 - 0.2 * ($tiles.Count - 1)) / $tiles.Count } else { 3 }
+    for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * ($w + 0.2)) -Y 1.45 -W $w -H 1.2 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
+    $agents = @(& $get 'TopAgents' | Select-Object -First 5)
+    $flows = @(& $get 'TopFlows' | Select-Object -First 5)
+    if ($agents.Count -gt 0) {
+        $rows = @($agents | ForEach-Object { , @($_.Agent, $_.Environment, @{ Text = $_.CreditsConsumed; Align = 'r' }) })
+        $shapes += Get-PptxShape -X 0.55 -Y 2.9 -W 6 -H 0.35 -Name 'Agents heading' -Paras (Get-PptxText 'Most used agents (Copilot credits)' -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0
+        $shapes += Get-PptxTable -X 0.55 -Y 3.3 -Widths @(2.5, 2.3, 1.1) -Headers @('Agent', 'Environment', 'Credits') -Rows $rows -RowHeight 0.5 -Size 11 -Name 'Most used agents' -Descr 'The agents that used the most Copilot credits.' -CellLines @(2, 2, 1)
+    }
+    if ($flows.Count -gt 0) {
+        $rows = @($flows | ForEach-Object { , @($_.Flow, $_.Environment, @{ Text = $_.Runs; Align = 'r' }, @{ Text = $_.Failed; Align = 'r' }) })
+        $shapes += Get-PptxShape -X 6.9 -Y 2.9 -W 5.8 -H 0.35 -Name 'Flows heading' -Paras (Get-PptxText 'Busiest flows (sampled runs)' -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0
+        $shapes += Get-PptxTable -X 6.9 -Y 3.3 -Widths @(2.4, 1.9, 0.75, 0.78) -Headers @('Flow', 'Environment', 'Runs', 'Failed') -Rows $rows -RowHeight 0.5 -Size 11 -Name 'Busiest flows' -Descr 'The cloud flows with the most runs in the sample.' -CellLines @(2, 2, 1, 1)
+    }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.35 -W 12.23 -H 0.5 -Name 'Usage note' -Paras (Get-PptxText "Usage multiplies impact: the busiest assets get the strongest controls first, and assets nobody uses are retired. Look-back: $UsageLookbackDays days." -Size 11 -Color $oc.Muted) -TextBox -Inset 0
+    Add-PptxSlide -Title 'Usage and adoption' -Shapes $shapes -Notes @(
+        'Usage tells us where to spend our effort. The things people actually use deserve the strongest controls.',
+        'The tiles are the quiet ones: apps, flows, agents and sites nobody uses. They add risk and cost for no benefit, so they are the easy retire candidates.',
+        'The full lists are in the usage CSV files and the Word report.'
+    )
+}
+
+function Add-PptxAgentSlide {
+    param($M)
+    $rows = @($M.AgentRisk)
+    $shapes = ''
+    $r = 0
+    foreach ($rating in @('Critical', 'High', 'Medium', 'Low', 'None')) {
+        $n = @($rows | Where-Object { $_.Rating -eq $rating }).Count
+        $tone = switch ($rating) { 'Critical' { if ($n -gt 0) { 'Fail' } else { 'Pass' } } 'High' { if ($n -gt 0) { 'Warning' } else { 'Pass' } } default { 'Info' } }
+        $shapes += Get-PptxTile -X (0.55 + $r * 2.47) -Y 1.45 -W 2.3 -H 1.15 -Value "$n" -Label $(if ($rating -eq 'None') { 'No risk signals' } else { "$rating risk" }) -Tone $tone -ValueSize 28
+        $r++
+    }
+    $top = @($rows | Select-Object -First 5 | ForEach-Object {
+            $t = $script:OfficeTone[[string]$_.Rating]; if (-not $t) { $t = $script:OfficeTone['Info'] }
+            , @($_.Agent, $_.Environment, $_.Authentication, @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Signals)
+        })
+    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.9, 1.15, 0.95, 0.65, 5.68) -Headers @('Agent', 'Environment', 'Sign-in', 'Rating', 'Score', 'Signals') -Rows $top -RowHeight 0.72 -Size 10.5 -Name 'Highest-risk agents' -Descr 'The five agents with the highest risk score and the signals behind each score.' -CellLines @(2, 2, 1, 1, 1, 3)
+    $worst = if ($rows.Count -gt 0) { [string]$rows[0].Agent } else { '' }
+    Add-PptxSlide -Title 'Agent risk register' -Shapes $shapes -Notes @(
+        "We scored all $($rows.Count) agents from the signals we could see: sign-in, channels, sharing, tool credentials, autonomy, knowledge and ownership.",
+        $(if ($worst) { "The riskiest right now is $worst. The signals column shows exactly why, so you can challenge any score." } else { '' }),
+        'Compounding is the key idea. An agent with no sign-in on an open channel that also uses maker credentials is much worse than any one of those alone.'
+    )
+}
+
+function Add-PptxEnvironmentSlide {
+    param($M)
+    $rows = @($M.EnvProfile)
+    $shapes = ''
+    $r = 0
+    foreach ($rating in @('Critical', 'High', 'Medium', 'Low')) {
+        $n = @($rows | Where-Object { $_.Rating -eq $rating }).Count
+        $tone = switch ($rating) { 'Critical' { if ($n -gt 0) { 'Fail' } else { 'Pass' } } 'High' { if ($n -gt 0) { 'Warning' } else { 'Pass' } } default { 'Info' } }
+        $shapes += Get-PptxTile -X (0.55 + $r * 3.07) -Y 1.45 -W 2.9 -H 1.15 -Value "$n" -Label "$rating risk" -Tone $tone -ValueSize 28
+        $r++
+    }
+    $top = @($rows | Select-Object -First 5 | ForEach-Object {
+            $t = $script:OfficeTone[[string]$_.Rating]; if (-not $t) { $t = $script:OfficeTone['Info'] }
+            , @($_.Environment, $_.Type, $_.Managed, "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)", @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Flags)
+        })
+    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.1, 0.85, 1.7, 0.95, 0.6, 5.13) -Headers @('Environment', 'Type', 'Managed', 'Assets (apps / flows / agents / sites)', 'Rating', 'Risk', 'Flags') -Rows $top -RowHeight 0.72 -Size 10.5 -Name 'Highest-risk environments' -Descr 'The five environments with the highest risk score and the flags behind each score. Assets shows apps, flows, agents and sites.' -CellLines @(2, 1, 1, 1, 1, 1, 3)
+    $managed = @($rows | Where-Object { $_.Managed -eq 'Yes' }).Count
+    Add-PptxSlide -Title 'Environment profile' -Shapes $shapes -Notes @(
+        "There are $($rows.Count) environments, and $managed of them are managed.",
+        'Environments are the boundary for security and for the lifecycle, so this table is where weak separation shows up first.',
+        'Managed Environments are a recommendation, not a mandate, so an unmanaged environment is flagged for you to decide, not marked as a failure.'
+    )
+}
+
+function Add-PptxFindingSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $hot = @($M.Actions | Where-Object { $_.Finding.Status -in @('Fail', 'Warning') -and $_.Finding.Severity -in @('Critical', 'High') })
+    $shown = @($hot | Select-Object -First 18)
+    if ($shown.Count -eq 0) { return }
+    $rows = @(for ($i = 0; $i -lt $shown.Count; $i++) {
+            $f = $shown[$i].Finding
+            $st = Get-DocxStatusCell $f.Status
+            $sv = $script:OfficeTone[[string]$f.Severity]
+            $found = if ($f.Value) { $f.Value } else { $f.Detail }
+            , @(@{ Text = "$($i + 1)"; Align = 'ctr' }, $f.Id, @{ Text = $f.Title; Bold = $true }, @{ Text = $st.Text; Fill = $st.Fill; Color = $st.Color; Bold = $true }, @{ Text = $f.Severity; Fill = $sv.Fill; Color = $sv.Text; Bold = $true }, $found, (Get-FirstSentence $f.Recommendation 200))
+        })
+    $pages = @(for ($i = 0; $i -lt $rows.Count; $i += 6) { , @($rows[$i..([Math]::Min($i + 5, $rows.Count - 1))]) })
+    $p = 0
+    foreach ($page in $pages) {
+        $p++
+        $title = if ($pages.Count -gt 1) { "Critical and high findings ($p of $($pages.Count))" } else { 'Critical and high findings' }
+        $shapes = Get-PptxTable -X 0.55 -Y 1.35 -Widths @(0.4, 0.65, 2.9, 0.95, 0.9, 3.15, 3.28) -Headers @('#', 'ID', 'Finding', 'Status', 'Severity', 'What we found', 'Recommended action') -Rows $page -RowHeight 0.82 -Size 10 -Name 'Critical and high findings' -Descr 'Open Critical and High findings with what was found and the recommended action.' -CellLines @(1, 1, 3, 1, 1, 4, 4)
+        $more = if ($p -eq $pages.Count -and $hot.Count -gt $shown.Count) { "Showing the top $($shown.Count) of $($hot.Count) critical and high gaps. The rest are in the Word and HTML reports." } else { '' }
+        if ($more) { $shapes += Get-PptxShape -X 0.55 -Y 6.62 -W 12.23 -H 0.32 -Name 'More note' -Paras (Get-PptxText $more -Size 11 -Color $oc.Muted) -TextBox -Inset 0 }
+        Add-PptxSlide -Title $title -Shapes $shapes -Notes @(
+            'This is the detail behind the priorities, in rank order. Each row has what we found and the recommended action in one line.',
+            'Text is shortened on the slide so it fits. The Word report has the full wording, the evidence and the Microsoft Learn links for every one of these.'
+        )
+    }
+}
+
+function Add-PptxManualSlide {
+    param($M)
+    $items = @($M.Manual)
+    if ($items.Count -eq 0) { return }
+    $crit = @($items | Where-Object { $_.Priority -eq 'Critical' }).Count
+    $high = @($items | Where-Object { $_.Priority -eq 'High' }).Count
+    $att = @($items | Where-Object { $_.Coverage -eq 'Attempted, unavailable' }).Count
+    $shapes = ''
+    $tiles = @(@{ V = "$($items.Count)"; L = 'Items to review manually'; T = 'Info' }, @{ V = "$crit"; L = 'Critical'; T = $(if ($crit -gt 0) { 'Fail' } else { 'Pass' }) }, @{ V = "$high"; L = 'High'; T = $(if ($high -gt 0) { 'Warning' } else { 'Pass' }) }, @{ V = "$att"; L = 'Tried, but not readable'; T = 'Unavailable' })
+    for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 1.45 -W 2.9 -H 1.2 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
+    $byTopic = @($items | Group-Object { [int]$_.Topic } | ForEach-Object {
+            [pscustomobject]@{ Topic = [int]$_.Name; Items = $_.Count; Critical = @($_.Group | Where-Object { $_.Priority -eq 'Critical' }).Count; High = @($_.Group | Where-Object { $_.Priority -eq 'High' }).Count }
+        } | Sort-Object @{ Expression = 'Critical'; Descending = $true }, @{ Expression = 'High'; Descending = $true }, @{ Expression = 'Items'; Descending = $true } | Select-Object -First 7)
+    $rows = @($byTopic | ForEach-Object { , @("$($_.Topic). $($TopicNames[$_.Topic])", @{ Text = "$($_.Items)"; Align = 'r' }, @{ Text = "$($_.Critical)"; Align = 'r' }, @{ Text = "$($_.High)"; Align = 'r' }) })
+    $shapes += Get-PptxTable -X 0.55 -Y 2.95 -Widths @(7.4, 1.5, 1.5, 1.5) -Headers @('Area with the most manual items', 'Items', 'Critical', 'High') -Rows $rows -RowHeight 0.46 -Size 12 -Name 'Manual checks by area' -Descr 'Areas with the most checklist items that need a manual review.' -CellLines @(1, 1, 1, 1)
+    Add-PptxSlide -Title 'Checklist items that need a manual review' -Shapes $shapes -Notes @(
+        "Not everything can be checked by a script. $($items.Count) checklist items have no automated test, or the test could not run.",
+        'Nothing is silently skipped. Each one is listed in the Word report with what to check, how to verify it and the target state, so you can walk through them with the right people.',
+        "$crit of them are critical, so I would book that conversation early."
+    )
+}
+
+function Add-PptxCoverageSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
+    $covTotal = @($M.Coverage).Count
+    $okPct = if ($M.Health.Total -gt 0) { [int][Math]::Round(100.0 * $M.Health.Ok / $M.Health.Total, 0) } else { 100 }
+    $covPct = if ($covTotal -gt 0) { [int][Math]::Round(100.0 * $autoCov / $covTotal, 0) } else { 0 }
+    $kids = ''
+    $y = 1.55
+    foreach ($b in @(@('Checklist items covered by automation', $covPct, "$autoCov of $covTotal"), @('API calls that succeeded', $okPct, "$($M.Health.Ok) of $($M.Health.Total)"))) {
+        $kids += Get-PptxShape -X 0.55 -Y $y -W 5.0 -H 0.4 -Name 'Measure' -Paras (Get-PptxText $b[0] -Size 13 -Color $oc.Ink) -Anchor 'ctr' -TextBox -Inset 0
+        $kids += Get-PptxShape -X 5.6 -Y ($y + 0.08) -W 5.0 -H 0.26 -Name 'Track' -Fill 'DBE3EC'
+        $kids += Get-PptxShape -X 5.6 -Y ($y + 0.08) -W ([Math]::Max(0.05, 5.0 * $b[1] / 100.0)) -H 0.26 -Name 'Bar' -Fill $script:OfficeTone['Info'].Solid
+        $kids += Get-PptxShape -X 10.75 -Y $y -W 2.0 -H 0.4 -Name 'Value' -Paras (Get-PptxText "$($b[1])%  ($($b[2]))" -Size 12 -Bold -Color $oc.Ink -Max 24) -Anchor 'ctr' -TextBox -Inset 0
+        $y += 0.6
+    }
+    $shapes = Get-PptxGroup -X 0.55 -Y 1.55 -W 12.2 -H 1.2 -Name 'Coverage bars' -Descr "Two bars: $covPct percent of checklist items are covered by automation ($autoCov of $covTotal) and $okPct percent of API calls succeeded ($($M.Health.Ok) of $($M.Health.Total))." -Children $kids
+    $conf = [ordered]@{ Configuration = 0; Sample = 0; Heuristic = 0; NotVerified = 0 }
+    foreach ($f in $script:Findings) { if ($conf.Contains([string]$f.Confidence)) { $conf[[string]$f.Confidence] = 1 + [int]$conf[[string]$f.Confidence] } }
+    $tiles = @(@{ V = "$($conf['Configuration'])"; L = 'Confirmed by configuration'; T = 'Pass' }, @{ V = "$($conf['Sample'])"; L = 'Confirmed by sample'; T = 'Info' }, @{ V = "$($conf['Heuristic'])"; L = 'Heuristic: verify before reporting'; T = 'Warning' }, @{ V = "$($conf['NotVerified'])"; L = 'Not verified'; T = 'Unavailable' })
+    for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 3.0 -W 2.9 -H 1.3 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
+    $lims = @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] } | Select-Object -First 4)
+    $body = Get-PptxText 'Limitations to keep in mind' -Size 13 -Bold -Color $oc.Ink -After 4
+    $body += Get-PptxText 'Point-in-time, read-only snapshot. A pass means the specific test passed, not that the whole checklist item is met.' -Size 11 -Color $oc.Ink -After 3 -Bullet -Max 200
+    foreach ($l in $lims) { $body += Get-PptxText "$($l.Area): $($l.Text)" -Size 11 -Color $oc.Ink -After 3 -Bullet -Max 210 }
+    $shapes += Get-PptxShape -X 0.55 -Y 4.55 -W 12.23 -H 2.3 -Name 'Limitations' -Paras $body -TextBox -Inset 0
+    Add-PptxSlide -Title 'How complete is this picture' -Shapes $shapes -Notes @(
+        "Before anyone quotes these numbers, here is how much to trust them. The script covered $autoCov of $covTotal checklist items automatically, and $($M.Health.Ok) of $($M.Health.Total) API calls worked.",
+        'Anything it could not read shows up as not verified. Please treat those as unknown, never as a pass.',
+        'The heuristic ones are pattern matches, like secret scanning, so verify those before you report them to anybody.'
+    )
+}
+
+function Add-PptxNextStepsSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $cols = @(
+        @{ T = 'Next 30 days'; S = 'Contain'; Tone = 'Fail'; K = 'Contain' }
+        @{ T = 'Days 31 to 60'; S = 'Standardize'; Tone = 'Warning'; K = 'Standardize' }
+        @{ T = 'Days 61 to 90'; S = 'Automate and measure'; Tone = 'Info'; K = 'Automate' }
+    )
+    $shapes = ''
+    $i = 0
+    foreach ($c in $cols) {
+        $x = 0.55 + $i * 4.14
+        $items = @($M.Roadmap[$c.K])
+        $t = $script:OfficeTone[$c.Tone]
+        $shapes += Get-PptxShape -X $x -Y 1.45 -W 3.95 -H 0.8 -Name "$($c.T) heading" -Fill $t.Solid -Paras ((Get-PptxText $c.T -Size 15 -Bold -Color $t.SolidText -After 1) + (Get-PptxText "$($c.S): $($items.Count) item(s)" -Size 12 -Color $t.SolidText)) -Anchor 'ctr' -Inset 0.14
+        $body = ''
+        foreach ($e in @($items | Select-Object -First 3)) { $body += Get-PptxText "$($e.Finding.Title)" -Size 12 -Color $oc.Ink -After 4 -Bullet -Max 80 }
+        if ($items.Count -eq 0) { $body = Get-PptxText 'Nothing in this window.' -Size 12 -Color $oc.Muted }
+        $shapes += Get-PptxShape -X $x -Y 2.25 -W 3.95 -H 1.9 -Name "$($c.T) items" -Fill $oc.Band -Line $oc.Line -Paras $body -Inset 0.14
+        $i++
+    }
+    $steps = (Get-PptxText 'How to keep this moving' -Size 14 -Bold -Color $oc.Ink -After 4)
+    $steps += Get-PptxText 'Hand the work over with owner-outreach.csv (who to notify) and workitems-azure-devops.csv or workitems-jira.csv (tracker import).' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $steps += Get-PptxText 'Accept a risk on purpose in the exceptions file (-ExceptionsPath), with an owner and an expiry date, instead of leaving it open.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $steps += Get-PptxText 'Run the script again after the fixes with -BaselinePath to see what changed, and keep the run folders together so the drift report can show the trend.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $shapes += Get-PptxShape -X 0.55 -Y 4.4 -W 12.23 -H 2.45 -Name 'Next steps' -Paras $steps -TextBox -Inset 0
+    Add-PptxSlide -Title 'Next steps' -Shapes $shapes -Notes @(
+        'So what happens on Monday. Contain first: that is the critical list, and most of it is a setting or a short policy change.',
+        'Use the hand-off files to get it into the tracker the team already uses, with the owner and the effort filled in.',
+        'Then run the script again in a month. Same command, same folder layout, and the drift report will tell us what moved.'
+    )
+}
+
+function Add-PptxAppendixSlide {
+    $oc = $script:OfficeColor
+    $legend = @(
+        , @((Get-DocxStatusCell 'Fail'), 'Gap (0)', 'The control is absent or ineffective.')
+        , @((Get-DocxStatusCell 'Warning'), 'Partial (1)', 'The control exists but is inconsistent or only partly evidenced.')
+        , @((Get-DocxStatusCell 'Pass'), 'Meets (2)', 'The automated test passed. Not proof the whole checklist item is met.')
+        , @((Get-DocxStatusCell 'Info'), 'Not scored', 'Context or inventory.')
+        , @((Get-DocxStatusCell 'Unavailable'), 'Not verified', 'The data could not be read. Unknown, never a pass.')
+        , @((Get-DocxStatusCell 'Accepted'), 'Not scored', 'Accepted on purpose in the exceptions file.')
+    )
+    $rows = @($legend | ForEach-Object { $s = $_[0]; , @(@{ Text = $s.Text; Fill = $s.Fill; Color = $s.Color; Bold = $true }, $_[1], $_[2]) })
+    $shapes = Get-PptxTable -X 0.55 -Y 1.4 -Widths @(1.7, 1.6, 8.93) -Headers @('Result', 'Framework term', 'Meaning') -Rows $rows -RowHeight 0.46 -Size 12 -Name 'Result meanings' -Descr 'What Fail, Warning, Pass, Info, Not verified and Accepted risk mean.' -CellLines @(1, 1, 1)
+    $how = (Get-PptxText 'How the score works' -Size 14 -Bold -Color $oc.Ink -After 4)
+    $how += Get-PptxText 'Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Info, Not verified and Accepted are not scored.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $how += Get-PptxText 'Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90 and above.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $how += Get-PptxText 'An area or the overall result is held at Developing while it has a Critical gap.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $how += Get-PptxText "At least $MinScoredChecks scored checks are needed before a band is shown." -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $shapes += Get-PptxShape -X 0.55 -Y 4.6 -W 12.23 -H 2.2 -Name 'Scoring' -Paras $how -TextBox -Inset 0
+    Add-PptxSlide -Title 'Appendix: how to read the results' -Shapes $shapes -Notes @('Reference slide, no need to present it. If someone asks how a number was calculated, this is the page.', 'Severity is the checklist priority if the control is a gap. Confidence tells you whether it was read from configuration, sampled, or matched by a pattern.')
+}
+
+function Add-PptxAboutSlide {
+    $oc = $script:OfficeColor
+    $body = Get-PptxText 'Method and scope' -Size 14 -Bold -Color $oc.Ink -After 4
+    $body += Get-PptxText 'One read-only run signed in as a person: it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse, and changes nothing.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $body += Get-PptxText 'Anything the signed-in user could not read is reported as Not verified instead of being guessed.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $body += Get-PptxText 'Results are point-in-time. Findings are guidance: validate them against current Microsoft documentation before you act.' -Size 12 -Color $oc.Ink -After 8 -Bullet
+    $body += Get-PptxText 'This is a personal project, not an official Microsoft product, provided as is without warranty. It is not supported or endorsed by Microsoft.' -Size 12 -Color $oc.Muted -After 8
+    $lk = $LearnRoot + $Learn['AdminBP'][1]
+    $links = Get-PptxPara -Runs ((Get-PptxRun 'Microsoft Learn: ' -Size 12 -Bold -Color $oc.Ink) + (Get-PptxRun $Learn['AdminBP'][0] -Size 12 -Link $lk)) -Size 12 -After 4
+    $links += Get-PptxPara -Runs ((Get-PptxRun 'Related tool: ' -Size 12 -Bold -Color $oc.Ink) + (Get-PptxRun 'Agent Governance Navigator' -Size 12 -Link $script:NavigatorUrl) + (Get-PptxRun ' (independent, by GitHub user akadrno; not part of this script)' -Size 12 -Color $oc.Muted)) -Size 12
+    $shapes = Get-PptxShape -X 0.55 -Y 1.45 -W 12.23 -H 2.6 -Name 'Method and scope' -Paras $body -TextBox -Inset 0
+    $shapes += Get-PptxShape -X 0.55 -Y 4.2 -W 12.23 -H 1.2 -Name 'Links' -Paras $links -TextBox -Inset 0
+    Add-PptxSlide -Title 'Appendix: method, scope and limitations' -Shapes $shapes -Notes @('Reference slide. The honest version of how this was done and what it cannot tell you.', 'Worth saying out loud: this is a personal project, so the next step is a conversation with your Microsoft account team about the findings, not a support case on the script.')
+}
+
+# Builds report.pptx from the report model and writes it. Each group of slides is built on its own: one that fails is left out and listed under Limitations.
+function Write-PptxReport {
+    param([string]$Path, $Model)
+    $info = Get-OfficeInfo $Model
+    $script:PptxDeck = @{ Slides = (New-Object System.Collections.ArrayList); Info = $info }
+    Initialize-PptxSlide
+    $usage = @($script:Usage.Keys).Count -gt 0
+    $agenda = New-Object System.Collections.ArrayList
+    foreach ($a in @('Executive summary', 'What to fix first', 'Suggested 30/60/90-day roadmap', 'Start here: the highest-value checks', 'Scorecard by assessment area')) { [void]$agenda.Add($a) }
+    if ($Model.Diff) { [void]$agenda.Add('Since the last run') }
+    if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$agenda.Add('Tenant configuration drift') }
+    if ($script:ExceptionsLoaded) { [void]$agenda.Add('Accepted risks') }
+    if ($usage) { [void]$agenda.Add('Usage and adoption') }
+    if (@($Model.AgentRisk).Count -gt 0) { [void]$agenda.Add('Agent risk register') }
+    if (@($Model.EnvProfile).Count -gt 0) { [void]$agenda.Add('Environment profile') }
+    foreach ($a in @('Critical and high findings', 'Manual review items', 'How complete is this picture', 'Next steps', 'Appendix')) { [void]$agenda.Add($a) }
+    $plan = New-Object System.Collections.ArrayList
+    [void]$plan.Add(@('title', { Add-PptxTitleSlide $Model }))
+    [void]$plan.Add(@('agenda', { Add-PptxAgendaSlide -Items @($agenda) }))
+    [void]$plan.Add(@('executive summary', { Add-PptxSummarySlide $Model }))
+    [void]$plan.Add(@('findings at a glance', { Add-PptxGlanceSlide $Model }))
+    [void]$plan.Add(@('what to fix first', { Add-PptxFixSlide $Model }))
+    [void]$plan.Add(@('roadmap', { Add-PptxRoadmapSlide $Model }))
+    [void]$plan.Add(@('start here', { Add-PptxStartHereSlide $Model }))
+    [void]$plan.Add(@('scorecard', { Add-PptxScorecardSlide $Model }))
+    if ($Model.Diff) { [void]$plan.Add(@('since the last run', { Add-PptxChangesSlide $Model })) }
+    if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$plan.Add(@('configuration drift', { Add-PptxDriftSlide $Model })) }
+    if ($script:ExceptionsLoaded) { [void]$plan.Add(@('accepted risks', { Add-PptxAcceptedSlide })) }
+    if ($usage) { [void]$plan.Add(@('usage', { Add-PptxUsageSlide })) }
+    if (@($Model.AgentRisk).Count -gt 0) { [void]$plan.Add(@('agents', { Add-PptxAgentSlide $Model })) }
+    if (@($Model.EnvProfile).Count -gt 0) { [void]$plan.Add(@('environments', { Add-PptxEnvironmentSlide $Model })) }
+    [void]$plan.Add(@('critical and high findings', { Add-PptxFindingSlide $Model }))
+    [void]$plan.Add(@('manual review items', { Add-PptxManualSlide $Model }))
+    [void]$plan.Add(@('data quality', { Add-PptxCoverageSlide $Model }))
+    [void]$plan.Add(@('next steps', { Add-PptxNextStepsSlide $Model }))
+    [void]$plan.Add(@('appendix', { Add-PptxAppendixSlide; Add-PptxAboutSlide }))
+    foreach ($p in $plan) {
+        $before = $script:PptxDeck.Slides.Count
+        try { & $p[1] }
+        catch {
+            while ($script:PptxDeck.Slides.Count -gt $before) { $script:PptxDeck.Slides.RemoveAt($script:PptxDeck.Slides.Count - 1) }
+            Initialize-PptxSlide
+            Add-Limitation 'PowerPoint deck' "The $($p[0]) slide(s) could not be built and were left out: $($_.Exception.Message)"
+        }
+    }
+    $slides = $script:PptxDeck.Slides
+    if ($slides.Count -eq 0) { throw 'No slide could be built.' }
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $ns = Get-PptxNamespace
+    $parts = [ordered]@{}
+    $ct = New-Object System.Text.StringBuilder
+    [void]$ct.Append($script:OfficeXmlHeader + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>')
+    [void]$ct.Append('<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/slideLayouts/slideLayout2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>')
+    $presRels = New-Object System.Text.StringBuilder
+    [void]$presRels.Append($script:OfficeXmlHeader + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
+    [void]$presRels.Append("<Relationship Id=""rId1"" Type=""$rel/slideMaster"" Target=""slideMasters/slideMaster1.xml""/><Relationship Id=""rId2"" Type=""$rel/notesMaster"" Target=""notesMasters/notesMaster1.xml""/><Relationship Id=""rId3"" Type=""$rel/presProps"" Target=""presProps.xml""/><Relationship Id=""rId4"" Type=""$rel/theme"" Target=""theme/theme1.xml""/><Relationship Id=""rId5"" Type=""$rel/tableStyles"" Target=""tableStyles.xml""/>")
+    $sldIds = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $slides.Count; $i++) {
+        $n = $i + 1
+        $s = $slides[$i]
+        [void]$ct.Append("<Override PartName=""/ppt/slides/slide$n.xml"" ContentType=""application/vnd.openxmlformats-officedocument.presentationml.slide+xml""/><Override PartName=""/ppt/notesSlides/notesSlide$n.xml"" ContentType=""application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml""/>")
+        [void]$presRels.Append("<Relationship Id=""rId$(10 + $n)"" Type=""$rel/slide"" Target=""slides/slide$n.xml""/>")
+        [void]$sldIds.Append("<p:sldId id=""$(255 + $n)"" r:id=""rId$(10 + $n)""/>")
+        $slideRels = New-Object System.Text.StringBuilder
+        [void]$slideRels.Append($script:OfficeXmlHeader + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
+        [void]$slideRels.Append("<Relationship Id=""rId1"" Type=""$rel/slideLayout"" Target=""../slideLayouts/slideLayout$($s.Layout).xml""/><Relationship Id=""rId2"" Type=""$rel/notesSlide"" Target=""../notesSlides/notesSlide$n.xml""/>")
+        foreach ($url in $s.Links.Keys) { [void]$slideRels.Append("<Relationship Id=""$($s.Links[$url])"" Type=""$rel/hyperlink"" Target=""$(ConvertTo-XmlEscaped $url)"" TargetMode=""External""/>") }
+        [void]$slideRels.Append('</Relationships>')
+        $parts["ppt/slides/slide$n.xml"] = $s.Xml
+        $parts["ppt/slides/_rels/slide$n.xml.rels"] = $slideRels.ToString()
+        $parts["ppt/notesSlides/notesSlide$n.xml"] = Get-PptxNotesXml $s.Notes
+        $parts["ppt/notesSlides/_rels/notesSlide$n.xml.rels"] = $script:OfficeXmlHeader + "<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships""><Relationship Id=""rId1"" Type=""$rel/notesMaster"" Target=""../notesMasters/notesMaster1.xml""/><Relationship Id=""rId2"" Type=""$rel/slide"" Target=""../slides/slide$n.xml""/></Relationships>"
+    }
+    [void]$ct.Append('</Types>')
+    [void]$presRels.Append('</Relationships>')
+    $ordered = [ordered]@{}
+    $ordered['[Content_Types].xml'] = $ct.ToString()
+    $ordered['_rels/.rels'] = $script:OfficeXmlHeader + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>'
+    $ordered['docProps/core.xml'] = Get-OfficeCoreXml $info
+    $ordered['docProps/app.xml'] = Get-OfficeAppXml "<Slides>$($slides.Count)</Slides><Notes>$($slides.Count)</Notes><PresentationFormat>Widescreen</PresentationFormat>"
+    $ordered['ppt/presentation.xml'] = $script:OfficeXmlHeader + "<p:presentation $ns saveSubsetFonts=""1""><p:sldMasterIdLst><p:sldMasterId id=""2147483648"" r:id=""rId1""/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id=""rId2""/></p:notesMasterIdLst><p:sldIdLst>$($sldIds.ToString())</p:sldIdLst><p:sldSz cx=""12192000"" cy=""6858000""/><p:notesSz cx=""6858000"" cy=""9144000""/><p:defaultTextStyle><a:defPPr><a:defRPr lang=""en-US""/></a:defPPr></p:defaultTextStyle></p:presentation>"
+    $ordered['ppt/_rels/presentation.xml.rels'] = $presRels.ToString()
+    $ordered['ppt/presProps.xml'] = $script:OfficeXmlHeader + "<p:presentationPr $ns/>"
+    $ordered['ppt/tableStyles.xml'] = $script:OfficeXmlHeader + '<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>'
+    $ordered['ppt/theme/theme1.xml'] = Get-PptxThemeXml 'PPCS Review'
+    $ordered['ppt/theme/theme2.xml'] = Get-PptxThemeXml 'PPCS Notes'
+    $ordered['ppt/slideMasters/slideMaster1.xml'] = Get-PptxMasterXml
+    $ordered['ppt/slideMasters/_rels/slideMaster1.xml.rels'] = $script:OfficeXmlHeader + "<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships""><Relationship Id=""rId1"" Type=""$rel/slideLayout"" Target=""../slideLayouts/slideLayout1.xml""/><Relationship Id=""rId2"" Type=""$rel/slideLayout"" Target=""../slideLayouts/slideLayout2.xml""/><Relationship Id=""rId3"" Type=""$rel/theme"" Target=""../theme/theme1.xml""/></Relationships>"
+    $ordered['ppt/slideLayouts/slideLayout1.xml'] = Get-PptxLayoutXml 'Title'
+    $ordered['ppt/slideLayouts/slideLayout2.xml'] = Get-PptxLayoutXml 'TitleOnly'
+    foreach ($l in 1, 2) { $ordered["ppt/slideLayouts/_rels/slideLayout$l.xml.rels"] = $script:OfficeXmlHeader + "<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships""><Relationship Id=""rId1"" Type=""$rel/slideMaster"" Target=""../slideMasters/slideMaster1.xml""/></Relationships>" }
+    $ordered['ppt/notesMasters/notesMaster1.xml'] = Get-PptxNotesMasterXml
+    $ordered['ppt/notesMasters/_rels/notesMaster1.xml.rels'] = $script:OfficeXmlHeader + "<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships""><Relationship Id=""rId1"" Type=""$rel/theme"" Target=""../theme/theme2.xml""/></Relationships>"
+    foreach ($k in $parts.Keys) { $ordered[$k] = $parts[$k] }
+    Write-OfficePackage -Path $Path -Parts $ordered
+    return [pscustomobject]@{ Path = $Path; Pages = $slides.Count; Tables = ([regex]::Matches((($slides | ForEach-Object { $_.Xml }) -join ''), '<a:tbl>')).Count; Bytes = (Get-Item -LiteralPath $Path).Length }
+}
+
 # ---- redaction (-Redact share-safe mode)
 # Names, accounts, GUIDs and URLs from the tenant are replaced with consistent pseudonyms at the OUTPUT boundary only. The checks,
 # scores and rankings run on the real values; every string written to a file then passes through Protect-Text (CSV cells, JSON
@@ -9317,8 +11688,8 @@ function Initialize-Redaction {
     $r.Skipped = 0
     $r.AliasSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $r.Keep = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    # The author's contact details are in the report's About card, and the Microsoft and sign-in client IDs are not tenant data.
-    foreach ($k in @('russ.rimmerman@microsoft.com', 'Russ Rimmerman', '00000000-0000-0000-0000-000000000000', '00000007-0000-0000-c000-000000000000', '11648597-926c-4cf3-9c36-bcebb0ba8dcc', '1950a258-227b-4e31-a9cf-717495945fc2', '44367163-eba1-44c3-98af-f5787879f96a', '475226c6-020e-4fb2-8a90-7a972cbfc1d4', '62e90394-69f5-4237-9190-012177145e10', '7df0a125-d3be-4c96-aa54-591f83ff541c')) { [void]$r.Keep.Add($k) }
+    # The author's contact details are in the report's About card, the Microsoft and sign-in client IDs are not tenant data, and the last two are fixed IDs written into every PowerPoint file (slide number field, default table style).
+    foreach ($k in @('russ.rimmerman@microsoft.com', 'Russ Rimmerman', '00000000-0000-0000-0000-000000000000', '00000007-0000-0000-c000-000000000000', '11648597-926c-4cf3-9c36-bcebb0ba8dcc', '1950a258-227b-4e31-a9cf-717495945fc2', '44367163-eba1-44c3-98af-f5787879f96a', '475226c6-020e-4fb2-8a90-7a972cbfc1d4', '62e90394-69f5-4237-9190-012177145e10', '7df0a125-d3be-4c96-aa54-591f83ff541c', 'b6f15528-21de-4faa-801e-634dddaf4b2b', '5c22544a-7ee6-4342-b048-85bdc9fd1c3a')) { [void]$r.Keep.Add($k) }
     $r.Vocabulary = Get-RedactionVocabulary
     $opts = [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Compiled'
     $r.CatchAll = New-Object System.Text.RegularExpressions.Regex($script:RedactionPattern, $opts)
@@ -9453,16 +11824,37 @@ function Protect-Html {
     return (Convert-HtmlText -Html $Html)
 }
 
+# The visible text of an Office file for the redaction scan: the text of every XML part, plus every attribute value (alt text, table captions, link targets, properties).
+function Get-OfficeScanText {
+    param([string]$Path)
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $sb = New-Object System.Text.StringBuilder
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($e in $zip.Entries) {
+            if ($e.FullName -notmatch '\.(xml|rels)$') { continue }
+            $reader = New-Object System.IO.StreamReader($e.Open(), [System.Text.Encoding]::UTF8)
+            try { $xml = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            foreach ($m in [regex]::Matches($xml, '\s[\w:.-]+="([^"]*)"')) { [void]$sb.Append([System.Net.WebUtility]::HtmlDecode($m.Groups[1].Value)).Append("`n") }
+            [void]$sb.Append([System.Net.WebUtility]::HtmlDecode(([regex]::Replace($xml, '<[^>]*>', "`n")))).Append("`n")
+        }
+    }
+    finally { $zip.Dispose() }
+    return $sb.ToString()
+}
+
 # Post-write check: scans every text file in the output folder for a registered original or an unregistered email, GUID or tenant
 # host. It reports counts and kinds only, never the values, because the report it feeds is the file that is being shared.
 function Test-RedactionOutput {
     param([string]$Dir)
     $root = (Resolve-Path -LiteralPath $Dir).Path
-    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.html', '.htm', '.csv', '.json', '.txt', '.md', '.xml', '.tsv', '.yml', '.yaml', '.log') })
+    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.html', '.htm', '.csv', '.json', '.txt', '.md', '.xml', '.tsv', '.yml', '.yaml', '.log', '.docx', '.pptx') })
     $found = New-Object System.Collections.ArrayList
     foreach ($f in $files) {
-        $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
         $ext = $f.Extension.ToLowerInvariant()
+        if ($ext -eq '.docx' -or $ext -eq '.pptx') { $text = Get-OfficeScanText -Path $f.FullName }
+        else { $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8) }
         if ($ext -eq '.html' -or $ext -eq '.htm') { $text = Convert-HtmlText -Html $text -Scan }
         elseif ($ext -eq '.json') { try { $text = [regex]::Unescape($text) } catch { Write-Verbose "Could not unescape $($f.Name): $($_.Exception.Message)" } }
         elseif ($ext -eq '.csv' -or $ext -eq '.tsv') { $text = $text.Replace('""', '"') }
@@ -9903,7 +12295,9 @@ function Invoke-Review {
     Write-Host "Done. Fail=$($c.Fail) Warning=$($c.Warning) Pass=$($c.Pass) Info=$($c.Info) Unavailable=$($c.Unavailable)$(if ($script:ExceptionsLoaded) { " Accepted=$($c.Accepted)" })" -ForegroundColor Green
     $matText = if ($ov.Rated) { "$($ov.Band.Name) ($($ov.Score)%)$(if ($ov.Provisional) { ', provisional' })" } else { "not rated (only $($ov.Scored) check(s) returned a result)" }
     Write-Host "Maturity: $matText; Critical gaps: $($ov.CriticalFail); High gaps: $($ov.HighFail)" -ForegroundColor Green
-    Write-Host "Report: $html"
+    if ($html) { Write-Host "Report: $html" }
+    if ($script:OfficeFiles.Contains('Docx')) { Write-Information "Word report: $($script:OfficeFiles['Docx'])" -InformationAction Continue }
+    if ($script:OfficeFiles.Contains('Pptx')) { Write-Information "PowerPoint deck: $($script:OfficeFiles['Pptx'])" -InformationAction Continue }
     if ($script:ExtraReports.Contains('executive-overview.html') -and $script:Executive) {
         $fx = $script:Executive.Fix
         $riskText = if ($fx.Level -eq 'Unrated') { 'not rated' } else { $fx.Level }
@@ -9919,13 +12313,18 @@ function Invoke-Review {
         Write-Information "  Compared with $($dm.Used) earlier run(s) of this tenant. Since the previous run: maturity $scoreWas to $scoreNow; $(@($dctl | Where-Object { $_.Direction -eq 'worse' }).Count) control(s) got worse, $(@($dctl | Where-Object { $_.Direction -eq 'better' }).Count) improved." -InformationAction Continue
     }
     elseif (-not $script:RunDrift) { Write-Information 'Tenant configuration drift: skipped (-SkipDrift).' -InformationAction Continue }
+    elseif ($script:DriftModel -and -not (Get-ReportFormat).Html) {
+        if ($script:DriftModel.Used -gt 0) { Write-Information "Tenant configuration drift: compared with $($script:DriftModel.Used) earlier run(s). drift-report.html belongs to the HTML format (see -Format), so only drift-history.csv and drift-changes.csv were written." -InformationAction Continue }
+    }
     elseif ($script:DriftModel) {
         $why = if ($script:DriftModel.Root) { "no earlier run of this tenant was found in $($script:DriftModel.Root)" } else { 'the folder that holds earlier runs could not be found' }
         if (@($script:DriftModel.Skipped).Count -gt 0) { $why += " ($(@($script:DriftModel.Skipped).Count) run folder(s) there were not used, for example: $(@($script:DriftModel.Skipped)[0].Reason))" }
         Write-Information "Tenant configuration drift: not written because $why. Run the review again to build a history (see -HistoryPath)." -InformationAction Continue
     }
     if ($OpenReport) {
-        Start-Process $html
+        # The first report document that was written: HTML when it was, otherwise Word, otherwise PowerPoint.
+        $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } else { $null }
+        if ($first) { Start-Process $first }
         foreach ($p in @($script:ExtraReports.Values)) { Start-Process $p }
     }
 }
