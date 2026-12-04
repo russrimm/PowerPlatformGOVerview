@@ -65,6 +65,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 9. Hostile tenant text is encoded, CSV cells cannot start a formula, tokens go only to expected hosts, credentials in URLs are not recorded (runs without a tenant)
 .\tools\Test-Security.ps1
+
+# 10. The AI feature settings finding (9.6) behaves as expected, against made-up answers (runs without a tenant)
+.\tools\Test-EnvironmentSettings.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
