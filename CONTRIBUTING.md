@@ -60,7 +60,10 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 # 7. Each report section is its own page, with Next and Previous links in navigation order (runs without a tenant)
 .\tools\Test-ReportPaging.ps1
 
-# 8. Hostile tenant text is encoded, CSV cells cannot start a formula, tokens go only to expected hosts, credentials in URLs are not recorded (runs without a tenant)
+# 8. The governance checks added by the gap analysis behave as expected, against made-up answers (runs without a tenant)
+.\tools\Test-GovernanceChecks.ps1
+
+# 9. Hostile tenant text is encoded, CSV cells cannot start a formula, tokens go only to expected hosts, credentials in URLs are not recorded (runs without a tenant)
 .\tools\Test-Security.ps1
 ```
 
@@ -76,7 +79,7 @@ New functions should use singular nouns and avoid unused parameters so the lint 
 
 ## Testing
 
-There is no automated test suite for the checks. The exceptions are `tools\Test-EvidenceOwner.ps1`, which runs the owner-name logic of the evidence tables against made-up Microsoft Graph answers, `tools\Test-ReportPaging.ps1`, which writes reports from made-up findings and checks the page structure of `report.html`, and `tools\Test-Security.ps1`, which writes reports from hostile made-up data (script tags, event handler attributes, formula-leading cells, next links on other hosts, credentials in URLs) and checks that nothing runs, nothing leaves the machine and nothing leaks (all three run in CI). Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run, made with `-Redact` so it holds no tenant details (it still names API paths and error text, so read it before you attach it). To see a report from hostile data in a browser, run `.\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile` and open the files under `run-2`.
+There is no automated test suite for the checks. The exceptions are `tools\Test-EvidenceOwner.ps1`, which runs the owner-name logic of the evidence tables against made-up Microsoft Graph answers, `tools\Test-ReportPaging.ps1`, which writes reports from made-up findings and checks the page structure of `report.html`, `tools\Test-GovernanceChecks.ps1`, which runs the ten checks added by the governance gap analysis (4.4, 5.1, 6.6, 8.4, 8.5, 8.6, 11.7, 15.1 and 3.9) against made-up answers, and `tools\Test-Security.ps1`, which writes reports from hostile made-up data (script tags, event handler attributes, formula-leading cells, next links on other hosts, credentials in URLs) and checks that nothing runs, nothing leaves the machine and nothing leaks (all four run in CI). Copy the pattern of `Test-GovernanceChecks.ps1` for a new check: shadow `Invoke-WebRequest` with routes that return made-up JSON, so the real `Invoke-Api` parsing runs, and cover a pass, a gap, the Not verified path and the evidence shape. Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run, made with `-Redact` so it holds no tenant details (it still names API paths and error text, so read it before you attach it). To see a report from hostile data in a browser, run `.\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile` and open the files under `run-2`.
 
 **Testing without a tenant.** Set `PPCS_DOTSOURCE` and dot-source the script to load its functions without starting a review, replace the two functions that reach the network, and call a check directly:
 

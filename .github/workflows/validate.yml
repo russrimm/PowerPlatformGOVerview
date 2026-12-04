@@ -67,6 +67,14 @@ jobs:
         shell: powershell
         run: .\tools\Test-ReportPaging.ps1
 
+      - name: The governance checks behave as expected (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-GovernanceChecks.ps1
+
+      - name: The governance checks behave as expected (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-GovernanceChecks.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1
