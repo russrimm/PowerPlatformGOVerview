@@ -210,6 +210,14 @@
 .PARAMETER SkipUsage
     Skip the usage and adoption analysis.
 
+.PARAMETER SkipCreditReport
+    Do not request the Copilot Credit usage report. The usage analysis reads credit consumption by agent from the
+    entitlement insight call and, when the service refuses that call (HTTP 401, 403 or 404), falls back to the
+    documented Copilot Credit usage report API (public preview). Requesting a report is a POST that the service
+    answers asynchronously (often after about five minutes); it reads consumption and changes nothing in the tenant,
+    but report requests count toward service protection limits. Use this switch to skip the fallback; findings 18.6
+    and 18.7 are then Not verified when the entitlement insight call is refused.
+
 .PARAMETER MaxAgentComponentsPerEnvironment
     Agent components (topics, knowledge, triggers) read per environment. Default 2000.
 
@@ -321,6 +329,7 @@ param(
     [switch]$UseAdminModules,
     [switch]$SkipDataverse,
     [switch]$SkipUsage,
+    [switch]$SkipCreditReport,
     [switch]$SkipDeepScan,
     [switch]$SkipHandoff,
     [int]$MaxAgentComponentsPerEnvironment = 2000,
@@ -390,6 +399,8 @@ $script:Auth = @{ Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tok
 # The Microsoft 365 Copilot Graph checks need a Graph token (not -AuthMethod Token) and are part of the Graph checks that -SkipEntra turns off. The admin modules are opt-in.
 $script:RunM365Copilot = (-not $SkipEntra) -and (-not $SkipM365Copilot) -and $AuthMethod -ne 'Token'
 $script:RunAdminModules = [bool]$UseAdminModules
+# Credit consumption by agent falls back to the Copilot Credit usage report API when the entitlement insight call is refused, unless -SkipCreditReport says not to.
+$script:RunCreditReport = -not $SkipCreditReport
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
@@ -496,13 +507,155 @@ function Get-HttpStatus {
     return 0
 }
 
-function Get-HttpErrorText {
+$HttpStatusNames = @{
+    200 = 'OK'; 202 = 'Accepted'; 204 = 'No Content'; 400 = 'Bad Request'; 401 = 'Unauthorized'; 403 = 'Forbidden'; 404 = 'Not Found'; 405 = 'Method Not Allowed'; 408 = 'Request Timeout'
+    409 = 'Conflict'; 410 = 'Gone'; 412 = 'Precondition Failed'; 422 = 'Unprocessable Entity'; 429 = 'Too Many Requests'; 500 = 'Internal Server Error'; 502 = 'Bad Gateway'
+    503 = 'Service Unavailable'; 504 = 'Gateway Timeout'
+}
+
+# Text that comes from a service response is untrusted. It is cut to one line of limited length, and anything that looks like a token or a signed address is replaced
+# before the text is shown, written to the API log or put in a finding.
+function Protect-ErrorText {
+    param([string]$Text, [int]$Max = 400)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $t = [regex]::Replace($Text, '[\x00-\x1F\x7F]+', ' ')
+    $t = [regex]::Replace($t, '(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer ***')
+    $t = [regex]::Replace($t, '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)?', '***')
+    $t = [regex]::Replace($t, '(?i)(https?://[^\s?#"''<>]+)[?#][^\s"''<>]*', '$1?***')
+    $t = [regex]::Replace($t, '(?i)\b(sig|sv|sas|access_token|refresh_token|id_token|client_secret|client_assertion|password|secret|token)\s*=\s*[^\s&"'',;]+', '$1=***')
+    $t = [regex]::Replace($t, '(?i)("(?:access_token|refresh_token|id_token|client_secret|client_assertion|password)"\s*:\s*)"[^"]*"', '$1"***"')
+    $t = ([regex]::Replace($t, '\s{2,}', ' ')).Trim()
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+# One readable line from an error body: the error code and message that the service sent, whichever of the usual shapes it uses (Power Platform API, Microsoft Graph,
+# Dataverse, Microsoft Entra ID or a problem document), or the plain text when the body is not JSON.
+function ConvertTo-ErrorSummary {
+    param([string]$Body, [string]$StatusName = '')
+    $b = ([string]$Body).Trim().TrimStart([char]0xFEFF).Trim()
+    if (-not $b) { return '' }
+    if ($b.StartsWith('{') -or $b.StartsWith('[')) {
+        $j = $null
+        try { $j = $b | ConvertFrom-Json } catch { Write-Verbose 'The error body is not valid JSON; the text is used as it is.' }
+        if ($j -is [System.Array]) { $j = @($j)[0] }
+        if ($null -ne $j -and $j -isnot [string]) {
+            $codes = New-Object System.Collections.ArrayList
+            $messages = New-Object System.Collections.ArrayList
+            $addCode = { param($v) $s = [string]$v; if ($s -and $s -notin $codes) { [void]$codes.Add($s) } }
+            $addMessage = { param($v) $s = [string]$v; if ($s -and $s -notin $messages) { [void]$messages.Add($s) } }
+            $err = Get-Prop $j 'error'
+            if ($err -is [string]) { & $addCode $err; & $addMessage (Get-Prop $j 'error_description') }
+            elseif ($null -ne $err) {
+                & $addCode (Get-Prop $err 'code'); & $addMessage (Get-Prop $err 'message')
+                foreach ($inner in @((Get-Prop $err 'innererror'), (Get-Prop $err 'innerError'), (Get-Prop $err 'inner'))) {
+                    if ($null -ne $inner -and $inner -isnot [string]) { & $addCode (Get-Prop $inner 'code'); & $addMessage (Get-Prop $inner 'message') }
+                }
+                foreach ($d in @(Get-Prop $err 'details' @())) { if ($null -ne $d -and $d -isnot [string]) { & $addCode (Get-Prop $d 'code'); & $addMessage (Get-Prop $d 'message') } }
+            }
+            foreach ($k in 'code', 'errorCode') { & $addCode (Get-Prop $j $k) }
+            foreach ($k in 'message', 'Message', 'errorMessage', 'detail', 'title') { & $addMessage (Get-Prop $j $k) }
+            # The code that only repeats the HTTP status adds nothing next to a more specific one.
+            $specific = @($codes | Where-Object { $_ -ne $StatusName })
+            if ($specific.Count -gt 0) { $codes = $specific }
+            $joined = ''
+            foreach ($m in $messages) { $joined = if ($joined) { $(if ($joined -match '[.!?]$') { "$joined $m" } else { "$joined. $m" }) } else { [string]$m } }
+            $msg = ([regex]::Replace($joined, '(?is)\s*Trace ID:.*$', '')).Trim()
+            $code = @($codes) -join '/'
+            if ($code -and $msg) { return "${code}: $msg" }
+            if ($code -or $msg) { return "$code$msg" }
+        }
+    }
+    if ($b.StartsWith('<')) { $b = [regex]::Replace($b, '(?s)<(script|style)\b.*?</\1>|<[^>]*>', ' ') }
+    return $b
+}
+
+# The body of a failed response. PowerShell 7 puts it in ErrorDetails; Windows PowerShell 5.1 does the same when the body is not empty, and the response itself
+# (a WebResponse stream or an HttpResponseMessage) is read as a second source so a body is not lost on either edition.
+function Read-HttpErrorBody {
     param($ErrorRecord)
     $t = $null
     try { $t = $ErrorRecord.ErrorDetails.Message } catch { Write-Verbose "No error details: $($_.Exception.Message)" }
-    if (-not $t) { $t = $ErrorRecord.Exception.Message }
-    if ($t -and $t.Length -gt 400) { $t = $t.Substring(0, 400) }
-    return $t
+    if ($t) { return [string]$t }
+    $r = $null
+    try { $r = $ErrorRecord.Exception.Response } catch { Write-Verbose "No response on the exception: $($_.Exception.Message)" }
+    if (-not $r) { return '' }
+    try {
+        if ($r.PSObject.Methods['GetResponseStream']) {
+            $s = $r.GetResponseStream()
+            if ($s -and $s.CanRead) {
+                if ($s.CanSeek) { [void]$s.Seek(0, [System.IO.SeekOrigin]::Begin) }
+                $reader = New-Object System.IO.StreamReader($s)
+                try { $buf = New-Object char[] 4096; $n = $reader.Read($buf, 0, $buf.Length); if ($n -gt 0) { return [string]::new($buf, 0, $n) } }
+                finally { $reader.Dispose() }
+            }
+        }
+        elseif ($r.PSObject.Properties['Content'] -and $r.Content -and $r.Content.PSObject.Methods['ReadAsStringAsync']) {
+            $s = [string]$r.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            if ($s.Length -gt 4096) { $s = $s.Substring(0, 4096) }
+            return $s
+        }
+    }
+    catch { Write-Verbose "The response body could not be read: $($_.Exception.Message)" }
+    return ''
+}
+
+# Small, safe details from the headers of a refused response that has no body: the error code header and the error of a WWW-Authenticate challenge (never its claims).
+function Get-HttpErrorHint {
+    param($ErrorRecord)
+    $h = $null
+    try { $h = $ErrorRecord.Exception.Response.Headers } catch { Write-Verbose "No response headers: $($_.Exception.Message)" }
+    if (-not $h) { return '' }
+    $parts = New-Object System.Collections.ArrayList
+    $code = Get-HeaderValue $h @('x-ms-error-code')
+    if ($code) { [void]$parts.Add("x-ms-error-code: $code") }
+    $auth = Get-HeaderValue $h @('WWW-Authenticate')
+    if ($auth) {
+        $e = [regex]::Match($auth, '(?i)\berror="([^"]{1,80})"')
+        $d = [regex]::Match($auth, '(?i)\berror_description="([^"]{1,200})"')
+        if ($e.Success) { [void]$parts.Add("WWW-Authenticate error: $($e.Groups[1].Value)") }
+        if ($d.Success) { [void]$parts.Add("($($d.Groups[1].Value))") }
+    }
+    return ($parts -join ' ')
+}
+
+# What the service said about a failed call, as one safe line: its error code and message, or an explicit statement when the body is empty. Without an HTTP response
+# (no connection, no host) the exception message is the only information there is.
+function Get-HttpErrorText {
+    param($ErrorRecord)
+    $status = Get-HttpStatus $ErrorRecord
+    $name = if ($HttpStatusNames.ContainsKey($status)) { $HttpStatusNames[$status] -replace ' ', '' } else { '' }
+    $text = ConvertTo-ErrorSummary (Read-HttpErrorBody $ErrorRecord) $name
+    if (-not $text) {
+        if ($status -gt 0) {
+            $text = 'The service returned no error details.'
+            $hint = Get-HttpErrorHint $ErrorRecord
+            if ($hint) { $text = "$text $hint" }
+        }
+        else { $text = [string]$ErrorRecord.Exception.Message }
+    }
+    return (Protect-ErrorText $text)
+}
+
+# "HTTP 403 Forbidden - InsufficientDelegatedPermissions: Application missing required delegated permissions: ..." for a failed call result.
+function Format-ApiFailure {
+    param($Result)
+    if (-not $Result) { return 'Not run' }
+    $s = [int]$Result.Status
+    $err = [string]$Result.Error
+    if ($s -le 0) { if ($err) { return $err } else { return 'No HTTP response' } }
+    $head = if ($HttpStatusNames.ContainsKey($s)) { "HTTP $s $($HttpStatusNames[$s])" } else { "HTTP $s" }
+    if ($err) { return "$head - $err" }
+    return $head
+}
+
+# The delegated permission names that an error message says the token is missing, for example "Application missing required delegated permissions: A.B.C".
+function Get-MissingPermission {
+    param([string]$Text)
+    $m = [regex]::Match([string]$Text, '(?i)missing required (?:delegated )?permissions?\b[^A-Za-z0-9]*(.{0,200})')
+    if (-not $m.Success) { return @() }
+    $names = foreach ($x in [regex]::Matches($m.Groups[1].Value, '[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z][A-Za-z0-9-]*){1,3}')) { $x.Value }
+    return @($names | Select-Object -Unique -First 6)
 }
 
 function Get-HeaderValue {
@@ -741,11 +894,30 @@ function Test-NextLink {
     return ($a.Scheme -eq 'https' -and -not $a.UserInfo -and $a.Port -eq $b.Port -and $a.DnsSafeHost -eq $b.DnsSafeHost)
 }
 
+# The text of a response body. A string is used as it is. Bytes (a non-text content type) are decompressed when they are gzip and read as UTF-8. A leading byte
+# order mark is dropped, because ConvertFrom-Json rejects it (the Copilot Credit usage report file starts with one).
+function ConvertTo-ResponseText {
+    param($Content)
+    $t = $Content
+    if ($Content -is [byte[]]) {
+        $bytes = $Content
+        if ($bytes.Length -ge 2 -and $bytes[0] -eq 0x1F -and $bytes[1] -eq 0x8B) {
+            $src = New-Object System.IO.MemoryStream(, $bytes)
+            $gzip = New-Object System.IO.Compression.GZipStream($src, [System.IO.Compression.CompressionMode]::Decompress)
+            $dst = New-Object System.IO.MemoryStream
+            try { $gzip.CopyTo($dst); $bytes = $dst.ToArray() }
+            finally { $gzip.Dispose(); $src.Dispose(); $dst.Dispose() }
+        }
+        $t = [System.Text.Encoding]::UTF8.GetString($bytes)
+    }
+    return ([string]$t).TrimStart([char]0xFEFF)
+}
+
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
         [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry,
-        [string]$Activity
+        [string]$Activity, [switch]$NoRetry
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
     if (-not (Test-TokenHost $Uri)) {
@@ -765,6 +937,8 @@ function Invoke-Api {
     $pages = 0
     $single = $null
     $maxRetries = 4
+    $lastHeaders = $null
+    $httpStatus = 200
     do {
         # -Activity names the step for the console: a long paged read says which page it is on and how many rows it has so far.
         if ($Activity -and $pages -gt 0) { Write-StepNote "${Activity}: reading page $($pages + 1), $($items.Count) row(s) so far, $(Format-Elapsed $sw.Elapsed) on this call..." }
@@ -775,13 +949,19 @@ function Invoke-Api {
                 $req = @{ Uri = $next; Method = $Method; Headers = $headers; UseBasicParsing = $true; ErrorAction = 'Stop' }
                 if ($null -ne $Body -and $Method -ne 'GET') { $req.Body = ($Body | ConvertTo-Json -Depth 20 -Compress); $req.ContentType = 'application/json' }
                 $resp = Invoke-WebRequest @req
-                if ($resp.Content) { $json = $resp.Content | ConvertFrom-Json }
+                $lastHeaders = $resp.Headers
+                $code = 0
+                try { $code = [int]$resp.StatusCode } catch { Write-Verbose "No status code on the response: $($_.Exception.Message)" }
+                if ($code -gt 0) { $httpStatus = $code }
+                $text = ConvertTo-ResponseText $resp.Content
+                if ($text) { $json = $text | ConvertFrom-Json }
                 break
             }
             catch {
                 $status = Get-HttpStatus $_
                 # -NoServerRetry is for optional reads that have a fallback: a 5xx there should fall back at once, not wait through four retries.
-                if (($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt $maxRetries) {
+                # -NoRetry is for a request that must not be sent twice (a report submission): the caller reads the refusal itself.
+                if (-not $NoRetry -and ($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt $maxRetries) {
                     $attempt++
                     $wait = Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)
                     Wait-ApiRetry -Seconds $wait -Attempt $attempt -MaxAttempts $maxRetries -Status $status -Activity $Activity
@@ -789,9 +969,10 @@ function Invoke-Api {
                 }
                 $msg = Get-HttpErrorText $_
                 $rid = ''
-                try { $rid = Get-HeaderValue $_.Exception.Response.Headers @('x-ms-correlation-request-id', 'request-id', 'x-ms-request-id', 'x-ms-correlation-id') } catch { Write-Verbose "Request id not available: $($_.Exception.Message)" }
+                $failHeaders = $null
+                try { $failHeaders = $_.Exception.Response.Headers; $rid = Get-HeaderValue $failHeaders @('x-ms-correlation-request-id', 'request-id', 'x-ms-request-id', 'x-ms-correlation-id') } catch { Write-Verbose "Request id not available: $($_.Exception.Message)" }
                 Add-ApiLog $Name $Method $Uri $status $false $sw.ElapsedMilliseconds $items.Count $msg $rid
-                return [pscustomobject]@{ Ok = $false; Status = $status; Error = $msg; Data = $null; Truncated = $false }
+                return [pscustomobject]@{ Ok = $false; Status = $status; Error = $msg; Data = $null; Truncated = $false; Headers = $failHeaders }
             }
         }
         $pages++
@@ -815,9 +996,9 @@ function Invoke-Api {
         else { $single = $json; $next = $null }
     } while ($next -and $pages -lt $MaxPages)
     $rows = if ($Paged) { $items.Count } else { 1 }
-    Add-ApiLog $Name $Method $Uri 200 $true $sw.ElapsedMilliseconds $rows ''
+    Add-ApiLog $Name $Method $Uri $httpStatus $true $sw.ElapsedMilliseconds $rows ''
     $data = if ($Paged) { , $items.ToArray() } else { $single }
-    return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = $data; Truncated = [bool]$next }
+    return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = $data; Truncated = [bool]$next; Headers = $lastHeaders; HttpStatus = $httpStatus }
 }
 
 function Invoke-InventoryQuery {
@@ -876,11 +1057,63 @@ function Add-Finding {
     [void]$script:Findings.Add($f)
 }
 
+function Get-TokenScope {
+    $key = ("https://$PowerPlatformApiHost").ToLower()
+    $tok = $null
+    if ($script:Auth.Method -eq 'Token') { $tok = $script:Auth.StaticToken }
+    elseif ($script:Auth.Tokens.ContainsKey($key)) { $tok = $script:Auth.Tokens[$key].Token }
+    if (-not $tok) { return @() }
+    $claims = ConvertFrom-Jwt $tok
+    return @(([string](Get-Prop $claims 'scp' '')).Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | Sort-Object)
+}
+
+# What to do about a refused Power Platform API call, from what the service said: a permission the token lacks is fixed on the app registration, a refusal that names
+# nothing is checked against the role and the consent. The permission and consent steps are the ones Microsoft Learn describes for a Power Platform API client app.
+function Get-PowerPlatformApiAdvice {
+    param([int]$Status, [string]$ErrorText)
+    if ($Status -eq 401) { return 'The Power Platform API rejected the token (HTTP 401). Run the script again to sign in, with a user account of the tenant you are reviewing (-TenantId).' }
+    $perm = @(Get-MissingPermission $ErrorText)
+    if ($perm.Count -eq 0 -and $ErrorText -notmatch 'InsufficientDelegatedPermissions') {
+        return 'The service refused the call and did not name a missing permission. Check that the signed-in user has the Power Platform Administrator or Global Administrator role assigned directly (a role that comes from a group does not count, and a Privileged Identity Management role must be activated), and, if you use your own app registration (-ClientId), that its Power Platform API delegated permissions have admin consent and that you signed in again after granting them. See "My app registration still gets 403" in the README.'
+    }
+    $name = if ($perm.Count -gt 0) { $perm -join ', ' } else { 'that the service reports as missing' }
+    $where = 'API permissions > Add a permission > APIs my organization uses > Power Platform API (application ID 8578e004-a5c6-46e7-913e-12f58912df43) > Delegated permissions'
+    $tail = 'select Grant admin consent, then run the script again so that it signs in again and gets a new token.'
+    if ($script:Auth.Method -eq 'Az') { return "The token does not carry the delegated permission $name. -AuthMethod Az signs in with the Azure PowerShell client, whose permissions you cannot change, so use -AuthMethod DeviceCode with your own app registration (-ClientId) that has it ($where), $tail" }
+    if ($script:Auth.Method -eq 'Token') { return "The token you supplied does not carry the delegated permission $name. Get a new token for an app registration that has it ($where) and has admin consent." }
+    if ($ClientId -eq '1950a258-227b-4e31-a9cf-717495945fc2') { return "The token does not carry the delegated permission $name. The default sign-in client (Azure PowerShell) is a Microsoft app whose permissions you cannot change, so supply your own app registration with -ClientId and add the permission to it ($where), $tail" }
+    return "The token does not carry the delegated permission $name. In your app registration add it ($where), $tail If Power Platform API is not in the list, create its service principal first (az ad sp create --id 8578e004-a5c6-46e7-913e-12f58912df43)."
+}
+
+function Get-ApiFailureAdvice {
+    param($Result, [string]$Source = '')
+    $default = 'Check permissions or endpoint availability, then verify this item manually.'
+    if (-not $Result) { return $default }
+    $s = [int]$Result.Status
+    if (($s -eq 401 -or $s -eq 403) -and $Source -like "$PowerPlatformApiHost*") { return "$(Get-PowerPlatformApiAdvice $s ([string]$Result.Error)) Then verify this item manually." }
+    return $default
+}
+
 function Add-Unavailable {
     param([string]$Id, [string]$Title, $ApiResult, [string]$Source, [string]$Severity, [string[]]$AlsoCovers = @())
-    $why = if ($ApiResult) { "HTTP $($ApiResult.Status): $($ApiResult.Error)" } else { 'Not run' }
+    $why = Format-ApiFailure $ApiResult
     Add-Finding -Id $Id -Title $Title -Status Unavailable -Detail $why -Source $Source -Severity $Severity -AlsoCovers $AlsoCovers `
-        -Recommendation 'Check permissions or endpoint availability, then verify this item manually.'
+        -Recommendation (Get-ApiFailureAdvice $ApiResult $Source)
+}
+
+# When calls to the Power Platform API were refused, the permissions that the token of this run carries are listed once in the limitations, so a permission that is
+# missing, or not yet consented when the run started, is visible at a glance. Permission names are not secrets; the token itself is never shown.
+function Add-TokenScopeLimitation {
+    $refused = @($script:ApiLog | Where-Object { -not $_.Ok -and ([int]$_.Status -eq 401 -or [int]$_.Status -eq 403) -and ([string]$_.Endpoint) -like "https://$PowerPlatformApiHost/*" })
+    if ($refused.Count -eq 0) { return }
+    $scopes = @(Get-TokenScope)
+    if ($scopes.Count -gt 0) {
+        $shown = (@($scopes | Select-Object -First 25) -join ', ')
+        if ($scopes.Count -gt 25) { $shown += ', ...' }
+        $text = "The access token of this run for $PowerPlatformApiHost carries $($scopes.Count) delegated permission(s): $shown."
+    }
+    else { $text = "The delegated permissions of the access token for $PowerPlatformApiHost could not be read (the token has no scp claim)." }
+    Add-Limitation 'Power Platform API' "$($refused.Count) call(s) to $PowerPlatformApiHost were refused (HTTP 401 or 403). $text When the service names the permission a call needs, its message is in the Error column of api-log.csv."
 }
 
 function Get-DaysSince {
@@ -2621,6 +2854,134 @@ function Get-AppReach {
     return [pscustomobject]@{ Rows = $rows.ToArray(); Environments = $envIds.Count; Failed = $fails }
 }
 
+# ---- Copilot credit consumption by agent: the Copilot Credit usage report (public preview)
+# The older entitlement insight call (GET licensing/entitlements/MCSMessages/resources) is marked deprecated in the Power Platform API reference, lists no delegated
+# permission, and can answer HTTP 403 with no message to a sign-in that Microsoft Learn says should work. Microsoft Learn documents the usage report API for this data
+# ("Tutorial: Download Copilot Credit usage reports programmatically"): submit a report (202 with Location and Retry-After), poll the operation until it succeeded,
+# download the JSON file. It is a POST only because the service builds the report asynchronously; it reads consumption and changes nothing in the tenant. It needs a
+# signed-in user with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role, so it is the fallback when the older call is refused.
+function New-CreditReportResult {
+    param([bool]$Ok, [int]$Status = 0, [string]$Message = '', [string]$Stage = '', $Items = @(), [string]$From = '', [string]$To = '', [int]$Rows = 0)
+    return [pscustomobject]@{ Ok = $Ok; Status = $Status; Error = $Message; Stage = $Stage; Data = $Items; Items = $Items; From = $From; To = $To; Rows = $Rows; Truncated = $false }
+}
+
+# The operation and file addresses come from the service, so a token is sent only to an https address on the Power Platform API host that is a report operation or file.
+function Resolve-CreditReportUrl {
+    param([string]$Location, [string]$Kind)
+    if ([string]::IsNullOrWhiteSpace($Location)) { return $null }
+    $l = $Location.Trim()
+    if ($l.StartsWith('/')) { $l = "https://$PowerPlatformApiHost$l" }
+    $u = $null
+    if (-not [uri]::TryCreate($l, [System.UriKind]::Absolute, [ref]$u)) { return $null }
+    if ($u.Scheme -ne 'https' -or $u.UserInfo -or $u.Fragment -or $u.Port -ne 443 -or $u.DnsSafeHost -ne ([string]$PowerPlatformApiHost).ToLower()) { return $null }
+    if ($u.AbsolutePath -notmatch "^/copilotstudio/licensing/reports/[A-Za-z]+/$Kind/[A-Za-z0-9._-]+$") { return $null }
+    return $u.AbsoluteUri
+}
+
+function Get-ReportWait {
+    param($Headers, [int]$Default = 60)
+    $v = Get-HeaderValue $Headers @('Retry-After')
+    $n = 0
+    if ($v -and [int]::TryParse($v, [ref]$n) -and $n -ge 1) { return [Math]::Min($n, 900) }
+    return $Default
+}
+
+# Waits in slices of up to 10 seconds and says what it waits for, so a wait of several minutes never looks like a hang.
+function Wait-CreditReport {
+    param([int]$Seconds)
+    Write-StepNote "Copilot Credit usage report: the service builds it in the background and asks to be checked again in $Seconds s; waiting."
+    $left = $Seconds
+    while ($left -gt 0) {
+        $slice = [Math]::Min($left, 10)
+        Start-Sleep -Seconds $slice
+        $left -= $slice
+        if ($left -gt 0) { Write-StepNote "Copilot Credit usage report: still waiting, $left s left." }
+    }
+}
+
+# Returns Ok with Items shaped like the rows of the older call (resourceId, environmentId, unit, consumed, metadata.Feature and metadata.ProductName), highest first,
+# or the stage that failed with the service's own status and message. Credits are the billed plus the non-billed credits of each row.
+function Get-CopilotCreditReport {
+    param([int]$Days)
+    $res = "https://$PowerPlatformApiHost"
+    $base = "$res/copilotstudio/licensing/reports/FeatureDetailsPerResource"
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $today = (Get-Date).ToUniversalTime().Date
+    # The service reports complete UTC days and keeps 30 days; 29 stays clear of the edge of that window.
+    $from = $today.AddDays(-[Math]::Max(1, [Math]::Min($Days, 29))).ToString('yyyy-MM-dd', $inv)
+    $to = $today.AddDays(-1).ToString('yyyy-MM-dd', $inv)
+    $sub = Invoke-Api -Name 'Licensing: Copilot Credit usage report, submit (FeatureDetailsPerResource)' -Method POST -Uri "${base}?api-version=$ApiVersion" -Body @{ startDate = $from; endDate = $to; granularity = 'Summary'; format = 'json' } -Resource $res -NoRetry
+    if (-not $sub.Ok) {
+        $msg = $sub.Error
+        if ($sub.Status -eq 429) { $ra = Get-HeaderValue $sub.Headers @('Retry-After'); if ($ra) { $msg = "$msg Retry-After: $(Protect-ErrorText $ra 20) seconds." } }
+        return (New-CreditReportResult $false $sub.Status $msg 'submit' -From $from -To $to)
+    }
+    $opUrl = Resolve-CreditReportUrl (Get-HeaderValue $sub.Headers @('Location')) 'operations'
+    if (-not $opUrl) { return (New-CreditReportResult $false 202 'The service accepted the report request but did not return a usable report operation address (Location header), so the report cannot be followed.' 'submit' -From $from -To $to) }
+    $wait = Get-ReportWait $sub.Headers
+    $waited = 0
+    $budget = 900
+    $done = $null
+    while ($null -eq $done) {
+        if ($waited + $wait -gt $budget) { return (New-CreditReportResult $false 0 "The report was still being generated after $waited s, so the run stopped waiting (limit $budget s). Run the script again later." 'poll' -From $from -To $to) }
+        Wait-CreditReport $wait
+        $waited += $wait
+        $p = Invoke-Api -Name 'Licensing: Copilot Credit usage report, status (FeatureDetailsPerResource)' -Uri $opUrl -Resource $res
+        if (-not $p.Ok) { return (New-CreditReportResult $false $p.Status $p.Error 'poll' -From $from -To $to) }
+        $state = [string](Get-Prop $p.Data 'status' '')
+        if ($state -eq 'Running') { $wait = Get-ReportWait $p.Headers; continue }
+        if ($state -eq 'Succeeded') { $done = $p; continue }
+        if ($state -eq 'Failed') { return (New-CreditReportResult $false 200 "The service could not generate the report: $(Protect-ErrorText ([string](Get-Prop $p.Data 'error' 'no reason given')) 200)" 'poll' -From $from -To $to) }
+        return (New-CreditReportResult $false 200 "The report operation returned an unexpected status ('$(Protect-ErrorText $state 40)')." 'poll' -From $from -To $to)
+    }
+    $fileName = [string](Get-Prop $done.Data 'fileName' '')
+    $fileUrl = Resolve-CreditReportUrl (Get-HeaderValue $done.Headers @('Location')) 'files'
+    if (-not $fileUrl -and $fileName -match '^[A-Za-z0-9._-]{1,200}$') { $fileUrl = "$base/files/${fileName}?api-version=$ApiVersion" }
+    if (-not $fileUrl) { return (New-CreditReportResult $false 200 'The report finished but the service returned no usable file address or file name.' 'download' -From $from -To $to) }
+    $d = Invoke-Api -Name 'Licensing: Copilot Credit usage report, download (FeatureDetailsPerResource)' -Uri $fileUrl -Resource $res
+    if (-not $d.Ok) { return (New-CreditReportResult $false $d.Status $d.Error 'download' -From $from -To $to) }
+    $rows = if ($null -eq $d.Data) { @() } else { @($d.Data) }
+    $items = New-Object System.Collections.ArrayList
+    $n = 0
+    foreach ($r in $rows) {
+        $n++
+        $billed = 0.0; $free = 0.0
+        $numeric = [double]::TryParse([string](Get-Prop $r 'BilledCredits' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$billed) -and [double]::TryParse([string](Get-Prop $r 'NonBilledCredits' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$free)
+        # A row without numeric credits is never read as zero: the whole file is refused.
+        if (-not $numeric) { return (New-CreditReportResult $false 200 "The report file does not have the documented shape: row $n has no numeric BilledCredits and NonBilledCredits, so no consumption was read." 'download' -From $from -To $to) }
+        $rid = [string](Get-Prop $r 'ResourceID' '')
+        if (-not $rid) { continue }
+        [void]$items.Add([pscustomobject]@{ resourceId = $rid; environmentId = [string](Get-Prop $r 'EnvironmentID' ''); unit = 'Credits'; consumed = ($billed + $free); metadata = [pscustomobject]@{ Feature = [string](Get-Prop $r 'Feature' ''); ProductName = [string](Get-Prop $r 'Product' '') } })
+    }
+    return (New-CreditReportResult $true 200 '' 'download' @($items | Sort-Object consumed -Descending) $from $to $n)
+}
+
+# The Not verified finding for 18.6 when the credit consumption could not be read: what each route answered, and what to do, from Microsoft Learn.
+function Add-CreditConsumptionUnavailable {
+    param($Insight, $Report, [bool]$ReportSkipped, [string]$Source)
+    $stageText = @{ submit = 'request'; poll = 'status check'; download = 'download' }
+    $insightText = Format-ApiFailure $Insight
+    if ($insightText -notmatch '[.!?]$') { $insightText += '.' }
+    $detail = "Entitlement insight (GET licensing/entitlements/MCSMessages/resources): $insightText"
+    if ($Report) {
+        $reportText = Format-ApiFailure $Report
+        if ($reportText -notmatch '[.!?]$') { $reportText += '.' }
+        $detail += " Copilot Credit usage report ($($stageText[$Report.Stage]), POST copilotstudio/licensing/reports/FeatureDetailsPerResource): $reportText"
+    }
+    elseif ($ReportSkipped) { $detail += ' The Copilot Credit usage report was not requested (-SkipCreditReport).' }
+    $role = 'The usage report API is the route Microsoft Learn documents for Copilot credit consumption by agent. It is in public preview, needs a signed-in user (not a service principal) with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role, and is not available in sovereign clouds.'
+    $old = 'The older entitlement insight call is marked deprecated in the Power Platform API reference and Microsoft Learn lists no delegated permission for it, so adding permissions to an app registration is not documented to change its result.'
+    $admin = 'Meanwhile, the same data is in the Power Platform admin center under Licensing > Copilot Studio.'
+    $rs = if ($Report) { [int]$Report.Status } else { 0 }
+    if ($Report -and $rs -eq 404) { $rec = "The Copilot Credit usage report is not available for this tenant or cloud (public preview; sovereign clouds are not supported). $old $admin" }
+    elseif ($Report -and $rs -eq 429) { $rec = "The service limits how often reports can be requested. Run the script again later, after the interval the service asked for. $admin" }
+    elseif ($Report -and ($rs -eq 401 -or $rs -eq 403)) { $rec = "$role Sign in as such a user and run the script again; if you already are one, see `"My app registration still gets 403`" in the README. $old $admin" }
+    elseif ($Report) { $rec = "The report did not finish ($($stageText[$Report.Stage])). Run the script again later and check api-log.csv for the details. $old $admin" }
+    elseif ($ReportSkipped) { $rec = "Run without -SkipCreditReport so the script can request the Copilot Credit usage report. $role $old $admin" }
+    else { $rec = "$(Get-ApiFailureAdvice $Insight $Source) $admin" }
+    Add-Finding -Id '18.6' -Title 'Copilot credit consumption by agent' -Status Unavailable -Detail $detail -Source $Source -Recommendation $rec
+}
+
 function Test-Usage {
     param($Inv, $EnvMap, $AgentView)
     $unusedPattern = 'unused|inactive|idle|not used|dormant|no traffic|without any traffic|without traffic'
@@ -2696,6 +3057,22 @@ function Test-Usage {
     $from = $since.ToString('yyyy-MM-dd'); $to = (Get-Date).ToString('yyyy-MM-dd')
     $c = Invoke-Api -Name 'Licensing: Copilot credit consumption by resource (MCSMessages)' -Uri "https://$PowerPlatformApiHost/licensing/entitlements/MCSMessages/resources?fromDate=$from&toDate=$to&pageSize=1000&api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -UseContinuationToken
     $srcC = 'api.powerplatform.com licensing/entitlements/MCSMessages/resources (entitlement insight)'
+    $usageSrc = 'Source: licensing entitlement insight, entitlement MCSMessages. Credits are billing consumption, a proxy for agent usage.'
+    $rep = $null
+    $insight = $c
+    # A refused or missing entitlement insight call falls back to the documented Copilot Credit usage report; any other failure (throttling, a server error) does not.
+    if (-not $c.Ok -and $script:RunCreditReport -and ($c.Status -eq 401 -or $c.Status -eq 403 -or $c.Status -eq 404)) {
+        Write-StepNote "Copilot credits: the entitlement insight call was refused ($(Format-ApiStatus $c)); requesting the Copilot Credit usage report instead. The service builds it in the background, so this can take several minutes."
+        $rep = Get-CopilotCreditReport -Days $UsageLookbackDays
+        if ($rep.Ok) {
+            $c = $rep
+            $from = $rep.From
+            $srcC = 'api.powerplatform.com copilotstudio/licensing/reports/FeatureDetailsPerResource (Copilot Credit usage report, preview)'
+            $usageSrc = 'Source: Copilot Credit usage report (FeatureDetailsPerResource, public preview); credits are the billed plus the non-billed credits of each report row. Credits are billing consumption, a proxy for agent usage.'
+            Add-Limitation 'Usage' "Copilot credit consumption was read from the Copilot Credit usage report (public preview) because the entitlement insight call was refused ($(Format-ApiStatus $insight)). It covers the complete UTC days from $($rep.From) to $($rep.To) and counts billed plus non-billed credits."
+        }
+        else { Write-StepNote "Copilot credits: the usage report did not finish at the $($rep.Stage) step ($(Format-ApiStatus $rep)). The run continues and finding 18.6 will be Not verified." }
+    }
     if ($c.Ok) {
         $items = New-Object System.Collections.ArrayList
         foreach ($i in @($c.Data)) {
@@ -2717,7 +3094,7 @@ function Test-Usage {
                 [pscustomobject]@{ Agent = $(if ($ag) { $ag.Agent } else { '(not matched to an agent) ' + $_.ResourceId }); Environment = $(if ($ag) { $ag.Environment } else { Get-EnvLabel $EnvMap $_.EnvironmentId }); Owner = $(if ($ag) { $ag.Owner } else { '' }); CreditsConsumed = [math]::Round($_.Consumed, 1); Unit = $_.Unit; Feature = $_.Feature; Product = $_.Product }
             })
         $script:AgentCredits = $byRes
-        Add-UsageList 'TopAgents' "Agents consuming the most Copilot credits (last $UsageLookbackDays days)" 'Source: licensing entitlement insight, entitlement MCSMessages. Credits are billing consumption, a proxy for agent usage.' @($rowsC | Select-Object -First $TopN) -Metric 'CreditsConsumed' -Group 'top'
+        Add-UsageList 'TopAgents' "Agents consuming the most Copilot credits (last $UsageLookbackDays days)" $usageSrc @($rowsC | Select-Object -First $TopN) -Metric 'CreditsConsumed' -Group 'top'
         $note = if ($items.Count -gt 0 -and $joined.Count -eq 0 -and @($AgentView).Count -gt 0) { ' None of the consumption resource IDs matched inventory agent IDs; confirm the ID mapping before trusting unused-agent results.' } else { '' }
         Add-Finding -Id '18.6' -Title 'Highest Copilot credit consumers' -Status Info -Severity 'High' -Source $srcC -Value "$($byRes.Count) resource(s) with consumption since $from; $($joined.Count) matched to inventory agents.$note" -Evidence @($rowsC | Select-Object -First $EvidenceRowLimit) `
             -Recommendation 'Confirm each top consumer has an owner, a cost center, authentication, an agent-level limit and a funded environment.'
@@ -2733,7 +3110,7 @@ function Test-Usage {
         [void]$sourceNotes.Add("Credit consumption rows: $($items.Count)")
     }
     else {
-        Add-Unavailable '18.6' 'Copilot credit consumption by agent' $c $srcC
+        Add-CreditConsumptionUnavailable -Insight $insight -Report $rep -ReportSkipped ((-not $script:RunCreditReport) -and ($insight.Status -eq 401 -or $insight.Status -eq 403 -or $insight.Status -eq 404)) -Source $srcC
         Add-Finding -Id '18.7' -Title 'Published agents with no consumption' -Status Unavailable -Source $srcC -Detail 'Consumption data was not available, so idle agents could not be determined. Fall back to Copilot Studio analytics or the PPAC Copilot Studio consumption report.'
     }
 
@@ -5527,14 +5904,18 @@ function Get-ApiHostClass {
 }
 
 function Get-FailureHint {
-    param([string]$HostName, $Status)
+    param([string]$HostName, $Status, [string]$ErrorText = '')
     $s = [int]$Status
     if ($s -eq 429) { return 'Throttled. Re-run later or lower the scan caps.' }
     if ($HostName -like 'Dataverse*') { if ($s -eq 401 -or $s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
     if ($HostName -like 'graph*') { if ($s -eq 401 -or $s -eq 403) { return 'Needs directory read rights (for example Global Reader). The Microsoft 365 Copilot checks also need Copilot-specific delegated permissions that the default sign-in client may not carry (see -ClientId). Use -SkipM365Copilot to skip only those, or -SkipEntra to skip all Graph checks.' } }
     if ($HostName -like '*bap*') { return 'Best-effort fallback with no api.powerplatform.com equivalent. Use -SkipLegacyApis to skip it.' }
     if ($HostName -like '*powerplatform*') {
-        if ($s -eq 401 -or $s -eq 403) { return 'Needs the Power Platform Administrator role (or equivalent) in the tenant.' }
+        if ($s -eq 401 -or $s -eq 403) {
+            $perm = @(Get-MissingPermission $ErrorText)
+            if ($perm.Count -gt 0) { return "The token lacks the delegated permission $($perm -join ', '). Add it to your app registration (Power Platform API delegated permissions), grant admin consent and run the script again." }
+            return 'Needs the Power Platform Administrator role (or equivalent) in the tenant. With your own app registration (-ClientId) it also needs Power Platform API delegated permissions with admin consent.'
+        }
         if ($s -eq 404) { return 'Preview endpoint not available in this tenant or region yet.' }
     }
     if ($s -eq 0) { return 'No token for this resource (AuthMethod Token only covers api.powerplatform.com) or no response.' }
@@ -5550,7 +5931,7 @@ function Get-ApiHealth {
     $failed = @($log | Where-Object { -not $_.Ok })
     $causes = @($failed | Group-Object { "$(Get-ApiHostClass $_.Endpoint)|$($_.Status)" } | Sort-Object Count -Descending | ForEach-Object {
             $g = @($_.Group); $first = $g[0]; $hostName = Get-ApiHostClass $first.Endpoint
-            [pscustomobject]@{ Host = $hostName; Cause = (Get-FailureCause $first.Status); Calls = $g.Count; Example = $first.Name; Error = $first.Error; WhatToDo = (Get-FailureHint $hostName $first.Status); RequestId = $first.RequestId }
+            [pscustomobject]@{ Host = $hostName; Cause = (Get-FailureCause $first.Status); Calls = $g.Count; Example = $first.Name; Error = $first.Error; WhatToDo = (Get-FailureHint $hostName $first.Status ([string]$first.Error)); RequestId = $first.RequestId }
         })
     $slow = @($log | Sort-Object { [double]$_.Ms } -Descending | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ Call = $_.Name; Ms = $_.Ms; Status = $_.Status } })
     return [pscustomobject]@{ Total = $log.Count; Ok = ($log.Count - $failed.Count); Failed = $failed.Count; Hosts = $byHost; Causes = $causes; Slowest = $slow }
@@ -9877,6 +10258,8 @@ function Invoke-Review {
         }
         Invoke-Step 'agent access control and sign-in (Dataverse)' '9.1' { Test-AgentAccessControl -EnvMap $envMap -AgentView $agentView }
     }
+
+    Add-TokenScopeLimitation
 
     if ($script:ExceptionsLoaded) {
         Invoke-Step 'accepted risks (exceptions file)' '1.5' {
