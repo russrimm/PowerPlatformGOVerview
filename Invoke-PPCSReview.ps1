@@ -538,6 +538,47 @@ function Get-RetryAfterSeconds {
     return $Default
 }
 
+# Progress lines for long steps. $ProgressPreference is silent in this script, so these are plain lines that also read well in a transcript or a pipeline log.
+function Write-StepNote {
+    param([string]$Text)
+    Write-Information "  $Text" -InformationAction Continue
+}
+
+function Format-Elapsed {
+    param([TimeSpan]$Span)
+    if ($Span.TotalMinutes -ge 1) { return ('{0}m {1:00}s' -f [int][Math]::Floor($Span.TotalMinutes), $Span.Seconds) }
+    return ('{0} s' -f [int][Math]::Floor($Span.TotalSeconds))
+}
+
+function Format-ApiStatus {
+    param($Result)
+    if ($Result.Status) { return "HTTP $($Result.Status)" }
+    return 'no HTTP response'
+}
+
+# Text that comes from a service response is shortened and stripped of control characters before it reaches the console.
+function ConvertTo-ConsoleText {
+    param([string]$Text, [int]$Max = 60)
+    $t = ($Text -replace '[\x00-\x1F\x7F]', ' ').Trim()
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+# Waits out a throttling or server-error retry in slices of up to 10 seconds and says what it is waiting for, so a long Retry-After never looks like a hang.
+function Wait-ApiRetry {
+    param([int]$Seconds, [int]$Attempt, [int]$MaxAttempts, [int]$Status, [string]$Activity)
+    $prefix = if ($Activity) { "${Activity}: " } else { '' }
+    $why = if ($Status -eq 429) { 'the service is throttling requests' } else { 'the service returned a server error' }
+    Write-StepNote "${prefix}HTTP $Status, $why; waiting $Seconds s before retry $Attempt of $MaxAttempts."
+    $left = $Seconds
+    while ($left -gt 0) {
+        $slice = [Math]::Min($left, 10)
+        Start-Sleep -Seconds $slice
+        $left -= $slice
+        if ($left -gt 0) { Write-StepNote "${prefix}still waiting, $left s left before retry $Attempt of $MaxAttempts." }
+    }
+}
+
 function Add-ApiLog {
     param($Name, $Method, $Uri, $Status, $Ok, $Ms, $Rows, $Err, $RequestId = '')
     $safe = ($Uri -replace '\?.*$', '')
@@ -682,7 +723,8 @@ function Get-AccessTokenFor {
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
-        [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry
+        [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry,
+        [string]$Activity
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $token = Get-AccessTokenFor $Resource
@@ -696,7 +738,10 @@ function Invoke-Api {
     $next = $Uri
     $pages = 0
     $single = $null
+    $maxRetries = 4
     do {
+        # -Activity names the step for the console: a long paged read says which page it is on and how many rows it has so far.
+        if ($Activity -and $pages -gt 0) { Write-StepNote "${Activity}: reading page $($pages + 1), $($items.Count) row(s) so far, $(Format-Elapsed $sw.Elapsed) on this call..." }
         $attempt = 0
         $json = $null
         while ($true) {
@@ -710,10 +755,10 @@ function Invoke-Api {
             catch {
                 $status = Get-HttpStatus $_
                 # -NoServerRetry is for optional reads that have a fallback: a 5xx there should fall back at once, not wait through four retries.
-                if (($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt 4) {
+                if (($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt $maxRetries) {
                     $attempt++
                     $wait = Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)
-                    Start-Sleep -Seconds $wait
+                    Wait-ApiRetry -Seconds $wait -Attempt $attempt -MaxAttempts $maxRetries -Status $status -Activity $Activity
                     continue
                 }
                 $msg = Get-HttpErrorText $_
@@ -1052,21 +1097,46 @@ function Test-TenantIsolation {
 }
 
 function Test-AdvisorRecommendations {
-    $r = Invoke-Api -Name 'Analytics: advisor recommendations' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Write-StepNote 'Advisor: reading recommendations. This can take several minutes in a large tenant or when the service throttles requests; the script is still working.'
+    $r = Invoke-Api -Name 'Analytics: advisor recommendations' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity 'Advisor: recommendations'
     $src = 'api.powerplatform.com analytics/advisorRecommendations (PPAC Actions page)'
     $names = @{}
-    $sc = Invoke-Api -Name 'Analytics: advisor scenarios' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/scenarios?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
+    Write-StepNote 'Advisor: reading scenario names...'
+    $sc = Invoke-Api -Name 'Analytics: advisor scenarios' -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/scenarios?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity 'Advisor: scenario names'
     if ($sc.Ok) { foreach ($x in @($sc.Data)) { $names[[string](Get-Prop $x 'scenario' '')] = [string](Get-Prop $x 'scenarioName' '') } }
-    if (-not $r.Ok) { Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return }
+    else { Write-StepNote "Advisor: scenario names could not be read ($(Format-ApiStatus $sc)); scenario IDs are used instead." }
+    if (-not $r.Ok) {
+        $denied = if ($r.Status -eq 401 -or $r.Status -eq 403) { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' } else { '' }
+        Write-StepNote "Advisor: the recommendations call failed ($(Format-ApiStatus $r)).$denied The Advisor findings will be Not verified and the run continues."
+        Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return
+    }
     $recs = @($r.Data)
-    if ($recs.Count -eq 0) { Add-Finding -Id '2.6' -Title 'Advisor recommendations' -Status Pass -Value 'No active recommendations' -Source $src; return }
+    if ($r.Truncated) { Write-StepNote "Advisor: the recommendation list was cut short after $($recs.Count) item(s), so later recommendations are not included." }
+    if ($recs.Count -eq 0) {
+        Write-StepNote "Advisor: no active recommendations (checked in $(Format-Elapsed $timer.Elapsed))."
+        Add-Finding -Id '2.6' -Title 'Advisor recommendations' -Status Pass -Value 'No active recommendations' -Source $src; return
+    }
+    Write-StepNote "Advisor: found $($recs.Count) recommendation(s); reading the resources behind each one..."
+    $index = 0; $read = 0; $failed = 0
     foreach ($rec in $recs) {
+        $index++
         $count = [int](Get-Prop $rec 'details.resourceCount' 0)
         $scen = [string](Get-Prop $rec 'scenario' 'unknown')
         $raw = @()
         if ($count -gt 0) {
-            $res = Invoke-Api -Name "Analytics: resources for $scen" -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/$([uri]::EscapeDataString($scen))/resources?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
-            if ($res.Ok) { $raw = @($res.Data) }
+            $where = "Advisor: recommendation $index of $($recs.Count) ($(ConvertTo-ConsoleText $(if ($names[$scen]) { $names[$scen] } else { $scen })))"
+            Write-StepNote "${where}: reading $count resource(s); $read read so far, $(Format-Elapsed $timer.Elapsed) elapsed..."
+            $res = Invoke-Api -Name "Analytics: resources for $scen" -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/$([uri]::EscapeDataString($scen))/resources?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity $where
+            if ($res.Ok) {
+                $raw = @($res.Data)
+                $read += $raw.Count
+                if ($res.Truncated) { Write-StepNote "${where}: the resource list was cut short after $($raw.Count) resource(s), so it is incomplete." }
+            }
+            else {
+                $failed++
+                Write-StepNote "${where}: the resource call failed ($(Format-ApiStatus $res)); this recommendation is reported without its resource list and the run continues."
+            }
         }
         $script:AdvisorData[$scen] = [pscustomobject]@{ Scenario = $scen; Name = [string]$names[$scen]; Count = $count; Resources = $raw }
         $ev = @($raw | Select-Object -First $EvidenceRowLimit | ForEach-Object {
@@ -1078,9 +1148,8 @@ function Test-AdvisorRecommendations {
         Add-Finding -Id '2.6' -Title "Advisor recommendation: $title" -Status $st -Value "$count resource(s); last refreshed $(if ($refreshed) { $refreshed } else { 'n/a' })" `
             -Source $src -Evidence $ev -Recommendation $(if ($count -gt 0) { 'Open the Actions page in PPAC and remediate the listed resources (managed environments only).' } else { '' })
     }
+    Write-StepNote "Advisor: collected $read resource(s) across $($recs.Count) recommendation(s) in $(Format-Elapsed $timer.Elapsed)$(if ($failed) { "; $failed resource call(s) failed" })."
 }
-
-# ------------------------------------------------------------------ checks: environments
 function Test-Environments {
     param($EnvMap, $Inv)
     $src = 'api.powerplatform.com resourcequery + environmentmanagement'
