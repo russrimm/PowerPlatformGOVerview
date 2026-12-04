@@ -1206,11 +1206,33 @@ function Test-Environments {
         -Recommendation 'Confirm every geography is approved for the data it holds and review cross-geo generative AI data movement.'
 }
 
+# Copilot and AI feature settings of the environment management settings call, named as on the Microsoft Learn API page. The properties that other checks read are not repeated here.
+$script:AiFeatureProperties = @(
+    @{ Product = 'Power Apps'; Names = @('powerApps_ChartVisualization', 'powerApps_CopilotChat', 'powerApps_EnableFormInsights', 'powerApps_FormPredictAutomatic', 'powerApps_FormPredictSmartPaste', 'powerApps_NLSearch') }
+    @{ Product = 'Dynamics 365 Customer Service'; Names = @('d365CustomerService_AIAgents', 'd365CustomerService_Copilot') }
+    @{ Product = 'Power Pages'; Names = @('powerPages_AllowIntelligentFormsCopilotForSites', 'powerPages_AllowListSummaryCopilotForSites', 'powerPages_AllowMakerCopilotsForExistingSites', 'powerPages_AllowMakerCopilotsForNewSites', 'powerPages_AllowProDevCopilotsForEnvironment', 'powerPages_AllowProDevCopilotsForSites', 'powerPages_AllowSearchSummaryCopilotForSites', 'powerPages_AllowSiteCopilotForSites', 'powerPages_AllowSummarizationAPICopilotForSites') }
+)
+
+# One row per AI feature setting that the service returned for the environment. Booleans show as On or Off; the Power Pages values are strings that Learn does not list, so they show as returned.
+function Get-AiFeatureSettingRow {
+    param($Environment, $Settings)
+    foreach ($g in $script:AiFeatureProperties) {
+        foreach ($n in $g.Names) {
+            $v = Get-Prop $Settings $n $null
+            if ($null -eq $v -or ([string]$v).Trim() -eq '') { continue }
+            $shown = if ($v -is [bool]) { if ($v) { 'On' } else { 'Off' } } else { ([string]$v).Trim() }
+            if ($shown.Length -gt 120) { $shown = $shown.Substring(0, 120) + '...' }
+            [pscustomobject]@{ EnvironmentId = $Environment.Id; Environment = $Environment.Name; Type = $Environment.Type; Product = $g.Product; Setting = $n; Value = $shown }
+        }
+    }
+}
+
 function Test-EnvironmentSettings {
     param($EnvMap)
     $allDv = @($EnvMap.Values | Where-Object { $_.DataverseId })
     $targets = @($allDv | Select-Object -First $MaxEnvironmentSettingsCalls)
     if ($targets.Count -eq 0) { return }
+    $aiRows = New-Object System.Collections.ArrayList
     if ($allDv.Count -gt $targets.Count) {
         Add-Limitation 'Environment settings' "Settings were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls)."
         $script:StepConfidence = 'Sample'
@@ -1223,6 +1245,7 @@ function Test-EnvironmentSettings {
         $s = @(Get-Prop $r.Data 'objectResult' @())
         if ($s.Count -eq 0) { $s = @($r.Data) }
         $x = $s[0]
+        foreach ($ai in @(Get-AiFeatureSettingRow $e $x)) { [void]$aiRows.Add($ai) }
         Add-EnvFact $e.Id 'ConvAudit' (Get-Prop $x 'copilotStudio_ConversationAuditLoggingEnabled' $null)
         [void]$rows.Add([pscustomobject]@{
                 Environment = $e.Name; Type = $e.Type; Id = $e.Id
@@ -1236,7 +1259,7 @@ function Test-EnvironmentSettings {
             })
     }
     $src = 'api.powerplatform.com environmentmanagement/environments/{id}/settings'
-    if ($failures -gt 0) { Add-Limitation 'Environment settings' "$failures of $($targets.Count) environment settings calls failed, so those environments are not assessed for audit logging, computer use or code apps." }
+    if ($failures -gt 0) { Add-Limitation 'Environment settings' "$failures of $($targets.Count) environment settings calls failed, so those environments are not assessed for audit logging, computer use, code apps or AI feature settings." }
     if ($rows.Count -eq 0) {
         Add-Finding -Id '14.1' -Title 'Environment management settings' -Status Unavailable -Detail "Settings call failed for all $($targets.Count) environments (see API log)." -Source $src
         return
@@ -1267,6 +1290,18 @@ function Test-EnvironmentSettings {
         Add-Finding -Id '7.5' -Title 'Code apps allowed in environments' -Status Info -Source $src -Value "$($cd.Count) environment(s) allow code apps" `
             -Recommendation 'Allow code apps only in governed environments with a review process for custom code.'
     }
+    if ($aiRows.Count -gt 0) {
+        $aiEnvCount = @($aiRows | ForEach-Object { $_.EnvironmentId } | Select-Object -Unique).Count
+        $paOn = @($aiRows | Where-Object { $_.Product -eq 'Power Apps' -and $_.Value -eq 'On' } | ForEach-Object { $_.EnvironmentId } | Select-Object -Unique).Count
+        $csOn = @($aiRows | Where-Object { $_.Product -eq 'Dynamics 365 Customer Service' -and $_.Value -eq 'On' } | ForEach-Object { $_.EnvironmentId } | Select-Object -Unique).Count
+        $ppSet = @($aiRows | Where-Object { $_.Product -eq 'Power Pages' } | ForEach-Object { $_.EnvironmentId } | Select-Object -Unique).Count
+        Add-Finding -Id '9.6' -Title 'AI feature settings in environments (Power Apps, Dynamics 365 Customer Service, Power Pages)' -Status Info -Source $src `
+            -Value "$aiEnvCount environment(s) returned AI feature settings: Power Apps features are on in $paOn, Dynamics 365 Customer Service Copilot or AI agents are on in $csOn, Power Pages Copilot settings were returned for $ppSet$note" `
+            -Evidence @($aiRows | Sort-Object Environment, Product, Setting | Select-Object Environment, Type, Product, Setting, Value) `
+            -Detail 'Read from the environment management settings call of the Power Platform API (preview), the same call as the audit logging and computer use checks. Setting names are the API property names. On and Off are the Boolean values returned; the Power Pages values are strings that Microsoft Learn does not list, so they are shown as returned. A setting the service does not return for an environment is not listed. This is an inventory with no pass or fail, because each customer decides which AI features to turn on.' `
+            -Recommendation 'Recommended: confirm that each AI feature is on or off on purpose for the data in that environment, and manage them by environment or environment group in the Copilot hub settings of the Power Platform admin center.'
+    }
+    else { Add-Limitation 'Environment settings' "None of the $($rows.Count) environments whose settings were read returned a Power Apps, Dynamics 365 Customer Service or Power Pages AI feature setting, so those settings are not listed." }
     $pp = @($rows | Where-Object { "$($_.PagesNonProdPublicSites)" -match '^(true|enabled|allow)' })
     if (@($rows | Where-Object { $null -ne $_.PagesNonProdPublicSites }).Count -gt 0) {
         Add-Finding -Id '7.9' -Title 'Public non-production Power Pages sites allowed' -Status $(if ($pp.Count -gt 0) { 'Warning' } else { 'Pass' }) -Source $src `
@@ -6469,6 +6504,7 @@ $WhyRules = @(
     @{ Id = '^9\.4$'; Title = 'sharing limits'; Why = 'Sharing limits control how widely an agent spreads and whether owners can add editors without an admin.' }
     @{ Id = '^9\.4$'; Why = 'Sharing an agent tenant-wide puts it in front of every user, guests included.' }
     @{ Id = '^9\.6$'; Title = 'Microsoft 365 Copilot web search'; Why = 'Web search lets Copilot use public web content, which Microsoft Learn says is handled under different terms than your Microsoft 365 data, so decide on purpose whether it is allowed.' }
+    @{ Id = '^9\.6$'; Title = 'AI feature settings'; Why = 'Copilot and AI assistance features can read and summarize the data in an environment, so each one should be on or off on purpose for the data it holds.' }
     @{ Id = '^9\.6$'; Why = 'Environment group rules for Copilot settings enforce one standard for agent behavior.' }
     @{ Id = '^9\.7$'; Title = 'secret'; Why = 'Secrets written into agent topics can be read by anyone who can edit or export the agent and are hard to rotate.' }
     @{ Id = '^9\.7$'; Why = 'HTTP requests from topics send data to external endpoints that data policies may not govern.' }
@@ -6648,6 +6684,9 @@ $Learn = @{
     PackageApi     = @('Agent 365 Package Management API overview', 'microsoft-365/copilot/extensibility/api/admin-settings/package/overview')
     CopilotLicense = @('License options for Microsoft Copilot', 'copilot/plan/copilot-license-options')
     CopilotUsageReport = @('Microsoft Copilot usage report', 'microsoft-365/admin/activity-reports/microsoft-365-copilot-usage')
+    CopilotHub     = @('Track, manage, and scale Copilot adoption in the Power Platform', 'power-platform/admin/copilot/copilot-hub')
+    PagesCopilotHub = @('Copilot hub for Power Pages', 'power-pages/admin/copilot-hub')
+    CSCopilotFeatures = @('Manage Copilot features in Customer Service', 'dynamics365/customer-service/administer/configure-copilot-features')
 }
 
 # First matching rule wins (checked in order); Title is an optional extra filter. Topic defaults fill up to three links.
@@ -6723,6 +6762,7 @@ $LearnRules = @(
     @{ Id = '^9\.4$'; Title = 'sharing limits'; Links = 'SharingLimits', 'CSShare', 'SecureDefault' }
     @{ Id = '^9\.4$'; Links = 'CSShare', 'CSSecurity' }
     @{ Id = '^9\.6$'; Title = 'Microsoft 365 Copilot web search'; Links = 'CopilotWebSearch', 'CopilotAdminCenter', 'PolicySettingApi' }
+    @{ Id = '^9\.6$'; Title = 'AI feature settings'; Links = 'CopilotHub', 'PagesCopilotHub', 'CSCopilotFeatures' }
     @{ Id = '^9\.6$'; Links = 'EnvGroupRules', 'CSSecurity' }
     @{ Id = '^9\.7$'; Title = 'secret'; Links = 'KeyVaultEnv', 'Secrets', 'CSSecurity' }
     @{ Id = '^9\.7$'; Links = 'CSDlp', 'EndpointFilter', 'CSSecurity' }

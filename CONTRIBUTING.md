@@ -55,6 +55,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 7. Each report section is its own page, with Next and Previous links in navigation order (runs without a tenant)
 .\tools\Test-ReportPaging.ps1
+
+# 8. The AI feature settings finding (9.6) behaves as expected, against made-up answers (runs without a tenant)
+.\tools\Test-EnvironmentSettings.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
