@@ -2602,8 +2602,8 @@ $SecretJson = '(?i)"(api[-_ ]?key|apikey|secret|client[-_]?secret|password|pwd|o
 $SecretYaml = '(?im)^[ \t]*(?:-[ \t]*)?(api[-_ ]?key|apikey|secret|client[-_]?secret|password|pwd|ocp-apim-subscription-key|x-api-key|authorization|access[-_]?token)\s*:\s*["'']?(?!=)(?!Topic\.|Global\.|System\.|Env\.)(?:Bearer\s+|Basic\s+)?[A-Za-z0-9\-_\.\/+=]{16,}'
 # Topic YAML is written by makers, so these patterns only let whitespace run on one line: a leading \s* would try every blank line again from every line start (minutes for 10,000 blank lines).
 $YamlUrlLine = '(?im)^[ \t]*url:[ \t]*(.+)$'
-# Matched on whole domain labels (and an optional port), so azure-exfil.example.net and teams.example.net do not count as Microsoft hosts.
-$MicrosoftHostPattern = '(^|\.)(microsoft\.com|microsoftonline\.com|office\.com|office365\.com|dynamics\.com|sharepoint\.com|powerapps\.com|powerautomate\.com|powerplatform\.com|windows\.net|azure\.com|azure\.net|azure-api\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|live\.com|bing\.com|msn\.com|skype\.com)(:\d+)?$'
+# Matched on whole domain labels (and an optional port), so azure-exfil.example.net and teams.example.net do not count as Microsoft hosts. The list covers the commercial, US government and China clouds.
+$MicrosoftHostPattern = '(^|\.)(microsoft\.com|microsoft\.us|microsoftonline\.com|microsoftonline\.us|microsoftonline\.cn|office\.com|office\.net|office\.us|office365\.com|office365\.us|outlook\.com|dynamics\.com|dynamics\.cn|microsoftdynamics\.us|appsplatform\.us|sharepoint\.com|sharepoint\.us|sharepoint\.cn|powerapps\.com|powerapps\.us|powerautomate\.com|powerplatform\.com|powerplatform\.us|powerbi\.com|windows\.net|azure\.com|azure\.us|azure\.cn|azure\.net|azure-api\.net|azure-apim\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|usgovcloudapi\.net|chinacloudapi\.cn|live\.com|bing\.com|msn\.com|skype\.com)(:\d+)?$'
 # Hosts that only name a schema or a short link, so a knowledge-source scan does not count them as websites.
 $SchemaHostPattern = '(^|\.)(aka\.ms|json-schema\.org|schema\.org|schemas\.microsoft\.com|schema\.management\.azure\.com|schemas\.openxmlformats\.org|schemas\.xmlsoap\.org|w3\.org)(:\d+)?$'
 
@@ -2648,7 +2648,8 @@ function Get-HostFromUrl {
     # The user name, password, query and fragment can hold secrets (https://user:pw@host or https://host?code=...), so only the host and port are returned.
     $h = ($m.Groups[1].Value -replace '[?#].*$', '')
     $h = $h.Substring($h.LastIndexOf('@') + 1).ToLower()
-    if ($h -notmatch '^(?:[\p{L}\p{N}._-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?$') { $h = [regex]::Match($h, '^[\p{L}\p{N}._-]*').Value }
+    # A colon that is not followed by a port is the end of a user name whose password had a slash in it (the match stops at the slash).
+    if ($h -notmatch '^\[' -and $h -match ':(?!\d{1,5}$)') { $h = $h.Substring(0, $h.IndexOf(':')) }
     return $h
 }
 

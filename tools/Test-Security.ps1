@@ -137,6 +137,7 @@ $leak = @{
     'https://host.example#frag=Frag3'                                   = 'host.example'
     'https://Host.Example:8443/path?x=1'                                = 'host.example:8443'
     'http://user:pa/ssWord4@host.example/'                              = 'user'
+    'https://{Topic.Host}.example.com/x'                                = '{topic.host}.example.com'
 }
 foreach ($k in $leak.Keys) {
     $h = Get-HostFromUrl $k
@@ -177,7 +178,7 @@ function Invoke-Api {
             [pscustomobject]@{ botcomponentid = 'c2'; name = 'Knowledge'; componenttype = '16'; data = $knowledge; _parentbotid_value = $botId })
     }
     elseif ($Name -like 'Dataverse: cloud flow definitions*') {
-        $uris = '{"actions":{"A":{"inputs":{"uri":"https://svc:S3cr3tPw@api.partner.example/x?code=QueryCode1"}},"B":{"inputs":{"uri":"https://azure-exfil.attacker.example/x"}},"C":{"inputs":{"uri":"https://teams.attacker.example/x"}},"D":{"inputs":{"uri":"https://graph.microsoft.com/v1.0/me"}},"E":{"inputs":{"uri":"https://login.windows.net/x"}}}}'
+        $uris = '{"actions":{"A":{"inputs":{"uri":"https://svc:S3cr3tPw@api.partner.example/x?code=QueryCode1"}},"B":{"inputs":{"uri":"https://azure-exfil.attacker.example/x"}},"C":{"inputs":{"uri":"https://teams.attacker.example/x"}},"D":{"inputs":{"uri":"https://graph.microsoft.com/v1.0/me"}},"E":{"inputs":{"uri":"https://login.windows.net/x"}},"F":{"inputs":{"uri":"https://graph.microsoft.us/v1.0/me"}},"G":{"inputs":{"uri":"https://logic-apis-westus.azure-apim.net/x"}},"H":{"inputs":{"uri":"https://contoso.sharepoint.us/sites/x"}},"I":{"inputs":{"uri":"https://login.microsoftonline.us/x"}}}}'
         $data = @([pscustomobject]@{ workflowid = 'w1'; name = 'Leaky flow'; statecode = 1; clientdata = $uris; modifiedon = '2026-01-01' })
     }
     [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = $data; Truncated = $false }
@@ -196,7 +197,7 @@ Assert-That ($knowRow.PublicSites -notmatch 'json-schema\.org') 'A schema host s
 $ext = @($script:Findings | Where-Object { $_.Id -eq '8.6' -and $_.Title -like 'Flows calling external*' })[0]
 $extHosts = if ($ext) { (@($ext.Evidence) | ForEach-Object { $_.ExternalHosts }) -join ',' } else { '' }
 Assert-That ($extHosts -match 'azure-exfil\.attacker\.example' -and $extHosts -match 'teams\.attacker\.example' -and $extHosts -match 'api\.partner\.example') "Look-alike hosts should count as external (found '$extHosts')."
-Assert-That ($extHosts -notmatch 'graph\.microsoft\.com|login\.windows\.net') "Microsoft hosts should not count as external (found '$extHosts')."
+Assert-That ($extHosts -notmatch 'graph\.microsoft\.com|login\.windows\.net|microsoft\.us|azure-apim\.net|sharepoint\.us|microsoftonline\.us') "Microsoft hosts, including US government cloud hosts, should not count as external (found '$extHosts')."
 Set-Item -Path Function:\Invoke-Api -Value $realInvokeApi
 
 # ---- 6. maker-written YAML cannot stall the scan
