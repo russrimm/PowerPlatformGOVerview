@@ -305,9 +305,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$TenantId,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*$')][string]$TenantId,
     [ValidateSet('DeviceCode', 'Az', 'Token')][string]$AuthMethod = 'DeviceCode',
-    [string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
+    [ValidatePattern('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')][string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
     [string]$AccessToken,
     [string]$OutputPath,
     [string]$ChecklistPath,
@@ -354,6 +354,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptVersion = '2.2.0'
 if ($PSVersionTable.PSVersion.Major -lt 7) { Write-Warning 'PowerShell 7 or later is recommended. Windows PowerShell 5.1 can fail on large inventory responses.' }
 if (-not $AccessToken -and $env:PPCS_ACCESS_TOKEN) { $AccessToken = $env:PPCS_ACCESS_TOKEN }
+if ($MyInvocation.BoundParameters.ContainsKey('AccessToken')) { Write-Warning 'A token passed with -AccessToken is visible in the shell history and in process listings. Set the PPCS_ACCESS_TOKEN environment variable instead.' }
 if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location).Path ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 if (-not $ChecklistPath) { $ChecklistPath = Join-Path $scriptDir 'PPCS-Checklist.csv' }
@@ -720,6 +721,26 @@ function Get-AccessTokenFor {
 }
 
 # ------------------------------------------------------------------ HTTP
+# A bearer token may only be sent to the hosts this run was set up for: the Power Platform API, BAP and Graph hosts, and Dataverse. The Dataverse URL of an
+# environment and every next link come from API responses, so they are checked here instead of being trusted.
+$DataverseHostPattern = '(^|\.)(dynamics\.com|dynamics\.cn|microsoftdynamics\.us|microsoftdynamics\.de|appsplatform\.us|eaglex\.ic\.gov|microsoft\.scloud)$'
+function Test-TokenHost {
+    param([string]$Url)
+    $u = $null
+    if ([string]::IsNullOrWhiteSpace($Url) -or -not [uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$u) -or $u.Scheme -ne 'https' -or $u.UserInfo) { return $false }
+    $h = $u.DnsSafeHost.ToLower()
+    foreach ($known in @($PowerPlatformApiHost, $BapApiHost, $GraphHost)) { if ($known -and $h -eq ([string]$known).ToLower()) { return $true } }
+    return ($h -match $DataverseHostPattern)
+}
+
+# A next link is followed only when it stays on the host of the request that returned it (over https), so a response can never send the token elsewhere.
+function Test-NextLink {
+    param([string]$Link, [string]$From)
+    $a = $null; $b = $null
+    if (-not [uri]::TryCreate($Link, [System.UriKind]::Absolute, [ref]$a) -or -not [uri]::TryCreate($From, [System.UriKind]::Absolute, [ref]$b)) { return $false }
+    return ($a.Scheme -eq 'https' -and -not $a.UserInfo -and $a.Port -eq $b.Port -and $a.DnsSafeHost -eq $b.DnsSafeHost)
+}
+
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
@@ -727,6 +748,11 @@ function Invoke-Api {
         [string]$Activity
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    if (-not (Test-TokenHost $Uri)) {
+        $refused = 'Refused: the address is not an https address on a Power Platform, Graph or Dataverse host this run is set up for, so no access token was sent.'
+        Add-ApiLog $Name $Method $Uri 0 $false 0 0 $refused
+        return [pscustomobject]@{ Ok = $false; Status = 0; Error = $refused; Data = $null; Truncated = $false }
+    }
     $token = Get-AccessTokenFor $Resource
     if (-not $token) {
         Add-ApiLog $Name $Method $Uri 0 $false 0 0 "No access token for $Resource"
@@ -780,6 +806,10 @@ function Invoke-Api {
                 $ct = Get-Prop $json 'continuationtoken'
                 if (-not $ct) { $ct = Get-Prop $json 'continuationToken' }
                 if ($ct) { $sep = if ($Uri.Contains('?')) { '&' } else { '?' }; $next = $Uri + $sep + 'continuationToken=' + [uri]::EscapeDataString([string]$ct) }
+            }
+            if ($next -and -not (Test-NextLink ([string]$next) $Uri)) {
+                Add-Limitation 'Security' "A next link that pointed to a different host, or not over https, was ignored for '$Name', so its results are incomplete. No access token was sent to it."
+                break
             }
         }
         else { $single = $json; $next = $null }
@@ -2741,8 +2771,13 @@ function Test-Usage {
 $script:AdminPrincipalIds = @{}
 
 $SecretJson = '(?i)"(api[-_ ]?key|apikey|secret|client[-_]?secret|password|pwd|ocp-apim-subscription-key|x-api-key|authorization|access[-_]?token)"\s*:\s*"(?![@\[])(?:Bearer\s+|Basic\s+)?[A-Za-z0-9\-_\.\/+=]{16,}"'
-$SecretYaml = '(?im)^\s*(?:-\s*)?(api[-_ ]?key|apikey|secret|client[-_]?secret|password|pwd|ocp-apim-subscription-key|x-api-key|authorization|access[-_]?token)\s*:\s*["'']?(?!=)(?!Topic\.|Global\.|System\.|Env\.)(?:Bearer\s+|Basic\s+)?[A-Za-z0-9\-_\.\/+=]{16,}'
-$MicrosoftHostPattern = '(microsoft|office|dynamics|sharepoint|powerapps|powerplatform|windows\.net|azure|live\.com|graph|bing|msn|skype|teams)'
+$SecretYaml = '(?im)^[ \t]*(?:-[ \t]*)?(api[-_ ]?key|apikey|secret|client[-_]?secret|password|pwd|ocp-apim-subscription-key|x-api-key|authorization|access[-_]?token)\s*:\s*["'']?(?!=)(?!Topic\.|Global\.|System\.|Env\.)(?:Bearer\s+|Basic\s+)?[A-Za-z0-9\-_\.\/+=]{16,}'
+# Topic YAML is written by makers, so these patterns only let whitespace run on one line: a leading \s* would try every blank line again from every line start (minutes for 10,000 blank lines).
+$YamlUrlLine = '(?im)^[ \t]*url:[ \t]*(.+)$'
+# Matched on whole domain labels (and an optional port), so azure-exfil.example.net and teams.example.net do not count as Microsoft hosts. The list covers the commercial, US government and China clouds.
+$MicrosoftHostPattern = '(^|\.)(microsoft\.com|microsoft\.us|microsoftonline\.com|microsoftonline\.us|microsoftonline\.cn|office\.com|office\.net|office\.us|office365\.com|office365\.us|outlook\.com|dynamics\.com|dynamics\.cn|microsoftdynamics\.us|appsplatform\.us|sharepoint\.com|sharepoint\.us|sharepoint\.cn|powerapps\.com|powerapps\.us|powerautomate\.com|powerplatform\.com|powerplatform\.us|powerbi\.com|windows\.net|azure\.com|azure\.us|azure\.cn|azure\.net|azure-api\.net|azure-apim\.net|azurewebsites\.net|azurefd\.net|azureedge\.net|usgovcloudapi\.net|chinacloudapi\.cn|live\.com|bing\.com|msn\.com|skype\.com)(:\d+)?$'
+# Hosts that only name a schema or a short link, so a knowledge-source scan does not count them as websites.
+$SchemaHostPattern = '(^|\.)(aka\.ms|json-schema\.org|schema\.org|schemas\.microsoft\.com|schema\.management\.azure\.com|schemas\.openxmlformats\.org|schemas\.xmlsoap\.org|w3\.org)(:\d+)?$'
 
 function Get-DataverseTargets {
     param($EnvMap)
@@ -2781,8 +2816,13 @@ function Get-DataverseAnnotation {
 function Get-HostFromUrl {
     param([string]$Url)
     $m = [regex]::Match($Url, 'https?://([^/\s"''\)\]]+)')
-    if ($m.Success) { return $m.Groups[1].Value.ToLower() }
-    return ''
+    if (-not $m.Success) { return '' }
+    # The user name, password, query and fragment can hold secrets (https://user:pw@host or https://host?code=...), so only the host and port are returned.
+    $h = ($m.Groups[1].Value -replace '[?#].*$', '')
+    $h = $h.Substring($h.LastIndexOf('@') + 1).ToLower()
+    # A colon that is not followed by a port is the end of a user name whose password had a slash in it (the match stops at the slash).
+    if ($h -notmatch '^\[' -and $h -match ':(?!\d{1,5}$)') { $h = $h.Substring(0, $h.IndexOf(':')) }
+    return $h
 }
 
 # The host name of a URL and nothing else: the user name, password, path and query can hold secrets (for example ?code=...).
@@ -3136,7 +3176,7 @@ function Test-DeepAgents {
                 if (-not $data) { continue }
                 if ($data -match 'HttpRequestAction') {
                     $http += ([regex]::Matches($data, 'HttpRequestAction')).Count
-                    foreach ($m in [regex]::Matches($data, '(?im)^\s*url:\s*(.+)$')) {
+                    foreach ($m in [regex]::Matches($data, $YamlUrlLine)) {
                         $u = $m.Groups[1].Value.Trim().Trim('"', "'")
                         if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1; if ($u -match '(?i)^http://' -and $hh -notmatch '^(localhost|127\.0\.0\.1)(:\d+)?$') { $plainHosts[$hh] = 1 } } else { $dynamic = $true } }
                     }
@@ -3151,8 +3191,9 @@ function Test-DeepAgents {
                     if ($data -match 'publicdatasource') { $classicPublic = $true }
                     foreach ($m in [regex]::Matches($data, 'https?://[^\s"''\)\]]+')) {
                         $hh = Get-HostFromUrl $m.Value
-                        if (-not $hh -or $hh -match 'schema|aka\.ms|json-schema') { continue }
-                        if ($hh -match 'sharepoint\.com$') { $sp[($m.Value -replace '[\?#].*$', '')] = 1 } else { $pub[$hh] = 1 }
+                        if (-not $hh -or $hh -match $SchemaHostPattern) { continue }
+                        $hostOnly = $hh -replace ':\d+$', ''
+                        if ($hostOnly -eq 'sharepoint.com' -or $hostOnly.EndsWith('.sharepoint.com')) { $sp[(($m.Value -replace '^(https?://)[^/]*@', '$1') -replace '[\?#].*$', '')] = 1 } else { $pub[$hh] = 1 }
                     }
                 }
                 if ($data -match $SecretYaml -or $data -match $SecretJson) { $secretComps += [string](Get-Prop $comp 'name' 'component') }
@@ -6518,6 +6559,23 @@ $$('table[data-limit]').forEach(applyLimit);applyFilters();
 '@
 }
 
+$script:JsMarker = "document.documentElement.className+=' js'"
+
+# Every report is one file with two inline scripts and inline styles, and it loads nothing, so the policy lets those two scripts run (by hash) and blocks every other
+# script, request, frame, image and form. It is a second line of defense: tenant text is HTML-encoded before it is written.
+function Get-CspMeta {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashes = foreach ($js in @($script:JsMarker, (Get-ReportJs))) {
+            # Browsers hash the script text after they normalize line endings, so the line endings of this file must not change the hash.
+            $text = $js.Replace("`r`n", "`n").Replace("`r", "`n")
+            "'sha256-" + [Convert]::ToBase64String($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))) + "'"
+        }
+    }
+    finally { $sha.Dispose() }
+    return "<meta http-equiv=""Content-Security-Policy"" content=""default-src 'none'; script-src $($hashes -join ' '); style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"">"
+}
+
 function Resolve-OwnerLabel {
     param($Id)
     $s = [string]$Id
@@ -6542,12 +6600,12 @@ function ConvertTo-CellText {
 function Format-StatusChip {
     param([string]$Status)
     $label = switch ($Status) { 'Unavailable' { 'Not verified' } 'Accepted' { 'Accepted risk' } default { $Status } }
-    return "<span class='chip s-$Status'>$(Format-Html $label)</span>"
+    return "<span class='chip s-$(Format-Html $Status)'>$(Format-Html $label)</span>"
 }
 
 function Format-SeverityChip {
     param([string]$Severity)
-    return "<span class='chip sev-$Severity' title='Severity if this is a gap'>$(Format-Html $Severity)</span>"
+    return "<span class='chip sev-$(Format-Html $Severity)' title='Severity if this is a gap'>$(Format-Html $Severity)</span>"
 }
 
 function Format-StackedBar {
@@ -7655,7 +7713,7 @@ function Write-Report {
     # The extra pages are built before the report so a problem building one is listed under Limitations.
     $pageHtml = Get-InsightPage $m
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style><script>document.documentElement.className+=' js'</script></head><body>")
+    [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style><script>$($script:JsMarker)</script></head><body>")
     [void]$sb.Append((Get-HtmlHero $m))
     # Each section is its own page. Without JavaScript the pages stay stacked, as before.
     $sections = @(
@@ -7684,6 +7742,7 @@ function Write-Report {
         # The banners are added after redaction so their wording can never be changed by it.
         $htmlText = (Protect-Html $htmlText).Replace('<!--ppcs-redaction-banner-->', (Get-RedactionBanner 'Cover')).Replace('<!--ppcs-redaction-footer-->', (Get-RedactionBanner 'Footer'))
     }
+    $htmlText = $htmlText.Replace('<!--ppcs-csp-->', (Get-CspMeta))
     [System.IO.File]::WriteAllText($html, $htmlText, (New-Object System.Text.UTF8Encoding($true)))
     $script:ExtraReports = [ordered]@{}
     foreach ($file in @($pageHtml.Keys)) {
@@ -8455,7 +8514,7 @@ function Get-HtmlPageHero {
 function Get-HtmlPage {
     param([string]$Title, [string]$Hero, [string]$Nav, [string]$Body, [string]$BodyClass)
     $foot = "<footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer>"
-    return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>$(Format-Html $Title)</title><style>$(Get-ReportCss)$(Get-InsightCss)</style></head><body class='$BodyClass'>$Hero$Nav<main class='wrap'>$Body</main>$foot<script>$(Get-ReportJs)</script></body></html>"
+    return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>$(Format-Html $Title)</title><style>$(Get-ReportCss)$(Get-InsightCss)</style></head><body class='$BodyClass'>$Hero$Nav<main class='wrap'>$Body</main>$foot<script>$(Get-ReportJs)</script></body></html>"
 }
 
 function Write-HtmlPage {
@@ -8465,6 +8524,7 @@ function Write-HtmlPage {
         # The banners are added after redaction so their wording can never be changed by it.
         $text = (Protect-Html $text).Replace('<!--ppcs-redaction-banner-->', (Get-RedactionBanner 'Cover')).Replace('<!--ppcs-redaction-footer-->', (Get-RedactionBanner 'Footer'))
     }
+    $text = $text.Replace('<!--ppcs-csp-->', (Get-CspMeta))
     [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($true)))
 }
 
@@ -8896,6 +8956,7 @@ $script:RedactionColumns = @(
     @{ Name = 'SharePointSites'; Kind = 'Host'; Split = $true }
     @{ Name = 'PublicSites'; Kind = 'Host'; Split = $true }
     @{ Name = 'HttpHosts'; Kind = 'Host'; Split = $true }
+    @{ Name = 'ExternalHosts'; Kind = 'Host'; Split = $true }
 )
 $script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator')
 
@@ -9324,7 +9385,7 @@ function Convert-HtmlText {
     foreach ($p in [regex]::Split($Html, '(?is)(<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<[^>]*>)')) {
         if ($p.Length -eq 0) { continue }
         if ($p[0] -eq '<') {
-            $skip = ($p -match '^<(script|style|!--)')
+            $skip = ($p -match '^<(script|style|!--|meta http-equiv="Content-Security-Policy")')
             if ($Scan) {
                 if (-not $skip -and $p.IndexOf('=') -ge 0) {
                     foreach ($am in $attr.Matches($p)) {
