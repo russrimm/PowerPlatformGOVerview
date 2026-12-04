@@ -1,0 +1,93 @@
+# Security model
+
+This page describes how `Invoke-PPCSReview.ps1` handles sign-in, tenant data and the files it writes, what was reviewed, and what risk is left. It is a description of a review, not a guarantee: a review cannot prove that no risk remains. To report a problem, see [SECURITY.md](../SECURITY.md).
+
+## What the script is
+
+A read-only PowerShell script that a Power Platform or Microsoft 365 administrator runs on their own machine against their own tenant. It signs the administrator in, reads configuration through Microsoft APIs, evaluates checks and writes a report folder. It does not run a service, accept connections, change anything in the tenant or send data anywhere except the Microsoft endpoints it reads from.
+
+## Threat model
+
+| Input | Who controls it | What could go wrong |
+|---|---|---|
+| Names, descriptions, owners and URLs of apps, flows, agents, environments, connectors, connections, topics and knowledge sources | **Any maker in the tenant.** Treat it as hostile. | Script in the report (`<script>`, event handler attributes, `javascript:` links); spreadsheet formulas in CSV files; credentials in a URL copied into the report; text that stalls a scan; a destination host named to look like a Microsoft host |
+| API responses (including next links and Dataverse URLs) | Microsoft services; untrusted for anything the script does with them | A response that steers the access token to another host |
+| Files in the history folder, the baseline folder, the exceptions file and the checklist CSV | The person who runs the script (and anyone who can write to those folders) | Forged trends; hostile text in a file the script reads |
+| The report and CSV files | Read by administrators and shared with others | Anything above, plus personal data and tenant details leaving the machine |
+
+Out of scope: a compromised machine or administrator account, a compromised Microsoft service, and what other people do with a report you share.
+
+## Sign-in and tokens
+
+- **Device code** (default): the script asks `login.microsoftonline.com` for a device code, the administrator signs in in a browser, and the script keeps the access and refresh tokens **in memory only**. The default client is the public Azure PowerShell client; you can use your own public-client app registration with `-ClientId`. The script never asks for a password or a client secret and has none.
+- **`-AuthMethod Az`** uses the `Az.Accounts` session. **`-AuthMethod Token`** uses a token you supply; prefer the `PPCS_ACCESS_TOKEN` environment variable to `-AccessToken`, because a command-line argument is visible in shell history and process listings (the script warns when you pass it).
+- **Least privilege.** The sign-in is delegated, so the script can read only what the signed-in person can read. Use a read-only role such as Power Platform Administrator for the Power Platform checks and Global Reader for the Microsoft Entra checks (see [Access required](../README.md#access-required)). The script asks for `<resource>/.default`, so the effective scopes are whatever your app registration or the default client has consent for. The script itself only reads.
+- **Where a token can go.** `Invoke-Api` is the only function that attaches an access token. It checks the address before every request (`Test-TokenHost`): it must be `https`, must not carry a user name, and must be the Power Platform API, BAP or Graph host this run was started with, or a Dataverse host (`dynamics.com`, `dynamics.cn`, `microsoftdynamics.us`, `microsoftdynamics.de`, `appsplatform.us`, `eaglex.ic.gov`, `microsoft.scloud`; the Dataverse URL of an environment comes from an API response). Otherwise it refuses, asks for no token and logs the refusal in `api-log.csv`. A next link (`@odata.nextLink`) is followed only when it is `https` on the same host and port as the request that returned it; otherwise paging stops, the result is marked incomplete and a Security limitation is recorded. The `Authorization` header is not forwarded on a redirect to another host: this was verified for this review on PowerShell 7.7 and Windows PowerShell 5.1 with a local test server, and it is not part of the CI tests.
+- **What is never written.** Tokens, refresh tokens and `Authorization` headers are not written to a file, the API log or the console. `api-log.csv` records the endpoint without its query string, the status, timings, a request ID and up to 400 characters of the error text the service returned.
+- The optional `Az.Accounts`, Power Apps admin, MSCommerce and MicrosoftTeams modules keep their own sign-in caches, which this script does not control.
+
+## What the script writes
+
+Everything goes into one folder: `-OutputPath`, or `PPCS-Review-<timestamp>` in the current directory. **The folder is created with the permissions it inherits, and the script does not change them.**
+
+| Files | What they hold | Sensitive because |
+|---|---|---|
+| `report.html`, `executive-overview.html`, `drift-report.html` | Findings, evidence tables, limitations, the signed-in user and the tenant ID | Names of users, environments, agents, apps and flows; hosts that agents and flows call |
+| `findings.csv`, `findings.json`, `findings-register.csv`, `evidence\*.csv`, `usage-*.csv`, `agent-risk-register.csv`, `environment-profile.csv`, `checklist-coverage.csv`, `accepted-risks.csv`, `drift-*.csv`, `run-summary.json` | The same data in machine-readable form | Same as above, plus owner display names and account IDs |
+| `owner-outreach.csv`, `workitems-azure-devops.csv`, `workitems-jira.csv` | Hand-off files | User principal names of owners |
+| `api-log.csv` | Every API call: endpoint path (no query string), status, request ID, error text | Environment and resource IDs in paths; error text from the service |
+| The redaction map (only with `-RedactionMapPath`, written **outside** the output folder) | Each pseudonym with the real value | It is the key to un-redact; keep it private |
+
+Treat the folder as confidential. Store it in a protected location (not a shared or synced folder that others can read), do not commit it (`.gitignore` excludes `PPCS-Review-*/`, `redaction-map*.csv` and exception files), and delete it when you no longer need it. The script reads earlier run folders (`-HistoryPath`, `-BaselinePath`) and never changes them.
+
+The console shows the signed-in user and tenant ID (`Signed in as ...`) and progress text. **Console output and PowerShell transcripts are not redacted.**
+
+## Hardening of the output
+
+- **HTML.** Every tenant string is encoded with `Format-Html` (`WebUtility.HtmlEncode`, which also encodes quotes) before it is written into the report, including attribute values. Tenant text is never written into a script, an `href` or `src`, a class name or a selector. The only links are in-page anchors, the `evidence\` CSV files, Microsoft Learn pages and two links to the author's profile and a third-party governance tool, all opened with `rel="noopener noreferrer"`. The page loads nothing from the network.
+- **Script.** The report script has no `innerHTML`, `document.write` or `eval`. The address hash is decoded and used only to look up an element by ID (`getElementById`), never to build a selector or markup. Search and sorting read `textContent`.
+- **Content-Security-Policy.** Every HTML file carries a `<meta http-equiv="Content-Security-Policy">` that allows the two inline scripts by hash and blocks every other script, request, frame, image (except `data:`), font, object, form and `<base>`: `default-src 'none'; script-src 'sha256-...'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`. Inline styles are still allowed because the report uses them. The policy is a second line of defense; encoding is the first. It is added after redaction, so redaction cannot alter it.
+- **CSV.** Every CSV goes through `Export-SafeCsv`. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is written with a leading apostrophe, so a spreadsheet shows it as text instead of running it as a formula. **The apostrophe is part of the cell in the file**: a script that reads these CSV files and needs the original text should strip a leading apostrophe. Numbers and dates are not changed.
+- **File names** are `<finding key>-<check ID>-<slug>.csv`, where the slug holds only letters, digits and dashes and is at most 50 characters, so tenant text cannot form a path.
+- **Credentials in URLs.** Where evidence names a destination (agent HTTP request nodes, knowledge sources, flow actions, service endpoints), only the host and port are recorded. The user name, password, query string and fragment are dropped, and the secret scans report that a secret exists, never its value. Hosts are classified (Microsoft or not, schema host or not) on whole domain labels, so `azure-exfil.example.net` counts as an outside host.
+- **Bounded work.** The patterns that scan maker-written topic YAML do not backtrack across blank lines (they took minutes on 10,000 blank lines before). Paging stops after a page cap, retries are limited to four with a wait of at most two minutes, evidence rows are capped (`-EvidenceRowLimit`), and Dataverse scans are capped (`-MaxDataverseEnvironments`, `-MaxAgentComponentsPerEnvironment`, `-MaxFlowDefinitionsPerEnvironment`).
+
+## Redaction (`-Redact`)
+
+`-Redact` replaces names, accounts, GUIDs, URLs and hosts that the script collected with consistent pseudonyms in every file it writes, and then scans the output folder for anything it registered (and for emails, GUIDs and tenant hosts) and warns if a value survived. It is **best effort**:
+
+- A name that is an ordinary word (for example `Production` or `Test`), or a word the report's own text uses, is not replaced.
+- Free text that names something the script did not collect (for example text a person typed into an exceptions reason, or a topic name inside an error message) can survive. Read the files before you share them.
+- The console output, the PowerShell transcript and the redaction map are not redacted (the map holds the real values on purpose).
+- Evidence columns that hold names need to be registered in `$script:RedactionColumns`; a new column that is not registered is not replaced until it is.
+
+See [Sharing a report safely](../README.md#sharing-a-report-safely) for the full description.
+
+## Supply chain and CI
+
+- `.github/workflows/validate.yml` runs with `permissions: contents: read`, on `push` to `main` and on `pull_request` (not `pull_request_target`), uses no secrets, does not put `github.event.*` values into a `run:` step, pins `actions/checkout` to a commit and does not persist credentials. PSScriptAnalyzer is installed at a fixed version. Dependabot proposes updates to the pinned action.
+- The tests in `tools\` use made-up data and temporary folders and make no network calls. `Export-CheckTable.ps1 -CheckLinks` (not run in CI) sends GET requests, without redirects or credentials, to the Microsoft Learn links in this repository.
+- **Distribution.** The script is not code-signed and no hash is published, and it runs with a signed-in administrator's permissions. Read the script (it is plain text) or pin a commit you reviewed before you run it in a production tenant, download it from this repository only, and run `Unblock-File` only after you have looked at it. No instruction in this repository tells you to run code from a URL.
+
+## What was reviewed
+
+Review of version 2.2.0 plus the changes in this pull request, by reading the code and running tests with made-up hostile data. It covered: sign-in and token handling; every `Invoke-WebRequest` and `Invoke-RestMethod` call and the hosts they reach; HTML, JavaScript and CSV output for injection from tenant text; query, command and path construction; file names and the output folder; redaction coverage; regular expressions applied to tenant text; the GitHub Actions workflow, tests and helper scripts; documentation instructions; the working tree and all 77 revisions of the Git history for secrets, tokens and personal data (none found); and the `.docx` and `.pptx` files (no macros, external links or personal metadata). The hostile-data tests run in CI (`tools\Test-Security.ps1`), and the generated pages were also loaded in Microsoft Edge to confirm that no script runs, that the Content-Security-Policy does not block the report's own script, and that paging, search, sorting and the Owner column still work.
+
+## Residual risks and what is not verified
+
+- **Live tenants.** The checks were exercised against mocked answers. The new address rules (same-host next links, the Dataverse host list) were not run against a live tenant. If a Microsoft API returns a next link on another host, the run records a Security limitation and the result is incomplete rather than following it; a Dataverse URL on a domain that is not in the list is refused (shown as an API call that failed in `api-log.csv`). Tell the maintainer if that happens in your cloud.
+- **The output folder is not encrypted or access-controlled by the script.** Anyone who can read it can read the tenant details in it.
+- **Redaction is best effort** (see above), and console output is not redacted.
+- **A hostile name can still be misleading.** Encoding stops it from running, but a maker can name an agent to look like something else, and a report is only as accurate as the data the APIs return.
+- **Knowledge-source URLs are recorded without their query string and user name, but their path is kept.** A SharePoint sharing link keeps the part of its path that identifies the share, so treat the evidence as confidential.
+- **History and baseline folders are trusted for numbers.** Text from them is encoded like any other, but someone who can write to the folder that holds earlier runs can forge the trend charts.
+- **Server-controlled waits.** A service that always answers `429` with a long `Retry-After` can slow a run (four retries per call, at most two minutes each).
+- **Supply chain.** The script is distributed as plain text from a Git repository without a signature. The one shared dependency is the public Azure PowerShell client ID used by default for device-code sign-in.
+- **Git history.** The sample report in `docs/sample-report` came from a real tenant and was redacted by hand. An earlier commit (`b8a15ed`) contains one agent name that resembles a customer name; it was removed from the current file, and the history was not rewritten.
+
+## Tests
+
+```powershell
+.\tools\Test-Security.ps1          # hostile text, CSV formulas, token hosts, credentials in URLs, regex run time, CSP hashes
+.\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile   # also keep the generated pages so you can open them in a browser
+```
