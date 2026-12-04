@@ -12,7 +12,11 @@
       3. a refused resource call, a refused recommendations call (401 or 403), an empty result and a list that is cut at the page limit each print a clear
          message that says the run continues;
       4. nothing printed holds a token, a query string or a URL, and text from the service is stripped of control characters and shortened;
-      5. the findings, their evidence, the Advisor data and the API log are exactly what the Advisor step produced before the console output was added.
+      5. the findings, their evidence, the Advisor data and the API log are exactly what the Advisor step produced before the console output was added;
+      6. a recommendation whose resources call answers HTTP 400 "does not support resource listing" (a tenant-level recommendation, with the apostrophes
+         JSON-escaped as \u0027 as the service sends them) is not a failure: it prints one calm line, keeps its finding (with the Actions page as the place
+         to act), is counted apart in the completion line, adds no limitation, and leaves the other recommendations alone, while any other 400, a 403 and a
+         500 are still reported as failed resource calls.
     It exits with code 1 when anything is wrong. It runs in CI.
 
 .PARAMETER Show
@@ -66,6 +70,12 @@ $script:Slept = New-Object System.Collections.Generic.List[int]
 $script:Flaky = 0
 $esc = [string][char]27
 $longName = "High usage $esc[31mapps" + ('x' * 100)
+# The body exactly as the service sends it: the apostrophes are JSON-escaped as \u0027 (single quotes keep the backslashes literal).
+$noListBody = '{"error":{"code":"BadRequest","message":"Recommendation \u0027MissingCatchAllEnvironmentRoutingRuleForPPAC\u0027 does not support resource listing."}}'
+function Get-MockRecommendation {
+    param([string]$Scenario, [int]$Count)
+    @{ scenario = $Scenario; details = @{ resourceCount = $Count; lastRefreshedTimestamp = '2026-01-02T03:04:05Z' } }
+}
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token-TOPSECRET' }
 function Start-Sleep { [CmdletBinding()] param([int]$Seconds, [int]$Milliseconds) $script:Slept.Add($Seconds) }
 function Get-MockResponse {
@@ -77,6 +87,11 @@ function Get-MockResponse {
                     @{ scenario = 'UnusedApps'; scenarioName = 'Unused apps' }
                     @{ scenario = 'HighUsageApps'; scenarioName = $longName }
                     @{ scenario = 'BrokenScenario'; scenarioName = 'Broken scenario' }
+                    @{ scenario = 'TenantWide'; scenarioName = 'Tenant routing rule' }
+                    @{ scenario = 'TenantWideTwo'; scenarioName = 'Tenant setting' }
+                    @{ scenario = 'OtherBadRequest'; scenarioName = 'Other bad request' }
+                    @{ scenario = 'ForbiddenWithText'; scenarioName = 'Forbidden scenario' }
+                    @{ scenario = 'ServerBroken'; scenarioName = 'Server broken' }
                 ) } }
     }
     if ($Path -match '/advisorRecommendations/(?<s>[^/]+)/resources$') {
@@ -90,6 +105,11 @@ function Get-MockResponse {
                 return @{ Body = @{ value = @(@{ resourceName = 'App D'; resourceType = 'canvasapp'; environmentName = 'Env 1'; resourceUsage = 900 }, @{ resourceName = 'App E'; resourceType = 'canvasapp'; environmentName = 'Env 1'; resourceUsage = 800 }) } }
             }
             'BrokenScenario' { return @{ Status = 403 } }
+            'TenantWide' { return @{ Status = 400; ErrorBody = $noListBody } }
+            'TenantWideTwo' { return @{ Status = 400; ErrorBody = $noListBody.Replace('MissingCatchAllEnvironmentRoutingRuleForPPAC', 'AnotherTenantScenario') } }
+            'OtherBadRequest' { return @{ Status = 400; ErrorBody = '{"error":{"code":"BadRequest","message":"The scenario value is not valid."}}' } }
+            'ForbiddenWithText' { return @{ Status = 403; ErrorBody = $noListBody } }
+            'ServerBroken' { return @{ Status = 500 } }
             'Endless' {
                 $n = 1; if ($Query -match '[&?]n=(\d+)') { $n = [int]$Matches[1] + 1 }
                 return @{ Body = @{ value = @(@{ resourceName = "App $n"; resourceType = 'canvasapp'; environmentName = 'Env 1'; resourceUsage = 1 }); nextLink = "${base}/Endless/resources?api-version=2024-10-01&n=$n" } }
@@ -99,6 +119,12 @@ function Get-MockResponse {
     if ($Path -match '/advisorRecommendations$') {
         if ($script:Mode -eq 'denied') { return @{ Status = 403 } }
         if ($script:Mode -eq 'empty') { return @{ Body = @{ value = @() } } }
+        if ($script:Mode -eq 'tenant') {
+            return @{ Body = @{ value = @((Get-MockRecommendation 'UnusedApps' 2), (Get-MockRecommendation 'TenantWide' 1), (Get-MockRecommendation 'NoActivity' 0)) } }
+        }
+        if ($script:Mode -eq 'mixed') {
+            return @{ Body = @{ value = @((Get-MockRecommendation 'TenantWide' 1), (Get-MockRecommendation 'OtherBadRequest' 1), (Get-MockRecommendation 'ForbiddenWithText' 3), (Get-MockRecommendation 'ServerBroken' 2), (Get-MockRecommendation 'TenantWideTwo' 4), (Get-MockRecommendation 'UnusedApps' 2)) } }
+        }
         if ($script:Mode -eq 'endless') { return @{ Body = @{ value = @(@{ scenario = 'Endless'; details = @{ resourceCount = 5000; lastRefreshedTimestamp = '2026-01-02T03:04:05Z' } }) } } }
         if ($Query -match 'SECRETSKIP1') {
             return @{ Body = @{ value = @(
@@ -119,7 +145,16 @@ function Invoke-WebRequest {
     $u = [uri]$Uri
     if ($script:Flaky -gt 0) { $script:Flaky--; throw (New-Object FakeAdvisorHttpException(503, $null)) }
     $r = Get-MockResponse $u.AbsolutePath $u.Query
-    if ($r.Status -and $r.Status -ne 200) { throw (New-Object FakeAdvisorHttpException($r.Status, $r.RetryAfter)) }
+    if ($r.Status -and $r.Status -ne 200) {
+        $ex = New-Object FakeAdvisorHttpException($r.Status, $r.RetryAfter)
+        if ($r.ErrorBody) {
+            # The response body reaches the script as ErrorDetails.Message, as it does from the real cmdlet.
+            $er = New-Object System.Management.Automation.ErrorRecord($ex, 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $Uri)
+            $er.ErrorDetails = New-Object System.Management.Automation.ErrorDetails($r.ErrorBody)
+            $PSCmdlet.ThrowTerminatingError($er)
+        }
+        throw $ex
+    }
     [pscustomobject]@{ StatusCode = 200; Content = ($r.Body | ConvertTo-Json -Depth 10 -Compress) }
 }
 
@@ -211,6 +246,86 @@ Assert-That (Test-Line $lines 'recommendation 1 of 1 \(Endless\): reading page 1
 Assert-That (Test-Line $lines 'recommendation 1 of 1 \(Endless\): the resource list was cut short after 100 resource\(s\), so it is incomplete\.$') 'The cut-short message is missing'
 Assert-That (Test-Line $lines '^  Advisor: collected 100 resource\(s\) across 1 recommendation\(s\) in ') 'The completion line after a cut-short list is missing'
 Assert-NoSecret $lines 'endless'
+
+# ---- 6: a tenant-level recommendation has no resource list; that is expected, not a failure
+function Get-MockApiResult { param([int]$Status, [string]$Text) [pscustomobject]@{ Ok = $false; Status = $Status; Error = $Text; Data = $null; Truncated = $false } }
+Initialize-TestState 'tenant'
+$lines = Get-ConsoleLine { Test-AdvisorRecommendations }
+if ($Show) { "`n--- console lines with a tenant-level recommendation ---" | Out-Host; $lines | Out-Host; '---' | Out-Host }
+Assert-That (Test-Line $lines '^  Advisor: recommendation 2 of 3 \(Tenant routing rule\): Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read\.$') 'The calm line for a recommendation without a resource list is missing'
+Assert-That (-not (Test-Line $lines 'failed|denied|error')) 'A recommendation without a resource list must not print a failure-like line'
+Assert-That (Test-Line $lines '^  Advisor: collected 3 resource\(s\) across 3 recommendation\(s\) in (\d+ s|\d+m \d\ds); 1 recommendation has no resource list\.$') 'The completion line should count the recommendation without a resource list apart and report no failure'
+Assert-NoSecret $lines 'tenant-level'
+$f = @($script:Findings)
+$byTitle = @{}; foreach ($x in $f) { $byTitle[$x.Title] = $x }
+Assert-That ($f.Count -eq 3 -and @($f | Where-Object { $_.Id -ne '2.6' }).Count -eq 0) "A tenant-level recommendation keeps its 2.6 finding (expected 3 findings, got $($f.Count))"
+$t = $byTitle['Advisor recommendation: Tenant routing rule']
+Assert-That ($t -and $t.Status -eq 'Warning' -and $t.Value -eq '1 resource(s); last refreshed 2026-01-02 03:04 UTC' -and $t.EvidenceCount -eq 0) 'The tenant-level finding should stay a Warning with the count Advisor reported and no evidence rows'
+Assert-That ($t -and $t.Confidence -ne 'NotVerified' -and $t.Status -ne 'Unavailable') 'A tenant-level recommendation was read successfully, so its finding must not be Not verified'
+Assert-That ($t -and $t.Recommendation -match 'Actions page in the Power Platform admin center' -and $t.Recommendation -match 'no per-resource list' -and $t.Recommendation -notmatch 'managed environments') 'The tenant-level finding should point to the Actions page and not use the managed environments sentence'
+Assert-That ($t -and $t.Detail -match 'does not list resources for this recommendation' -and $t.Detail -match 'whole tenant') 'The tenant-level finding should explain why there is no resource list'
+$u = $byTitle['Advisor recommendation: Unused apps']
+Assert-That ($u -and $u.Status -eq 'Warning' -and $u.EvidenceCount -eq 3 -and $u.Detail -eq '' -and $u.Recommendation -eq 'Open the Actions page in PPAC and remediate the listed resources (managed environments only).') 'A resource-based recommendation next to it must be unchanged'
+$n = $byTitle['Advisor recommendation: NoActivity']
+Assert-That ($n -and $n.Status -eq 'Pass' -and $n.Detail -eq '' -and $n.Recommendation -eq '') 'A recommendation with no resources must be unchanged'
+Assert-That ($script:AdvisorData.Count -eq 3 -and @($script:AdvisorData['UnusedApps'].Resources).Count -eq 3) 'The resources of the other recommendation were not collected'
+$td = $script:AdvisorData['TenantWide']
+Assert-That ($td -and $td.Count -eq 1 -and $td.Name -eq 'Tenant routing rule' -and $td.Resources -is [array] -and $td.Resources.Count -eq 0) 'AdvisorData should hold the tenant-level recommendation with an empty Resources array'
+Assert-That ((@($td.PSObject.Properties.Name) -join ',') -eq (@($script:AdvisorData['UnusedApps'].PSObject.Properties.Name) -join ',') -and (@($td.PSObject.Properties.Name) -join ',') -eq 'Scenario,Name,Count,Resources') 'AdvisorData entries should keep the same shape'
+# The usage code reads AdvisorData like this; an empty Resources array must be safe.
+Assert-That (@($script:AdvisorData.Keys | Where-Object { @($script:AdvisorData[$_].Resources).Count -gt 0 }).Count -eq 1 -and @($script:AdvisorData.Values | ForEach-Object { @($_.Resources) }).Count -eq 3) 'Consumers of AdvisorData should cope with an empty Resources array'
+$log = @($script:ApiLog)
+Assert-That ($log.Count -eq 4) "Expected 4 API log rows (recommendations, scenarios, 2 resource reads), got $($log.Count)"
+$bad = @($log | Where-Object { -not $_.Ok })
+Assert-That ($bad.Count -eq 1 -and $bad[0].Status -eq 400 -and $bad[0].Name -eq 'Analytics: resources for TenantWide' -and $bad[0].Error -match 'does not support resource listing') 'The API log should still record the HTTP 400 call, with the service message'
+Assert-That (@($script:Limitations).Count -eq 0) 'A recommendation without a resource list must not add a limitation'
+# The usage analysis reads AdvisorData; it must run on it as before, with the same unused-app result as the resource-based recommendation alone.
+$noInventory = @{}; foreach ($k in 'Apps', 'Flows', 'Agents', 'Sites', 'Envs') { $noInventory[$k] = Get-MockApiResult 403 'not read in this test' }
+$usageError = $null
+try { $null = Get-ConsoleLine { Test-Usage -Inv $noInventory -EnvMap @{} -AgentView $null } } catch { $usageError = $_.Exception.Message }
+Assert-That (-not $usageError) "Test-Usage should cope with a recommendation that has no resources (got: $usageError)"
+$f183 = @($script:Findings | Where-Object { $_.Id -eq '18.3' })
+Assert-That ($f183.Count -eq 1 -and $f183[0].Value -eq '3 unused app(s) in managed environments') 'The unused app result must not change because of a recommendation without a resource list'
+
+# ---- 6: any other 400, a 403 (even with the same text) and a 500 are still failures, counted and printed as before
+Initialize-TestState 'mixed'
+$lines = Get-ConsoleLine { Test-AdvisorRecommendations }
+$failTail = '; this recommendation is reported without its resource list and the run continues\.$'
+Assert-That (Test-Line $lines "^  Advisor: recommendation 1 of 6 \(Tenant routing rule\): Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read\.$") 'The calm line for the first tenant-level recommendation is missing'
+Assert-That (Test-Line $lines "^  Advisor: recommendation 5 of 6 \(Tenant setting\): Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read\.$") 'The calm line for the second tenant-level recommendation is missing'
+Assert-That (@($lines | Where-Object { $_ -match 'expected for a tenant-level recommendation' }).Count -eq 2) 'Only the two recommendations without a resource list should print the calm line'
+Assert-That (Test-Line $lines "^  Advisor: recommendation 2 of 6 \(Other bad request\): the resource call failed \(HTTP 400\)$failTail") 'A 400 with a different message must still be reported as a failed resource call'
+Assert-That (Test-Line $lines "^  Advisor: recommendation 3 of 6 \(Forbidden scenario\): the resource call failed \(HTTP 403\)$failTail") 'A 403 must still be reported as a failed resource call, whatever its text'
+Assert-That (Test-Line $lines "^  Advisor: recommendation 4 of 6 \(Server broken\): the resource call failed \(HTTP 500\)$failTail") 'A 500 must still be reported as a failed resource call'
+Assert-That (Test-Line $lines '^  Advisor: collected 3 resource\(s\) across 6 recommendation\(s\) in (\d+ s|\d+m \d\ds); 3 resource call\(s\) failed; 2 recommendations have no resource list\.$') 'The completion line should count 3 real failures and 2 recommendations without a resource list apart'
+Assert-NoSecret $lines 'mixed'
+$f = @($script:Findings)
+$byTitle = @{}; foreach ($x in $f) { $byTitle[$x.Title] = $x }
+Assert-That ($f.Count -eq 6 -and @($f | Where-Object { $_.Status -ne 'Warning' }).Count -eq 0) 'Every recommendation with resources keeps a Warning finding'
+foreach ($title in 'Other bad request', 'Forbidden scenario', 'Server broken', 'Unused apps') {
+    $x = $byTitle["Advisor recommendation: $title"]
+    Assert-That ($x -and $x.Detail -eq '' -and $x.Recommendation -eq 'Open the Actions page in PPAC and remediate the listed resources (managed environments only).') "The finding for '$title' must keep the managed environments recommendation and have no detail"
+}
+foreach ($title in 'Tenant routing rule', 'Tenant setting') {
+    $x = $byTitle["Advisor recommendation: $title"]
+    Assert-That ($x -and $x.Detail -match 'does not list resources' -and $x.Recommendation -match 'no per-resource list') "The finding for '$title' should explain that it has no resource list"
+}
+Assert-That ($byTitle['Advisor recommendation: Tenant setting'].Value -like '4 resource(s)*') 'The count Advisor reported is kept for a tenant-level recommendation'
+Assert-That (@($script:AdvisorData['UnusedApps'].Resources).Count -eq 3 -and @($script:AdvisorData['TenantWideTwo'].Resources).Count -eq 0) 'Resources of the recommendation that has them are still collected'
+$log = @($script:ApiLog)
+Assert-That ($log.Count -eq 8 -and @($log | Where-Object { -not $_.Ok }).Count -eq 5) 'The API log should hold every call, 5 of them not successful (2 tenant-level 400s, a 400, a 403 and a 500)'
+Assert-That (@($script:Limitations).Count -eq 0) 'Failed resource calls and tenant-level recommendations add no limitation'
+
+# ---- 6: how a resources answer is told apart (HTTP 400 and the documented message, after decoding the JSON escapes)
+Assert-That (Test-AdvisorNoResourceList (Get-MockApiResult 400 $noListBody)) 'The JSON-escaped (\u0027) body should be recognized'
+Assert-That (Test-AdvisorNoResourceList (Get-MockApiResult 400 "Recommendation 'Anything' does not support resource listing.")) 'The decoded message should be recognized'
+Assert-That (Test-AdvisorNoResourceList (Get-MockApiResult 400 'RECOMMENDATION X DOES NOT SUPPORT RESOURCE LISTING.')) 'The match should not depend on case'
+Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 403 $noListBody))) 'A 403 with the same text is not a recommendation without a resource list'
+Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 404 'does not support resource listing'))) 'A 404 is not a recommendation without a resource list'
+Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 400 'The scenario value is not valid.'))) 'A 400 with another message is a failure'
+Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 400 'Response status code does not indicate success: 400 (Bad Request).'))) 'A 400 without the documented message is a failure'
+Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 400 ''))) 'A 400 with no body is a failure'
+Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 0 $null))) 'No response is a failure'
 
 # ---- 2: a server error on any call (no step name) waits with the same wording
 Initialize-TestState 'full'

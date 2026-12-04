@@ -1126,6 +1126,15 @@ function Test-TenantIsolation {
     else { Add-Unavailable '2.5' 'Cross-tenant connection reports' $c 'api.powerplatform.com governance/crossTenantConnectionReports' }
 }
 
+# A recommendation that applies to the whole tenant has no resource list: the resources call answers HTTP 400 "Recommendation '<name>' does not support resource listing."
+# The recommendation payload has no field that says so up front, so the answer is matched after the call. The body can arrive JSON-escaped (\u0027 for an apostrophe), so it is decoded first.
+function Test-AdvisorNoResourceList {
+    param($ApiResult)
+    if ($ApiResult.Status -ne 400 -or -not $ApiResult.Error) { return $false }
+    $text = [regex]::Replace([string]$ApiResult.Error, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
+    return ($text -match 'does not support resource listing')
+}
+
 function Test-AdvisorRecommendations {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Write-StepNote 'Advisor: reading recommendations. This can take several minutes in a large tenant or when the service throttles requests; the script is still working.'
@@ -1148,9 +1157,10 @@ function Test-AdvisorRecommendations {
         Add-Finding -Id '2.6' -Title 'Advisor recommendations' -Status Pass -Value 'No active recommendations' -Source $src; return
     }
     Write-StepNote "Advisor: found $($recs.Count) recommendation(s); reading the resources behind each one..."
-    $index = 0; $read = 0; $failed = 0
+    $index = 0; $read = 0; $failed = 0; $noList = 0
     foreach ($rec in $recs) {
         $index++
+        $tenantLevel = $false
         $count = [int](Get-Prop $rec 'details.resourceCount' 0)
         $scen = [string](Get-Prop $rec 'scenario' 'unknown')
         $raw = @()
@@ -1162,6 +1172,11 @@ function Test-AdvisorRecommendations {
                 $raw = @($res.Data)
                 $read += $raw.Count
                 if ($res.Truncated) { Write-StepNote "${where}: the resource list was cut short after $($raw.Count) resource(s), so it is incomplete." }
+            }
+            elseif (Test-AdvisorNoResourceList $res) {
+                $tenantLevel = $true
+                $noList++
+                Write-StepNote "${where}: Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read."
             }
             else {
                 $failed++
@@ -1175,10 +1190,13 @@ function Test-AdvisorRecommendations {
         $title = if ($names[$scen]) { $names[$scen] } else { $scen }
         $st = if ($count -gt 0) { 'Warning' } else { 'Pass' }
         $refreshed = Format-IsoDate (Get-Prop $rec 'details.lastRefreshedTimestamp' '')
+        $action = if ($count -le 0) { '' } elseif ($tenantLevel) { 'Open the Actions page in the Power Platform admin center, select this recommendation and follow its steps. It has no per-resource list.' } else { 'Open the Actions page in PPAC and remediate the listed resources (managed environments only).' }
+        $detail = if ($tenantLevel) { 'Advisor does not list resources for this recommendation (the resources call answers HTTP 400 "does not support resource listing"), which is expected for a recommendation that applies to the whole tenant instead of to individual resources.' } else { '' }
         Add-Finding -Id '2.6' -Title "Advisor recommendation: $title" -Status $st -Value "$count resource(s); last refreshed $(if ($refreshed) { $refreshed } else { 'n/a' })" `
-            -Source $src -Evidence $ev -Recommendation $(if ($count -gt 0) { 'Open the Actions page in PPAC and remediate the listed resources (managed environments only).' } else { '' })
+            -Source $src -Evidence $ev -Detail $detail -Recommendation $action
     }
-    Write-StepNote "Advisor: collected $read resource(s) across $($recs.Count) recommendation(s) in $(Format-Elapsed $timer.Elapsed)$(if ($failed) { "; $failed resource call(s) failed" })."
+    $noListNote = if ($noList -eq 1) { '; 1 recommendation has no resource list' } elseif ($noList -gt 1) { "; $noList recommendations have no resource list" } else { '' }
+    Write-StepNote "Advisor: collected $read resource(s) across $($recs.Count) recommendation(s) in $(Format-Elapsed $timer.Elapsed)$(if ($failed) { "; $failed resource call(s) failed" })$noListNote."
 }
 function Test-Environments {
     param($EnvMap, $Inv)
