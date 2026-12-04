@@ -12,7 +12,10 @@ jobs:
   validate:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # Pinned to a commit (v4.4.0) so a moved tag cannot change what runs; Dependabot proposes updates (.github/dependabot.yml).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
 
       - name: Parse the script on PowerShell 7
         shell: pwsh
@@ -31,7 +34,7 @@ jobs:
       - name: Lint (no errors allowed)
         shell: pwsh
         run: |
-          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser
           $r = Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error
           $r | Format-Table RuleName, Line, Message -AutoSize
           if (@($r).Count) { exit 1 }
@@ -87,3 +90,11 @@ jobs:
       - name: The governance checks behave as expected (Windows PowerShell 5.1)
         shell: powershell
         run: .\tools\Test-GovernanceChecks.ps1
+
+      - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-Security.ps1
+
+      - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-Security.ps1
