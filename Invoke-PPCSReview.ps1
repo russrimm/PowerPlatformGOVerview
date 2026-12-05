@@ -322,6 +322,11 @@
     your own public-client app registration with those permissions consented using -ClientId, or skip them with
     -SkipM365Copilot.
     Anything the signed-in user cannot read is reported as "Not verified" (status Unavailable in the CSV and JSON files) rather than guessed.
+    A refused call shows the service's own error code and message in the finding and in api-log.csv (HTTP 403 Forbidden -
+    InsufficientDelegatedPermissions: ... missing required delegated permissions: <name>), and the finding's recommendation
+    says what to change. Credit consumption by agent (18.6, 18.7) falls back, when the entitlement insight call is refused,
+    to the Copilot Credit usage report API (public preview), which needs a signed-in user with the Global Administrator,
+    Power Platform Administrator or Dynamics 365 Administrator role; -SkipCreditReport turns that fallback off.
 
     Endpoint maturity: several api.powerplatform.com operations used here are preview
     (inventory, governance rule sets, advisor recommendations). The BAP tenant-settings, data-policy and
@@ -579,7 +584,7 @@ function ConvertTo-ErrorSummary {
                 foreach ($d in @(Get-Prop $err 'details' @())) { if ($null -ne $d -and $d -isnot [string]) { & $addCode (Get-Prop $d 'code'); & $addMessage (Get-Prop $d 'message') } }
             }
             foreach ($k in 'code', 'errorCode') { & $addCode (Get-Prop $j $k) }
-            foreach ($k in 'message', 'Message', 'errorMessage', 'detail', 'title') { & $addMessage (Get-Prop $j $k) }
+            foreach ($k in 'message', 'Message', 'errorMessage', 'title', 'detail') { & $addMessage (Get-Prop $j $k) }
             # The code that only repeats the HTTP status adds nothing next to a more specific one.
             $specific = @($codes | Where-Object { $_ -ne $StatusName })
             if ($specific.Count -gt 0) { $codes = $specific }
@@ -2881,11 +2886,12 @@ function Get-AppReach {
 
 # ---- Copilot credit consumption by agent: the Copilot Credit usage report (public preview)
 # The older entitlement insight call (GET licensing/entitlements/MCSMessages/resources) is marked deprecated in the Power Platform API reference, lists no delegated
-# permission, and can answer HTTP 403 with no message to a sign-in that Microsoft Learn says should work. Microsoft Learn documents the usage report API for this data
+# permission, and has been reported (by Microsoft sample code, not by Microsoft Learn) to answer HTTP 403 with an empty body to an app registration whose
+# permissions are consented. Microsoft Learn documents the usage report API for this data
 # ("Tutorial: Download Copilot Credit usage reports programmatically"): submit a report (202 with Location and Retry-After), poll the operation until it succeeded,
 # download the JSON file. It is a POST only because the service builds the report asynchronously; it reads consumption and changes nothing in the tenant. It needs a
 # signed-in user with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role, so it is the fallback when the older call is refused.
-function New-CreditReportResult {
+function Get-CreditReportOutcome {
     param([bool]$Ok, [int]$Status = 0, [string]$Message = '', [string]$Stage = '', $Items = @(), [string]$From = '', [string]$To = '', [int]$Rows = 0)
     return [pscustomobject]@{ Ok = $Ok; Status = $Status; Error = $Message; Stage = $Stage; Data = $Items; Items = $Items; From = $From; To = $To; Rows = $Rows; Truncated = $false }
 }
@@ -2939,32 +2945,32 @@ function Get-CopilotCreditReport {
     if (-not $sub.Ok) {
         $msg = $sub.Error
         if ($sub.Status -eq 429) { $ra = Get-HeaderValue $sub.Headers @('Retry-After'); if ($ra) { $msg = "$msg Retry-After: $(Protect-ErrorText $ra 20) seconds." } }
-        return (New-CreditReportResult $false $sub.Status $msg 'submit' -From $from -To $to)
+        return (Get-CreditReportOutcome $false $sub.Status $msg 'submit' -From $from -To $to)
     }
     $opUrl = Resolve-CreditReportUrl (Get-HeaderValue $sub.Headers @('Location')) 'operations'
-    if (-not $opUrl) { return (New-CreditReportResult $false 202 'The service accepted the report request but did not return a usable report operation address (Location header), so the report cannot be followed.' 'submit' -From $from -To $to) }
+    if (-not $opUrl) { return (Get-CreditReportOutcome $false 202 'The service accepted the report request but did not return a usable report operation address (Location header), so the report cannot be followed.' 'submit' -From $from -To $to) }
     $wait = Get-ReportWait $sub.Headers
     $waited = 0
     $budget = 900
     $done = $null
     while ($null -eq $done) {
-        if ($waited + $wait -gt $budget) { return (New-CreditReportResult $false 0 "The report was still being generated after $waited s, so the run stopped waiting (limit $budget s). Run the script again later." 'poll' -From $from -To $to) }
+        if ($waited + $wait -gt $budget) { return (Get-CreditReportOutcome $false 0 "The report was still being generated after $waited s, so the run stopped waiting (limit $budget s). Run the script again later." 'poll' -From $from -To $to) }
         Wait-CreditReport $wait
         $waited += $wait
         $p = Invoke-Api -Name 'Licensing: Copilot Credit usage report, status (FeatureDetailsPerResource)' -Uri $opUrl -Resource $res
-        if (-not $p.Ok) { return (New-CreditReportResult $false $p.Status $p.Error 'poll' -From $from -To $to) }
+        if (-not $p.Ok) { return (Get-CreditReportOutcome $false $p.Status $p.Error 'poll' -From $from -To $to) }
         $state = [string](Get-Prop $p.Data 'status' '')
         if ($state -eq 'Running') { $wait = Get-ReportWait $p.Headers; continue }
         if ($state -eq 'Succeeded') { $done = $p; continue }
-        if ($state -eq 'Failed') { return (New-CreditReportResult $false 200 "The service could not generate the report: $(Protect-ErrorText ([string](Get-Prop $p.Data 'error' 'no reason given')) 200)" 'poll' -From $from -To $to) }
-        return (New-CreditReportResult $false 200 "The report operation returned an unexpected status ('$(Protect-ErrorText $state 40)')." 'poll' -From $from -To $to)
+        if ($state -eq 'Failed') { return (Get-CreditReportOutcome $false 200 "The service could not generate the report: $(Protect-ErrorText ([string](Get-Prop $p.Data 'error' 'no reason given')) 200)" 'poll' -From $from -To $to) }
+        return (Get-CreditReportOutcome $false 200 "The report operation returned an unexpected status ('$(Protect-ErrorText $state 40)')." 'poll' -From $from -To $to)
     }
     $fileName = [string](Get-Prop $done.Data 'fileName' '')
     $fileUrl = Resolve-CreditReportUrl (Get-HeaderValue $done.Headers @('Location')) 'files'
     if (-not $fileUrl -and $fileName -match '^[A-Za-z0-9._-]{1,200}$') { $fileUrl = "$base/files/${fileName}?api-version=$ApiVersion" }
-    if (-not $fileUrl) { return (New-CreditReportResult $false 200 'The report finished but the service returned no usable file address or file name.' 'download' -From $from -To $to) }
+    if (-not $fileUrl) { return (Get-CreditReportOutcome $false 200 'The report finished but the service returned no usable file address or file name.' 'download' -From $from -To $to) }
     $d = Invoke-Api -Name 'Licensing: Copilot Credit usage report, download (FeatureDetailsPerResource)' -Uri $fileUrl -Resource $res
-    if (-not $d.Ok) { return (New-CreditReportResult $false $d.Status $d.Error 'download' -From $from -To $to) }
+    if (-not $d.Ok) { return (Get-CreditReportOutcome $false $d.Status $d.Error 'download' -From $from -To $to) }
     $rows = if ($null -eq $d.Data) { @() } else { @($d.Data) }
     $items = New-Object System.Collections.ArrayList
     $n = 0
@@ -2973,12 +2979,12 @@ function Get-CopilotCreditReport {
         $billed = 0.0; $free = 0.0
         $numeric = [double]::TryParse([string](Get-Prop $r 'BilledCredits' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$billed) -and [double]::TryParse([string](Get-Prop $r 'NonBilledCredits' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$free)
         # A row without numeric credits is never read as zero: the whole file is refused.
-        if (-not $numeric) { return (New-CreditReportResult $false 200 "The report file does not have the documented shape: row $n has no numeric BilledCredits and NonBilledCredits, so no consumption was read." 'download' -From $from -To $to) }
+        if (-not $numeric) { return (Get-CreditReportOutcome $false 200 "The report file does not have the documented shape: row $n has no numeric BilledCredits and NonBilledCredits, so no consumption was read." 'download' -From $from -To $to) }
         $rid = [string](Get-Prop $r 'ResourceID' '')
         if (-not $rid) { continue }
         [void]$items.Add([pscustomobject]@{ resourceId = $rid; environmentId = [string](Get-Prop $r 'EnvironmentID' ''); unit = 'Credits'; consumed = ($billed + $free); metadata = [pscustomobject]@{ Feature = [string](Get-Prop $r 'Feature' ''); ProductName = [string](Get-Prop $r 'Product' '') } })
     }
-    return (New-CreditReportResult $true 200 '' 'download' @($items | Sort-Object consumed -Descending) $from $to $n)
+    return (Get-CreditReportOutcome $true 200 '' 'download' @($items | Sort-Object consumed -Descending) $from $to $n)
 }
 
 # The Not verified finding for 18.6 when the credit consumption could not be read: what each route answered, and what to do, from Microsoft Learn.
