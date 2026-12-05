@@ -19,6 +19,6 @@ A problem in a Microsoft service that the script calls (Power Platform, Microsof
 
 ## What counts
 
-Examples of what is in scope: a name, description or other text from a tenant that runs script in a report; a CSV cell that runs as a formula; a secret, token or password that reaches a file, the console or the API log; a request that sends an access token to a host the script is not set up to use; a way to make the script write outside its output folder, or to make a run stall; an instruction in the documentation that makes a user run unverified code.
+Examples of what is in scope: a name, description or other text from a tenant that runs script in a report, or becomes markup, a field, a macro or a live link in the Word report or the PowerPoint deck; a CSV cell that runs as a formula; a secret, token or password that reaches a file, the console or the API log; a request that sends an access token to a host the script is not set up to use; a way to make the script write outside its output folder, or to make a run stall; an instruction in the documentation that makes a user run unverified code.
 
 [docs/security.md](docs/security.md) describes the threat model, what the script writes to disk, what `-Redact` does and does not remove, and the residual risks.
