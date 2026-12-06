@@ -6998,7 +6998,11 @@ var af=$('#areaFilter');if(af)af.addEventListener('change',function(){state.area
 var ex=$('#expandAll');if(ex)ex.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=true})});
 var co=$('#collapseAll');if(co)co.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=false})});
 var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){x.classList.toggle('on',x.getAttribute('data-v')==='all')});applyFilters()});
-$$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var url=location.href.split('#')[0]+a.getAttribute('href');if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();navigator.clipboard.writeText(url).then(function(){a.textContent='\u2713';setTimeout(function(){a.textContent='#'},1200)},function(){})}})});
+$$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var href=a.getAttribute('href'),url=location.href.split('#')[0]+href;if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();
+function unavailable(){location.hash=href;
+// Route before announcing; the queued hashchange sees the same page and will not replace this message.
+route(false);if(live)live.textContent='Link copy unavailable. Navigated to the finding; copy the link from the address bar.'}
+try{navigator.clipboard.writeText(url).then(function(){a.textContent='\u2713';setTimeout(function(){a.textContent='#'},1200)},unavailable)}catch(x){unavailable()}}})});
 function reveal(el,block,instant){var d=el.closest('details');while(d){d.open=true;d=d.parentElement?d.parentElement.closest('details'):null}
 if(el.hidden){el.hidden=false}jump(el,block,instant);if(el.classList.contains('finding')){el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
 function route(first){var h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch(x){}
