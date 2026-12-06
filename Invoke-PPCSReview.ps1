@@ -2259,6 +2259,29 @@ function Test-Agents {
 }
 
 # ------------------------------------------------------------------ checks: apps, flows, sites
+function Get-TriggerText {
+    param($Trigger, [string]$Default = '(built-in/manual/schedule)')
+    if ($null -eq $Trigger) { return $Default }
+    if ($Trigger -is [string]) {
+        if ([string]::IsNullOrWhiteSpace($Trigger)) { return $Default }
+        return $Trigger
+    }
+    if ($Trigger -is [System.Collections.IDictionary] -or $Trigger -is [pscustomobject]) {
+        $label = Get-Prop $Trigger 'displayName'
+        if ($label -is [string] -and -not [string]::IsNullOrWhiteSpace($label)) { return $label }
+        $parts = @(foreach ($field in 'connectorId', 'operationId') {
+                $value = Get-Prop $Trigger $field
+                if ($value -is [string] -and -not [string]::IsNullOrWhiteSpace($value)) { $value }
+            })
+        if ($parts.Count -gt 0) { return ($parts -join ' / ') }
+        foreach ($field in 'name', 'type') {
+            $label = Get-Prop $Trigger $field
+            if ($label -is [string] -and -not [string]::IsNullOrWhiteSpace($label)) { return $label }
+        }
+    }
+    return '(unknown trigger)'
+}
+
 function Test-AppsFlowsSites {
     param($Inv, $EnvMap, $Catalog)
     $src = 'api.powerplatform.com resourcequery (apps, flows, sites)'
@@ -2336,7 +2359,7 @@ function Test-AppsFlowsSites {
     if ($flows.Count -gt 0) {
         Add-Finding -Id '8.1' -Title 'Flows living in the default environment' -Status $(if ($inDefault.Count -gt $DefaultEnvironmentAssetWarnThreshold) { 'Warning' } else { 'Info' }) -Source $src `
             -Value "$($inDefault.Count) of $($flows.Count) flows are in the default environment" -Recommendation 'Move business-critical flows to solution-aware production environments with service identities.'
-        $trig = ($flows | Group-Object { Get-Prop $_ 'properties.trigger' '(built-in/manual/schedule)' } | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
+        $trig = ($flows | Group-Object { Get-TriggerText (Get-Prop $_ 'properties.trigger') } | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
         Add-Finding -Id '8.2' -Title 'Flow trigger distribution (connector-based triggers only)' -Status Info -Source $src -Value $trig `
             -Recommendation 'The inventory does not expose HTTP request triggers. The finding Flows started by an HTTP request trigger covers them when the Dataverse flow definition scan runs; otherwise review flows with "When an HTTP request is received" manually.'
     }
@@ -2873,7 +2896,7 @@ function Get-FlowRunStats {
         foreach ($x in $runs) { $s = Get-RunStart $x; if ($s -and (-not $last -or $s -gt $last)) { $last = $s } }
         [void]$stats.Add([pscustomobject]@{
                 Flow = [string](Get-Prop $f 'properties.displayName' $f.name); Environment = (Get-EnvLabel $EnvMap $envId); Owner = [string](Get-Prop $f 'properties.ownerId' '')
-                Trigger = [string](Get-Prop $f 'properties.trigger' ''); Runs = $inWindow.Count; Failed = $failed.Count; LastRun = $last; LastModified = [string](Get-Prop $f 'properties.lastModifiedAt' '')
+                Trigger = Get-TriggerText (Get-Prop $f 'properties.trigger') -Default ''; Runs = $inWindow.Count; Failed = $failed.Count; LastRun = $last; LastModified = [string](Get-Prop $f 'properties.lastModifiedAt' '')
             })
     }
     return [pscustomobject]@{ Stats = $stats.ToArray(); Total = $total; Sampled = $cand.Count; Errors = $errors; FirstError = $first }
