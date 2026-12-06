@@ -2024,6 +2024,7 @@ Start with **Appendix > Data collection health** in the report, or `api-log.csv`
 | `PPCS-Checklist.csv` | The 167 framework checklist items the script reads for its manual-checks list, coverage and default severities. Generated from the framework document. A CSV next to the script overrides the built-in copy. |
 | `PowerPlatform_CopilotStudio_Security_Review_v2.docx`, `.pptx` | The assessment framework the checks and scoring follow. The `.docx` is the source of `PPCS-Checklist.csv`. |
 | `README.md` | This file. |
+| `LICENSE` | The MIT License for this repository. |
 | `CHANGELOG.md` | What changed in each version. |
 | `CONTRIBUTING.md` | Conventions for changing the script, adding a check and keeping this reference current. |
 | `tools/Test-ReadmeCoverage.ps1` | Checks that every finding in the script appears in this README. |
@@ -2055,7 +2056,9 @@ It is linked from the report (About dialog, roadmap, agent risk register and app
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before changing the script: it must stay UTF-8 with a byte order mark, CRLF line endings and ASCII-only text so it parses in both PowerShell 7 and Windows PowerShell 5.1.
 
-No open-source license is attached to this repository yet. The disclaimer at the top of the script applies.
+### License
+
+This project is licensed under the [MIT License](LICENSE). Copyright (c) 2026 Russ Rimmerman.
 
 Questions or feedback: Russ Rimmerman, Cloud Solution Architect, [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com), [linkedin.com/in/russrimm](https://www.linkedin.com/in/russrimm).
 
@@ -2067,4 +2070,4 @@ The script, reports, and related information are provided 'as is', without warra
 
 Microsoft and the names of Microsoft products and services referenced here are trademarks or registered trademarks of Microsoft Corporation. Other trademarks are the property of their respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos. See the [Microsoft Trademark and Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks).
 
-These notices do not add an open-source license or change the existing licensing terms.
+These notices do not replace or change the MIT License.
