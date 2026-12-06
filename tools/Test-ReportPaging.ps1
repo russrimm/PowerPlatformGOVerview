@@ -48,7 +48,7 @@ function Assert-That {
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
     [pscustomobject]@{ StatusCode = 200; Content = '{"value":[]}' }
 }
 

@@ -44,7 +44,7 @@ $script:GraphFails = $false
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
     $script:GraphCalls++
     if ($script:GraphFails) { throw 'Graph is not available' }
     $ids = @(($Body | ConvertFrom-Json).ids)

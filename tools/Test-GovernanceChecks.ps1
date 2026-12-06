@@ -62,7 +62,7 @@ function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Get-Module { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Name, [switch]$ListAvailable) $null }
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
     foreach ($r in $script:Routes) {
         if ($Uri -notmatch $r.Match) { continue }
         if ($r.Status -ne 200) { throw (New-Object FakeHttpException($r.Status)) }

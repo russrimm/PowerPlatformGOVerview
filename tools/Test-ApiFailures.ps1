@@ -14,6 +14,8 @@
          unavailable, throttled, failed, malformed or never finished report is Not verified with the answer of each route; -SkipCreditReport requests nothing;
          the older call that works is read as before; and a report address on another host is never followed;
       6. the permissions of the token are listed once when calls were refused, and the findings that do not depend on the failed call keep their results.
+      7. each HTTP request has a finite timeout (default, run-level and per-call overrides), and timeout failures are logged, leave dependent findings Not verified,
+         let unrelated checks continue and never submit the same credit report twice.
     It exits with code 1 when anything is wrong. It runs in CI.
 
 .PARAMETER ScriptPath
@@ -31,6 +33,8 @@ $toolsDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyIn
 if (-not $ScriptPath) { $ScriptPath = Join-Path (Split-Path -Parent $toolsDir) 'Invoke-PPCSReview.ps1' }
 
 $env:PPCS_DOTSOURCE = '1'
+. $ScriptPath -ApiTimeoutSec 900
+$configuredApiTimeoutSec = $script:ApiTimeoutSeconds
 . $ScriptPath
 $script:Auth.TenantGuid = '00000000-0000-0000-0000-000000000000'
 Add-Type -AssemblyName System.Net.Http
@@ -78,14 +82,22 @@ function Set-Route {
 }
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
-    [void]$script:Calls.Add([pscustomobject]@{ Uri = $Uri; Method = $Method; Auth = [string]$Headers.Authorization; Body = $Body })
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    [void]$script:Calls.Add([pscustomobject]@{ Uri = $Uri; Method = $Method; Auth = [string]$Headers.Authorization; Body = $Body; TimeoutSec = $TimeoutSec })
     foreach ($r in $script:Routes) {
         if ($Uri -notmatch $r.Match) { continue }
         if ($r.Method -and $r.Method -ne $Method) { continue }
         $i = [Math]::Min($r.Next, $r.Answers.Count - 1)
         $r.Next++
         $x = $r.Answers[$i]
+        if ($x.Timeout) {
+            $exception = if ($x.Timeout -eq 'Web') {
+                New-Object System.Net.WebException('The operation has timed out.', [System.Net.WebExceptionStatus]::Timeout)
+            }
+            else { New-Object System.Threading.Tasks.TaskCanceledException('The request was canceled due to the configured timeout.') }
+            $er = New-Object System.Management.Automation.ErrorRecord($exception, 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::OperationTimeout, $null)
+            $PSCmdlet.ThrowTerminatingError($er)
+        }
         $status = if ($x.ContainsKey('Status')) { [int]$x.Status } else { 200 }
         if ($status -ge 400) {
             $resp = $null
@@ -141,6 +153,55 @@ function Test-AnyText {
 
 $ppApi = 'api.powerplatform.com environmentmanagement/environments'
 $permBody = '{"error":{"code":"Forbidden","message":"Caller is not authorized","innererror":{"code":"InsufficientDelegatedPermissions","message":"Application missing required delegated permissions: EnvironmentManagement.Environments.Read"}}}'
+
+# ---- timeouts: one finite bound for every request, with run-level and per-call overrides
+Reset-State
+$r = Invoke-One 'Default timeout'
+Assert-That ($r.Ok -and $script:Calls.Count -eq 1 -and $script:Calls[0].TimeoutSec -eq 300) 'The default API request timeout should be 300 seconds.'
+$savedTimeout = $script:ApiTimeoutSeconds
+try {
+    $script:ApiTimeoutSeconds = $configuredApiTimeoutSec
+    $r = Invoke-One 'Run-level timeout'
+    Assert-That ($r.Ok -and $script:Calls[1].TimeoutSec -eq 900) '-ApiTimeoutSec should configure the default timeout of Invoke-Api.'
+}
+finally { $script:ApiTimeoutSeconds = $savedTimeout }
+Reset-State
+$pageUri = "https://$PowerPlatformApiHost/environmentmanagement/environments"
+Set-Route '/environments$' @(
+    @{ Status = 503; Reason = 'Service Unavailable' }
+    @{ Body = @{ value = @(@{ id = 1 }); nextLink = "$pageUri/next" } }
+)
+Set-Route '/environments/next$' @(@{ Body = @{ value = @(@{ id = 2 }) } })
+$r = Invoke-Api -Name 'Per-call timeout' -Uri $pageUri -Resource "https://$PowerPlatformApiHost" -Paged -TimeoutSec 1200
+Assert-That ($r.Ok -and @($r.Data).Count -eq 2 -and $script:Calls.Count -eq 3 -and @($script:Calls | Where-Object { $_.TimeoutSec -ne 1200 }).Count -eq 0) 'A per-call override should apply to every page and retry attempt.'
+foreach ($invalid in 0, -1) {
+    $before = $script:Calls.Count
+    $rejected = $false
+    try { [void](Invoke-Api -Name 'Invalid timeout' -Uri $pageUri -Resource "https://$PowerPlatformApiHost" -TimeoutSec $invalid) }
+    catch [System.Management.Automation.ParameterBindingException] { $rejected = $true }
+    Assert-That ($rejected -and $script:Calls.Count -eq $before) "TimeoutSec $invalid should be rejected before any HTTP request."
+    $rejected = $false
+    try { & $ScriptPath -ApiTimeoutSec $invalid }
+    catch [System.Management.Automation.ParameterBindingException] { $rejected = $true }
+    Assert-That ($rejected -and $script:Calls.Count -eq $before) "ApiTimeoutSec $invalid should be rejected before the review starts."
+}
+foreach ($kind in 'Web', 'Task') {
+    Reset-State
+    Set-Route 'environmentmanagement/environments' @(@{ Timeout = $kind })
+    $r = Invoke-One 'EnvironmentManagement: list environments' 'environmentmanagement/environments'
+    Assert-That (-not $r.Ok -and $r.Status -eq 0 -and $null -eq $r.Data -and -not $r.Truncated -and $r.Error -like '*time*out*') "$kind timeout should return an explicit failure without an HTTP response."
+    Assert-That ($script:Calls.Count -eq 1 -and $script:Slept -eq 0 -and $script:ApiLog.Count -eq 1 -and -not $script:ApiLog[0].Ok -and $script:ApiLog[0].Status -eq 0 -and $script:ApiLog[0].Error -eq $r.Error) "$kind timeout should be logged once and never retried."
+    Add-Unavailable '3.8' 'Environment security groups' $r $ppApi
+    $f = Get-OneFinding '3.8'
+    Assert-That ($f.Status -eq 'Unavailable' -and $f.Confidence -eq 'NotVerified' -and $f.Detail -eq $r.Error) "$kind timeout should leave the dependent finding Not verified with the failure detail."
+    $r = Invoke-One 'Licensing: tenant capacity' 'licensing/tenantCapacity'
+    Assert-That ($r.Ok -and $script:Calls.Count -eq 2 -and $script:ApiLog[1].Ok) "$kind timeout should not prevent an unrelated API read."
+}
+Reset-State
+Set-Route '/environments$' @(@{ Body = @{ value = @(@{ id = 1 }); nextLink = "$pageUri/next" } })
+Set-Route '/environments/next$' @(@{ Timeout = 'Web' })
+$r = Invoke-Api -Name 'Timeout on next page' -Uri $pageUri -Resource "https://$PowerPlatformApiHost" -Paged
+Assert-That (-not $r.Ok -and $null -eq $r.Data -and $script:Calls.Count -eq 2 -and $script:ApiLog.Count -eq 1 -and -not $script:ApiLog[0].Ok -and $script:ApiLog[0].Rows -eq 1) 'A timeout on a later page must not return partial data as a successful read.'
 
 # ---- 1: a missing delegated permission is named, on every way a body can arrive
 $bodyShapes = @(
@@ -397,6 +458,14 @@ foreach ($st in 429, 500) {
 
 # G: report answers
 $scenarios = @(
+    @{ Label = 'Web timeout on submit'; Submit = @{ Timeout = 'Web' }; Poll = @{ Body = @{} }; File = @{ Body = '[]' }
+       Detail = '*(request, POST*): The operation has timed out.'; Advice = '*did not finish (request)*'; TimeoutStage = 'submit' }
+    @{ Label = 'Task timeout on submit'; Submit = @{ Timeout = 'Task' }; Poll = @{ Body = @{} }; File = @{ Body = '[]' }
+       Detail = '*(request, POST*): The request was canceled due to the configured timeout.'; Advice = '*did not finish (request)*'; TimeoutStage = 'submit' }
+    @{ Label = 'timeout on poll'; Submit = @{ Status = 202; Headers = @{ Location = $opUrl; 'Retry-After' = '5' } }; Poll = @{ Timeout = 'Task' }; File = @{ Body = '[]' }
+       Detail = '*(status check, POST*): The request was canceled due to the configured timeout.'; Advice = '*did not finish (status check)*'; TimeoutStage = 'poll' }
+    @{ Label = 'timeout on download'; Submit = @{ Status = 202; Headers = @{ Location = $opUrl; 'Retry-After' = '5' } }; Poll = @{ Body = @{ status = 'Succeeded' }; Headers = @{ Location = $fileUrl } }; File = @{ Timeout = 'Web' }
+       Detail = '*(download, POST*): The operation has timed out.'; Advice = '*did not finish (download)*'; TimeoutStage = 'download' }
     @{ Label = '404 on submit'; Submit = @{ Status = 404; Reason = 'Not Found'; ErrorDetails = '{"error":{"code":"NotFound","message":"Licensing reports are not available for the tenant."}}' }; Poll = @{ Status = 200; Body = @{} }; File = @{ Status = 200; Body = '[]' }
        Detail = '*Copilot Credit usage report (request, POST*): HTTP 404 Not Found - NotFound: Licensing reports are not available for the tenant.'; Advice = '*not available for this tenant or cloud*sovereign clouds*' }
     @{ Label = '429 on submit'; Submit = @{ Status = 429; Reason = 'Too Many Requests'; Headers = @{ 'Retry-After' = '120' }; ErrorDetails = '{"error":{"code":"TooManyRequests","message":"Limit reached."}}' }; Poll = @{ Status = 200; Body = @{} }; File = @{ Status = 200; Body = '[]' }
@@ -434,6 +503,12 @@ foreach ($s in $scenarios) {
     Assert-That ($f6.Detail -like $s.Detail) "G ($($s.Label)): the detail should match '$($s.Detail)' (got: $($f6.Detail))."
     Assert-That ($f6.Recommendation -like $s.Advice) "G ($($s.Label)): the recommendation should match '$($s.Advice)' (got: $($f6.Recommendation))."
     Assert-That ((@(& $posts)).Count -eq 1) "G ($($s.Label)): the report should be requested once, never again."
+    if ($s.TimeoutStage) {
+        $failed = @($script:ApiLog | Where-Object { $_.Status -eq 0 -and -not $_.Ok })
+        Assert-That ($failed.Count -eq 1 -and $failed[0].Error -like '*time*out*') "G ($($s.Label)): the timeout should be explicitly logged once."
+        Assert-That (@($script:Calls | Where-Object { $_.TimeoutSec -ne 300 }).Count -eq 0) "G ($($s.Label)): every report request should use the configured finite timeout."
+        if ($s.TimeoutStage -eq 'submit') { Assert-That ($script:Calls.Count -eq 2 -and $script:Slept -eq 0) "G ($($s.Label)): a submission timeout must not poll, download, retry or wait." }
+    }
     if ($s.NoHost) { Assert-That (@($script:Calls | Where-Object { $_.Uri -like "*$($s.NoHost)*" }).Count -eq 0) "G ($($s.Label)): no call, and so no token, should go to $($s.NoHost)." }
     if ($s.Slept) { Assert-That ($script:Slept -eq $s.Slept) "G ($($s.Label)): the run should wait $($s.Slept) s and stop (waited $($script:Slept) s)." }
     Assert-That (@($script:Findings | Where-Object { $_.Id -notin '18.6', '18.7' } | ForEach-Object { "$($_.Id)|$($_.Status)|$($_.Title)" }) -join "`n" -eq $stateA) "G ($($s.Label)): no other finding of the usage step should change."
