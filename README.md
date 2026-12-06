@@ -94,7 +94,7 @@ The checks map to the numbered items in the assessment framework (`PowerPlatform
 
 ## What's new
 
-Version 2.2.0, not yet released (see [CHANGELOG.md](CHANGELOG.md)):
+Version 2.2.0 (see [CHANGELOG.md](CHANGELOG.md)):
 
 - **Failed calls explain themselves, and 18.6 no longer ends in an unexplained HTTP 403.** A Not verified finding and `api-log.csv` now show the service's own error (`HTTP 403 Forbidden - InsufficientDelegatedPermissions: ... missing required delegated permissions: <name>`), with a Recommendation that names the permission and the steps. When the older credit consumption call is refused, 18.6 and 18.7 are read from the documented Copilot Credit usage report (`-SkipCreditReport` turns that off). See [Permissions and consent](#permissions-and-consent) and [My app registration still gets 403](#my-app-registration-still-gets-403).
 - **A Word report and a PowerPoint deck** (`report.docx`, `report.pptx`) next to the HTML report, and a `-Format` switch (`All`, `Html`, `Docx`, `Pptx`) that picks which to write. Both are built from the same results as `report.html`, by the script, with no Office, module or download, and `-Redact` applies to them. See [Choosing the report formats](#choosing-the-report-formats) and [The Word report and the PowerPoint deck](#the-word-report-and-the-powerpoint-deck).

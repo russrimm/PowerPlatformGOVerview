@@ -1,6 +1,6 @@
 # See where your Power Platform governance stands, and how it changes over time
 
-*A walkthrough of PowerPlatformGOVerview version 2.2.0 (not yet released; see the [CHANGELOG](../CHANGELOG.md)).*
+*A walkthrough of PowerPlatformGOVerview version 2.2.0 (see the [CHANGELOG](../CHANGELOG.md)).*
 
 > **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
 
