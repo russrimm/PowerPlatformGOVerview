@@ -6277,17 +6277,25 @@ function ConvertTo-EvidenceRowSet {
 
 function Read-EvidenceCsv {
     param([string]$Dir, [string]$Relative)
-    if (-not $Relative) { return @() }
+    $result = [pscustomobject]@{ Available = $false; Rows = @(); Reason = 'No evidence file reference was recorded' }
+    if (-not $Relative) { return $result }
     try {
+        $result.Reason = 'The evidence file reference is outside the history run folder'
+        if ([System.IO.Path]::IsPathRooted($Relative)) { return $result }
         $root = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
         $full = [System.IO.Path]::GetFullPath((Join-Path $Dir $Relative))
-        if (-not $full.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $full -PathType Leaf)) { return @() }
-        return @(Import-Csv -LiteralPath $full -Encoding UTF8)
+        if (-not $full.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { return $result }
+        $result.Reason = 'The referenced evidence file is missing'
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf -ErrorAction Stop)) { return $result }
+        $result.Rows = @(Import-Csv -LiteralPath $full -Encoding UTF8 -ErrorAction Stop)
+        $result.Available = $true
+        $result.Reason = ''
     }
-    catch { Write-Verbose "Evidence file $Relative could not be read: $($_.Exception.Message)"; return @() }
+    catch { $result.Reason = 'The referenced evidence file could not be read' }
+    return $result
 }
 
-# The configuration tables of one run, keyed by table label, finding ID and finding title. A finding that could not be read (Not verified) has no table, so it is never compared.
+# The configuration tables of one run, keyed by table label, finding ID and finding title. Not verified findings and unavailable evidence have no table; verified empty rows still do.
 # -Memory reads this run's evidence from the findings; otherwise it reads the evidence files of an earlier run folder.
 function Get-RunTableSet {
     param($Findings, [string]$Dir = '', [switch]$Memory)
@@ -6296,7 +6304,16 @@ function Get-RunTableSet {
         if ([string]$f.Status -eq 'Unavailable') { continue }
         foreach ($spec in $DriftTables) {
             if ([string]$f.Id -ne $spec.Id -or [string]$f.Title -notmatch $spec.Title) { continue }
-            $rows = if ($Memory) { @(ConvertTo-EvidenceRowSet $f.Evidence) } else { @(Read-EvidenceCsv -Dir $Dir -Relative ([string](Get-Prop $f 'EvidenceFile' ''))) }
+            if ($Memory) { $rows = @(ConvertTo-EvidenceRowSet $f.Evidence) }
+            else {
+                $read = Read-EvidenceCsv -Dir $Dir -Relative ([string](Get-Prop $f 'EvidenceFile' ''))
+                if (-not $read.Available) {
+                    # Only static check metadata is included: paths, titles and exception text can contain unregistered tenant names.
+                    Add-Limitation 'History evidence' "Configuration drift for check $($spec.Id) ($($spec.Label)) excludes a history table: $($read.Reason). Unavailable evidence is not an empty table."
+                    break
+                }
+                $rows = @($read.Rows)
+            }
             $set["$($spec.Label)|$($f.Id)|$($f.Title)"] = [pscustomobject]@{ Spec = $spec; Id = [string]$f.Id; Title = [string]$f.Title; Rows = $rows }
             break
         }
@@ -6524,7 +6541,7 @@ function Format-RowText {
     return (@($Columns | ForEach-Object { "$(ConvertTo-FriendlyName $_) = $($Row.$_)" }) -join '; ')
 }
 
-# Rows of the configuration tables: added, removed and changed rows, matched on the table's key columns.
+# Rows of the configuration tables: added, removed and changed rows, matched on the table's key columns. Get-RunTableSet excludes unavailable evidence, so only verified tables in both runs are compared.
 function Compare-TableSet {
     param($Pair, $List)
     foreach ($tk in @($Pair.To.Tables.Keys | Sort-Object)) {
