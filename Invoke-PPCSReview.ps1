@@ -974,6 +974,7 @@ function Invoke-Api {
         if ($Activity -and $pages -gt 0) { Write-StepNote "${Activity}: reading page $($pages + 1), $($items.Count) row(s) so far, $(Format-Elapsed $sw.Elapsed) on this call..." }
         $attempt = 0
         $json = $null
+        $shapeError = ''
         while ($true) {
             try {
                 $req = @{ Uri = $next; Method = $Method; Headers = $headers; UseBasicParsing = $true; ErrorAction = 'Stop' }
@@ -984,7 +985,17 @@ function Invoke-Api {
                 try { $code = [int]$resp.StatusCode } catch { Write-Verbose "No status code on the response: $($_.Exception.Message)" }
                 if ($code -gt 0) { $httpStatus = $code }
                 $text = ConvertTo-ResponseText $resp.Content
-                if ($text) { $json = $text | ConvertFrom-Json }
+                if ($text) {
+                    if ($Paged) {
+                        try {
+                            $json = $text | ConvertFrom-Json -ErrorAction Stop
+                            # Validate the original JSON first; a property then preserves root arrays on both editions.
+                            if ($text.TrimStart().StartsWith('[')) { $json = ('{"page":' + $text + '}' | ConvertFrom-Json -ErrorAction Stop).page }
+                        }
+                        catch { $shapeError = "Page $($pages + 1) is not valid JSON." }
+                    }
+                    else { $json = $text | ConvertFrom-Json }
+                }
                 break
             }
             catch {
@@ -1007,10 +1018,29 @@ function Invoke-Api {
         }
         $pages++
         if ($Paged) {
-            $v = Get-Prop $json 'value'
-            if ($null -eq $v) { $v = Get-Prop $json 'objectResult' }
-            if ($null -eq $v -and $json -is [System.Array]) { $v = $json }
-            if ($null -ne $v) { foreach ($i in @($v)) { [void]$items.Add($i) } }
+            $v = $null
+            if ($json -is [System.Array]) { $v = $json }
+            elseif ($json -is [pscustomobject]) {
+                $collection = $json.PSObject.Properties['value']
+                if ($null -eq $collection) { $collection = $json.PSObject.Properties['objectResult'] }
+                if ($null -ne $collection) { $v = $collection.Value }
+            }
+            if (-not $shapeError -and $v -isnot [System.Array]) {
+                $shapeError = "Page $pages must contain a value or objectResult array, or be a root array."
+            }
+            if (-not $shapeError) {
+                foreach ($i in $v) {
+                    if ($null -eq $i -or $i -isnot [pscustomobject]) {
+                        $shapeError = "Page $pages contains a collection item that is not an object."
+                        break
+                    }
+                }
+            }
+            if ($shapeError) {
+                Add-ApiLog $Name $Method $Uri $httpStatus $false $sw.ElapsedMilliseconds $items.Count $shapeError
+                return Get-ShapeFailure $shapeError
+            }
+            foreach ($i in $v) { [void]$items.Add($i) }
             $next = Get-Prop $json '@odata.nextLink'
             if (-not $next) { $next = Get-Prop $json 'nextLink' }
             if (-not $next -and $UseContinuationToken) {
