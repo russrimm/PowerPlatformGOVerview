@@ -182,6 +182,11 @@
 .PARAMETER PowerPlatformApiHost
     Power Platform API host. Default api.powerplatform.com.
 
+.PARAMETER ApiTimeoutSec
+    Timeout in seconds for each API HTTP request, including each page and retry attempt. Default 300 (five minutes).
+    Increase it for unusually slow reads, for example -ApiTimeoutSec 900. Must be positive; 0 (unlimited) is not allowed.
+    A timed-out request is logged as a failure and dependent checks remain Not verified; unrelated checks continue.
+
 .PARAMETER BapApiHost
     Business Application Platform API host. Default api.bap.microsoft.com.
 
@@ -383,7 +388,8 @@ param(
     [string]$PreparedBy,
     [switch]$Redact,
     [string]$RedactionMapPath,
-    [switch]$OpenReport
+    [switch]$OpenReport,
+    [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300
 )
 
 $ErrorActionPreference = 'Stop'
@@ -429,6 +435,7 @@ $script:RunM365Copilot = (-not $SkipEntra) -and (-not $SkipM365Copilot) -and $Au
 $script:RunAdminModules = [bool]$UseAdminModules
 # Credit consumption by agent falls back to the Copilot Credit usage report API when the entitlement insight call is refused, unless -SkipCreditReport says not to.
 $script:RunCreditReport = -not $SkipCreditReport
+$script:ApiTimeoutSeconds = $ApiTimeoutSec
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
@@ -947,7 +954,8 @@ function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
         [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry,
-        [string]$Activity, [switch]$NoRetry
+        [string]$Activity, [switch]$NoRetry,
+        [ValidateRange(1, 2147483647)][int]$TimeoutSec = $script:ApiTimeoutSeconds
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
     if (-not (Test-TokenHost $Uri)) {
@@ -977,7 +985,7 @@ function Invoke-Api {
         $shapeError = ''
         while ($true) {
             try {
-                $req = @{ Uri = $next; Method = $Method; Headers = $headers; UseBasicParsing = $true; ErrorAction = 'Stop' }
+                $req = @{ Uri = $next; Method = $Method; Headers = $headers; UseBasicParsing = $true; ErrorAction = 'Stop'; TimeoutSec = $TimeoutSec }
                 if ($null -ne $Body -and $Method -ne 'GET') { $req.Body = ($Body | ConvertTo-Json -Depth 20 -Compress); $req.ContentType = 'application/json' }
                 $resp = Invoke-WebRequest @req
                 $lastHeaders = $resp.Headers
