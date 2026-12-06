@@ -4,6 +4,17 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
 ## Unreleased
 
+### Added
+
+- **Bounded API requests.** `-ApiTimeoutSec` sets the maximum wait for each API request and each page (default 300 seconds, positive integers only). Individual calls can override it internally with `Invoke-Api -TimeoutSec`. A timed-out request follows the existing logged failure and Not verified paths, so unrelated checks continue. This does not change retry rules or resubmit a Copilot Credit usage report whose submission timed out.
+
+### Fixed
+
+- **Structured flow triggers.** Inventory trigger grouping and flow-run evidence use one normalization helper for strings, objects and missing values. Object-valued triggers no longer cause a comparison exception that skips the rest of the apps, flows and Power Pages step; existing string labels are preserved.
+- **Paged API response validation.** Empty collections remain valid, including empty root arrays on both PowerShell editions. Missing or malformed collection envelopes now fail explicitly instead of becoming a successful empty inventory; malformed later pages do not leave success-shaped partial results.
+- **Historical evidence availability.** Missing or unreadable evidence is recorded as a limitation and excluded from configuration-table comparisons, rather than interpreted as an empty table that manufactures added or removed rows. Genuine empty tables and complete history remain comparable.
+- **Finding-link clipboard fallback.** A failed clipboard copy opens the finding and announces that the link can be copied from the address bar. Successful copies keep their feedback, and browsers without the clipboard API retain normal anchor navigation.
+
 ## 2.2.0 - 2026-12-06
 
 ### Added

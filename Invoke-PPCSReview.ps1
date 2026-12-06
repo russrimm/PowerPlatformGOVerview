@@ -394,7 +394,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '2.2.0'
+$ScriptVersion = '2.2.1'
 if ($PSVersionTable.PSVersion.Major -lt 7) { Write-Warning 'PowerShell 7 or later is recommended. Windows PowerShell 5.1 can fail on large inventory responses.' }
 if (-not $AccessToken -and $env:PPCS_ACCESS_TOKEN) { $AccessToken = $env:PPCS_ACCESS_TOKEN }
 if ($MyInvocation.BoundParameters.ContainsKey('AccessToken')) { Write-Warning 'A token passed with -AccessToken is visible in the shell history and in process listings. Set the PPCS_ACCESS_TOKEN environment variable instead.' }
@@ -8252,7 +8252,7 @@ function Write-Report {
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
         ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
-            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
+            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
@@ -8837,6 +8837,7 @@ function Get-HtmlAppendix {
     }
     $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
+    $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
     $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }) }
@@ -10700,6 +10701,7 @@ function Get-DocxAppendix {
     $pr = @(
         , @('Authentication method', $AuthMethod)
         , @('Report formats', $formats)
+        , @('API request timeout (seconds)', "$script:ApiTimeoutSeconds")
         , @('Look-back (days)', "$UsageLookbackDays")
         , @('Stale after (days)', "$StaleDays")
         , @('Dataverse environments scanned (max)', "$MaxDataverseEnvironments")

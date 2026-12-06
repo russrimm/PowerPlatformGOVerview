@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Checks the Word report (report.docx) and the PowerPoint deck (report.pptx) that Invoke-PPCSReview.ps1 writes next to report.html.
 
@@ -64,6 +64,7 @@ function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    if ($TimeoutSec -le 0) { throw 'Expected a positive API request timeout.' }
     [pscustomobject]@{ StatusCode = 200; Content = '{"value":[]}' }
 }
 
@@ -303,6 +304,7 @@ try {
     )
     $hashes = @{}
     foreach ($c in $cases) {
+        $script:ApiTimeoutSeconds = 600 + $hashes.Count
         $dir = Join-Path $root ('fmt-' + ($c.Name -replace ',', '-'))
         $html = Write-TestReport -Dir $dir -Formats $c.Format
         foreach ($p in @(@('report.html', 'Html'), @('executive-overview.html', 'Html'), @('report.docx', 'Docx'), @('report.pptx', 'Pptx'))) {
@@ -315,6 +317,15 @@ try {
             Assert-That (Test-Path -LiteralPath (Join-Path $dir $f)) "-Format $($c.Name): $f should always be written."
         }
         $summary = Get-Content -LiteralPath (Join-Path $dir 'run-summary.json') -Raw | ConvertFrom-Json
+        Assert-That ($summary.Parameters.ApiTimeoutSec -eq $script:ApiTimeoutSeconds) "-Format $($c.Name): run-summary.json should record the configured API timeout."
+        $timeoutText = "API request timeout \(seconds\)\s+$script:ApiTimeoutSeconds\b"
+        if ($c.Html) {
+            $visibleHtml = [regex]::Replace([IO.File]::ReadAllText($html), '<[^>]*>', ' ')
+            Assert-That ($visibleHtml -match $timeoutText) "-Format $($c.Name): the HTML appendix should show the configured API timeout."
+        }
+        if ($c.Docx) {
+            Assert-That ((Get-VisibleText (Join-Path $dir 'report.docx')) -match $timeoutText) "-Format $($c.Name): the Word appendix should show the configured API timeout."
+        }
         $expected = @('Html', 'Docx', 'Pptx' | Where-Object { $c[$_] })
         Assert-That ((@($summary.Parameters.Format) -join ',') -eq ($expected -join ',')) "-Format $($c.Name): run-summary.json should list the formats ($($expected -join ','))."
         $files = @($summary.ReportFiles)

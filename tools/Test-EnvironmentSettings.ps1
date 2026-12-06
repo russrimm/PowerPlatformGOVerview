@@ -60,6 +60,7 @@ function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    if ($TimeoutSec -le 0) { throw 'Expected a positive API request timeout.' }
     foreach ($r in $script:Routes) {
         if ($Uri -notmatch $r.Match) { continue }
         if ($r.Status -ne 200) { throw (New-Object FakeHttpException($r.Status)) }
