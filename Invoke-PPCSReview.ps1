@@ -2258,6 +2258,41 @@ function Test-Agents {
     return $view
 }
 
+# properties.trigger is a string for most flows, but an object (operationId, connectorId, connectorDisplayName, operationDisplayName) for flows that a Copilot Studio
+# agent starts. Group-Object cannot compare those objects, so every read of the property goes through here. A string is returned unchanged.
+function Get-TriggerText {
+    param($Value, [string]$Default = '')
+    try {
+        if ($null -eq $Value) { return $Default }
+        if ($Value -is [string]) { return $Value }
+        $clean = {
+            param([string]$Text)
+            $t = ($Text -replace '[\x00-\x1F\x7F]+', ' ').Trim()
+            if ($t.Length -gt 100) {
+                $cut = 97
+                if ([char]::IsHighSurrogate($t[$cut - 1])) { $cut-- }
+                $t = $t.Substring(0, $cut).TrimEnd() + '...'
+            }
+            return $t
+        }
+        if ($Value -is [ValueType]) { return (& $clean ([string]$Value)) }
+        if (-not ($Value -is [System.Collections.IDictionary]) -and $Value -is [System.Collections.IEnumerable]) {
+            $parts = @(foreach ($item in $Value) { $x = Get-TriggerText $item ''; if ($x) { $x } })
+            $parts = @($parts | Select-Object -Unique)
+            if ($parts.Count -eq 0) { return $Default }
+            return (& $clean ($parts -join ' + '))
+        }
+        foreach ($name in 'operationDisplayName', 'operationId', 'connectorDisplayName', 'connectorId') {
+            $p = Get-Prop $Value $name $null
+            if ($p -is [string] -and $p.Trim()) { return (& $clean $p) }
+        }
+        $json = ConvertTo-Json -InputObject $Value -Compress -Depth 2
+        if (-not $json -or $json -eq '{}') { return $Default }
+        return (& $clean $json)
+    }
+    catch { return $Default }
+}
+
 # ------------------------------------------------------------------ checks: apps, flows, sites
 function Test-AppsFlowsSites {
     param($Inv, $EnvMap, $Catalog)
@@ -2336,9 +2371,15 @@ function Test-AppsFlowsSites {
     if ($flows.Count -gt 0) {
         Add-Finding -Id '8.1' -Title 'Flows living in the default environment' -Status $(if ($inDefault.Count -gt $DefaultEnvironmentAssetWarnThreshold) { 'Warning' } else { 'Info' }) -Source $src `
             -Value "$($inDefault.Count) of $($flows.Count) flows are in the default environment" -Recommendation 'Move business-critical flows to solution-aware production environments with service identities.'
-        $trig = ($flows | Group-Object { Get-Prop $_ 'properties.trigger' '(built-in/manual/schedule)' } | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
-        Add-Finding -Id '8.2' -Title 'Flow trigger distribution (connector-based triggers only)' -Status Info -Source $src -Value $trig `
-            -Recommendation 'The inventory does not expose HTTP request triggers. The finding Flows started by an HTTP request trigger covers them when the Dataverse flow definition scan runs; otherwise review flows with "When an HTTP request is received" manually.'
+        try {
+            $trig = ($flows | Group-Object { Get-TriggerText (Get-Prop $_ 'properties.trigger' $null) '(built-in/manual/schedule)' } | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
+            Add-Finding -Id '8.2' -Title 'Flow trigger distribution (connector-based triggers only)' -Status Info -Source $src -Value $trig `
+                -Recommendation 'The inventory does not expose HTTP request triggers. The finding Flows started by an HTTP request trigger covers them when the Dataverse flow definition scan runs; otherwise review flows with "When an HTTP request is received" manually.'
+        }
+        catch {
+            # An unexpected trigger shape costs this one summary, not the app, connector and Power Pages results after it.
+            Add-Finding -Id '8.2' -Title 'Flow trigger distribution (connector-based triggers only)' -Status Unavailable -Source $src -Detail "The flow trigger distribution could not be summarized: $($_.Exception.Message)"
+        }
     }
 
     # sites
@@ -2873,7 +2914,7 @@ function Get-FlowRunStats {
         foreach ($x in $runs) { $s = Get-RunStart $x; if ($s -and (-not $last -or $s -gt $last)) { $last = $s } }
         [void]$stats.Add([pscustomobject]@{
                 Flow = [string](Get-Prop $f 'properties.displayName' $f.name); Environment = (Get-EnvLabel $EnvMap $envId); Owner = [string](Get-Prop $f 'properties.ownerId' '')
-                Trigger = [string](Get-Prop $f 'properties.trigger' ''); Runs = $inWindow.Count; Failed = $failed.Count; LastRun = $last; LastModified = [string](Get-Prop $f 'properties.lastModifiedAt' '')
+                Trigger = (Get-TriggerText (Get-Prop $f 'properties.trigger' $null)); Runs = $inWindow.Count; Failed = $failed.Count; LastRun = $last; LastModified = [string](Get-Prop $f 'properties.lastModifiedAt' '')
             })
     }
     return [pscustomobject]@{ Stats = $stats.ToArray(); Total = $total; Sampled = $cand.Count; Errors = $errors; FirstError = $first }
