@@ -67,7 +67,7 @@ function Set-Route {
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
     [void]$script:Requests.Add([pscustomobject]@{ Uri = $Uri; Authorization = [string]$Headers['Authorization'] })
     foreach ($r in $script:Routes) {
         if ($Uri -notmatch $r.Match) { continue }
