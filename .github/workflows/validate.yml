@@ -91,6 +91,14 @@ jobs:
         shell: powershell
         run: .\tools\Test-GovernanceChecks.ps1
 
+      - name: Failed calls show the service message, a missing permission is named and 18.6 falls back to the usage report (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ApiFailures.ps1
+
+      - name: Failed calls show the service message, a missing permission is named and 18.6 falls back to the usage report (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-ApiFailures.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1
