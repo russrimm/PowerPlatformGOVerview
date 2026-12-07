@@ -141,7 +141,7 @@ function Get-MockResponse {
 }
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType)
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
     $u = [uri]$Uri
     if ($script:Flaky -gt 0) { $script:Flaky--; throw (New-Object FakeAdvisorHttpException(503, $null)) }
     $r = Get-MockResponse $u.AbsolutePath $u.Query
