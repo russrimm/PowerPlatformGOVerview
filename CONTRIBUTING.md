@@ -74,9 +74,23 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 12. Failed calls show the service's error code and message with no secret, a missing permission is named, and finding 18.6 falls back to the Copilot Credit usage report (runs without a tenant)
 .\tools\Test-ApiFailures.ps1
+
+# 13. Structured flow triggers keep inventory and usage findings readable without stopping later checks
+.\tools\Test-FlowTrigger.ps1
+
+# 14. Paged API responses distinguish valid empty collections from malformed answers
+.\tools\Test-ApiPaging.ps1
+
+# 15. Missing historical evidence is a coverage limitation, not added or removed configuration
+.\tools\Test-HistoryEvidence.ps1
+
+# 16. Finding links still navigate when clipboard copying is unavailable
+.\tools\Test-FindingLinks.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
+
+Run these regression checks on both PowerShell editions. The finding-link check uses the installed Node.js runtime to exercise the generated report JavaScript; Node.js is needed only for this test, never to run a review or write a report.
 
 ## Report sections
 

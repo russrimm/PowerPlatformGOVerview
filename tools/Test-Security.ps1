@@ -71,6 +71,7 @@ function Get-AccessTokenFor { param([string]$Resource) [void]$script:TokenCalls.
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    if ($TimeoutSec -le 0) { throw 'Expected a positive API request timeout.' }
     [void]$script:Sent.Add([pscustomobject]@{ Uri = $Uri; Authorization = [string]$Headers['Authorization'] })
     $answer = $script:WebAnswers[$Uri]
     if ($null -eq $answer) { $answer = '{"value":[]}' }

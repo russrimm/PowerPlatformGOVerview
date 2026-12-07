@@ -99,6 +99,22 @@ jobs:
         shell: powershell
         run: .\tools\Test-ApiFailures.ps1
 
+      - name: Flow triggers, paged API shapes, history evidence and finding links behave as expected (PowerShell 7)
+        shell: pwsh
+        run: |
+          foreach ($test in 'Test-FlowTrigger', 'Test-ApiPaging', 'Test-HistoryEvidence', 'Test-FindingLinks') {
+            & ".\tools\$test.ps1"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Flow triggers, paged API shapes, history evidence and finding links behave as expected (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          foreach ($test in 'Test-FlowTrigger', 'Test-ApiPaging', 'Test-HistoryEvidence', 'Test-FindingLinks') {
+            & ".\tools\$test.ps1"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1

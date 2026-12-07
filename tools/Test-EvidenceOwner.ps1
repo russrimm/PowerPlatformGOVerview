@@ -45,6 +45,7 @@ function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    if ($TimeoutSec -le 0) { throw 'Expected a positive API request timeout.' }
     $script:GraphCalls++
     if ($script:GraphFails) { throw 'Graph is not available' }
     $ids = @(($Body | ConvertFrom-Json).ids)

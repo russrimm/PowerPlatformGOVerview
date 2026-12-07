@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Checks that unavailable history evidence never becomes configuration drift.
 .DESCRIPTION
