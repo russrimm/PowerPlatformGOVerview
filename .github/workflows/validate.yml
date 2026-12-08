@@ -163,6 +163,16 @@ jobs:
         shell: powershell
         run: .\tools\Test-StepProgress.ps1
 
+      - name: The whole review runs end to end against a mock tenant, writes consistent files, redacts and exits as -FailOn says (PowerShell 7)
+        shell: pwsh
+        timeout-minutes: 15
+        run: .\tools\Test-EndToEnd.ps1
+
+      - name: The whole review runs end to end against a mock tenant, writes consistent files, redacts and exits as -FailOn says (Windows PowerShell 5.1)
+        shell: powershell
+        timeout-minutes: 15
+        run: .\tools\Test-EndToEnd.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1
