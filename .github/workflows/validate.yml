@@ -115,6 +115,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Retry-After, request IDs and Location headers are read from real responses (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ResponseHeaders.ps1
+
+      - name: Retry-After, request IDs and Location headers are read from real responses (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-ResponseHeaders.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1

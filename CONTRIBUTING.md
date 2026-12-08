@@ -86,6 +86,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 16. Finding links still navigate when clipboard copying is unavailable
 .\tools\Test-FindingLinks.ps1
+
+# 17. Retry-After, request IDs and Location headers are read from real HTTP responses on both editions (a server on the loopback address; no tenant)
+.\tools\Test-ResponseHeaders.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.

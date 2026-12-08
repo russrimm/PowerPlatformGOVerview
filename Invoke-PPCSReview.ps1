@@ -696,12 +696,14 @@ function Get-MissingPermission {
 }
 
 function Get-HeaderValue {
+    # The header collections are told apart by their members, never by type name: System.Net.Http is not loaded in Windows PowerShell 5.1, where naming one of its
+    # types throws, and the try block below would hide that and return nothing (no Retry-After, request ID or Location on that edition).
     param($Headers, [string[]]$Names)
     if (-not $Headers) { return '' }
     foreach ($n in $Names) {
         try {
             $v = $null
-            if ($Headers -is [System.Net.Http.Headers.HttpHeaders]) { $vals = $null; if ($Headers.TryGetValues($n, [ref]$vals)) { $v = @($vals)[0] } }
+            if ($Headers.PSObject.Methods['TryGetValues']) { $vals = $null; if ($Headers.TryGetValues($n, [ref]$vals)) { $v = @($vals)[0] } }
             else { $x = $Headers[$n]; if ($x) { $v = @($x)[0] } }
             if ($v) { return [string]$v }
         }
@@ -711,17 +713,25 @@ function Get-HeaderValue {
 }
 
 function Get-RetryAfterSeconds {
-    # Honors Retry-After on PowerShell 7 (HttpResponseHeaders) and Windows PowerShell 5.1 (WebHeaderCollection); capped at 2 minutes.
+    # Honors Retry-After on PowerShell 7 (HttpResponseHeaders) and Windows PowerShell 5.1 (WebHeaderCollection), as seconds or as an HTTP date; capped at 2 minutes.
     param($ErrorRecord, [int]$Default)
     try {
         $h = $ErrorRecord.Exception.Response.Headers
         if ($h) {
             $ra = 0
-            if ($h -is [System.Net.Http.Headers.HttpResponseHeaders]) {
-                if ($h.RetryAfter -and $h.RetryAfter.Delta) { $ra = [int][Math]::Ceiling($h.RetryAfter.Delta.TotalSeconds) }
-                elseif ($h.RetryAfter -and $h.RetryAfter.Date) { $ra = [int][Math]::Ceiling(($h.RetryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds) }
+            $typed = $h.PSObject.Properties['RetryAfter']
+            if ($typed) {
+                $rv = $typed.Value
+                if ($rv -and $rv.Delta) { $ra = [int][Math]::Ceiling($rv.Delta.TotalSeconds) }
+                elseif ($rv -and $rv.Date) { $ra = [int][Math]::Ceiling(($rv.Date - [DateTimeOffset]::UtcNow).TotalSeconds) }
             }
-            else { $v = Get-HeaderValue $h @('Retry-After'); if ($v) { $ra = [int]$v } }
+            else {
+                $v = Get-HeaderValue $h @('Retry-After')
+                $n = 0
+                $when = [DateTimeOffset]::MinValue
+                if ($v -and [int]::TryParse($v, [ref]$n)) { $ra = $n }
+                elseif ($v -and [DateTimeOffset]::TryParse($v, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$when)) { $ra = [int][Math]::Ceiling(($when - [DateTimeOffset]::UtcNow).TotalSeconds) }
+            }
             if ($ra -gt 0) { return [Math]::Min($ra, 120) }
         }
     }
