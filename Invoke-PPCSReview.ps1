@@ -5749,6 +5749,33 @@ function Get-EvidenceRowOwnerId {
     return ''
 }
 
+# The owner account ID of every row of one evidence table, in row order: what Get-EvidenceRowOwnerId returns for each row. A function call per row costs far more
+# than the read itself (0.2 to 0.5 ms each, against 0.03 ms inline, which is seconds for a few thousand rows), so an object row is read here (the same property read that
+# Get-Prop makes for a single name) and a null, string, value or dictionary row goes through Get-EvidenceRowOwnerId.
+function Get-EvidenceOwnerIdColumn {
+    param($Rows, [string]$Kind, $Index)
+    $list = @($Rows)
+    $ids = New-Object 'string[]' $list.Count
+    $direct = ($Kind -eq 'Owner' -or $Kind -eq 'Creator')
+    $ownerColumn = if ($Kind -eq 'Creator') { 'CreatedById' } else { 'Owner' }
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $row = $list[$i]
+        if ($null -eq $row -or $row -is [string] -or $row -is [ValueType] -or $row -is [System.Collections.IDictionary]) { $ids[$i] = Get-EvidenceRowOwnerId -Row $row -Kind $Kind -Index $Index; continue }
+        $props = $row.PSObject.Properties
+        if ($direct) {
+            $p = $props[$ownerColumn]
+            $ids[$i] = if ($null -eq $p -or $null -eq $p.Value) { '' } else { [string]$p.Value }
+            continue
+        }
+        $np = $props[$Kind]; $ep = $props['Environment']
+        $nameValue = if ($null -ne $np -and $null -ne $np.Value) { $np.Value } else { '' }
+        $envValue = if ($null -ne $ep -and $null -ne $ep.Value) { $ep.Value } else { '' }
+        $owners = @($Index[('{0}|{1}|{2}' -f $Kind, $nameValue, $envValue).ToLower()])
+        $ids[$i] = if ($owners.Count -eq 1 -and $owners[0]) { [string]$owners[0] } else { '' }
+    }
+    return , $ids
+}
+
 # Adds the owner's friendly name to every evidence table of owned resources (see Get-EvidenceOwnerKind). The rows are copied, never changed in place,
 # because some of them are shared with other checks. Running it again changes nothing.
 function Add-EvidenceOwner {
@@ -5760,21 +5787,38 @@ function Add-EvidenceOwner {
     }
     if ($plan.Count -eq 0) { return }
     $index = Get-EvidenceOwnerIndex -Kind @($plan.Values | Select-Object -Unique)
+    # Owners repeat across rows, so each distinct account ID is labeled once (case-sensitive: a label that is not a GUID is returned as it was written).
+    $labelCache = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    $guidCache = New-Object 'System.Collections.Generic.Dictionary[string,bool]'
     foreach ($f in @($script:Findings)) {
         $kind = $plan[[string]$f.Key]
         if (-not $kind) { continue }
         $rows = @($f.Evidence)
-        $ids = @($rows | ForEach-Object { Get-EvidenceRowOwnerId -Row $_ -Kind $kind -Index $index })
-        $labels = @($ids | ForEach-Object { Resolve-OwnerLabel $_ })
-        $named = @(for ($i = 0; $i -lt $ids.Count; $i++) { if ($ids[$i] -match $script:GuidRegex -and $labels[$i] -ne $ids[$i]) { $i } }).Count -gt 0
-        $worthIt = if ($kind -eq 'Owner' -or $kind -eq 'Creator') { $named } else { @($ids | Where-Object { $_ }).Count -gt 0 }
+        $count = $rows.Count
+        $ids = Get-EvidenceOwnerIdColumn -Rows $rows -Kind $kind -Index $index
+        $labels = New-Object 'string[]' $count
+        $withId = 0
+        $named = $false
+        for ($i = 0; $i -lt $count; $i++) {
+            $id = $ids[$i]
+            if ($id) { $withId++ }
+            if ($labelCache.ContainsKey($id)) { $label = $labelCache[$id] }
+            else {
+                $label = Resolve-OwnerLabel $id
+                $labelCache[$id] = $label
+                $guidCache[$id] = [bool]($id -match $script:GuidRegex)
+            }
+            $labels[$i] = $label
+            if (-not $named -and $guidCache[$id] -and $label -ne $id) { $named = $true }
+        }
+        $worthIt = if ($kind -eq 'Owner' -or $kind -eq 'Creator') { $named } else { $withId -gt 0 }
         if (-not $worthIt) { continue }
         $out = New-Object System.Collections.ArrayList
-        for ($i = 0; $i -lt $rows.Count; $i++) {
+        for ($i = 0; $i -lt $count; $i++) {
             if ($null -eq $rows[$i] -or $rows[$i] -is [string] -or $rows[$i] -is [ValueType]) { [void]$out.Add($rows[$i]); continue }
             $o = [ordered]@{}
             foreach ($p in $rows[$i].PSObject.Properties) { $o[$p.Name] = $p.Value }
-            $accountId = if ($ids[$i] -match $script:GuidRegex) { $ids[$i] } else { '' }
+            $accountId = if ($guidCache[$ids[$i]]) { $ids[$i] } else { '' }
             if ($kind -eq 'Creator') { $o['CreatedBy'] = $labels[$i] }
             else {
                 $o['Owner'] = $labels[$i]
@@ -5791,13 +5835,15 @@ function Add-EvidenceOwner {
 function Resolve-EvidenceOwnerName {
     if ($SkipEntra -or $AuthMethod -eq 'Token' -or $script:OwnerLookupFailed) { return }
     $ids = New-Object System.Collections.ArrayList
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
     foreach ($f in @($script:Findings)) {
         if ($f.EvidenceCount -le 0) { continue }
         $kind = Get-EvidenceOwnerKind (@($f.Evidence)[0])
         if ($kind -ne 'Owner' -and $kind -ne 'Creator') { continue }
-        foreach ($row in @($f.Evidence)) {
-            $id = (Get-EvidenceRowOwnerId -Row $row -Kind $kind -Index @{}).ToLower()
-            if ($id -match $script:GuidRegex -and -not $script:OwnerNames.ContainsKey($id) -and -not $ids.Contains($id)) { [void]$ids.Add($id) }
+        $column = Get-EvidenceOwnerIdColumn -Rows $f.Evidence -Kind $kind -Index @{}
+        foreach ($id in $column) {
+            $id = $id.ToLower()
+            if ($seen.Add($id) -and $id -match $script:GuidRegex -and -not $script:OwnerNames.ContainsKey($id)) { [void]$ids.Add($id) }
         }
     }
     if ($ids.Count -eq 0) { return }
