@@ -139,6 +139,14 @@ jobs:
         shell: powershell
         run: .\tools\Test-CoverageGaps.ps1
 
+      - name: The -FailOn exit code gate counts the right findings and sets the exit code (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-RunGate.ps1
+
+      - name: The -FailOn exit code gate counts the right findings and sets the exit code (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-RunGate.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1

@@ -96,6 +96,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 19. Not verified findings are grouped by cause with one action each, in the console, both appendices and run-summary.json (no tenant)
 .\tools\Test-CoverageGaps.ps1
+
+# 20. The -FailOn exit code gate counts the right findings and the real script exits with 0, 2 or 3 (no tenant)
+.\tools\Test-RunGate.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.

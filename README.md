@@ -89,6 +89,7 @@ The screenshots below come from the redacted sample report. [Open the full sampl
 - **Accepted risks:** gaps the customer has accepted on purpose, with a reason, owner and expiry date, when you pass an exceptions file. They are left out of the score but stay visible until they expire.
 - **Data collection health:** which API calls failed and why, so a gap in the data is never mistaken for a pass.
 - **Getting more coverage:** the Not verified findings grouped by what blocked them (a permission the sign-in lacks, a service that refused the call, a switch you used), with one thing to do for each and the group that adds the most coverage first, at the end of the run, in the appendix and in `run-summary.json`.
+- **Exit codes for scheduled runs and pipelines (`-FailOn`):** exit code 2 when an open gap reaches the severity you name, 3 when the tenant could not be rated, 0 otherwise. See [Running in a pipeline](#running-in-a-pipeline).
 - **Share-safe mode (`-Redact`):** the same report and exports with names, accounts, IDs and URLs replaced by consistent pseudonyms, so you can share them without exposing the tenant. See [Sharing a report safely](#sharing-a-report-safely).
 
 The checks map to the numbered items in the assessment framework (`PowerPlatform_CopilotStudio_Security_Review_v2.docx`). 102 of its 167 items have at least one automated finding, fully or in part (104 with `-UseAdminModules`, which adds 2.7 and 15.7); the rest appear as manual checks. Each run's `checklist-coverage.csv` and Manual checks section show exactly what that run covered.
@@ -229,11 +230,34 @@ Remove-Item Env:\PPCS_ACCESS_TOKEN
 # Record accepted risks (see "Accepting a risk"; start from docs\exceptions-template.csv)
 .\Invoke-PPCSReview.ps1 -ExceptionsPath .\exceptions.csv
 
+# Set the exit code for a scheduled run or a pipeline: 2 when an open gap is High or Critical (see "Running in a pipeline")
+.\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -FailOn High
+
 # Produce a copy that is safer to share, and keep a private map of the pseudonyms outside the output folder
 .\Invoke-PPCSReview.ps1 -Redact -RedactionMapPath D:\private\contoso-redaction-map.csv
 ```
 
 Skip switches reduce coverage; they do not grant access. Token mode covers only the Power Platform API and skips Microsoft Graph, BAP and Dataverse checks. Run `Get-Help .\Invoke-PPCSReview.ps1 -Full` for every parameter, or see the [Parameters](#parameters) table below.
+
+### Running in a pipeline
+
+By default the script ends with exit code 0 whatever it finds, so a scheduled run or a pipeline step cannot tell a clean tenant from one with Critical gaps. `-FailOn` sets the exit code from the findings (every report and data file is still written first):
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The review finished and, with `-FailOn`, no open gap reached the level. Always the result without `-FailOn`. |
+| `1` | An unhandled error (PowerShell's own result), for example a sign-in that failed. |
+| `2` | `-FailOn <level>` found at least one open gap at that severity or higher. An open gap is a Fail or Warning that is not an accepted risk; the levels are `Critical`, `High`, `Medium` and `Low`, and `High` also counts Critical. |
+| `3` | `-FailOn` found no gap but the tenant could not be rated (fewer than 10 scored checks returned a result), so "no gaps" would mean nothing. Read the `Coverage:` lines or **Appendix > Getting more coverage** and fix the access first. |
+
+Not verified findings never fail the gate on their own, because they are unknown rather than gaps; the exit code 3 is what stops a run that verified almost nothing from passing. The console prints one line, for example `Gate (-FailOn High): FAILED. 3 open gap(s) at High or higher (1 Critical, 2 High). Exit code 2.`, and `run-summary.json` has a `Gate` block (`FailOn`, `Enabled`, `Passed`, `ExitCode`, `OpenGaps`, the count per severity and `Reason`) and `Parameters.FailOn`, so a later step can read the result without parsing the console. Accepted risks (`-ExceptionsPath`) are not counted until their acceptance expires.
+
+```powershell
+pwsh -NoProfile -File .\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -OutputPath .\out -FailOn High
+if ($LASTEXITCODE -eq 2) { 'Open gaps: see .\out\report.html' }
+```
+
+The sign-in is unchanged: the script reads as a signed-in user, and service principals are not supported, so an unattended run needs an `Az.Accounts` session that is already signed in as a user (`-AuthMethod Az`) or a token for that user in `PPCS_ACCESS_TOKEN` (`-AuthMethod Token`, which covers only the Power Platform API). Start the script with `-File` (or from a PowerShell prompt) so that the exit code reaches the caller; `powershell.exe -File` and `pwsh -File` do not split `-Format Html,Docx`, so give one value there (see [Choosing the report formats](#choosing-the-report-formats)).
 
 ## Access required
 
@@ -321,6 +345,7 @@ If a call still fails, keep the `RequestId` from `api-log.csv` and the exact mes
 | `-ChecklistPath` | `PPCS-Checklist.csv` next to the script | Framework checklist. When the file is not found, the copy built into the script is used. Items that are not automated are listed as manual checks, coverage is calculated and each finding without its own severity takes the checklist priority. The Run parameters table in the appendix and `run-summary.json` show which source was used. |
 | `-PowerPlatformApiHost`, `-BapApiHost`, `-GraphHost`, `-BapResource` | `api.powerplatform.com`, `api.bap.microsoft.com`, `graph.microsoft.com`, `https://service.powerapps.com` | Endpoint overrides, for example for sovereign clouds (not tested). |
 | `-ApiTimeoutSec` | `300` | Maximum wait in seconds for each API request, including each page. Must be a positive integer. A timed-out request is logged as a failure and dependent findings are Not verified; other checks continue. Increase the limit for unusually slow reads. This is not a deadline for the entire review or for the asynchronous Copilot Credit report operation. |
+| `-FailOn` | `None` | Sets the exit code for scheduled runs and pipelines: `None`, `Critical`, `High`, `Medium` or `Low`. With a level, the script exits with 2 when an open gap (a Fail or Warning that is not an accepted risk) has that severity or higher, and with 3 when there is none but the tenant could not be rated; otherwise 0. Without it the exit code does not depend on the findings. See [Running in a pipeline](#running-in-a-pipeline). |
 | `-SkipLegacyApis` | off | Skip everything read from `api.bap.microsoft.com`: tenant settings, tenant isolation, data policies, Managed Environment settings and the Dataverse URL fallback. |
 | `-SkipEntra` | off | Skip Microsoft Graph checks: admin roles, PIM, Conditional Access, owner lookup and the Microsoft 365 Copilot checks. |
 | `-SkipM365Copilot` | off | Skip only the Microsoft 365 Copilot checks: Copilot admin settings, Copilot Credits spending policies and Cowork access, the agent catalog and the Copilot licenses. Use it when your sign-in lacks the Copilot permissions. |
@@ -2048,6 +2073,7 @@ Start with **Appendix > Getting more coverage** in the report (or the `Coverage:
 | `tools/Test-ResponseHeaders.ps1` | Tests, on both PowerShell editions and without a tenant, that `Retry-After` (seconds or an HTTP date, capped at two minutes), request IDs, `Location` and the error hints of a refused call are read from real HTTP responses sent by a server on the loopback address, and that the real `Invoke-Api` waits as long as the service asked and records the request ID. It does not load `System.Net.Http`, which Windows PowerShell 5.1 does not load by default. |
 | `tools/Test-OutputFastPaths.ps1` | Tests, on both PowerShell editions and without a tenant, that the evidence CSV files and the report tables skip the helper functions for plain text cells and still write exactly what the original code wrote (the original functions are kept as references): text, formula-leading cells, dates, account IDs, numbers, lists, redaction and hostile text. It prints how long the references and the current code take for the same rows. |
 | `tools/Test-CoverageGaps.ps1` | Tests, on both PowerShell editions and without a tenant, that Not verified findings are grouped by service and cause (a permission the service named, not available, skipped by a switch, no token, a check that stopped), that a finding with no message takes the cause of the refused calls to its service, that the group with the most findings comes first with one action, that text from a response never reaches the summary, and that the console, the HTML and Word appendix and `run-summary.json` (`CoverageGaps`) agree, with and without `-Redact`. |
+| `tools/Test-RunGate.ps1` | Tests, on both PowerShell editions and without a tenant, the `-FailOn` exit code gate: only open gaps (Fail and Warning that are not accepted risks) at the level or higher count, Not verified, Info, Pass and Accepted findings never do, the codes 0, 2 and 3 (2 wins over 3), that a separate PowerShell process really exits with them and prints the verdict, that an invalid level is refused before anything else runs, and that `run-summary.json` and the appendices carry the gate. |
 | `SECURITY.md`, `docs/security.md` | How to report a vulnerability, and the threat model, data written to disk, redaction limits and residual risks. |
 | `.github/workflows/validate.yml`, `.github/dependabot.yml` | The workflow runs the parse, lint, README coverage, check table, checklist and test steps on every push and pull request, with read-only permissions and the checkout action pinned to a commit; Dependabot proposes updates to the pinned action. |
 | `docs/exceptions-template.csv` | A starting point for the exceptions file passed with `-ExceptionsPath`. |

@@ -187,6 +187,14 @@
     Increase it for unusually slow reads, for example -ApiTimeoutSec 900. Must be positive; 0 (unlimited) is not allowed.
     A timed-out request is logged as a failure and dependent checks remain Not verified; unrelated checks continue.
 
+.PARAMETER FailOn
+    Sets the exit code for pipelines and scheduled runs. None (the default) leaves it alone: the script ends with exit code 0 when the review finished.
+    With Critical, High, Medium or Low the script exits with code 2 when the review found at least one open gap (a Fail or Warning that is not an
+    accepted risk) of that severity or higher, and with code 3 when it found none but could not rate the tenant (fewer than 10 scored checks, so
+    "no gaps" would mean nothing). It exits with 0 otherwise. An unhandled error still exits with 1. The console and run-summary.json (Gate) say which
+    findings counted. Not verified findings never fail the gate; see the Coverage lines and Appendix > Getting more coverage for them. Every report and
+    data file is written before the script exits.
+
 .PARAMETER BapApiHost
     Business Application Platform API host. Default api.bap.microsoft.com.
 
@@ -300,6 +308,9 @@
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -UseAdminModules
 
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -FailOn High
+
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
         report.html, report.docx, report.pptx (which of the three depends on -Format; all by default), findings.csv, findings.json,
@@ -315,6 +326,9 @@
     spreadsheet formula.
 
     Run it with PowerShell 7 or later (Windows PowerShell 5.1 can fail on large inventory responses).
+
+    Exit codes (see -FailOn): 0 when the review finished (and, with -FailOn, no open gap reached the level), 1 for an unhandled error, 2 when -FailOn found an open
+    gap at its level or higher, 3 when -FailOn found none but the tenant could not be rated.
 
     Access needed (read only): a user who can see the tenant in the Power Platform admin center
     (Power Platform Administrator or equivalent). Graph checks need directory read rights
@@ -389,7 +403,8 @@ param(
     [switch]$Redact,
     [string]$RedactionMapPath,
     [switch]$OpenReport,
-    [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300
+    [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300,
+    [ValidateSet('None', 'Critical', 'High', 'Medium', 'Low')][string]$FailOn = 'None'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -448,6 +463,8 @@ $script:ExtraReports = [ordered]@{}
 $script:OfficeFiles = [ordered]@{}
 # The Not verified findings grouped by what blocked them (Get-CoverageGap), set when the report is written.
 $script:CoverageGaps = @()
+# The exit code gate (Get-RunGate), set when the report is written.
+$script:RunGate = $null
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -6161,6 +6178,44 @@ function Write-CoverageGapSummary {
     Write-Information '  The full list is under Appendix > Getting more coverage in the report and in run-summary.json (CoverageGaps).' -InformationAction Continue
 }
 
+# ------------------------------------------------------------------ exit code gate (-FailOn)
+# Open gaps are Fail and Warning findings that are not accepted risks (an accepted risk has the status Accepted). A Not verified finding is unknown, not a gap, so it
+# never fails the gate on its own; an unrated tenant (too few scored checks) is its own result, so a pipeline never reads "no gaps" from a run that verified almost nothing.
+function Get-RunGate {
+    param([string]$Level, $Overall)
+    if (-not $Level -or $Level -eq 'None') {
+        return [pscustomobject]@{ FailOn = 'None'; Enabled = $false; Passed = $true; ExitCode = 0; OpenGaps = 0; Critical = 0; High = 0; Medium = 0; Low = 0; Reason = '' }
+    }
+    $limit = [array]::IndexOf($SeverityOrder, $Level)
+    $hits = @($script:Findings | Where-Object {
+            $rank = [array]::IndexOf($SeverityOrder, [string]$_.Severity)
+            $_.Status -in @('Fail', 'Warning') -and $rank -ge 0 -and $rank -le $limit
+        })
+    $by = @{}
+    foreach ($s in $SeverityOrder) { $by[$s] = @($hits | Where-Object { $_.Severity -eq $s }).Count }
+    $code = 0
+    $reason = "No open gap at $Level or higher."
+    if ($hits.Count -gt 0) {
+        $code = 2
+        $parts = @($SeverityOrder | Where-Object { $by[$_] -gt 0 } | ForEach-Object { "$($by[$_]) $_" })
+        $reason = "$($hits.Count) open gap(s) at $Level or higher ($($parts -join ', '))."
+    }
+    elseif (-not $Overall.Rated) {
+        $code = 3
+        $reason = "The tenant could not be rated: only $($Overall.Scored) check(s) returned a result, so no gap at $Level or higher does not mean there is none."
+    }
+    return [pscustomobject]@{ FailOn = $Level; Enabled = $true; Passed = ($code -eq 0); ExitCode = $code; OpenGaps = $hits.Count; Critical = $by['Critical']; High = $by['High']; Medium = $by['Medium']; Low = $by['Low']; Reason = $reason }
+}
+
+# Says how the gate ended and sets the exit code. Without -FailOn nothing is printed and the script ends as it always did.
+function Exit-RunGate {
+    param($Gate)
+    if (-not $Gate -or -not $Gate.Enabled) { return }
+    $verdict = switch ($Gate.ExitCode) { 0 { 'passed' } 2 { 'FAILED' } default { 'could not decide' } }
+    Write-Information "Gate (-FailOn $($Gate.FailOn)): $verdict. $($Gate.Reason) Exit code $($Gate.ExitCode)." -InformationAction Continue
+    exit $Gate.ExitCode
+}
+
 # Compares this run with a previous run folder (or its findings.json): new, resolved, improved, regressed.
 function Get-BaselineDiff {
     param([string]$Path)
@@ -8252,6 +8307,7 @@ function Write-Report {
     $health = Get-ApiHealth
     $gaps = @(Get-CoverageGap)
     $script:CoverageGaps = $gaps
+    $script:RunGate = Get-RunGate -Level $FailOn -Overall $overall
     $manual = @($coverage | Where-Object { $_.Coverage -eq 'Manual' -or $_.Coverage -eq 'Attempted, unavailable' })
     $tenantLabel = if ($script:Auth.TenantGuid) { $script:Auth.TenantGuid } else { $TenantId }
     $exec = $null
@@ -8376,6 +8432,10 @@ function Write-Report {
         Redacted = [bool]$script:Redaction.Active
         PowerShell = $PSVersionTable.PSVersion.ToString()
         Scores = [ordered]@{ Overall = $overall.Score; Band = $overall.Band.Name; Capped = $overall.Band.Capped; Provisional = $overall.Provisional; ScoredChecks = $overall.Scored; CriticalGaps = $overall.CriticalFail }
+        Gate = [ordered]@{
+            FailOn = $script:RunGate.FailOn; Enabled = $script:RunGate.Enabled; Passed = $script:RunGate.Passed; ExitCode = $script:RunGate.ExitCode; OpenGaps = $script:RunGate.OpenGaps
+            Critical = $script:RunGate.Critical; High = $script:RunGate.High; Medium = $script:RunGate.Medium; Low = $script:RunGate.Low; Reason = $script:RunGate.Reason
+        }
         Counts = $summaryCounts
         Areas = @($areas | Select-Object Topic, Name, Section, Score, Band, Fail, Warning,         Pass, Info, Unavailable, Accepted)
         Kpis = $script:Kpi
@@ -8387,7 +8447,7 @@ function Write-Report {
         CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
         ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
-            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
+            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
@@ -8977,6 +9037,7 @@ function Get-HtmlAppendix {
     $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
+    $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
     $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }) }
@@ -10847,6 +10908,7 @@ function Get-DocxAppendix {
         , @('Authentication method', $AuthMethod)
         , @('Report formats', $formats)
         , @('API request timeout (seconds)', "$script:ApiTimeoutSeconds")
+        , @('Exit code gate (-FailOn)', $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }))
         , @('Look-back (days)', "$UsageLookbackDays")
         , @('Stale after (days)', "$StaleDays")
         , @('Dataverse environments scanned (max)', "$MaxDataverseEnvironments")
@@ -12964,6 +13026,7 @@ function Invoke-Review {
         if ($first) { Start-Process $first }
         foreach ($p in @($script:ExtraReports.Values)) { Start-Process $p }
     }
+    Exit-RunGate $script:RunGate
 }
 
 if (-not $env:PPCS_DOTSOURCE) { Invoke-Review }
