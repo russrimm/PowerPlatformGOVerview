@@ -103,6 +103,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 21. The long per-environment steps print their progress, stay quiet when fast and print no name, address or token (no tenant)
 .\tools\Test-StepProgress.ps1
+
+# 22. The counts the documents state (checks in the table, checklist items and coverage) agree with each other and with the data, and CHANGELOG headings are headings (no tenant)
+.\tools\Test-DocsConsistency.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
