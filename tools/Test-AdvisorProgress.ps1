@@ -16,7 +16,9 @@
       6. a recommendation whose resources call answers HTTP 400 "does not support resource listing" (a tenant-level recommendation, with the apostrophes
          JSON-escaped as \u0027 as the service sends them) is not a failure: it prints one calm line, keeps its finding (with the Actions page as the place
          to act), is counted apart in the completion line, adds no limitation, and leaves the other recommendations alone, while any other 400, a 403 and a
-         500 are still reported as failed resource calls.
+         500 are still reported as failed resource calls;
+      7. that documented answer is also not a failed call in Data collection health (the totals, the host row and the failure causes) or when a Not verified
+         finding looks for the refused calls behind it, while api-log.csv still lists it as answered (the report tests in Test-CoverageGaps.ps1 check the files).
     It exits with code 1 when anything is wrong. It runs in CI.
 
 .PARAMETER Show
@@ -327,6 +329,36 @@ Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 400 'The scenar
 Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 400 'Response status code does not indicate success: 400 (Bad Request).'))) 'A 400 without the documented message is a failure'
 Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 400 ''))) 'A 400 with no body is a failure'
 Assert-That (-not (Test-AdvisorNoResourceList (Get-MockApiResult 0 $null))) 'No response is a failure'
+
+# ---- 7: the answer Advisor documents is not a failed call in Data collection health or in the Not verified groups, but api-log.csv still has it as it was answered
+Initialize-TestState 'mixed'
+$null = Get-ConsoleLine { Test-AdvisorRecommendations }
+$health = Get-ApiHealth
+Assert-That ($health.Total -eq 8 -and $health.Failed -eq 3 -and $health.Expected -eq 2 -and $health.Ok -eq 5) "Data collection health should count 3 failed calls and 2 expected answers of 8 (got total $($health.Total), failed $($health.Failed), expected $($health.Expected), ok $($health.Ok))"
+$hostRow = @($health.Hosts)
+Assert-That ($hostRow.Count -eq 1 -and $hostRow[0].Calls -eq 8 -and $hostRow[0].Failed -eq 3 -and $hostRow[0].Succeeded -eq 5 -and $hostRow[0].SuccessRate -eq [int][math]::Round(100 * 5 / 8, 0)) 'The host row should show 3 failed calls of 8 and the success rate that follows'
+Assert-That (@($health.Causes).Count -eq 3 -and @($health.Causes | Where-Object { $_.Calls -ne 1 }).Count -eq 0) 'The failure causes should list the other 400, the 403 and the 500 once each, without the two expected 400s'
+Assert-That (@($script:ApiLog | Where-Object { -not $_.Ok -and $_.Expected }).Count -eq 2 -and @($script:ApiLog | Where-Object { -not $_.Ok -and $_.Expected -and $_.Status -ne 400 }).Count -eq 0) 'Only the two documented HTTP 400 calls should be marked as expected'
+Assert-That ((Get-ExpectedAnswerNote $health) -match '^ 2 of them are answers the service documents') 'The health text should say how many answers were expected'
+Assert-That ((Get-ExpectedAnswerNote ([pscustomobject]@{ Expected = 0 })) -eq '' -and (Get-ExpectedAnswerNote ([pscustomobject]@{ Expected = 1 })) -match '^ 1 of them is an answer') 'The health text should be empty without expected answers and singular for one'
+# A Not verified finding names the status of the calls that were really refused: two expected 400s must not outvote one 403.
+$script:ApiLog.Clear(); $script:Findings.Clear()
+Add-ApiLog 'Analytics: resources for A' 'GET' "https://$PowerPlatformApiHost/analytics/advisorRecommendations/A/resources" 400 $false 5 0 'Recommendation A does not support resource listing.'
+Add-ExpectedApiAnswer 'Analytics: resources for A'
+Add-ApiLog 'Analytics: resources for B' 'GET' "https://$PowerPlatformApiHost/analytics/advisorRecommendations/B/resources" 400 $false 5 0 'Recommendation B does not support resource listing.'
+Add-ExpectedApiAnswer 'Analytics: resources for B'
+Add-ApiLog 'Analytics: advisor recommendations' 'GET' "https://$PowerPlatformApiHost/analytics/advisorRecommendations" 403 $false 5 0 'Forbidden'
+Add-Finding -Id '18.1' -Title 'Advisor usage data' -Status Unavailable -Detail 'No advisor recommendation data was returned.' -Source "$PowerPlatformApiHost analytics/advisorRecommendations (usage-based scenarios)"
+$gaps = @(Get-CoverageGap)
+Assert-That ($gaps.Count -eq 1 -and $gaps[0].Cause -match '403') "The Not verified group should name the refused call (403), not the expected 400s (got: $($gaps | ForEach-Object { $_.Cause }))"
+# A call that is not marked, or one that succeeded, is never treated as expected.
+$script:ApiLog.Clear()
+Add-ApiLog 'Analytics: resources for C' 'GET' "https://$PowerPlatformApiHost/analytics/advisorRecommendations/C/resources" 400 $false 5 0 'Bad request'
+Add-ApiLog 'Analytics: resources for D' 'GET' "https://$PowerPlatformApiHost/analytics/advisorRecommendations/D/resources" 200 $true 5 3 ''
+Add-ExpectedApiAnswer 'Analytics: resources for D'
+Add-ExpectedApiAnswer 'Analytics: no such call'
+$health = Get-ApiHealth
+Assert-That ($health.Failed -eq 1 -and $health.Expected -eq 0 -and $health.Ok -eq 1 -and @($script:ApiLog | Where-Object { $_.Expected }).Count -eq 0) 'An unmarked failure and a successful call must not become expected answers'
 
 # ---- 2: a server error on any call (no step name) waits with the same wording
 Initialize-TestState 'full'

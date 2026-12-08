@@ -826,6 +826,16 @@ function Add-ApiLog {
     [void]$script:ApiLog.Add([pscustomobject]@{ Name = $Name; Method = $Method; Endpoint = $safe; Status = $Status; Ok = $Ok; Ms = $Ms; Rows = $Rows; Error = $Err; RequestId = $RequestId })
 }
 
+# A refused call can be the answer the service documents (Advisor answers HTTP 400 for a recommendation that has no resource list). It stays in the log as it happened, but
+# Get-ApiHealth and Get-CoverageGap do not count it as a failure. The mark lives on the log entry in memory and is not written to api-log.csv.
+function Add-ExpectedApiAnswer {
+    param([string]$Name)
+    for ($i = $script:ApiLog.Count - 1; $i -ge 0; $i--) {
+        $e = $script:ApiLog[$i]
+        if ($e.Name -eq $Name -and -not $e.Ok) { Add-Member -InputObject $e -NotePropertyName Expected -NotePropertyValue $true -Force; return }
+    }
+}
+
 function Add-Limitation {
     param([string]$Area, [string]$Text)
     [void]$script:Limitations.Add([pscustomobject]@{ Area = $Area; Text = $Text })
@@ -1541,6 +1551,7 @@ function Test-AdvisorRecommendations {
             elseif (Test-AdvisorNoResourceList $res) {
                 $tenantLevel = $true
                 $noList++
+                Add-ExpectedApiAnswer "Analytics: resources for $scen"
                 Write-StepNote "${where}: Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read."
             }
             else {
@@ -6123,19 +6134,27 @@ function Get-FailureHint {
     return ''
 }
 
+function Get-ExpectedAnswerNote {
+    param($Health)
+    if (-not $Health -or [int]$Health.Expected -le 0) { return '' }
+    $noun = if ([int]$Health.Expected -eq 1) { '1 of them is an answer' } else { "$([int]$Health.Expected) of them are answers" }
+    return " $noun the service documents (Advisor answers HTTP 400 for a recommendation that has no resource list), so it is not counted as failed; api-log.csv shows it as answered."
+}
+
 function Get-ApiHealth {
     $log = @($script:ApiLog)
     $byHost = @($log | Group-Object { Get-ApiHostClass $_.Endpoint } | Sort-Object Count -Descending | ForEach-Object {
-            $g = @($_.Group); $bad = @($g | Where-Object { -not $_.Ok }).Count
+            $g = @($_.Group); $bad = @($g | Where-Object { -not $_.Ok -and -not $_.Expected }).Count
             [pscustomobject]@{ Host = $_.Name; Calls = $g.Count; Succeeded = ($g.Count - $bad); Failed = $bad; SuccessRate = $(if ($g.Count -gt 0) { [int][math]::Round(100 * ($g.Count - $bad) / $g.Count, 0) } else { 100 }) }
         })
-    $failed = @($log | Where-Object { -not $_.Ok })
+    $failed = @($log | Where-Object { -not $_.Ok -and -not $_.Expected })
+    $expected = @($log | Where-Object { -not $_.Ok -and $_.Expected }).Count
     $causes = @($failed | Group-Object { "$(Get-ApiHostClass $_.Endpoint)|$($_.Status)" } | Sort-Object Count -Descending | ForEach-Object {
             $g = @($_.Group); $first = $g[0]; $hostName = Get-ApiHostClass $first.Endpoint
             [pscustomobject]@{ Host = $hostName; Cause = (Get-FailureCause $first.Status); Calls = $g.Count; Example = $first.Name; Error = $first.Error; WhatToDo = (Get-FailureHint $hostName $first.Status ([string]$first.Error)); RequestId = $first.RequestId }
         })
     $slow = @($log | Sort-Object { [double]$_.Ms } -Descending | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ Call = $_.Name; Ms = $_.Ms; Status = $_.Status } })
-    return [pscustomobject]@{ Total = $log.Count; Ok = ($log.Count - $failed.Count); Failed = $failed.Count; Hosts = $byHost; Causes = $causes; Slowest = $slow }
+    return [pscustomobject]@{ Total = $log.Count; Ok = ($log.Count - $failed.Count); Failed = $failed.Count; Expected = $expected; Hosts = $byHost; Causes = $causes; Slowest = $slow }
 }
 
 # ------------------------------------------------------------------ report model: coverage gaps
@@ -6172,7 +6191,7 @@ function Get-GapCall {
 function Get-CoverageGap {
     $open = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' })
     if ($open.Count -eq 0) { return @() }
-    $failed = @($script:ApiLog | Where-Object { -not $_.Ok })
+    $failed = @($script:ApiLog | Where-Object { -not $_.Ok -and -not $_.Expected })
     $groups = [ordered]@{}
     foreach ($f in $open) {
         $svc = Get-GapService ([string]$f.Source)
@@ -8380,7 +8399,7 @@ function Write-Report {
     $jsonRows = $flat
     if ($script:Redaction.Active) { $jsonRows = Protect-Object $flat }
     ConvertTo-Json -InputObject $jsonRows -Depth 4 | Out-File -FilePath (Join-Path $Dir 'findings.json') -Encoding UTF8
-    Export-SafeCsv -Rows @($script:ApiLog) -Path (Join-Path $Dir 'api-log.csv')
+    Export-SafeCsv -Rows @($script:ApiLog | Select-Object Name, Method, Endpoint, Status, Ok, Ms, Rows, Error, RequestId) -Path (Join-Path $Dir 'api-log.csv')
     if ($coverage.Count -gt 0) { Export-SafeCsv -Rows $coverage -Path (Join-Path $Dir 'checklist-coverage.csv') }
     if ($script:ExceptionsLoaded -and @($script:ExceptionRows).Count -gt 0) {
         $exRows = @($script:ExceptionRows | ForEach-Object {
@@ -8499,7 +8518,7 @@ function Write-Report {
         Drift = $driftSummary
                 Exceptions = $exSummary
         Limitations = @($script:Limitations)
-        Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
+        Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed; Expected = $health.Expected }
         CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
         ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
@@ -9084,7 +9103,7 @@ function Get-HtmlAppendix {
         $gapRows = @($M.Gaps | ForEach-Object { [pscustomobject]@{ '#' = $_.Rank; 'What is blocking' = "$($_.Service): $($_.Cause)"; 'Not verified' = $_.Findings; 'Checks' = $_.Checks; 'What to do' = $_.WhatToDo } })
         [void]$sb.Append("<h3>Getting more coverage</h3><p class='small'>The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward. The service's own message for each refused call is under Why some data is missing below and in api-log.csv.</p>" + (Format-HtmlTable -Rows $gapRows -Columns @('#', 'What is blocking', 'Not verified', 'Checks', 'What to do') -WideColumns @('What to do') -Limit 15 -MoreLabel 'reasons'))
     }
-    [void]$sb.Append("<h3>Data collection health</h3><p class='small'>$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is below and in api-log.csv (request IDs help when opening a support case).</p>")
+    [void]$sb.Append("<h3>Data collection health</h3><p class='small'>$($h.Ok) of $($h.Total) API calls succeeded.$(Get-ExpectedAnswerNote $h) Failed calls produce Not verified findings rather than guesses. The full call log is below and in api-log.csv (request IDs help when opening a support case).</p>")
     if ($hostRows.Count -gt 0) { [void]$sb.Append((Format-HtmlTable -Rows $hostRows -Columns @('Service', 'Calls', 'Succeeded', 'Failed', 'Success rate') -Class 'narrow')) }
     if (@($h.Causes).Count -gt 0) {
         $causeRows = @($h.Causes | Select-Object Host, Cause, Calls, @{ n = 'Example call'; e = { $_.Example } }, @{ n = 'Server message'; e = { Get-ShortText $_.Error 140 } }, @{ n = 'What to do'; e = { $_.WhatToDo } })
@@ -10944,7 +10963,7 @@ function Get-DocxAppendix {
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 500; Align = 'right' }, @{ Title = 'What is blocking'; Width = 2500 }, @{ Title = 'Not verified'; Width = 900; Align = 'right' }, @{ Title = 'Checks'; Width = 1700 }, @{ Title = 'What to do'; Width = 4480 }) -Rows $gapRows -Caption 'Getting more coverage'))
     }
     [void]$sb.Append((Get-DocxHeading 'Data collection health' 2))
-    [void]$sb.Append((Get-DocxText "$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is in api-log.csv (request IDs help when opening a support case)." -Style 'Small'))
+    [void]$sb.Append((Get-DocxText "$($h.Ok) of $($h.Total) API calls succeeded.$(Get-ExpectedAnswerNote $h) Failed calls produce Not verified findings rather than guesses. The full call log is in api-log.csv (request IDs help when opening a support case)." -Style 'Small'))
     $hostRows = @($h.Hosts | ForEach-Object { , @($_.Host, @{ Text = $_.Calls; Align = 'right' }, @{ Text = $_.Succeeded; Align = 'right' }, @{ Text = $_.Failed; Align = 'right' }, @{ Text = "$($_.SuccessRate)%"; Align = 'right' }) })
     if ($hostRows.Count -gt 0) { [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Service'; Width = 4000 }, @{ Title = 'Calls'; Width = 1500; Align = 'right' }, @{ Title = 'Succeeded'; Width = 1500; Align = 'right' }, @{ Title = 'Failed'; Width = 1500; Align = 'right' }, @{ Title = 'Success rate'; Width = 1580; Align = 'right' }) -Rows $hostRows -Caption 'API calls by service')) }
     if (@($h.Causes).Count -gt 0) {
