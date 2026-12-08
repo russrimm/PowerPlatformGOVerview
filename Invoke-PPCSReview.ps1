@@ -446,6 +446,8 @@ $script:Executive = $null
 $script:ExtraReports = [ordered]@{}
 # The Word and PowerPoint files this run wrote (Docx and Pptx, path by format).
 $script:OfficeFiles = [ordered]@{}
+# The Not verified findings grouped by what blocked them (Get-CoverageGap), set when the report is written.
+$script:CoverageGaps = @()
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -6063,6 +6065,102 @@ function Get-ApiHealth {
     return [pscustomobject]@{ Total = $log.Count; Ok = ($log.Count - $failed.Count); Failed = $failed.Count; Hosts = $byHost; Causes = $causes; Slowest = $slow }
 }
 
+# ------------------------------------------------------------------ report model: coverage gaps
+# The Not verified findings grouped by what blocked them, with the one thing to do about each group, the group that adds the most coverage first. It uses only what
+# the run already learned: the status and message of the refused call (in the finding, or in the API log when the finding only says it could not be read) and the
+# hints of Get-FailureHint, so it never names a permission that the service did not name.
+function Get-GapService {
+    param([string]$Source)
+    $has = { param($t) $t -and $Source.IndexOf([string]$t, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+    if ($Source -ceq 'script') { return [pscustomobject]@{ Label = 'The script'; Host = '' } }
+    if (& $has 'PowerShell module') { return [pscustomobject]@{ Label = 'PowerShell module'; Host = '' } }
+    if (& $has 'Dataverse') { return [pscustomobject]@{ Label = 'Dataverse (per environment)'; Host = 'Dataverse (per environment)' } }
+    # The BAP sources say there is no api.powerplatform.com equivalent, so they are tested first.
+    if (& $has $BapApiHost) { return [pscustomobject]@{ Label = 'Business Application Platform (BAP)'; Host = $BapApiHost } }
+    if (& $has $PowerPlatformApiHost) { return [pscustomobject]@{ Label = 'Power Platform API'; Host = $PowerPlatformApiHost } }
+    if (& $has $GraphHost) { return [pscustomobject]@{ Label = 'Microsoft Graph'; Host = $GraphHost } }
+    return [pscustomobject]@{ Label = 'Other'; Host = '' }
+}
+
+# The refused calls of the same service as a finding, narrowed to the path its Source names when the log has such calls.
+function Get-GapCall {
+    param($Service, [string]$Source, $Failed)
+    if (-not $Service.Host) { return @() }
+    $same = @($Failed | Where-Object { (Get-ApiHostClass $_.Endpoint) -ieq $Service.Host })
+    $m = [regex]::Match($Source, '^\S+\s+/?(?:v1\.0/|beta/)?([A-Za-z]+)')
+    if ($m.Success -and $same.Count -gt 0) {
+        $token = $m.Groups[1].Value
+        $narrow = @($same | Where-Object { ([string]$_.Endpoint).IndexOf($token, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        if ($narrow.Count -gt 0) { return $narrow }
+    }
+    return $same
+}
+
+function Get-CoverageGap {
+    $open = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' })
+    if ($open.Count -eq 0) { return @() }
+    $failed = @($script:ApiLog | Where-Object { -not $_.Ok })
+    $groups = [ordered]@{}
+    foreach ($f in $open) {
+        $svc = Get-GapService ([string]$f.Source)
+        $detail = [string]$f.Detail
+        $status = 0; $errText = $detail; $switchName = ''
+        $skipped = [regex]::Match($detail, '^Skipped \((-Skip\w+)\)')
+        $http = [regex]::Match($detail, '\bHTTP (\d{3})\b')
+        if ($skipped.Success) { $switchName = $skipped.Groups[1].Value }
+        elseif ($http.Success) { $status = [int]$http.Groups[1].Value }
+        elseif ($detail -match '^No access token') { $status = 0 }
+        else {
+            $calls = @(Get-GapCall $svc ([string]$f.Source) $failed)
+            if ($calls.Count -gt 0) {
+                $top = @($calls | Group-Object { [int]$_.Status } | Sort-Object @{ Expression = 'Count'; Descending = $true }, @{ Expression = { [int]$_.Name } })[0]
+                $status = [int]$top.Name
+                $errText = [string]@($top.Group)[0].Error
+            }
+        }
+        $perm = if ($status -eq 403 -or $status -eq 401) { (@(Get-MissingPermission $errText) -join ', ') } else { '' }
+        $key = if ($switchName) { "switch|$switchName" } elseif ($svc.Label -eq 'The script') { 'script' } else { "$($svc.Label)|$status|$perm" }
+        if (-not $groups.Contains($key)) {
+            $cause = if ($switchName) { "Skipped with $switchName" }
+            elseif ($svc.Label -eq 'The script') { 'A check stopped with an error' }
+            elseif ($status -gt 0) { Get-FailureCause $status }
+            elseif ($detail -match '^No access token') { 'No access token for this service' }
+            else { 'Not available (see each finding)' }
+            if ($perm) { $cause += ", missing $perm" }
+            $todo = ''
+            if ($switchName) { $todo = "Run again without $switchName to verify these findings, or leave it out on purpose and treat them as unknown." }
+            elseif ($svc.Label -eq 'The script') { $todo = 'Read the Detail of each finding. If it repeats, report it with api-log.csv (run with -Redact first).' }
+            elseif ($status -gt 0 -or $detail -match '^No access token') { $todo = Get-FailureHint $svc.Host $status $errText }
+            if (-not $todo) { $todo = 'Read the Detail of each finding: it says what could not be read and what to check.' }
+            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo }
+        }
+        $g = $groups[$key]
+        $g.Findings++
+        if (-not $g.Ids.Contains([string]$f.Id)) { [void]$g.Ids.Add([string]$f.Id) }
+    }
+    $rank = 0
+    return @($groups.Values | Sort-Object @{ Expression = 'Findings'; Descending = $true }, Service, Cause | ForEach-Object {
+            $rank++
+            $ids = @($_.Ids | Sort-Object { [version]($_ + '.0') })
+            [pscustomobject]@{ Rank = $rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = $ids; Checks = (@($ids | Select-Object -First 12) -join ', ') + $(if ($ids.Count -gt 12) { ", and $($ids.Count - 12) more" } else { '' }); WhatToDo = $_.WhatToDo }
+        })
+}
+
+# The same list for the console: the five groups that add the most coverage, one line each, with what to do.
+function Write-CoverageGapSummary {
+    param($Gaps)
+    $gaps = @($Gaps | Where-Object { $null -ne $_ })
+    if ($gaps.Count -eq 0) { return }
+    $total = 0
+    foreach ($g in $gaps) { $total += [int]$g.Findings }
+    Write-Information "Coverage: $total finding(s) are Not verified, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue
+    foreach ($g in @($gaps | Select-Object -First 5)) {
+        Write-Information "  $($g.Rank). $($g.Service), $($g.Cause): $($g.Findings) finding(s) ($($g.Checks)). $(ConvertTo-ConsoleText $g.WhatToDo 260)" -InformationAction Continue
+    }
+    if ($gaps.Count -gt 5) { Write-Information "  ... and $($gaps.Count - 5) more reason(s)." -InformationAction Continue }
+    Write-Information '  The full list is under Appendix > Getting more coverage in the report and in run-summary.json (CoverageGaps).' -InformationAction Continue
+}
+
 # Compares this run with a previous run folder (or its findings.json): new, resolved, improved, regressed.
 function Get-BaselineDiff {
     param([string]$Path)
@@ -8152,6 +8250,8 @@ function Write-Report {
     $envProfile = @(Get-EnvironmentProfile)
     $diff = Get-BaselineDiff -Path $BaselinePath
     $health = Get-ApiHealth
+    $gaps = @(Get-CoverageGap)
+    $script:CoverageGaps = $gaps
     $manual = @($coverage | Where-Object { $_.Coverage -eq 'Manual' -or $_.Coverage -eq 'Attempted, unavailable' })
     $tenantLabel = if ($script:Auth.TenantGuid) { $script:Auth.TenantGuid } else { $TenantId }
     $exec = $null
@@ -8236,7 +8336,7 @@ function Write-Report {
     $m = @{
         Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
-        Exec = $exec; Drift = $drift; Pages = $pages.ToArray()
+        Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray()
     }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
@@ -8284,6 +8384,7 @@ function Write-Report {
                 Exceptions = $exSummary
         Limitations = @($script:Limitations)
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
+        CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
         ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
             AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
@@ -8863,6 +8964,10 @@ function Get-HtmlAppendix {
 </tbody></table>
 '@)
     $hostRows = @($h.Hosts | Select-Object @{ n = 'Service'; e = { $_.Host } }, Calls, Succeeded, Failed, @{ n = 'Success rate'; e = { "$($_.SuccessRate)%" } })
+    if (@($M.Gaps).Count -gt 0) {
+        $gapRows = @($M.Gaps | ForEach-Object { [pscustomobject]@{ '#' = $_.Rank; 'What is blocking' = "$($_.Service): $($_.Cause)"; 'Not verified' = $_.Findings; 'Checks' = $_.Checks; 'What to do' = $_.WhatToDo } })
+        [void]$sb.Append("<h3>Getting more coverage</h3><p class='small'>The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward. The service's own message for each refused call is under Why some data is missing below and in api-log.csv.</p>" + (Format-HtmlTable -Rows $gapRows -Columns @('#', 'What is blocking', 'Not verified', 'Checks', 'What to do') -WideColumns @('What to do') -Limit 15 -MoreLabel 'reasons'))
+    }
     [void]$sb.Append("<h3>Data collection health</h3><p class='small'>$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is below and in api-log.csv (request IDs help when opening a support case).</p>")
     if ($hostRows.Count -gt 0) { [void]$sb.Append((Format-HtmlTable -Rows $hostRows -Columns @('Service', 'Calls', 'Succeeded', 'Failed', 'Success rate') -Class 'narrow')) }
     if (@($h.Causes).Count -gt 0) {
@@ -10715,6 +10820,12 @@ function Get-DocxAppendix {
         , @(@{ Text = 'Risk ratings'; Bold = $true; Fill = $oc.Soft }, 'Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.')
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 1500 }, @{ Title = ''; Width = 8580 }) -Rows $score -NoHeader -NoBand -Caption 'Severity, confidence and scoring'))
+    if (@($M.Gaps).Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Getting more coverage' 2))
+        [void]$sb.Append((Get-DocxText 'The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward.' -Style 'Small'))
+        $gapRows = @($M.Gaps | Select-Object -First 15 | ForEach-Object { , @(@{ Text = $_.Rank; Align = 'right' }, @{ Text = "$($_.Service): $($_.Cause)"; Max = 160 }, @{ Text = $_.Findings; Align = 'right' }, @{ Text = $_.Checks; Max = 120 }, @{ Text = $_.WhatToDo; Max = 300 }) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 500; Align = 'right' }, @{ Title = 'What is blocking'; Width = 2500 }, @{ Title = 'Not verified'; Width = 900; Align = 'right' }, @{ Title = 'Checks'; Width = 1700 }, @{ Title = 'What to do'; Width = 4480 }) -Rows $gapRows -Caption 'Getting more coverage'))
+    }
     [void]$sb.Append((Get-DocxHeading 'Data collection health' 2))
     [void]$sb.Append((Get-DocxText "$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is in api-log.csv (request IDs help when opening a support case)." -Style 'Small'))
     $hostRows = @($h.Hosts | ForEach-Object { , @($_.Host, @{ Text = $_.Calls; Align = 'right' }, @{ Text = $_.Succeeded; Align = 'right' }, @{ Text = $_.Failed; Align = 'right' }, @{ Text = "$($_.SuccessRate)%"; Align = 'right' }) })
@@ -12820,6 +12931,7 @@ function Invoke-Review {
     Write-Host "Done. Fail=$($c.Fail) Warning=$($c.Warning) Pass=$($c.Pass) Info=$($c.Info) Unavailable=$($c.Unavailable)$(if ($script:ExceptionsLoaded) { " Accepted=$($c.Accepted)" })" -ForegroundColor Green
     $matText = if ($ov.Rated) { "$($ov.Band.Name) ($($ov.Score)%)$(if ($ov.Provisional) { ', provisional' })" } else { "not rated (only $($ov.Scored) check(s) returned a result)" }
     Write-Host "Maturity: $matText; Critical gaps: $($ov.CriticalFail); High gaps: $($ov.HighFail)" -ForegroundColor Green
+    Write-CoverageGapSummary $script:CoverageGaps
     if ($html) { Write-Host "Report: $html" }
     if ($script:OfficeFiles.Contains('Docx')) { Write-Information "Word report: $($script:OfficeFiles['Docx'])" -InformationAction Continue }
     if ($script:OfficeFiles.Contains('Pptx')) { Write-Information "PowerPoint deck: $($script:OfficeFiles['Pptx'])" -InformationAction Continue }

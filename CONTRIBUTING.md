@@ -5,7 +5,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 ## Ground rules
 
 - **Read-only.** A check must never create, change or delete anything in a tenant. Use a POST only when a read endpoint requires it (the inventory query, and the Copilot Credit usage report, which the service builds asynchronously: submit it once, never retry the submission, and follow only the operation and file addresses on the Power Platform API host).
-- **Honest results.** If the data cannot be read, report Not verified (`Add-Unavailable`). Never report Pass for something you could not see. Check that a preview (Microsoft Graph beta) answer has the documented shape before you believe it: a missing property or an empty list is Not verified or "returned none", never "not configured" or a Pass.
+- **Honest results.** If the data cannot be read, report Not verified (`Add-Unavailable`). Never report Pass for something you could not see. Check that a preview (Microsoft Graph beta) answer has the documented shape before you believe it: a missing property or an empty list is Not verified or "returned none", never "not configured" or a Pass. Give a Not verified finding a `-Source` that starts with the host (`api.powerplatform.com`, `$GraphHost`, `$BapApiHost`) or names Dataverse and then the path, and put the status in its `-Detail` (`Add-Unavailable` does both): the "Getting more coverage" summary (`Get-CoverageGap`) groups Not verified findings by that service and status, and finds the refused calls in the API log from the path.
 - **Optional features are not gaps.** When a feature is each customer's decision (Managed Environments, default environment routing, the admin digest, IP firewall, cookie binding, sharing limits and similar), report Pass or Info with a "Recommended:" action. Reserve Fail and Warning for controls whose absence is a risk on its own.
 - **Say what you could not confirm.** If a setting might exist but the API data does not show it (for example HTTP endpoint filtering rules, or a missing flow trigger setting), report Warning or Info and say so. Never present "not seen" as "does not exist".
 - **US English** in all text.
@@ -93,6 +93,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 18. Evidence CSV files and report tables take the fast path for plain cells and write exactly what the original code wrote (no tenant)
 .\tools\Test-OutputFastPaths.ps1
+
+# 19. Not verified findings are grouped by cause with one action each, in the console, both appendices and run-summary.json (no tenant)
+.\tools\Test-CoverageGaps.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.

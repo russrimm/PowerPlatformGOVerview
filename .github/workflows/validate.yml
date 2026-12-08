@@ -131,6 +131,14 @@ jobs:
         shell: powershell
         run: .\tools\Test-OutputFastPaths.ps1
 
+      - name: Not verified findings are grouped by cause with one action each (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-CoverageGaps.ps1
+
+      - name: Not verified findings are grouped by cause with one action each (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-CoverageGaps.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1
