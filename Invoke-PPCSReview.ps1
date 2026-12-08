@@ -812,15 +812,26 @@ function ConvertTo-SafeCsvCell {
 }
 
 function Export-SafeCsv {
-    param($Rows, [string]$Path, [switch]$Raw)
+    param($Rows, [string]$Path, [switch]$Raw, [switch]$FlattenCollections)
     # -Raw skips redaction; only the redaction map (which holds the real values on purpose) uses it.
+    # -FlattenCollections writes a cell that holds a list as its items joined with semicolons (the evidence files).
     $redact = ($script:Redaction.Active -and -not $Raw)
     $safe = foreach ($r in @($Rows)) {
         $o = [ordered]@{}
         foreach ($p in $r.PSObject.Properties) {
             $cell = $p.Value
+            if ($FlattenCollections -and $cell -is [System.Collections.IEnumerable] -and $cell -isnot [string]) { $cell = (@($cell) -join '; ') }
             if ($redact -and ($cell -is [string] -or $cell -is [guid] -or $cell -is [uri])) { $cell = Protect-Text ([string]$cell) }
-            $o[$p.Name] = ConvertTo-SafeCsvCell $cell
+            # Same result as ConvertTo-SafeCsvCell, which only the cells that can change are sent to: this runs for every cell of every CSV file.
+            if ($cell -is [string]) {
+                if ($cell.Length -gt 0) {
+                    $c0 = $cell[0]
+                    if ($c0 -eq '=' -or $c0 -eq '+' -or $c0 -eq '-' -or $c0 -eq '@' -or $c0 -eq "`t" -or $c0 -eq "`r") { $cell = "'" + $cell }
+                    elseif (($cell.Length -eq 19 -or $cell.Length -eq 20) -and $cell[2] -eq '/') { $cell = ConvertTo-SafeCsvCell $cell }
+                }
+            }
+            elseif ($null -ne $cell -and $cell -isnot [int] -and $cell -isnot [bool] -and $cell -isnot [long] -and $cell -isnot [double]) { $cell = ConvertTo-SafeCsvCell $cell }
+            $o[$p.Name] = $cell
         }
         [pscustomobject]$o
     }
@@ -5730,12 +5741,7 @@ function Save-Evidence {
             if ($slug.Length -gt 50) { $slug = $slug.Substring(0, 50) }
             $name = "$($f.Key)-$($f.Id)-$slug.csv"
             try {
-                $flat = $f.Evidence | ForEach-Object {
-                    $o = [ordered]@{}
-                    foreach ($p in $_.PSObject.Properties) { $o[$p.Name] = if ($p.Value -is [System.Collections.IEnumerable] -and $p.Value -isnot [string]) { (@($p.Value) -join '; ') } else { $p.Value } }
-                    [pscustomobject]$o
-                }
-                Export-SafeCsv -Rows @($flat) -Path (Join-Path $Dir $name)
+                Export-SafeCsv -Rows @($f.Evidence) -Path (Join-Path $Dir $name) -FlattenCollections
                 $f.EvidenceFile = "evidence/$name"
             }
             catch { Add-Limitation 'Evidence files' "Could not write evidence file $name for finding $($f.Key): $($_.Exception.Message)" }
@@ -7146,9 +7152,20 @@ function Resolve-OwnerLabel {
 function ConvertTo-CellText {
     param($Value)
     if ($null -eq $Value) { return '' }
+    # Plain text is by far the most common cell. The helpers below only change the shapes they handle (a US-format date time, an ISO timestamp, an account ID), so
+    # a string that cannot have one of those shapes is returned without calling them; this runs for every cell of every table in every report.
+    if ($Value -is [string]) {
+        $s = $Value
+        $n = $s.Length
+        if (($n -eq 19 -or $n -eq 20) -and $s[2] -eq '/') { $s = ConvertTo-IsoText $s; $n = $s.Length }
+        if ($n -ge 16 -and $s[4] -eq '-' -and $s -match '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}') { return $s.Substring(0, 10) }
+        if ($n -eq 36) { return (Resolve-OwnerLabel $s) }
+        return $s
+    }
     if ($Value -is [bool]) { return $(if ($Value) { 'Yes' } else { 'No' }) }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) { return [string]$Value }
     if ($Value -is [datetime]) { return $Value.ToString('yyyy-MM-dd') }
-    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) { return (@($Value | ForEach-Object { ConvertTo-CellText $_ }) -join '; ') }
+    if ($Value -is [System.Collections.IEnumerable]) { return (@($Value | ForEach-Object { ConvertTo-CellText $_ }) -join '; ') }
     $s = ConvertTo-IsoText ([string]$Value)
     if ($s -match '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}') { return $s.Substring(0, 10) }
     return (Resolve-OwnerLabel $s)
@@ -7212,25 +7229,32 @@ function Format-HtmlTable {
     [void]$sb.Append("<div class='tablewrap'><table class='data sortable $Class'$lim><thead><tr>")
     foreach ($c in $Columns) { [void]$sb.Append("<th scope='col'>$(Format-Html $c)</th>") }
     [void]$sb.Append('</tr></thead><tbody>')
+    # What each column is, decided once instead of for every cell; cell text is encoded directly because a table can hold thousands of cells.
+    $isHtml = @($Columns | ForEach-Object { [bool]($HtmlColumns -contains $_) })
+    $isBar = @($Columns | ForEach-Object { [bool]($BarColumn -and $_ -eq $BarColumn -and $max -gt 0) })
+    $isChip = @($Columns | ForEach-Object { [bool]($ChipColumns -contains $_) })
+    $isWide = @($Columns | ForEach-Object { [bool]($WideColumns -contains $_) })
+    $width = $Columns.Count
     $i = 0
     foreach ($r in $items) {
         $i++
         $x = if ($limited -and $i -gt $Limit) { " class='xrow'" } else { '' }
         [void]$sb.Append("<tr$x>")
-        foreach ($c in $Columns) {
-            $raw = $r.$c
+        for ($k = 0; $k -lt $width; $k++) {
+            $raw = $r.($Columns[$k])
+            if ($isHtml[$k]) { [void]$sb.Append("<td>$raw</td>"); continue }
             $txt = ConvertTo-CellText $raw
-            if ($HtmlColumns -contains $c) { [void]$sb.Append("<td>$raw</td>") }
-            elseif ($BarColumn -and $c -eq $BarColumn -and $max -gt 0) {
+            $enc = [System.Net.WebUtility]::HtmlEncode($txt)
+            if ($isBar[$k]) {
                 $v = 0.0
                 [void][double]::TryParse([string]$raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)
                 $pct = [int][math]::Round(100 * $v / $max, 0)
                 if ($v -gt 0 -and $pct -lt 3) { $pct = 3 }
-                [void]$sb.Append("<td class='barcell' data-v='$v'><span class='bar'><i style='width:$pct%'></i></span><b>$(Format-Html $txt)</b></td>")
+                [void]$sb.Append("<td class='barcell' data-v='$v'><span class='bar'><i style='width:$pct%'></i></span><b>$enc</b></td>")
             }
-            elseif ($ChipColumns -contains $c -and $txt) { [void]$sb.Append("<td><span class='chip r-$(Format-Html $txt)'>$(Format-Html $txt)</span></td>") }
-            elseif ($WideColumns -contains $c) { [void]$sb.Append("<td class='wide'>$(Format-Html $txt)</td>") }
-            else { [void]$sb.Append("<td>$(Format-Html $txt)</td>") }
+            elseif ($isChip[$k] -and $txt) { [void]$sb.Append("<td><span class='chip r-$enc'>$enc</span></td>") }
+            elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
+            else { [void]$sb.Append("<td>$enc</td>") }
         }
         [void]$sb.Append('</tr>')
     }
