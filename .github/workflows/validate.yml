@@ -147,6 +147,14 @@ jobs:
         shell: powershell
         run: .\tools\Test-RunGate.ps1
 
+      - name: The long per-environment steps print their progress and stay quiet when fast (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-StepProgress.ps1
+
+      - name: The long per-environment steps print their progress and stay quiet when fast (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-StepProgress.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1

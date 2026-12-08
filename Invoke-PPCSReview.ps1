@@ -799,6 +799,27 @@ function Wait-ApiRetry {
     }
 }
 
+# Progress for a loop that makes one or more calls for each environment or resource. A fast step stays quiet: a line is printed at the start of a pass only when
+# $script:ProgressSeconds seconds have gone by since the loop started or since its last line (0 prints one for every pass, which the tests use). The line says how many
+# are done and how long it has taken, never a name or an address.
+$script:ProgressSeconds = 15
+
+function Get-LoopProgress {
+    param([string]$Label, [int]$Total, [string]$Noun = 'environment')
+    return [pscustomobject]@{ Label = $Label; Total = $Total; Noun = $Noun; Index = 0; Timer = [Diagnostics.Stopwatch]::StartNew(); LastNote = [TimeSpan]::Zero }
+}
+
+# Call it first in every pass of the loop.
+function Step-LoopProgress {
+    param($Progress)
+    $Progress.Index++
+    if ($Progress.Index -le 1) { return }
+    $now = $Progress.Timer.Elapsed
+    if (($now - $Progress.LastNote).TotalSeconds -lt $script:ProgressSeconds) { return }
+    $Progress.LastNote = $now
+    Write-StepNote "$($Progress.Label): $($Progress.Index - 1) of $($Progress.Total) $($Progress.Noun)(s) done, $(Format-Elapsed $now) elapsed..."
+}
+
 function Add-ApiLog {
     param($Name, $Method, $Uri, $Status, $Ok, $Ms, $Rows, $Err, $RequestId = '')
     $safe = ($Uri -replace '\?.*$', '')
@@ -1113,6 +1134,7 @@ function Invoke-InventoryQuery {
     param([string]$Name, [object[]]$Clauses, [int]$PageSize = 1000, [int]$MaxRows = 100000)
     $rows = New-Object System.Collections.ArrayList
     $skipToken = $null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $opts = @{ Top = $PageSize }
         if ($skipToken) { $opts.SkipToken = $skipToken } else { $opts.Skip = 0 }
@@ -1121,6 +1143,8 @@ function Invoke-InventoryQuery {
         if (-not $r.Ok) { return $r }
         foreach ($d in @(Get-Prop $r.Data 'data' @())) { [void]$rows.Add($d) }
         $skipToken = Get-Prop $r.Data 'skipToken'
+        # A query with another page is a large one: say how far it is, as the long reads of the later steps do.
+        if ($skipToken -and $rows.Count -lt $MaxRows) { Write-StepNote "${Name}: $($rows.Count) row(s) read so far, $(Format-Elapsed $timer.Elapsed) elapsed..." }
     } while ($skipToken -and $rows.Count -lt $MaxRows)
     return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = $rows.ToArray(); Truncated = [bool]$skipToken }
 }
@@ -1713,7 +1737,9 @@ function Test-EnvironmentSettings {
     $rows = New-Object System.Collections.ArrayList
     $sasRows = New-Object System.Collections.ArrayList
     $failures = 0
+    $progress = Get-LoopProgress 'Environment settings' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $r = Invoke-Api -Name "EnvironmentManagement: settings ($($e.Name))" -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments/$($e.Id)/settings?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
         if (-not $r.Ok) { $failures++; continue }
         $s = @(Get-Prop $r.Data 'objectResult' @())
@@ -1870,7 +1896,9 @@ function Test-ManagedEnvironmentConfiguration {
     # The list may leave out the settings; fall back to reading each managed environment on its own.
     $missing = @($managed | Where-Object { -not $cfg.ContainsKey($_.Id) -or $null -eq (Get-Prop $cfg[$_.Id] 'settings.extendedSettings' $null) })
     if ($missing.Count -gt $MaxEnvironmentSettingsCalls) { Add-Limitation 'Managed Environments' "Managed Environment settings were read for $MaxEnvironmentSettingsCalls of $($missing.Count) managed environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls)." }
+    $progress = Get-LoopProgress 'Managed Environment settings' @($missing | Select-Object -First $MaxEnvironmentSettingsCalls).Count
     foreach ($e in ($missing | Select-Object -First $MaxEnvironmentSettingsCalls)) {
+        Step-LoopProgress $progress
         $d = Invoke-Api -Name "BAP: environment ($($e.Name))" -Uri "https://$BapApiHost/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$($e.Id)?api-version=$bapVersion" -Resource $BapResource
         if (-not $d.Ok) { $last = $d; continue }
         $gc = Get-Prop $d.Data 'properties.governanceConfiguration' $null
@@ -2590,7 +2618,9 @@ function Test-Dataverse {
     if ($targets.Count -eq 0) { return }
     $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
     $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
+    $progress = Get-LoopProgress 'Dataverse (per environment)' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = $e.Url.TrimEnd('/')
         $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
         $o = Invoke-Api -Name "Dataverse: organization ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled,isuseraccessauditenabled,isreadauditenabled,auditretentionperiodv2" -Resource $base -ExtraHeaders $h
@@ -2750,7 +2780,9 @@ function Test-DataverseEnvironmentSecurity {
     $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
     $csp = { param($enforced, $reporting) if ($null -eq $enforced) { 'Not reported' } elseif ([bool]$enforced) { 'Enforced' } elseif ($reporting) { 'Report-only' } else { 'Off' } }
     $timeout = { param($on, $mins) if ($null -eq $on) { 'Not reported' } elseif ([bool]$on) { $(if ($mins) { "On ($mins min)" } else { 'On' }) } else { 'Off' } }
+    $progress = Get-LoopProgress 'Dataverse security settings' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
         if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { $skipped++; continue }
         $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
@@ -2956,7 +2988,9 @@ function Get-FlowRunStats {
     $stats = New-Object System.Collections.ArrayList
     $errors = 0; $consecutive = 0; $first = $null
     $since = (Get-Date).AddDays(-$UsageLookbackDays)
+    $progress = Get-LoopProgress 'Flow runs' $cand.Count 'flow'
     foreach ($f in $cand) {
+        Step-LoopProgress $progress
         $envId = [string](Get-Prop $f 'properties.environmentId' '')
         $wid = [string](Get-Prop $f 'properties.workflowEntityId' '')
         $r = Invoke-Api -Name "PowerAutomate: flow runs ($($f.name))" -Uri "https://$PowerPlatformApiHost/powerautomate/environments/$envId/flowRuns?workflowId=$wid&api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
@@ -2985,7 +3019,9 @@ function Get-AppReach {
     $rows = New-Object System.Collections.ArrayList
     $envIds = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() } | Sort-Object Count -Descending | Select-Object -First $MaxAppSharingEnvironments | ForEach-Object Name)
     $fails = 0
+    $progress = Get-LoopProgress 'App sharing' $envIds.Count
     foreach ($e in $envIds) {
+        Step-LoopProgress $progress
         if (-not $e) { continue }
         $r = Invoke-Api -Name "PowerApps: admin apps ($(Get-EnvLabel $EnvMap $e))" -Uri "https://$PowerPlatformApiHost/powerapps/environments/$e/apps?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
         if (-not $r.Ok) { $fails++; continue }
@@ -3712,7 +3748,9 @@ function Test-DeepAgents {
     $secretRows = New-Object System.Collections.ArrayList
     $failed = 0; $scanned = 0
     $pageCap = [int][math]::Ceiling($MaxAgentComponentsPerEnvironment / 100.0)
+    $progress = Get-LoopProgress 'Agent topics and knowledge' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = $e.Url.TrimEnd('/')
         $h = Get-DataverseHeaders
         $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
@@ -3847,7 +3885,9 @@ function Test-AgentAccessControl {
     foreach ($d in @($script:DeepAgentRows)) { $deep[([string]$d.AgentId).ToLower()] = $d }
     $rows = New-Object System.Collections.ArrayList
     $failed = 0; $read = 0
+    $progress = Get-LoopProgress 'Agent access control' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
         if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { continue }
         $base = $e.Url.TrimEnd('/')
@@ -3947,7 +3987,9 @@ function Test-DeepFlows {
     $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
     $scanned = 0; $total = 0; $failed = 0
     $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
+    $progress = Get-LoopProgress 'Flow definitions' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = $e.Url.TrimEnd('/')
         $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
         $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
@@ -4046,7 +4088,9 @@ function Test-DataverseAccess {
     $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0
     $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
     $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
+    $progress = Get-LoopProgress 'Dataverse access review' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
         $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
         $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
@@ -4229,7 +4273,9 @@ function Test-DataverseTeam {
     $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
     $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
     $notRead = 'Not read'
+    $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $snap = Get-DataverseTeamSnapshot $e
         if (-not $snap.PrivRead) { $privUnread++ }
         try {
@@ -4362,7 +4408,9 @@ function Test-DataverseStructure {
     $buRows = New-Object System.Collections.ArrayList; $csRows = New-Object System.Collections.ArrayList
     $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
     $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
+    $progress = Get-LoopProgress 'Business units and column security' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         try {
             $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
@@ -4470,7 +4518,9 @@ function Test-DataverseAuthorRole {
     )
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $highest = @{}; $notRead = 'Not read'
+    $progress = Get-LoopProgress 'Agent author roles' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         $snap = Get-DataverseTeamSnapshot $e
         if ($snap.PrivRead -and @($snap.Teams).Count -gt 0) { try { Add-DataverseTeamMemberCount $e $snap } catch { Write-Verbose "Team member counts could not be read in $($e.Name): $($_.Exception.Message)" } }
@@ -4517,7 +4567,9 @@ function Test-DataverseApplicationUser {
     $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $cut = 0; $noRoles = 0
+    $progress = Get-LoopProgress 'Application users' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         try {
             $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
@@ -4560,7 +4612,9 @@ function Test-DataverseIntegration {
     $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
     # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
     $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
+    $progress = Get-LoopProgress 'Service endpoints and variables' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders; $ha = Get-DataverseHeaders -Annotated
         try {
             $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
@@ -4660,7 +4714,9 @@ function Test-CreditControls {
     }
     $src = 'api.powerplatform.com licensing/environments/{id}/entitlements (MCSMessages = Copilot credits)'
     $rows = New-Object System.Collections.ArrayList; $failed = 0
+    $progress = Get-LoopProgress 'Copilot credit controls' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $r = Invoke-Api -Name "Licensing: environment entitlements ($($e.Name))" -Uri "https://$PowerPlatformApiHost/licensing/environments/$($e.Id)/entitlements?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
         if (-not $r.Ok) { $failed++; continue }
         $list = if ($r.Data -is [array]) { @($r.Data) } else { @(Get-Prop $r.Data 'value' @($r.Data)) }
