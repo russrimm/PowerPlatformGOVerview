@@ -3,12 +3,12 @@
 
 The highest-value, lowest-risk changes for this project, maintained with the `top-10-improvements` skill.
 
-- **Last refreshed:** 2026-12-06
-- **Reviewed at commit:** `d33007e`
+- **Last refreshed:** 2026-12-07
+- **Reviewed at commit:** `aec3f4f`
 - **Active findings:** 5 of 10
-- **Completed to date:** 0
+- **Completed to date:** 5
 - **Keep-alive:** none
-- **Shortfall:** The five requested improvements are implemented on the feature branch and remain In progress until merged to main. No unrelated improvements were added during implementation.
+- **Shortfall:** This round was limited to the five highest-impact improvements, which are implemented on the feature branch (PR #44) and stay In progress until merged to main. The remaining slots are not filled: the runners-up wait in the Backlog and two larger candidates wait in Needs a decision.
 
 ## How this list is maintained
 
@@ -22,78 +22,78 @@ The highest-value, lowest-risk changes for this project, maintained with the `to
 
 | Rank | ID | Category | Finding | Impact | Risk | Effort | Status |
 |---:|---|---|---|---:|---|---|---|
-| 1 | T10-003 | Reliability | Bound individual API request waits | 4 | Low | S | In progress |
-| 2 | T10-001 | Reliability | Normalize structured flow triggers before grouping | 4 | Low | M | In progress |
-| 3 | T10-002 | Reliability | Reject malformed paged response envelopes | 4 | Low | M | In progress |
-| 4 | T10-005 | Usability | Preserve finding links when clipboard copying fails | 3 | Low | S | In progress |
-| 5 | T10-004 | Reliability | Distinguish missing history evidence from empty tables | 3 | Low | M | In progress |
+| 1 | T10-006 | Reliability | Read response headers on Windows PowerShell 5.1 | 4 | Low | S | In progress |
+| 2 | T10-007 | Performance | Speed up evidence CSV export and report tables | 4 | Low | M | In progress |
+| 3 | T10-008 | Usability | Group Not verified findings by cause with one action each | 4 | Low | M | In progress |
+| 4 | T10-009 | Usability | Add -FailOn and exit codes for pipelines | 3 | Low | M | In progress |
+| 5 | T10-010 | Observability | Print progress for the long per-environment steps | 3 | Low | M | In progress |
 
 ## Finding details
 
-### T10-003 - Bound individual API request waits
+### T10-006 - Read response headers on Windows PowerShell 5.1
 - **Category:** Reliability
 - **Impact:** 4
 - **Risk:** Low
 - **Effort:** S
-- **Evidence:** `Invoke-PPCSReview.ps1:958` and `Invoke-PPCSReview.ps1:988`: the implemented timeout is validated and forwarded on every API request. Commit afdbf3e replaces the formerly unbounded request; existing retry and failure handling are preserved.
-- **Why it matters:** One unresponsive service should not prevent the remaining checks and report from finishing, especially on Windows PowerShell 5.1.
-- **Proposed change:** Implemented: public ApiTimeoutSec defaults to 300 seconds; internal TimeoutSec overrides individual calls. Timeout errors follow existing failure handling and no-retry submission rules. Merge the integrated branch after review.
-- **Risk & rollback:** Only stalled requests exceeding the documented limit change behavior; normal responses, authorization, and retry rules remain unchanged. Allow a larger limit for legitimate long-running reads. Revert the request option to restore prior behavior.
-- **Verify:** tools\Test-ApiFailures.ps1 passes 251 checks on both editions, including limits, overrides, timeouts, continuation and single submission. The integrated Office regression also checks that the configured timeout appears in JSON, HTML and Word output.
-- **Added:** 2026-12-06
-- **Work:** Implemented in 43a7086; integrated as afdbf3e on russrimm-project-improvements. Awaiting merge to main. Eight dependent test mocks were updated for the new HTTP argument.
+- **Evidence:** `Invoke-PPCSReview.ps1:717-757`: the header helpers named System.Net.Http types, which Windows PowerShell 5.1 does not load. Measured against a real loopback 429: Retry-After 17 gave the 3 s default, the request ID was empty and the Location header of a 202 was empty.
+- **Why it matters:** On 5.1 throttled calls retry too early and fail, api-log.csv has no request IDs, and the Copilot Credit usage report (18.6, 18.7 fallback) cannot find its operation address.
+- **Proposed change:** Implemented: recognize header collections by their members instead of type names, and honor Retry-After given as an HTTP date. PowerShell 7 behavior is unchanged.
+- **Risk & rollback:** Only a previously swallowed error disappears; PowerShell 7 reads the same values and the cap of two minutes is unchanged. Revert the two helper functions to restore the old behavior.
+- **Verify:** tools\Test-ResponseHeaders.ps1 passes 22 checks on both editions; 13 of them fail on Windows PowerShell 5.1 against the original script.
+- **Added:** 2026-12-07
+- **Work:** Implemented in 79b47ad on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
 
-### T10-001 - Normalize structured flow triggers before grouping
-- **Category:** Reliability
+### T10-007 - Speed up evidence CSV export and report tables
+- **Category:** Performance
 - **Impact:** 4
 - **Risk:** Low
 - **Effort:** M
-- **Evidence:** `Invoke-PPCSReview.ps1:2298`, `Invoke-PPCSReview.ps1:2400` and `Invoke-PPCSReview.ps1:2937`: Get-TriggerText now normalizes both grouping and usage evidence. Commit d7e0f74 fixes the reproduced non-IComparable exception without changing valid string labels.
-- **Why it matters:** Structured flow triggers can abort the inventory step before finding 8.2 and Power Pages checks are emitted, and produce unhelpful usage evidence.
-- **Proposed change:** Implemented one normalization helper and both dependent call sites. Merge the integrated branch after review.
-- **Risk & rollback:** Only unsupported object shapes gain stable display labels; valid string triggers and tenant reads are unchanged. Revert the helper and its two call sites.
-- **Verify:** tools\Test-FlowTrigger.ps1 passes 44 checks on both editions, covering string, object, mixed and missing triggers, finding 8.2, readable usage labels and subsequent Power Pages findings; summaries are compared independently of tie order.
-- **Added:** 2026-12-06
-- **Work:** Implemented in cf73b1c; integrated as d7e0f74 on russrimm-project-improvements. Awaiting merge to main.
+- **Evidence:** `Invoke-PPCSReview.ps1:854`, `Invoke-PPCSReview.ps1:7361` and `Invoke-PPCSReview.ps1:7426`: every cell went through four helper functions. Profile with 100 environments, 60 agents and 108 findings: evidence export took 8.8 s of the 24.2 s report write on PowerShell 7.
+- **Why it matters:** Report writing for a large tenant dominated the end of the run, most of all on Windows PowerShell 5.1 (38.3 s for the same data).
+- **Proposed change:** Implemented: plain text and number cells skip the helpers, tables decide column types once, and evidence files are written in one pass. Output is unchanged.
+- **Risk & rollback:** Every evidence CSV, findings.csv and the HTML, JSON, Word and PowerPoint output of a made-up tenant were identical to the original apart from time stamps. Revert the three functions to restore the old code.
+- **Verify:** tools\Test-OutputFastPaths.ps1 passes 69 checks on both editions and keeps the original code as a reference. Write time fell from 24.2 s to 17.5 s (PowerShell 7) and from 38.3 s to 21.2 s (Windows PowerShell 5.1).
+- **Added:** 2026-12-07
+- **Work:** Implemented in b051f0f on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
 
-### T10-002 - Reject malformed paged response envelopes
-- **Category:** Reliability
+### T10-008 - Group Not verified findings by cause with one action each
+- **Category:** Usability
 - **Impact:** 4
 - **Risk:** Low
 - **Effort:** M
-- **Evidence:** `Invoke-PPCSReview.ps1:996-1003` and `Invoke-PPCSReview.ps1:1029-1053`: paged JSON and collection shapes are now validated. Commit 70d9493 replaces success-shaped empty results from malformed envelopes with logged failures.
-- **Why it matters:** Missing data must not appear to prove that an inventory is empty. This affects trust in catalog results and other paged checks.
-- **Proposed change:** Implemented recognized collection validation, cross-edition root-array preservation and explicit failures for malformed later pages. Merge the integrated branch after review.
-- **Risk & rollback:** Valid API collections keep their behavior. Only malformed answers stop looking successful; no public request contract or access control changes. Revert collection validation if compatibility issues arise.
-- **Verify:** tools\Test-ApiPaging.ps1 passes 371 checks on both editions, including supported envelopes and root arrays, invalid collections, malformed later pages, pagination and Not verified catalog findings. The test fails against the original implementation.
-- **Added:** 2026-12-06
-- **Work:** Implemented in bfb7012; integrated as 70d9493 on russrimm-project-improvements. Awaiting merge to main.
+- **Evidence:** `Invoke-PPCSReview.ps1:6126` and `Invoke-PPCSReview.ps1:6172`: Get-ApiHealth grouped failed calls by host and status but never tied them to findings, so a first run with missing permissions left the customer reading every Not verified finding. A demo run with refused permissions had 12 such findings in 4 causes.
+- **Why it matters:** First-run permission friction (3.8, 2.5, Graph, 18.6) is the most common reason a review is incomplete; one list of causes and actions shortens the fix.
+- **Proposed change:** Implemented: Get-CoverageGap groups them by service and cause with one action, shown in the console, the HTML and Word appendix and run-summary.json (CoverageGaps). No new call or permission.
+- **Risk & rollback:** Adds output only; findings, scores and calls are unchanged and text from responses never reaches the summary. Revert the model function and its four output points.
+- **Verify:** tools\Test-CoverageGaps.ps1 passes 58 checks on both editions; a demo run with refused permissions printed the four groups and the appendix table rendered in Edge with no console errors and the CSP intact.
+- **Added:** 2026-12-07
+- **Work:** Implemented in 280d152 on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
 
-### T10-005 - Preserve finding links when clipboard copying fails
+### T10-009 - Add -FailOn and exit codes for pipelines
 - **Category:** Usability
 - **Impact:** 3
 - **Risk:** Low
-- **Effort:** S
-- **Evidence:** `Invoke-PPCSReview.ps1:7079-7083`: clipboard rejection and synchronous throws now navigate and announce copy unavailability after routing. Commit 751e9e0 replaces the empty rejection callback while retaining successful copy behavior and native anchors.
-- **Why it matters:** When clipboard access is denied, clicking a finding's link neither copies it nor navigates to it, with no explanation.
-- **Proposed change:** Implemented fragment navigation and live feedback on failure, preserving successful copies and native behavior when the API is absent. Merge the integrated branch after review.
-- **Risk & rollback:** Successful copies are unchanged. The failure path restores the anchor's normal purpose without adding permissions or network access. Revert the rejection handler.
-- **Verify:** tools\Test-FindingLinks.ps1 passes 75 assertions on both editions. Native Browser canvas verification covered success, denial, synchronous throw, missing API/method, same-fragment denial, readable feedback, routing and Back/Forward. Playwright and Chrome DevTools could not start because Chrome was missing.
-- **Added:** 2026-12-06
-- **Work:** Implemented in 8d619f8; integrated as 751e9e0 on russrimm-project-improvements. Awaiting merge to main.
+- **Effort:** M
+- **Evidence:** `Invoke-PPCSReview.ps1:407`, `Invoke-PPCSReview.ps1:6240` and `Invoke-PPCSReview.ps1:13085`: the script ended with exit code 0 whatever it found and no exit code was documented, so a pipeline step could not tell a clean tenant from one with Critical gaps.
+- **Why it matters:** Scheduled and pipeline runs need a result they can act on, and a run that verified almost nothing must not read as clean.
+- **Proposed change:** Implemented: -FailOn None|Critical|High|Medium|Low (default None changes nothing) exits 2 for an open gap at the level, 3 when the tenant could not be rated, 0 otherwise; Gate block in run-summary.json.
+- **Risk & rollback:** The default leaves the exit code as it was. Every file is written before the script exits and the sign-in is unchanged. Revert the parameter and the gate functions.
+- **Verify:** tools\Test-RunGate.ps1 passes 46 checks on both editions, including the real exit code of a separate process; a demo run with -FailOn High printed the Gate line and exited 2.
+- **Added:** 2026-12-07
+- **Work:** Implemented in 7a00fad on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
 
-### T10-004 - Distinguish missing history evidence from empty tables
-- **Category:** Reliability
+### T10-010 - Print progress for the long per-environment steps
+- **Category:** Observability
 - **Impact:** 3
 - **Risk:** Low
 - **Effort:** M
-- **Evidence:** `Invoke-PPCSReview.ps1:6339-6360` and `Invoke-PPCSReview.ps1:6368-6377`: history reads now carry availability and unavailable tables are omitted with a static limitation. Commit c6df621 prevents fabricated drift without changing the comparison algorithm.
-- **Why it matters:** Incomplete historical run folders can manufacture added or removed configuration events instead of identifying a coverage gap.
-- **Proposed change:** Implemented explicit read availability, omission of unavailable tables and tenant-safe limitations. Complete history and verified empty tables retain existing comparisons. Merge the integrated branch after review.
-- **Risk & rollback:** Complete history and actual empty tables compare as before. Only unsupported claims from missing evidence disappear; no saved-history migration is needed. Revert read-status handling to restore prior behavior.
-- **Verify:** tools\Test-HistoryEvidence.ps1 passes 97 checks on both editions, covering complete and empty tables, missing and locked files, absent references, containment, visible tenant-safe limitations and no fabricated Added or Removed events.
-- **Added:** 2026-12-06
-- **Work:** Implemented in 8679a7e; integrated as c6df621 on russrimm-project-improvements. Awaiting merge to main.
+- **Evidence:** `Invoke-PPCSReview.ps1:807-821`: 16 loops (eleven Dataverse steps, environment settings, Managed Environment settings, credit controls, flow runs and app sharing) read one environment or resource at a time and printed nothing between Checking lines; only Advisor, throttling and the report steps had progress.
+- **Why it matters:** In a large tenant these steps run for minutes and look hung, which invites an interrupted run and lost results.
+- **Proposed change:** Implemented: a progress line every 15 seconds and nothing for a fast step, plus a line per inventory page, with counts and time only.
+- **Risk & rollback:** Console output only; findings, files and calls are unchanged and no name, address or token is printed. Revert the two helpers and their call sites.
+- **Verify:** tools\Test-StepProgress.ps1 passes 146 checks on both editions and finds every per-environment loop in the syntax tree; a slowed demo run printed lines such as Dataverse (per environment): 5 of 10 environment(s) done, 17 s elapsed.
+- **Added:** 2026-12-07
+- **Work:** Implemented in aec3f4f on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
 
 ## Backlog
 
@@ -101,6 +101,10 @@ Qualifying candidates waiting for a slot (at most 10). Re-verify before promotio
 
 | ID | Category | Candidate | Impact | Risk | Effort | Evidence |
 |---|---|---|---:|---|---|---|
+| T10-011 | Performance | Speed up Add-EvidenceOwner for large evidence tables | 3 | Low | S | `Invoke-PPCSReview.ps1:5743`: per-row helper calls took about 2.4 s of the 17.5 s report write for 2,700 evidence rows in the benchmark |
+| T10-012 | Observability | Stop counting the expected Advisor HTTP 400 as a failed call in Data collection health | 3 | Low | S | `Invoke-PPCSReview.ps1:6132` counts every call with Ok false, and `Invoke-PPCSReview.ps1:1496` shows the tenant-level 400 is expected |
+| T10-013 | Documentation | Reconcile the automated check count in the CHANGELOG with the check table | 3 | Low | S | `CHANGELOG.md:32` says 177 automated checks; `tools\Export-CheckTable.ps1 -Check` reports 178 (the framework document and deck count of highest-value checks was not verified here) |
+| T10-014 | Testing | Run Invoke-Review end to end against a mock tenant in CI | 3 | Low | M | `.github/workflows/validate.yml:20` lists parse, lint and unit-style tests only; no step runs the whole review, so a wiring change between steps is untested |
 
 ## Needs a decision
 
@@ -108,8 +112,15 @@ High-impact observations that fail only the Risk gate (at most five).
 
 | ID | Category | Observation | Impact | Why it is not Low | Evidence |
 |---|---|---|---:|---|---|
+| T10-015 | Reliability | An interrupted long run loses every finding because results are kept in memory until the report is written | 4 | Needs a persisted checkpoint format and a resume path, a multi-step rollout | `Invoke-PPCSReview.ps1:12917`: Invoke-Review keeps findings in script memory until Write-Report |
+| T10-016 | Performance | Per-environment Dataverse reads run one after another | 4 | Parallel reads change concurrency and throttling behavior on both PowerShell editions | `Invoke-PPCSReview.ps1:2593`: sixteen sequential loops, found by tools\Test-StepProgress.ps1 |
 
 ## Archive
 
 | ID | Category | Finding | Outcome | Date | Reference / reason |
 |---|---|---|---|---|---|
+| T10-001 | Reliability | Normalize structured flow triggers before grouping | Done | 2026-12-07 | PR #40, cac4623 |
+| T10-002 | Reliability | Reject malformed paged response envelopes | Done | 2026-12-07 | PR #42, 76b260e |
+| T10-003 | Reliability | Bound individual API request waits | Done | 2026-12-07 | PR #39, 0138b93 |
+| T10-004 | Reliability | Distinguish missing history evidence from empty tables | Done | 2026-12-07 | PR #41, b66e153 |
+| T10-005 | Usability | Preserve finding links when clipboard copying fails | Done | 2026-12-07 | PR #38, ee2bf2a |
