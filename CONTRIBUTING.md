@@ -16,6 +16,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 - **Tokens go through `Invoke-Api` only.** It sends a bearer token only to the hosts the run is set up for (`Test-TokenHost`) and follows a next link only on the same host (`Test-NextLink`). Do not call `Invoke-WebRequest` or `Invoke-RestMethod` with an `Authorization` header anywhere else, and do not write a token to a file, the API log or the console.
 - **Bound the work a maker can cause.** A pattern that scans maker-written text (agent topic YAML, flow definitions) must not run quadratically: use `[ \t]*` for the indentation of a line, not `\s*`, which spans every blank line again from every line start. `tools\Test-Security.ps1` times the patterns on floods of blank lines.
 - **Say how far a long loop is.** A step that makes calls for each environment or resource, one after the other, must create `$progress = Get-LoopProgress '<step>' <count> ['<noun>']` before the loop and call `Step-LoopProgress $progress` first in every pass (not at the end: a `continue` would skip it). It prints a line every 15 seconds and nothing for a fast run, and the line never holds a name, an address or a token. `tools\Test-StepProgress.ps1` finds loops over `$targets` and the other per-environment lists in the syntax tree and fails when one has no progress call.
+- **A limit never hides what it cut.** A new limit on how many environments (or flows) a step covers uses `0` for no limit, takes the part to scan in the same order as the others (`Get-EnvironmentScanOrder`: Default, Production, Sandbox, then the rest), and calls `Add-CoverageRecord` with what it scanned out of the total, also when it scanned everything (add `-StepWide` when every finding of the step is affected, otherwise pass `-Coverage (Get-CoverageNote '<key>')` to the findings that are). The records feed the console lines, the Coverage notices in the reports, Getting more coverage and `run-summary.json`; do not write a limitation line on its own, and do not let a limit change an exit code. `tools\Test-EnvironmentCoverage.ps1` covers the pattern.
 - **Keep the per-cell code cheap.** `Export-SafeCsv`, `ConvertTo-CellText` and `Format-HtmlTable` run for every cell of every table and evidence file, which is millions of times for a large tenant, and a PowerShell function call costs far more than the work in it. They send a cell to a helper (`ConvertTo-IsoText`, `Resolve-OwnerLabel`, `ConvertTo-SafeCsvCell`, `Format-Html`) only when the cell can have the shape the helper changes, and decide per column once, not per cell. If you teach a helper a new shape, change the test in front of its call in the same way and extend the corpus in `tools\Test-OutputFastPaths.ps1`, which keeps the original code as a reference and fails when the output differs by a single byte.
 
 ## Script encoding
@@ -103,6 +104,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 21. The long per-environment steps print their progress, stay quiet when fast and print no name, address or token (no tenant)
 .\tools\Test-StepProgress.ps1
+
+# 22. Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code, and the drift report notes a change in coverage (no tenant)
+.\tools\Test-EnvironmentCoverage.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.

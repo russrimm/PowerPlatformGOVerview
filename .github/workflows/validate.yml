@@ -155,6 +155,14 @@ jobs:
         shell: powershell
         run: .\tools\Test-StepProgress.ps1
 
+      - name: Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-EnvironmentCoverage.ps1
+
+      - name: Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-EnvironmentCoverage.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1
