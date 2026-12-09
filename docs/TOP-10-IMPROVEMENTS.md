@@ -3,8 +3,8 @@
 
 The highest-value, lowest-risk changes for this project, maintained with the `top-10-improvements` skill.
 
-- **Last refreshed:** 2026-12-07
-- **Reviewed at commit:** `aec3f4f`
+- **Last refreshed:** 2026-12-08
+- **Reviewed at commit:** `2c8ea23`
 - **Active findings:** 5 of 10
 - **Completed to date:** 5
 - **Keep-alive:** none
@@ -114,6 +114,7 @@ High-impact observations that fail only the Risk gate (at most five).
 |---|---|---|---:|---|---|
 | T10-015 | Reliability | An interrupted long run loses every finding because results are kept in memory until the report is written | 4 | Needs a persisted checkpoint format and a resume path, a multi-step rollout | `Invoke-PPCSReview.ps1:12917`: Invoke-Review keeps findings in script memory until Write-Report |
 | T10-016 | Performance | Per-environment Dataverse reads run one after another | 4 | Parallel reads change concurrency and throttling behavior on both PowerShell editions | `Invoke-PPCSReview.ps1:2593`: sixteen sequential loops, found by tools\Test-StepProgress.ps1 |
+| T10-017 | Reliability | Some checks covered only the first 10 environments (the Dataverse limit defaulted to 10, and the notice was one line among the limitations) | 4 | Implemented on russrimm-cover-all-environments (stacked on PR #44): the default becomes all environments, so a large tenant runs longer (about 34 calls each), and it touches more than 3 files; the owner decides whether to keep that default | `Invoke-PPCSReview.ps1:396` and `Invoke-PPCSReview.ps1:3496`: the four environment limits default to 0 (all) and Get-DataverseTargets records coverage; before, the default was 10 (line 390 at the base commit) |
 
 ## Archive
 
