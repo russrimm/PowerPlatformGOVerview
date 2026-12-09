@@ -3631,24 +3631,24 @@ function Add-DataverseTeamMemberCount {
     catch { Write-Verbose "Team member counts could not be read: $($_.Exception.Message)" }
 }
 
-# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests).
+# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests, two pages of 100: Dataverse ignores $top when a page size is set).
 function Add-DataverseGuestTeam {
     param($Env, $Snapshot)
     if ($Snapshot.GuestState -ne 'NotRead') { return }
     $Snapshot.GuestState = 'Failed'
     try {
         $base = ([string]$Env.Url).TrimEnd('/')
-        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)&`$top=200"
-        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
+        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)"
+        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -Paged -MaxPages 2 -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
         if (-not $r.Ok) { return }
-        $guests = @(Get-Prop $r.Data 'value' @())
+        $guests = @($r.Data)
         foreach ($u in $guests) {
             foreach ($tm in @(Get-Prop $u 'teammembership_association' @())) {
                 $id = ([string](Get-Prop $tm 'teamid' '')).ToLower()
                 if ($id) { $Snapshot.GuestTeams[$id] = 1 + [int]$Snapshot.GuestTeams[$id] }
             }
         }
-        $Snapshot.GuestsCapped = ($guests.Count -ge 200)
+        $Snapshot.GuestsCapped = ([bool]$r.Truncated -or $guests.Count -ge 200)
         $Snapshot.GuestState = 'Read'
     }
     catch { Write-Verbose "Guest team memberships could not be read: $($_.Exception.Message)" }
@@ -4085,7 +4085,7 @@ function Test-DataverseAccess {
     $src = 'Dataverse security roles and users per environment'
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
     $viewers = New-Object System.Collections.ArrayList
-    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0
+    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
     $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
     $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
     $progress = Get-LoopProgress 'Dataverse access review' $targets.Count
@@ -4123,8 +4123,11 @@ function Test-DataverseAccess {
                 catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
             }
         }
-        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$top=200") -Resource $base -ExtraHeaders $h
-        if ($g.Ok) { foreach ($u in @(Get-Prop $g.Data 'value' @())) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) } }
+        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
+        if ($g.Ok) {
+            foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
+            if ($g.Truncated) { $guestCut++ }
+        }
         # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
         $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
         $teamsRead = $true
@@ -4313,6 +4316,7 @@ function Test-DataverseTeam {
                 })
             foreach ($t in $nonAccess) {
                 $tracked = @(Get-TeamTrackedRole $t)
+    if ($guestCut -gt 0) { Add-Limitation 'Dataverse guest users' "The guest user list was cut at 200 users in $guestCut environment(s), so the guest count there is a lower bound." }
                 [void]$teamRows.Add([pscustomobject]@{
                         Sort = $(if ($null -ne $t.MemberCount) { [int]$t.MemberCount } else { -1 })
                         Row = [pscustomobject]@{
