@@ -6158,6 +6158,7 @@ function Get-FailureCause {
     param($Status)
     $s = [int]$Status
     if ($s -eq 0) { return 'No token or no response' }
+    if ($s -ge 200 -and $s -lt 300) { return 'Answered, but not in the documented shape' }
     if ($s -eq 401) { return 'Not signed in or token rejected (401)' }
     if ($s -eq 403) { return 'Permission denied (403)' }
     if ($s -eq 404) { return 'Endpoint or feature not available (404)' }
@@ -6178,6 +6179,7 @@ function Get-ApiHostClass {
 function Get-FailureHint {
     param([string]$HostName, $Status, [string]$ErrorText = '')
     $s = [int]$Status
+    if ($s -ge 200 -and $s -lt 300) { return 'The service answered, but the response did not have the settings this check reads, so nothing could be verified. Check api-log.csv, then verify these settings in the admin center. A preview contract can change.' }
     if ($s -eq 429) { return 'Throttled. Re-run later or lower the scan caps.' }
     if ($HostName -like 'Dataverse*') { if ($s -eq 401 -or $s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
     if ($HostName -like 'graph*') { if ($s -eq 401 -or $s -eq 403) { return 'Needs directory read rights (for example Global Reader). The Microsoft 365 Copilot checks also need Copilot-specific delegated permissions that the default sign-in client may not carry (see -ClientId). Use -SkipM365Copilot to skip only those, or -SkipEntra to skip all Graph checks.' } }
@@ -6262,6 +6264,7 @@ function Get-CoverageGap {
         if ($skipped.Success) { $switchName = $skipped.Groups[1].Value }
         elseif ($http.Success) { $status = [int]$http.Groups[1].Value }
         elseif ($detail -match '^No access token') { $status = 0 }
+        elseif ($detail -match '^The service answered, but not in the documented shape') { $status = 200 }
         else {
             $calls = @(Get-GapCall $svc ([string]$f.Source) $failed)
             if ($calls.Count -gt 0) {

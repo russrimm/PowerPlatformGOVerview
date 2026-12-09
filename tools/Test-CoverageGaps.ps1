@@ -229,6 +229,21 @@ try {
     Assert-That ($page -match 'Graph: roles') 'The refused Graph call should still be listed in the call log.'
     $doc = Read-ZipText (Join-Path $dir 'report.docx') 'word/document.xml'
     Assert-That ($doc -match '2 of 3 API calls succeeded\. 1 of them is an answer the service documents') 'The Word health text should say the same.'
+
+    # ---- 6. an answer that is not in the documented shape is its own group, not "HTTP 200" or "Not available"
+    Reset-State
+    Add-Unavailable '7.1' 'Sharing limits for managed environments' (New-Refusal 200 'The environment response did not include governanceConfiguration settings.') "$pp environments"
+    Add-Finding -Id '1.7' -Title 'Microsoft 365 agent catalog' -Status Unavailable -Detail 'The service answered, but not in the documented shape: the response has no value list.' -Source "$GraphHost /v1.0/copilot/admin/catalog/packages (Microsoft Graph)"
+    Add-Finding -Id '1.8' -Title 'Microsoft 365 agent settings' -Status Unavailable -Detail 'The service answered, but not in the documented shape: the response has no settings.' -Source "$GraphHost /v1.0/copilot/admin/settings (Microsoft Graph)"
+    Add-Unavailable '2.1' 'Admin role members' (New-Refusal 403) $graphSrc
+    Add-AreaFindings
+    $shape = @(Get-CoverageGap)
+    $shapeGaps = @($shape | Where-Object { $_.Cause -ceq 'Answered, but not in the documented shape' })
+    Assert-That ($shape.Count -eq 3 -and $shapeGaps.Count -eq 2) "The two answers in the wrong shape should be separate from the refusal, one group per service (got $(@($shape | ForEach-Object { "$($_.Service) / $($_.Cause)" }) -join ' | '))."
+    Assert-That (@($shape | Where-Object { $_.Cause -match '^HTTP 200$|^Not available' }).Count -eq 0) 'No group should be called "HTTP 200" or "Not available (see each finding)".'
+    $graphShape = @($shapeGaps | Where-Object { $_.Service -ceq 'Microsoft Graph' })
+    Assert-That ($graphShape.Count -eq 1 -and $graphShape[0].Findings -eq 2 -and (($graphShape[0].CheckIds -join ',') -ceq '1.7,1.8')) 'The two Graph answers in the wrong shape should be one group listing both checks.'
+    foreach ($g in $shapeGaps) { Assert-That ($g.WhatToDo -like 'The service answered*' -and $g.WhatToDo -like '*api-log.csv*' -and $g.WhatToDo -notlike '*permission*') "The action for a wrong shape should not blame permissions (got '$($g.WhatToDo)')." }
 }
 finally { if (-not $KeepReportPath -and (Test-Path -LiteralPath $root)) { Remove-Item -LiteralPath $root -Recurse -Force } }
 
