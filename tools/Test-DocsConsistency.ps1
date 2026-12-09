@@ -13,7 +13,8 @@
       4. the CHANGELOG headings are headings (a line that starts with ### holds only the heading);
       5. the owner's title in the README, CONTRIBUTING.md, the blog post, the script header and the About card of the report is written one way;
       6. no document describes itself as part of "this pull request";
-      7. every script in tools\ is described in the README and CONTRIBUTING.md, and every test runs in the CI workflow.
+      7. every script in tools\ is described in the README and CONTRIBUTING.md, and every test runs in the CI workflow;
+      8. every parameter of the script has .PARAMETER help and a row in the README parameter table, and neither names a parameter that does not exist.
     A CHANGELOG section for an older release keeps the figures that were true for it, so only a figure that contradicts another figure in the same
     section is reported. It exits with code 1 when anything is wrong. It runs in CI on both editions.
 .EXAMPLE
@@ -119,6 +120,32 @@ foreach ($tool in Get-ChildItem -LiteralPath (Join-Path $RepoPath 'tools') -Filt
     Assert-That ($contributingText.Contains($tool.Name)) "tools\$($tool.Name) is not described in CONTRIBUTING.md."
     if ($tool.Name -like 'Test-*') { Assert-That ($workflow.Contains($tool.BaseName)) "tools\$($tool.Name) does not run in .github\workflows\validate.yml." }
 }
+
+# 8. Every parameter of the script has comment-based help and a row in the README parameter table, and neither names a parameter that does not exist.
+$scriptText = Read-RepoText 'Invoke-PPCSReview.ps1'
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$null, [ref]$parseErrors)
+$paramNames = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+Assert-That ($paramNames.Count -gt 40) "The parameter block of the script has $($paramNames.Count) parameters, which is not plausible."
+$helped = @([regex]::Matches($scriptText, '(?m)^\s*\.PARAMETER (\w+)\s*$') | ForEach-Object { $_.Groups[1].Value })
+$tableLines = @()
+$inTable = $false
+foreach ($line in ($readmeText -split "`r?`n")) {
+    if ($line -match '^\| Parameter \| Default \| Purpose \|') { $inTable = $true; continue }
+    if ($inTable) { if ($line -match '^\|') { $tableLines += $line } else { break } }
+}
+Assert-That ($tableLines.Count -gt 20) "The README parameter table has $($tableLines.Count) rows, which is not plausible."
+$documented = @()
+foreach ($row in $tableLines) {
+    $cells = $row.Split('|')
+    if ($cells.Count -gt 2) { $documented += @([regex]::Matches($cells[1], '`-(\w+)`') | ForEach-Object { $_.Groups[1].Value }) }
+}
+foreach ($name in $paramNames) {
+    Assert-That ($helped -contains $name) "Parameter -$name has no .PARAMETER help in Invoke-PPCSReview.ps1."
+    Assert-That ($documented -contains $name) "Parameter -$name has no row in the README parameter table."
+}
+foreach ($name in ($helped | Sort-Object -Unique)) { Assert-That ($paramNames -contains $name) ".PARAMETER $name in Invoke-PPCSReview.ps1 names no parameter." }
+foreach ($name in ($documented | Sort-Object -Unique)) { Assert-That ($paramNames -contains $name) "The README parameter table names -$name, which is not a parameter." }
 
 "Checked $checks statements against $checkCount check rows and $itemCount checklist items."
 if ($failures.Count) {

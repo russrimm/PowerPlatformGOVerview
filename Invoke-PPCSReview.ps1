@@ -83,7 +83,9 @@
     The same results are written as report.html, report.docx (a Word report) and report.pptx (a PowerPoint deck), so the numbers in
     the three always match. Use -Format to write only the ones you need. The Word and PowerPoint files are built in PowerShell: no
     Office, module or download is needed to create them.
-    DeviceCode (default, no modules needed), Az (uses Az.Accounts), or Token (supply -AccessToken for the
+
+.PARAMETER AuthMethod
+    How the script signs in. DeviceCode (default, no modules needed), Az (uses Az.Accounts), or Token (supply -AccessToken for the
     Power Platform API only; Graph/BAP/Dataverse checks are then skipped).
     The inventory API supports delegated user sign-in only (service principals get 403).
 
