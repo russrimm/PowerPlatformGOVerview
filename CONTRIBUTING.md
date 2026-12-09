@@ -112,6 +112,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 24. Checkpoint and resume: values read back as saved, a checkpoint is read as untrusted input, mismatches are refused, every result variable is saved, and a stopped run resumes with the same findings (no tenant; about 1.5 minutes per edition)
 .\tools\Test-Checkpoint.ps1
+
+# 25. The Advisor step prints what it is doing, prints no token or URL, and an expected HTTP 400 is not counted as failed (no tenant)
+.\tools\Test-AdvisorProgress.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
