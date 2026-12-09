@@ -13281,7 +13281,6 @@ function Restore-Checkpoint {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $script:CheckpointBudget = @{ Nodes = 0 }
     $allowed = @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory')
-    $values = @{}
     $read = {
         param([string]$Name)
         $part = Read-CheckpointJson -Path (Join-Path $cp.Dir $Name) -MaxBytes $script:CheckpointLimits.Part
