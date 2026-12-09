@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Checks that response headers (Retry-After, request IDs, Location, error hints) are read on both PowerShell editions.
+    Checks that response headers (Retry-After, request IDs, Location, error hints) are read on PowerShell 7 and on Windows PowerShell 5.1.
 .DESCRIPTION
     Windows PowerShell 5.1 does not load System.Net.Http, so naming one of its types in the script threw there and the code that read
     Retry-After, request IDs and Location headers swallowed the error and returned nothing. This test sends real HTTP requests to a
@@ -8,7 +8,8 @@
     HttpWebResponse and Dictionary headers on Windows PowerShell 5.1, HttpResponseMessage on PowerShell 7. It does not load System.Net.Http
     itself, which would hide the problem. The header helpers are called directly, and the real Invoke-Api reads a throttled answer and
     waits for the time the service named. Only the token, the sleep and the address of the service are replaced.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It is one of the Windows PowerShell 5.1 smoke tests: it deliberately has no #requires line and runs on PowerShell 7 and on
+    Windows PowerShell 5.1 in CI, because only the real HttpWebResponse objects of Windows PowerShell 5.1 exercise the header code that exists for that edition.
 .EXAMPLE
     .\tools\Test-ResponseHeaders.ps1
 #>

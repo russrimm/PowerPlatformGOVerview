@@ -13,7 +13,7 @@
          the Previous and Next links, and the page respects reduced motion;
       5. the script in the report has valid syntax (when Node.js is installed);
       6. a report written with redaction on keeps the same pages.
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER KeepReportPath
     Folder to write the full report to (and keep) so you can open it in a browser. Without it the files are written to a temporary folder and deleted.
@@ -24,6 +24,7 @@
 .EXAMPLE
     .\tools\Test-ReportPaging.ps1 -KeepReportPath C:\Temp\paging
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

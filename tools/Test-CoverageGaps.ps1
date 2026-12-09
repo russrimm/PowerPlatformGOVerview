@@ -12,12 +12,13 @@
          when every check could be verified;
       5. an answer the service documents (the Advisor HTTP 400 for a recommendation with no resource list) stays in api-log.csv exactly as answered, with the
          same nine columns, but run-summary.json (Api.Expected), the HTML and Word Data collection health text explain it instead of counting it as failed.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .PARAMETER KeepReportPath
     Folder to write the reports to (and keep) so you can open them. Without it the files are written to a temporary folder and deleted.
 .EXAMPLE
     .\tools\Test-CoverageGaps.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

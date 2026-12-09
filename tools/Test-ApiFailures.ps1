@@ -16,7 +16,7 @@
       6. the permissions of the token are listed once when calls were refused, and the findings that do not depend on the failed call keep their results.
       7. each HTTP request has a finite timeout (default, run-level and per-call overrides), and timeout failures are logged, leave dependent findings Not verified,
          let unrelated checks continue and never submit the same credit report twice.
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER ScriptPath
     The script to test. Default: Invoke-PPCSReview.ps1 in the folder above this one.
@@ -24,6 +24,7 @@
 .EXAMPLE
     .\tools\Test-ApiFailures.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 
@@ -37,7 +38,6 @@ $env:PPCS_DOTSOURCE = '1'
 $configuredApiTimeoutSec = $script:ApiTimeoutSeconds
 . $ScriptPath
 $script:Auth.TenantGuid = '00000000-0000-0000-0000-000000000000'
-Add-Type -AssemblyName System.Net.Http
 
 $failures = New-Object System.Collections.Generic.List[string]
 $checks = 0
