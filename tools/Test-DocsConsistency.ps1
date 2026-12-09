@@ -14,7 +14,8 @@
       5. the owner's title in the README, CONTRIBUTING.md, the blog post, the script header and the About card of the report is written one way;
       6. no document describes itself as part of "this pull request";
       7. every script in tools\ is described in the README and CONTRIBUTING.md, and every test runs in the CI workflow;
-      8. every parameter of the script has .PARAMETER help and a row in the README parameter table, and neither names a parameter that does not exist.
+      8. every parameter of the script has .PARAMETER help and a row in the README parameter table, and neither names a parameter that does not exist;
+      9. the README says that Start here has as many rows as the script lists, the framework's highest-value checks plus the usage-first rows.
     A CHANGELOG section for an older release keeps the figures that were true for it, so only a figure that contradicts another figure in the same
     section is reported. It exits with code 1 when anything is wrong. It runs in CI on both editions.
 .EXAMPLE
@@ -146,6 +147,18 @@ foreach ($name in $paramNames) {
 }
 foreach ($name in ($helped | Sort-Object -Unique)) { Assert-That ($paramNames -contains $name) ".PARAMETER $name in Invoke-PPCSReview.ps1 names no parameter." }
 foreach ($name in ($documented | Sort-Object -Unique)) { Assert-That ($paramNames -contains $name) "The README parameter table names -$name, which is not a parameter." }
+
+# 9. Start here: the rows in the script are the framework's highest-value checks plus the usage-first rows (area 18), and the README says so.
+$startRows = @([regex]::Matches($scriptText, "(?m)^\s+@\{ N = \d+; Check = '[^']+'; Area = (\d+);"))
+$usageRows = @($startRows | Where-Object { $_.Groups[1].Value -eq '18' }).Count
+Assert-That ($startRows.Count -gt 10 -and $usageRows -gt 0) "The Start here list of the script has $($startRows.Count) rows and $usageRows usage-first rows, which is not plausible."
+$coreRows = $startRows.Count - $usageRows
+$counted = 0
+foreach ($m in [regex]::Matches($readmeText, '(\d+) highest-value checks')) { $counted++; Assert-That ([int]$m.Groups[1].Value -eq $coreRows) "The README says $($m.Groups[1].Value) highest-value checks; the Start here list of the script has $coreRows besides the $usageRows usage-first rows." }
+Assert-That ($counted -ge 2) 'The README should say how many highest-value checks Start here has.'
+foreach ($line in ($readmeText -split "`r?`n")) {
+    if ($line -match '\*\*Start here(?::\*\*|\*\* has) (\d+) rows') { Assert-That ([int]$Matches[1] -eq $startRows.Count) "The README says Start here has $($Matches[1]) rows; the script has $($startRows.Count)." }
+}
 
 "Checked $checks statements against $checkCount check rows and $itemCount checklist items."
 if ($failures.Count) {

@@ -16,7 +16,7 @@ The screenshots below come from the redacted sample report. [Open the full sampl
 
 ![Executive summary with maturity score, findings by status and open items by severity](docs/sample-report/report-summary.png)
 
-**Start here:** the 16 highest-value checks, each with its result, what was found and the checklist items behind it.
+**Start here:** 16 rows (the framework's 14 highest-value checks and two usage-first rows), each with its result, what was found and the checklist items behind it.
 
 ![Start here table of the highest-value checks](docs/sample-report/report-start-here.png)
 
@@ -76,7 +76,7 @@ The screenshots below come from the redacted sample report. [Open the full sampl
 - **Three report formats from the same results.** `report.html` is the interactive report, `report.docx` is a Word report for reading, editing and attaching to a customer document, and `report.pptx` is a PowerPoint deck with speaker notes for a readout. They are built from the same findings and scores, so the numbers always match. All three are written by default; `-Format` chooses which. See [Choosing the report formats](#choosing-the-report-formats).
 - **Maturity band and score** (At risk, Developing, Established, Leading) with the number of Critical and High gaps.
 - **Fix these first:** the highest-priority open items, each with a one-sentence **Do** and a one-sentence **Why**.
-- **Start here:** the framework's 16 highest-value checks, each rolled up from the findings behind it.
+- **Start here:** 16 rows (the framework's 14 highest-value checks and two usage-first rows for most-used and unused assets), each rolled up from the findings behind it.
 - **30/60/90-day roadmap:** open items grouped into Contain, Standardize, Automate and measure, and Optimize.
 - **Scorecard** for 18 governance areas, a **usage lens** (highest-used and not-used apps, flows, agents and Power Pages sites), an **agent risk register** and an **environment profile**, each with the signals listed beside the score.
 - **Every finding** with status, severity, confidence, an evidence table (an **Owner** column with the owner's friendly name when the rows are agents, apps or flows), the recommended action, why it matters, a suggested owner role and effort level, and two or three Microsoft Learn references.
@@ -499,7 +499,7 @@ Both files are written from the same results as `report.html` (the same findings
 
 - **Fix these first** ranks every Fail and Warning (and Not verified items of High or Critical severity) by severity, then by Fail before Warning. Findings with the same root cause, such as orphaned assets, are shown once.
 - **Roadmap** places the same items: Critical goes to Contain, High to Standardize, Medium to Standardize (Fail) or Automate and measure (Warning), and Low to Automate and measure (Fail) or Optimize (Warning).
-- **Start here** rolls up the framework's 16 highest-value checks: admin roles and PIM; tenant data policy; default environment; Managed Environments and developer environments; unauthenticated agents; maker-provided credentials; sharing with Everyone; HTTP triggers and secrets; knowledge oversharing; write tools and autonomy; audit and detection; ownership and orphaned assets; transcripts; spend controls; most-used assets; unused assets. The spend controls row rolls up every 15.2 finding, so the Microsoft 365 spending policy findings count in it too (the Warning for an enabled pay-as-you-go policy with no monthly limit turns the row to Warning).
+- **Start here** has 16 rows: the framework's 14 highest-value checks (admin roles and PIM; tenant data policy; default environment; Managed Environments and developer environments; unauthenticated agents; maker-provided credentials; sharing with Everyone; HTTP triggers and secrets; knowledge oversharing; write tools and autonomy; audit and detection; ownership and orphaned assets; transcripts; spend controls) and two usage-first rows (most-used assets; unused assets). The spend controls row rolls up every 15.2 finding, so the Microsoft 365 spending policy findings count in it too (the Warning for an enabled pay-as-you-go policy with no monthly limit turns the row to Warning).
 
 ### Owner routing and hand-off
 
