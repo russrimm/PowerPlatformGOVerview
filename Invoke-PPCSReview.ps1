@@ -195,6 +195,18 @@
     findings counted. Not verified findings never fail the gate; see the Coverage lines and Appendix > Getting more coverage for them. Every report and
     data file is written before the script exits.
 
+.PARAMETER CheckpointPath
+    Opt-in. A folder where the run saves its results after the inventory and after every step, so an interrupted run (a closed window, a lost connection, Ctrl+C)
+    can continue with -ResumeFrom instead of starting over. Nothing is saved without it. The folder must be new or empty and outside the output folder. The checkpoint
+    holds the real names from the tenant even with -Redact (it is not a shareable file), never a token, and is deleted when the run finishes and the reports are written.
+    A checkpoint is tied to the script version, the tenant, the PowerShell edition, the -Redact setting and the scope and limit parameters (-Skip* switches, -Max* limits,
+    -StaleDays and similar); -ResumeFrom refuses one that does not match.
+
+.PARAMETER ResumeFrom
+    Opt-in. The folder of a checkpoint made by an earlier run of this script (-CheckpointPath). The steps that were done are skipped and their saved results are used, so they are
+    as old as the checkpoint (the report says so); the other steps run. Give the same scope and limit parameters, -Redact setting, tenant, PowerShell edition and script version.
+    The run keeps saving to the same folder and deletes it when it finishes. The output folder can be a new one.
+
 .PARAMETER BapApiHost
     Business Application Platform API host. Default api.bap.microsoft.com.
 
@@ -404,7 +416,9 @@ param(
     [string]$RedactionMapPath,
     [switch]$OpenReport,
     [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300,
-    [ValidateSet('None', 'Critical', 'High', 'Medium', 'Low')][string]$FailOn = 'None'
+    [ValidateSet('None', 'Critical', 'High', 'Medium', 'Low')][string]$FailOn = 'None',
+    [string]$CheckpointPath,
+    [string]$ResumeFrom
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12978,6 +12992,411 @@ function Get-BuiltInChecklist {
     catch { Write-Verbose "The built-in checklist could not be read: $($_.Exception.Message)"; return @() }
 }
 
+# ------------------------------------------------------------------ checkpoint and resume (opt-in: -CheckpointPath, -ResumeFrom)
+# A review of a large tenant can run for hours, and what the steps find lives in memory until the report is written, so an interrupted run (a closed window, a lost
+# connection, Ctrl+C) lost all of it. With -CheckpointPath the run saves its results to a folder after the inventory and after every step, and -ResumeFrom continues
+# from that folder: the steps that were done are skipped and the others run. Nothing is saved unless one of the two is given, and a run without them is unchanged.
+#
+# The folder holds a small manifest and the parts it names. A part is written to a temporary name and renamed, and the manifest is replaced last, so a run that stops
+# at any moment leaves the checkpoint of the last finished step. The parts hold results only (findings and their evidence, the inventory, the API log and what the
+# steps gathered): never a token, a response header or the sign-in. They are JSON in a fixed tagged format (see Add-CheckpointValue) that is read back without running
+# anything from the file, with limits on size, depth and the number of values, and only for the same script version, tenant, PowerShell edition, redaction setting and
+# scope parameters. A script-scope variable that a step writes belongs in one of the two lists below; tools\Test-Checkpoint.ps1 fails when one is in neither.
+$script:Checkpoint = $null
+$script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
+$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted')
+$script:CheckpointParameters = @('AuthMethod', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
+$script:CheckpointLimits = @{ Manifest = 1MB; Part = 256MB; Nodes = 30000000; Depth = 40; String = 16MB; Steps = 200 }
+$script:CheckpointEscape = [char[]](@(0..31) + @(34, 92))
+$script:CheckpointNameJson = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+$script:CheckpointEscaper = [System.Text.RegularExpressions.MatchEvaluator] { param($m) switch ($m.Value) { '"' { '\"' } '\' { '\\' } default { '\u{0:x4}' -f [int][char]$m.Value } } }
+
+function Add-CheckpointString {
+    param([System.Text.StringBuilder]$Sb, [string]$Text)
+    # A string that looks like a date, or holds /Date(, is written as ["s", "x" + text]: ConvertFrom-Json would turn it into a DateTime value on read, and the leading x keeps it from looking like one.
+    $tagged = ($Text.Length -ge 8 -and $Text[4] -eq '-') -or $Text.Contains('/Date(')
+    if ($tagged) { [void]$Sb.Append('["s",') }
+    [void]$Sb.Append('"')
+    if ($tagged) { [void]$Sb.Append('x') }
+    if ($Text.IndexOfAny($script:CheckpointEscape) -ge 0) { [void]$Sb.Append([regex]::Replace($Text, '["\\\x00-\x1f]', $script:CheckpointEscaper)) } else { [void]$Sb.Append($Text) }
+    [void]$Sb.Append('"')
+    if ($tagged) { [void]$Sb.Append(']') }
+}
+
+# Writes one value as JSON. Plain strings, 32-bit integers, booleans and null are written as themselves; every other value is a tagged array so it reads back as the same
+# type: ["n", "i64" | "dbl" | "dec", text], ["d", ticks, kind] (DateTime), ["g", guid], ["u", uri], ["t", ticks] (TimeSpan), ["s", text], ["a", items] (object[]),
+# ["as", items] (string[]), ["l", items] (ArrayList), ["h", pairs] (hashtable), ["o", pairs] (ordered dictionary) and ["p", pairs] (PSCustomObject), where a pair is
+# [name, value]. Any other type is refused, so a checkpoint can never hold a live object. A property called Headers (the response headers of a call) is not saved.
+function Add-CheckpointValue {
+    param([System.Text.StringBuilder]$Sb, $Value, [int]$Depth, [string]$Where)
+    if ($Depth -gt $script:CheckpointLimits.Depth) { throw "The results are nested more than $($script:CheckpointLimits.Depth) levels deep in $Where." }
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($null -eq $Value) { [void]$Sb.Append('null'); return }
+    if ($Value -is [string]) {
+        # A plain text (most of them) is written here; a date-like one goes through Add-CheckpointString. A call per value costs far more than the work in it.
+        if (($Value.Length -ge 8 -and $Value[4] -eq '-') -or $Value.Contains('/Date(')) { Add-CheckpointString $Sb $Value; return }
+        [void]$Sb.Append('"')
+        if ($Value.IndexOfAny($script:CheckpointEscape) -ge 0) { [void]$Sb.Append([regex]::Replace($Value, '["\\\x00-\x1f]', $script:CheckpointEscaper)) } else { [void]$Sb.Append($Value) }
+        [void]$Sb.Append('"')
+        return
+    }
+    if ($Value -is [int]) { [void]$Sb.Append($Value.ToString($invariant)); return }
+    if ($Value -is [bool]) { [void]$Sb.Append($(if ($Value) { 'true' } else { 'false' })); return }
+    if ($Value -is [long]) { [void]$Sb.Append('["n","i64","').Append($Value.ToString($invariant)).Append('"]'); return }
+    if ($Value -is [double]) { [void]$Sb.Append('["n","dbl","').Append($Value.ToString('R', $invariant)).Append('"]'); return }
+    if ($Value -is [decimal]) { [void]$Sb.Append('["n","dec","').Append($Value.ToString($invariant)).Append('"]'); return }
+    if ($Value -is [datetime]) { [void]$Sb.Append('["d","').Append($Value.Ticks.ToString($invariant)).Append('",').Append([int]$Value.Kind).Append(']'); return }
+    if ($Value -is [guid]) { [void]$Sb.Append('["g","').Append($Value.ToString()).Append('"]'); return }
+    if ($Value -is [timespan]) { [void]$Sb.Append('["t","').Append($Value.Ticks.ToString($invariant)).Append('"]'); return }
+    if ($Value -is [uri]) { [void]$Sb.Append('["u",'); Add-CheckpointString $Sb $Value.OriginalString; [void]$Sb.Append(']'); return }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $tag = if ($Value -is [System.Collections.Specialized.OrderedDictionary]) { 'o' } elseif ($Value -is [hashtable]) { 'h' } else { throw "A value of type $($Value.GetType().FullName) in $Where cannot be saved in a checkpoint." }
+        [void]$Sb.Append('["').Append($tag).Append('",[')
+        $first = $true
+        foreach ($entry in $Value.GetEnumerator()) {
+            if ($entry.Key -isnot [string]) { throw "A key of type $($entry.Key.GetType().FullName) in $Where cannot be saved in a checkpoint." }
+            if (-not $first) { [void]$Sb.Append(',') }
+            $first = $false
+            [void]$Sb.Append('['); Add-CheckpointString $Sb $entry.Key; [void]$Sb.Append(','); Add-CheckpointValue $Sb $entry.Value ($Depth + 1) $Where; [void]$Sb.Append(']')
+        }
+        [void]$Sb.Append(']]'); return
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $tag = if ($Value -is [System.Collections.ArrayList]) { 'l' } elseif ($Value -is [string[]]) { 'as' } elseif ($Value -is [object[]]) { 'a' } else { throw "A value of type $($Value.GetType().FullName) in $Where cannot be saved in a checkpoint." }
+        [void]$Sb.Append('["').Append($tag).Append('",[')
+        $first = $true
+        foreach ($item in $Value) {
+            if (-not $first) { [void]$Sb.Append(',') }
+            $first = $false
+            Add-CheckpointValue $Sb $item ($Depth + 1) $Where
+        }
+        [void]$Sb.Append(']]'); return
+    }
+    if ($Value.GetType().FullName -ne 'System.Management.Automation.PSCustomObject') { throw "A value of type $($Value.GetType().FullName) in $Where cannot be saved in a checkpoint." }
+    [void]$Sb.Append('["p",[')
+    $first = $true
+    $nameJson = $script:CheckpointNameJson
+    foreach ($p in $Value.PSObject.Properties) {
+        if (-not $first) { [void]$Sb.Append(',') }
+        $first = $false
+        # The same few property names come back for every object, so each is turned into JSON once (the cache tells Id and id apart).
+        if ($nameJson.ContainsKey($p.Name)) { $encodedName = $nameJson[$p.Name] }
+        else { $one = New-Object System.Text.StringBuilder; Add-CheckpointString $one $p.Name; $encodedName = $one.ToString(); $nameJson[$p.Name] = $encodedName }
+        [void]$Sb.Append('[').Append($encodedName).Append(',')
+        if ($p.Name -ceq 'Headers') { [void]$Sb.Append('null') } else { Add-CheckpointValue $Sb $p.Value ($Depth + 1) $Where }
+        [void]$Sb.Append(']')
+    }
+    [void]$Sb.Append(']]')
+}
+
+# Reads a value written by Add-CheckpointValue from the parsed JSON. Only the tags above are accepted, with the shape each one has; anything else stops the read.
+# Nothing in the file is ever run, and no type is created from a name in the file.
+function ConvertFrom-CheckpointNode {
+    param($Node, [int]$Depth)
+    $limits = $script:CheckpointLimits
+    $script:CheckpointBudget.Nodes++
+    if ($script:CheckpointBudget.Nodes -gt $limits.Nodes) { throw 'The checkpoint holds more values than a review can produce.' }
+    if ($Depth -gt $limits.Depth) { throw 'The checkpoint is nested more deeply than a review can produce.' }
+    if ($null -eq $Node) { return $null }
+    if ($Node -is [string]) { if ($Node.Length -gt $limits.String) { throw 'The checkpoint holds a text that is longer than a review can produce.' }; return $Node }
+    if ($Node -is [bool]) { return $Node }
+    if ($Node -is [int] -or $Node -is [long]) {
+        if ($Node -gt [int]::MaxValue -or $Node -lt [int]::MinValue) { throw 'The checkpoint holds a number that is out of range.' }
+        return [int]$Node
+    }
+    if ($Node -isnot [System.Collections.IList] -or $Node.Count -lt 2 -or $Node[0] -isnot [string]) { throw 'The checkpoint holds a value that has an unexpected shape.' }
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    $tag = $Node[0]
+    $payload = $Node[1]
+    switch -CaseSensitive ($tag) {
+        's' { if ($Node.Count -ne 2 -or $payload -isnot [string] -or $payload.Length -lt 1 -or $payload[0] -cne 'x' -or $payload.Length -gt $limits.String) { throw 'The checkpoint holds a text with an unexpected shape.' }; return $payload.Substring(1) }
+        'n' {
+            if ($Node.Count -ne 3 -or $payload -isnot [string] -or $Node[2] -isnot [string]) { throw 'The checkpoint holds a number with an unexpected shape.' }
+            switch -CaseSensitive ($payload) {
+                'i64' { return [long]::Parse($Node[2], $invariant) }
+                'dbl' { return [double]::Parse($Node[2], $invariant) }
+                'dec' { return [decimal]::Parse($Node[2], $invariant) }
+                default { throw 'The checkpoint holds a number of a type it should not.' }
+            }
+        }
+        'd' {
+            if ($Node.Count -ne 3 -or $payload -isnot [string] -or ($Node[2] -isnot [int] -and $Node[2] -isnot [long]) -or [int]$Node[2] -lt 0 -or [int]$Node[2] -gt 2) { throw 'The checkpoint holds a date with an unexpected shape.' }
+            $ticks = [long]::Parse($payload, $invariant)
+            if ($ticks -lt [datetime]::MinValue.Ticks -or $ticks -gt [datetime]::MaxValue.Ticks) { throw 'The checkpoint holds a date that is out of range.' }
+            return New-Object System.DateTime($ticks, ([System.DateTimeKind][int]$Node[2]))
+        }
+        'g' { if ($Node.Count -ne 2 -or $payload -isnot [string]) { throw 'The checkpoint holds an ID with an unexpected shape.' }; return [guid]::Parse($payload) }
+        't' { if ($Node.Count -ne 2 -or $payload -isnot [string]) { throw 'The checkpoint holds a time span with an unexpected shape.' }; return [timespan]::FromTicks([long]::Parse($payload, $invariant)) }
+        'u' {
+            $address = if ($Node.Count -eq 2) { ConvertFrom-CheckpointNode $payload ($Depth + 1) } else { $null }
+            if ($address -isnot [string]) { throw 'The checkpoint holds an address with an unexpected shape.' }
+            return New-Object System.Uri($address, [System.UriKind]::RelativeOrAbsolute)
+        }
+        { $_ -in @('a', 'as', 'l') } {
+            if ($Node.Count -ne 2) { throw 'The checkpoint holds a list with an unexpected shape.' }
+            $items = @(if ($null -ne $payload) { $payload })
+            if ($null -ne $payload -and ($payload -is [string] -or $payload -isnot [System.Collections.IList])) { throw 'The checkpoint holds a list with an unexpected shape.' }
+            if ($tag -eq 'l') {
+                $list = New-Object System.Collections.ArrayList
+                foreach ($item in $items) { [void]$list.Add((ConvertFrom-CheckpointNode $item ($Depth + 1))) }
+                return , $list
+            }
+            $values = New-Object System.Collections.Generic.List[object]
+            foreach ($item in $items) { $values.Add((ConvertFrom-CheckpointNode $item ($Depth + 1))) }
+            if ($tag -eq 'as') { return , ([string[]]@($values.ToArray())) }
+            return , ($values.ToArray())
+        }
+        { $_ -in @('h', 'o', 'p') } {
+            if ($Node.Count -ne 2 -or ($null -ne $payload -and ($payload -isnot [System.Collections.IList] -or $payload -is [string]))) { throw 'The checkpoint holds a collection with an unexpected shape.' }
+            $pairs = @(if ($null -ne $payload) { $payload })
+            $map = if ($tag -eq 'h') { @{} } else { [ordered]@{} }
+            $plain = 0
+            foreach ($pair in $pairs) {
+                if ($pair -isnot [System.Collections.IList] -or $pair.Count -ne 2) { throw 'The checkpoint holds a name and value with an unexpected shape.' }
+                # A plain name and a plain text, flag or empty value (nearly all of them) are read here: a call per value costs far more than the work in it.
+                $name = if ($pair[0] -is [string]) { $plain++; $pair[0] } else { ConvertFrom-CheckpointNode $pair[0] ($Depth + 1) }
+                if ($name -isnot [string] -or $name.Length -eq 0 -or $name.Length -gt $limits.String) { throw 'The checkpoint holds a name that is not text.' }
+                $value = $pair[1]
+                if ($null -eq $value -or $value -is [bool]) { $plain++; $map[$name] = $value }
+                elseif ($value -is [string] -and $value.Length -le $limits.String) { $plain++; $map[$name] = $value }
+                else { $map[$name] = ConvertFrom-CheckpointNode $value ($Depth + 1) }
+            }
+            $script:CheckpointBudget.Nodes += $plain
+            if ($tag -eq 'p') { return [pscustomobject]$map }
+            return $map
+        }
+        default { throw 'The checkpoint holds a value with a tag it should not.' }
+    }
+}
+
+function Read-CheckpointJson {
+    param([string]$Path, [int64]$MaxBytes)
+    $info = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($info.Length -gt $MaxBytes) { throw "The checkpoint file $($info.Name) is $([int]($info.Length / 1MB)) MB, which is more than a review can produce ($([int]($MaxBytes / 1MB)) MB)." }
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    $parse = @{}
+    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('Depth')) { $parse.Depth = 100 }
+    try { return ($text | ConvertFrom-Json @parse) }
+    catch { throw "The checkpoint file $($info.Name) is not valid JSON: $($_.Exception.Message)" }
+}
+
+function Write-CheckpointFile {
+    param([string]$Path, [string]$Text)
+    if ($Text.Length * 2 -gt $script:CheckpointLimits.Part) { throw "A checkpoint part would be larger than $([int]($script:CheckpointLimits.Part / 1MB)) MB." }
+    $temp = $Path + '.tmp'
+    try {
+        [System.IO.File]::WriteAllText($temp, $Text, (New-Object System.Text.UTF8Encoding($false)))
+        # [NullString]::Value, because PowerShell turns $null into an empty string for a string parameter.
+        if (Test-Path -LiteralPath $Path) { [System.IO.File]::Replace($temp, $Path, [NullString]::Value) } else { [System.IO.File]::Move($temp, $Path) }
+    }
+    finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue } }
+}
+
+function Get-CheckpointFingerprint {
+    $parts = foreach ($n in $script:CheckpointParameters) { '{0}={1}' -f $n, (Get-Variable -Name $n -ValueOnly -ErrorAction SilentlyContinue) }
+    $checklist = (@($script:Checklist.Keys | Sort-Object | ForEach-Object { '{0}={1}' -f $_, $script:Checklist[$_].Priority }) -join ',')
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($parts -join ';') + '|' + $checklist)) | ForEach-Object { $_.ToString('x2') }) -join '') }
+    finally { $sha.Dispose() }
+}
+
+function Get-CheckpointPath {
+    param([string]$Path)
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path).TrimEnd('\', '/')
+}
+
+# Reads the manifest of an existing checkpoint folder and checks its shape. It decides nothing about whether this run may use it (see Initialize-CheckpointRun).
+function Read-CheckpointManifest {
+    param([string]$Dir)
+    $path = Join-Path $Dir 'ppcs-checkpoint.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "There is no checkpoint in $Dir (no ppcs-checkpoint.json)." }
+    $m = Read-CheckpointJson -Path $path -MaxBytes $script:CheckpointLimits.Manifest
+    $fileName = '^(delta|state)-\d{3,6}\.json$'
+    $problems = New-Object System.Collections.Generic.List[string]
+    if ($m -isnot [pscustomobject]) { throw "The checkpoint manifest in $Dir is not a JSON object." }
+    if ($m.Format -cne 'ppcs-checkpoint' -or $m.Schema -ne 1) { $problems.Add('it is not a checkpoint of this kind (Format or Schema)') }
+    if ($m.ScriptVersion -isnot [string] -or $m.ScriptVersion -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}$') { $problems.Add('ScriptVersion') }
+    if (($m.PowerShell -isnot [int] -and $m.PowerShell -isnot [long]) -or $m.PowerShell -lt 5 -or $m.PowerShell -gt 20) { $problems.Add('PowerShell') }
+    if ($m.TenantId -isnot [string] -or $m.TenantId -notmatch $script:GuidRegex) { $problems.Add('TenantId') }
+    if ($m.Redact -isnot [bool]) { $problems.Add('Redact') }
+    if ($m.Fingerprint -isnot [string] -or $m.Fingerprint -notmatch '^[0-9a-f]{64}$') { $problems.Add('Fingerprint') }
+    if ($m.Created -isnot [string] -or $m.Created -notmatch '^\d{1,19}$' -or $m.Updated -isnot [string] -or $m.Updated -notmatch '^\d{1,19}$') { $problems.Add('Created or Updated') }
+    if ($m.Inventory -cne 'inventory.json') { $problems.Add('Inventory') }
+    if ($m.State -isnot [string] -or $m.State -cnotmatch $fileName) { $problems.Add('State') }
+    $steps = @($m.Steps)
+    if ($steps.Count -lt 1 -or $steps.Count -gt $script:CheckpointLimits.Steps) { $problems.Add('Steps') }
+    else {
+        foreach ($s in $steps) {
+            if ($s -isnot [pscustomobject] -or $s.Label -isnot [string] -or $s.Label.Length -eq 0 -or $s.Label.Length -gt 200 -or $s.Delta -isnot [string] -or $s.Delta -cnotmatch $fileName) { $problems.Add('Steps'); break }
+        }
+    }
+    if ($problems.Count -gt 0) { throw "The checkpoint manifest in $Dir is not valid ($(@($problems | Select-Object -Unique) -join ', ')). Delete the folder and start a new run." }
+    return $m
+}
+
+# Called before sign-in. Checks the two parameters, and for -ResumeFrom everything that can be checked without the tenant.
+function Initialize-CheckpointRun {
+    $script:Checkpoint = $null
+    if (-not $CheckpointPath -and -not $ResumeFrom) { return }
+    $resume = [bool]$ResumeFrom
+    $dir = Get-CheckpointPath $(if ($resume) { $ResumeFrom } else { $CheckpointPath })
+    if ($resume -and $CheckpointPath -and (Get-CheckpointPath $CheckpointPath) -ne $dir) { throw '-ResumeFrom continues the checkpoint in its own folder; give -CheckpointPath only to start a new one, or give the same folder to both.' }
+    $out = Get-CheckpointPath $OutputPath
+    if ($dir -eq $out -or $dir.StartsWith($out + '\', [StringComparison]::OrdinalIgnoreCase) -or $dir.StartsWith($out + '/', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The checkpoint folder is inside the output folder. It holds the real names from the tenant, even with -Redact, while the output folder is the part you share: give a folder outside it.'
+    }
+    $cp = @{ Dir = $dir; Resume = $resume; Manifest = $null; Done = (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)); Disabled = $false; Saved = @{}; Fingerprint = (Get-CheckpointFingerprint); Sequence = 0 }
+    if ($resume) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "There is no checkpoint folder at $dir." }
+        $m = Read-CheckpointManifest $dir
+        if ($m.ScriptVersion -cne $ScriptVersion) { throw "The checkpoint was made by script version $($m.ScriptVersion) and this is version $ScriptVersion. A checkpoint can only be resumed by the version that made it; start a new run." }
+        if ($m.PowerShell -ne $PSVersionTable.PSVersion.Major) { throw "The checkpoint was made with PowerShell $($m.PowerShell) and this is PowerShell $($PSVersionTable.PSVersion.Major). Resume it with the same edition." }
+        if ($m.Redact -ne [bool]$script:Redaction.Active) { throw "The checkpoint was made $(if ($m.Redact) { 'with' } else { 'without' }) -Redact, and this run is $(if ($script:Redaction.Active) { 'with' } else { 'without' }) it. Resume it with the same setting (the checkpoint holds the real names either way)." }
+        if ($m.Fingerprint -cne $cp.Fingerprint) { throw 'The checkpoint was made with other scope or limit parameters (for example -SkipDataverse, -MaxDataverseEnvironments or -StaleDays) or another checklist. Resume it with the same ones, or start a new run.' }
+        $cp.Manifest = $m
+        foreach ($s in @($m.Steps)) { [void]$cp.Done.Add([string]$s.Label) }
+    }
+    else {
+        if (Test-Path -LiteralPath $dir) {
+            if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "$dir exists and is not a folder." }
+            if (Test-Path -LiteralPath (Join-Path $dir 'ppcs-checkpoint.json')) { throw "There is already a checkpoint in $dir. Continue it with -ResumeFrom, or delete the folder to start over." }
+            if (@(Get-ChildItem -LiteralPath $dir -Force).Count -gt 0) { throw "The checkpoint folder $dir is not empty. Give an empty or new folder." }
+        }
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $script:Checkpoint = $cp
+    Write-Information "Checkpoint: results are saved to $dir after each step. It holds the real names from the tenant (it is not redacted), so keep it private; it is deleted when the run finishes." -InformationAction Continue
+}
+
+# Called after sign-in: the checkpoint must be for this tenant. Puts the saved results back and returns nothing.
+function Restore-Checkpoint {
+    $cp = $script:Checkpoint
+    $m = $cp.Manifest
+    if ($m.TenantId -ne [string]$script:Auth.TenantGuid) { throw 'The checkpoint was made for another tenant than the one you signed in to. Sign in to the same tenant, or start a new run.' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $script:CheckpointBudget = @{ Nodes = 0 }
+    $allowed = @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory')
+    $values = @{}
+    $read = {
+        param([string]$Name)
+        $part = Read-CheckpointJson -Path (Join-Path $cp.Dir $Name) -MaxBytes $script:CheckpointLimits.Part
+        if ($part -isnot [pscustomobject] -or $part.Format -cne 'ppcs-checkpoint-part' -or $part.Values -isnot [pscustomobject]) { throw "The checkpoint part $Name is not valid." }
+        $out = @{}
+        foreach ($p in $part.Values.PSObject.Properties) {
+            if ($allowed -cnotcontains $p.Name) { throw "The checkpoint part $Name holds a result ($($p.Name)) that this script does not know." }
+            $out[$p.Name] = ConvertFrom-CheckpointNode $p.Value 0
+        }
+        return $out
+    }
+    $inventory = & $read $m.Inventory
+    $appended = @{}
+    foreach ($n in $script:CheckpointAppend) { $appended[$n] = New-Object System.Collections.ArrayList }
+    foreach ($s in @($m.Steps)) {
+        $delta = & $read ([string]$s.Delta)
+        foreach ($n in $script:CheckpointAppend) { if ($delta.ContainsKey($n)) { if ($delta[$n] -isnot [System.Collections.ArrayList]) { throw "The checkpoint part $($s.Delta) holds a $n result that is not a list." }; $appended[$n].AddRange($delta[$n]) } }
+    }
+    $state = & $read ([string]$m.State)
+    if ($inventory.ContainsKey('Inventory') -and $inventory['Inventory'] -isnot [hashtable]) { throw 'The checkpoint inventory is not in the expected shape.' }
+    foreach ($f in $appended['Findings']) {
+        if ($f -isnot [pscustomobject] -or $f.Id -isnot [string] -or $f.Title -isnot [string] -or $f.Key -isnot [string] -or [string]$f.Status -notin @('Pass', 'Fail', 'Warning', 'Info', 'Unavailable') -or $f.Evidence -isnot [array]) { throw 'A finding in the checkpoint is not in the expected shape.' }
+    }
+    # A result must be the same kind of value (a dictionary, a list, a flag) as the one this run starts with.
+    $kindOf = { param($v) if ($null -eq $v) { 'none' } elseif ($v -is [System.Collections.IDictionary]) { 'dictionary' } elseif ($v -is [string]) { 'text' } elseif ($v -is [System.Collections.IList]) { 'list' } else { $v.GetType().FullName } }
+    foreach ($n in $script:CheckpointState) {
+        if (-not $state.ContainsKey($n)) { throw "The checkpoint does not hold the result $n." }
+        $want = & $kindOf (Get-Variable -Name $n -Scope Script -ValueOnly)
+        if ((& $kindOf $state[$n]) -ne $want) { throw "The checkpoint result $n is not a $want." }
+    }
+    # Everything read and checked: only now does this run's state change.
+    $script:Inventory = $inventory['Inventory']
+    foreach ($n in $script:CheckpointAppend) {
+        $list = Get-Variable -Name $n -Scope Script -ValueOnly
+        $list.Clear(); $list.AddRange($appended[$n])
+        $cp.Saved[$n] = $list.Count
+    }
+    foreach ($n in $script:CheckpointState) { Set-Variable -Name $n -Scope Script -Value $state[$n] }
+    $cp.Sequence = @($m.Steps).Count
+    $cp.Resumed = $true
+    $savedAt = (New-Object System.DateTime([long]::Parse($m.Updated, [System.Globalization.CultureInfo]::InvariantCulture), [System.DateTimeKind]::Utc)).ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    Write-Information "Resuming from the checkpoint saved at $savedAt UTC: $($cp.Done.Count - 1) step(s) are done and will be skipped (read in $(Format-Elapsed $timer.Elapsed))." -InformationAction Continue
+    Add-Limitation 'Resumed run' "This run continued from a checkpoint saved at $savedAt (UTC), so the results of the steps that were already done come from that time and can differ from the tenant now."
+}
+
+# Saves what the steps have found so far. It never stops the run: when it cannot save (a full disk, a value it does not know) it says so once and stops saving.
+function Save-Checkpoint {
+    param([string]$Label)
+    $cp = $script:Checkpoint
+    if (-not $cp -or $cp.Disabled) { return }
+    try {
+        $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+        $header = '{"Format":"ppcs-checkpoint-part","Values":{'
+        $sb = New-Object System.Text.StringBuilder
+        if ($cp.Sequence -eq 0) {
+            [void]$sb.Append($header).Append('"Inventory":'); Add-CheckpointValue $sb $script:Inventory 0 'Inventory'; [void]$sb.Append('}}')
+            Write-CheckpointFile (Join-Path $cp.Dir 'inventory.json') $sb.ToString()
+        }
+        $seq = $cp.Sequence + 1
+        $name = '{0:D3}' -f $seq
+        [void]$sb.Clear()
+        [void]$sb.Append($header)
+        $first = $true
+        foreach ($n in $script:CheckpointAppend) {
+            $list = Get-Variable -Name $n -Scope Script -ValueOnly
+            $from = [int]$cp.Saved[$n]
+            if (-not $first) { [void]$sb.Append(',') }
+            $first = $false
+            [void]$sb.Append('"').Append($n).Append('":["l",[')
+            for ($i = $from; $i -lt $list.Count; $i++) {
+                if ($i -gt $from) { [void]$sb.Append(',') }
+                Add-CheckpointValue $sb $list[$i] 0 $n
+            }
+            [void]$sb.Append(']]')
+        }
+        [void]$sb.Append('}}')
+        Write-CheckpointFile (Join-Path $cp.Dir "delta-$name.json") $sb.ToString()
+        [void]$sb.Clear()
+        [void]$sb.Append($header)
+        $first = $true
+        foreach ($n in $script:CheckpointState) {
+            if (-not $first) { [void]$sb.Append(',') }
+            $first = $false
+            [void]$sb.Append('"').Append($n).Append('":'); Add-CheckpointValue $sb (Get-Variable -Name $n -Scope Script -ValueOnly) 0 $n
+        }
+        [void]$sb.Append('}}')
+        Write-CheckpointFile (Join-Path $cp.Dir "state-$name.json") $sb.ToString()
+        $now = (Get-Date).ToUniversalTime().Ticks.ToString($invariant)
+        $steps = @(if ($cp.Manifest) { @($cp.Manifest.Steps | ForEach-Object { [ordered]@{ Label = [string]$_.Label; Delta = [string]$_.Delta } }) })
+        $steps += [ordered]@{ Label = $Label; Delta = "delta-$name.json" }
+        $manifest = [ordered]@{
+            Format = 'ppcs-checkpoint'; Schema = 1; ScriptVersion = $ScriptVersion; PowerShell = [int]$PSVersionTable.PSVersion.Major; TenantId = [string]$script:Auth.TenantGuid
+            Redact = [bool]$script:Redaction.Active; Fingerprint = $cp.Fingerprint; Created = $(if ($cp.Manifest) { [string]$cp.Manifest.Created } else { $now }); Updated = $now
+            Inventory = 'inventory.json'; State = "state-$name.json"; Steps = $steps
+        }
+        $manifestJson = ConvertTo-Json -InputObject $manifest -Depth 5
+        Write-CheckpointFile (Join-Path $cp.Dir 'ppcs-checkpoint.json') $manifestJson
+        $previousState = if ($cp.Manifest) { [string]$cp.Manifest.State } else { '' }
+        $cp.Manifest = $manifestJson | ConvertFrom-Json
+        if ($previousState -and $previousState -ne "state-$name.json") { Remove-Item -LiteralPath (Join-Path $cp.Dir $previousState) -Force -ErrorAction SilentlyContinue }
+        $cp.Sequence = $seq
+        foreach ($n in $script:CheckpointAppend) { $cp.Saved[$n] = (Get-Variable -Name $n -Scope Script -ValueOnly).Count }
+    }
+    catch {
+        $cp.Disabled = $true
+        Write-Warning "The checkpoint could not be saved ($($_.Exception.Message)). The run continues without saving more."
+    }
+}
+
+# Deletes the files a checkpoint is made of (and the folder when nothing else is in it) once the reports are written. Anything else in the folder stays.
+function Clear-Checkpoint {
+    $cp = $script:Checkpoint
+    if (-not $cp -or -not (Test-Path -LiteralPath $cp.Dir -PathType Container)) { return }
+    foreach ($f in @(Get-ChildItem -LiteralPath $cp.Dir -File -Force)) {
+        if ($f.Name -cmatch '^(ppcs-checkpoint\.json|inventory\.json|(delta|state)-\d{3,6}\.json)(\.tmp)?$') { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+    }
+    if (@(Get-ChildItem -LiteralPath $cp.Dir -Force).Count -eq 0) { Remove-Item -LiteralPath $cp.Dir -Force -ErrorAction SilentlyContinue }
+    Write-Information "Checkpoint deleted: $($cp.Dir)" -InformationAction Continue
+}
+
 # ------------------------------------------------------------------ main
 function Invoke-Review {
     if ($ExceptionsPath) {
@@ -13007,38 +13426,52 @@ function Invoke-Review {
         }
     }
     foreach ($row in $checklistRows) { $script:Checklist[$row.Id] = $row }
+    Initialize-CheckpointRun
 
     Write-Host 'Signing in...' -ForegroundColor Cyan
     Initialize-Auth
     Write-Host "Signed in as $($script:Auth.User) (tenant $($script:Auth.TenantGuid))" -ForegroundColor Green
 
     Write-Host 'Loading Power Platform inventory and environments...' -ForegroundColor Cyan
-    $inv = Get-Inventory
-    $script:Inventory = $inv
-    $envMap = Merge-Environments $inv
-    $script:EnvMap = $envMap
+    $resumed = [bool]($script:Checkpoint -and $script:Checkpoint.Resume)
+    if ($resumed) {
+        Restore-Checkpoint
+        $inv = $script:Inventory
+        $envMap = $script:EnvMap
+    }
+    else {
+        $inv = Get-Inventory
+        $script:Inventory = $inv
+        $envMap = Merge-Environments $inv
+        $script:EnvMap = $envMap
+    }
     $catalog = @{}
     foreach ($c in (Get-OkRows $inv.Connectors)) {
         $cid = [string](Get-Prop $c 'connectorId' '')
         if ($cid) { $catalog[$cid] = [pscustomobject]@{ ConnectorId = $cid; Publisher = [string](Get-Prop $c 'publisher' ''); Tier = [string](Get-Prop $c 'tier' ''); Deprecated = [bool](Get-Prop $c 'isDeprecated' $false); Name = [string](Get-Prop $c 'displayName' '') } }
     }
 
-    if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph (including the Microsoft 365 Copilot checks), BAP and Dataverse checks could not run.' }
-    if ($SkipLegacyApis) { Add-Limitation 'Scope' 'Tenant settings, tenant isolation, data policies and Managed Environment settings were skipped (-SkipLegacyApis).' }
-    if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access, owner lookups and the Microsoft 365 Copilot checks were skipped (-SkipEntra).' }
-    elseif ($SkipM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot checks (Copilot admin settings, Copilot Credits spending policies and Cowork access, agent catalog and Copilot licenses) were skipped (-SkipM365Copilot).' }
-    if ($SkipDataverse) { Add-Limitation 'Scope' 'All Dataverse checks were skipped (-SkipDataverse): auditing, admin counts, teams and team membership, business units, column security, transcripts, solutions, service endpoints, environment variables, environment security settings, production roles, agent author roles, agent access settings, agent topics and flow definitions.' }
-    elseif ($SkipDeepScan) { Add-Limitation 'Scope' 'Agent topic, knowledge and trigger scans and flow definition scans were skipped (-SkipDeepScan).' }
-    if ($SkipUsage) { Add-Limitation 'Scope' 'The usage and adoption analysis was skipped (-SkipUsage).' }
+    if (-not $resumed) {
+        if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph (including the Microsoft 365 Copilot checks), BAP and Dataverse checks could not run.' }
+        if ($SkipLegacyApis) { Add-Limitation 'Scope' 'Tenant settings, tenant isolation, data policies and Managed Environment settings were skipped (-SkipLegacyApis).' }
+        if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access, owner lookups and the Microsoft 365 Copilot checks were skipped (-SkipEntra).' }
+        elseif ($SkipM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot checks (Copilot admin settings, Copilot Credits spending policies and Cowork access, agent catalog and Copilot licenses) were skipped (-SkipM365Copilot).' }
+        if ($SkipDataverse) { Add-Limitation 'Scope' 'All Dataverse checks were skipped (-SkipDataverse): auditing, admin counts, teams and team membership, business units, column security, transcripts, solutions, service endpoints, environment variables, environment security settings, production roles, agent author roles, agent access settings, agent topics and flow definitions.' }
+        elseif ($SkipDeepScan) { Add-Limitation 'Scope' 'Agent topic, knowledge and trigger scans and flow definition scans were skipped (-SkipDeepScan).' }
+        if ($SkipUsage) { Add-Limitation 'Scope' 'The usage and adoption analysis was skipped (-SkipUsage).' }
+        Save-Checkpoint '(inventory)'
+    }
 
     # Each step runs on its own: one failure becomes a Not verified finding and the run continues.
     function Invoke-Step {
         param([string]$Label, [string]$FailId, [scriptblock]$Action)
+        if ($script:Checkpoint -and $script:Checkpoint.Done.Contains($Label)) { Write-Information "Skipping: $Label (done in the checkpoint)" -InformationAction Continue; return }
         Write-Host "Checking: $Label" -ForegroundColor Cyan
         $script:StepConfidence = 'Configuration'
         try { & $Action }
         catch { Add-Finding -Id $FailId -Title "Check failed: $Label" -Status Unavailable -Detail $_.Exception.Message -Source 'script' }
         $script:StepConfidence = 'Configuration'
+        Save-Checkpoint $Label
     }
 
     Invoke-Step 'Environments' '3.2' { Test-Environments -EnvMap $envMap -Inv $inv }
@@ -13051,6 +13484,8 @@ function Invoke-Review {
     Invoke-Step 'Tenant isolation' '2.5' { Test-TenantIsolation }
     Invoke-Step 'Data policies' '4.1' { Test-DataPolicies -EnvMap $envMap }
     $agentView = @(Invoke-Step 'Copilot Studio agents' '9.1' { Test-Agents -Inv $inv -EnvMap $envMap })
+    # A step that was done in the checkpoint is skipped and returns nothing, so its result comes from the checkpoint.
+    if ($resumed -and $script:Checkpoint.Done.Contains('Copilot Studio agents')) { $agentView = @($script:AgentView) }
     $script:AgentView = $agentView
     [void](Invoke-Step 'apps, flows, Power Pages' '7.4' { Test-AppsFlowsSites -Inv $inv -EnvMap $envMap -Catalog $catalog })
     if (-not $SkipUsage) { Invoke-Step 'usage and adoption (highest used, not used)' '18.1' { Test-Usage -Inv $inv -EnvMap $envMap -AgentView $agentView } }
@@ -13108,6 +13543,7 @@ function Invoke-Review {
     catch { Add-Limitation 'Ownership' "Friendly names for the owners in the evidence tables could not be looked up, so those rows show the account ID: $($_.Exception.Message)" }
 
     $html = Write-Report -Dir $OutputPath -Started $started
+    Clear-Checkpoint
     $c = @{}; foreach ($s in 'Pass', 'Fail', 'Warning', 'Info', 'Unavailable', 'Accepted') { $c[$s] = @($script:Findings | Where-Object Status -eq $s).Count }
     $ov = Get-OverallStats
     Write-Host ''

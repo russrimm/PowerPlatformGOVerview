@@ -33,7 +33,8 @@ function global:New-E2EGuid {
 }
 function global:Get-E2EAgo {
     param([double]$Days)
-    (Get-Date).ToUniversalTime().AddDays(-$Days).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    # Relative to noon UTC today, not to the minute: two processes started on the same day (a run and its resume) read the same dates.
+    [datetime]::UtcNow.Date.AddHours(12).AddDays(-$Days).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 }
 function global:ConvertTo-E2EBase64Url {
     param([string]$Text)
@@ -43,7 +44,7 @@ function global:ConvertTo-E2EBase64Url {
 # ---- the tenant: every name, address and ID that must not survive -Redact contains "Fabrikam", "Avery", "Blake" or "Casey", or is a GUID made here.
 $global:E2E = [ordered]@{
     Scenario = $(if ($env:PPCS_E2E_SCENARIO) { $env:PPCS_E2E_SCENARIO } else { 'standard' })
-    TenantGuid = (New-E2EGuid 'tenant')
+    TenantGuid = (New-E2EGuid ('tenant' + $env:PPCS_E2E_TENANT))
     Calls = 0
 }
 $global:E2EUsers = @(
@@ -219,6 +220,8 @@ function global:Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, $TimeoutSec, [Parameter(ValueFromRemainingArguments)]$Rest)
     $global:E2E.Calls++
+    # PPCS_E2E_KILL_AT ends the process abruptly at that call, as a closed window or a lost session would.
+    if ($env:PPCS_E2E_KILL_AT -and $global:E2E.Calls -ge [int]$env:PPCS_E2E_KILL_AT) { [Environment]::Exit(137) }
     if ($global:E2E.Scenario -eq 'denied') {
         $PSCmdlet.ThrowTerminatingError((New-E2EError 403 '{"error":{"code":"InsufficientDelegatedPermissions","message":"Application missing required delegated permissions: EnvironmentManagement.Environments.Read"}}'))
     }
