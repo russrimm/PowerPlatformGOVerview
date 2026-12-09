@@ -166,4 +166,4 @@ To test a failure, throw an exception from the fake `Invoke-WebRequest` that has
 
 ## Contact
 
-Russ Rimmerman, Cloud Solution Architect: [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com). This is not an official Microsoft product.
+Russ Rimmerman, Principal Microsoft Cloud Solution Architect: [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com). This is not an official Microsoft product.

@@ -4,7 +4,7 @@ Power Platform and Copilot Studio governance review.
 
 `Invoke-PPCSReview.ps1` is a single PowerShell script that reviews the governance and security posture of a Power Platform tenant, including Copilot Studio agents. It only reads. It writes the results as a self-contained HTML report, a Word report and a PowerPoint deck, plus CSV and JSON exports, that show the current state, what to fix first, why, and where to read more on Microsoft Learn. The Word and PowerPoint files are built by the script itself, so Office is not needed to run it; choose the formats you want with `-Format`.
 
-> **Not an official Microsoft product.** This is a personal creation of Russ Rimmerman (Cloud Solution Architect), built to help customers evaluate the current state of their overall Power Platform governance. It is not supported by Microsoft. See the disclaimer at the top of the script.
+> **Not an official Microsoft product.** This is a personal creation of Russ Rimmerman (Principal Microsoft Cloud Solution Architect), built to help customers evaluate the current state of their overall Power Platform governance. It is not supported by Microsoft. See the disclaimer at the top of the script.
 
 **Ready to run it?** Follow the [Quick start](#quick-start) below for download, setup, sign-in and report-opening instructions.
 
@@ -2132,7 +2132,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before changing the script: it must stay 
 
 This project is licensed under the [MIT License](LICENSE). Copyright (c) 2026 Russ Rimmerman.
 
-Questions or feedback: Russ Rimmerman, Cloud Solution Architect, [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com), [linkedin.com/in/russrimm](https://www.linkedin.com/in/russrimm).
+Questions or feedback: Russ Rimmerman, Principal Microsoft Cloud Solution Architect, [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com), [linkedin.com/in/russrimm](https://www.linkedin.com/in/russrimm).
 
 ### Disclaimer and trademarks
 

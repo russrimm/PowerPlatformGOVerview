@@ -10,7 +10,8 @@
          number of items in PPCS-Checklist.csv;
       3. inside each CHANGELOG section a figure is stated one way only: one number of automated checks, one coverage and one number of items,
          so a section cannot say 177 in one entry and 178 in another;
-      4. the CHANGELOG headings are headings (a line that starts with ### holds only the heading).
+      4. the CHANGELOG headings are headings (a line that starts with ### holds only the heading);
+      5. the owner's title in the README, CONTRIBUTING.md, the blog post, the script header and the About card of the report is written one way.
     A CHANGELOG section for an older release keeps the figures that were true for it, so only a figure that contradicts another figure in the same
     section is reported. It exits with code 1 when anything is wrong. It runs in CI on both editions.
 .EXAMPLE
@@ -85,6 +86,20 @@ foreach ($section in $sections) {
 foreach ($line in ($changelog -split "`r?`n")) {
     if ($line -match '^#{2,3} ') { Assert-That ($line.Length -le 60) "A CHANGELOG heading carries text that belongs in a bullet: '$($line.Substring(0, [Math]::Min(70, $line.Length)))...'" }
 }
+
+# 5. The owner's title in contact and author text, and in the report's About card, is written one way.
+$ownerTitle = 'Principal Microsoft Cloud Solution Architect'
+foreach ($doc in 'README.md', 'CONTRIBUTING.md', 'docs\blog-post.md', 'Invoke-PPCSReview.ps1') {
+    $text = (Read-RepoText $doc) -replace '\s*\r?\n#\s*', ' '
+    $found = 0
+    foreach ($m in [regex]::Matches($text, 'Russ Rimmerman[,:]?\s*\(?((?:[A-Za-z]+ ){0,3}(?:Cloud |Cloud / )?Solution Architect)')) {
+        $found++
+        Assert-That ($m.Groups[1].Value -ceq $ownerTitle) "$doc gives the owner's title as '$($m.Groups[1].Value)'; it must be '$ownerTitle'."
+    }
+    if ($doc -ne 'docs\blog-post.md') { Assert-That ($found -gt 0) "$doc does not state the owner's title." }
+}
+$about = [regex]::Match((Read-RepoText 'Invoke-PPCSReview.ps1'), "class='about-role'>([^<]+)<")
+Assert-That ($about.Success -and $about.Groups[1].Value -ceq $ownerTitle) "The About card of the report gives the owner's title as '$($about.Groups[1].Value)'; it must be '$ownerTitle'."
 
 "Checked $checks statements against $checkCount check rows and $itemCount checklist items."
 if ($failures.Count) {

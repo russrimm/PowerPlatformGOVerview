@@ -2,7 +2,7 @@
 
 *A walkthrough of PowerPlatformGOVerview version 2.2.0 (see the [CHANGELOG](../CHANGELOG.md)).*
 
-> **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
+> **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Principal Microsoft Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
 
 Most Power Platform governance conversations start with the same questions. How many environments do we have, and which ones are managed? Which Copilot Studio agents are reachable without sign-in? Who holds System Administrator in Dataverse? Are we better off than we were last quarter?
 
