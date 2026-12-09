@@ -130,3 +130,11 @@ jobs:
       - name: The Word report and the PowerPoint deck are valid, safe and match the report (Windows PowerShell 5.1)
         shell: powershell
         run: .\tools\Test-OfficeReports.ps1
+
+      - name: The Data policies page, its CSV files and its Word and PowerPoint sections behave as expected (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-DataPolicyPage.ps1
+
+      - name: The Data policies page, its CSV files and its Word and PowerPoint sections behave as expected (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-DataPolicyPage.ps1
