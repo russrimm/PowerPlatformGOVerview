@@ -11,7 +11,8 @@
       3. inside each CHANGELOG section a figure is stated one way only: one number of automated checks, one coverage and one number of items,
          so a section cannot say 177 in one entry and 178 in another;
       4. the CHANGELOG headings are headings (a line that starts with ### holds only the heading);
-      5. the owner's title in the README, CONTRIBUTING.md, the blog post, the script header and the About card of the report is written one way.
+      5. the owner's title in the README, CONTRIBUTING.md, the blog post, the script header and the About card of the report is written one way;
+      6. no document describes itself as part of "this pull request".
     A CHANGELOG section for an older release keeps the figures that were true for it, so only a figure that contradicts another figure in the same
     section is reported. It exits with code 1 when anything is wrong. It runs in CI on both editions.
 .EXAMPLE
@@ -100,6 +101,13 @@ foreach ($doc in 'README.md', 'CONTRIBUTING.md', 'docs\blog-post.md', 'Invoke-PP
 }
 $about = [regex]::Match((Read-RepoText 'Invoke-PPCSReview.ps1'), "class='about-role'>([^<]+)<")
 Assert-That ($about.Success -and $about.Groups[1].Value -ceq $ownerTitle) "The About card of the report gives the owner's title as '$($about.Groups[1].Value)'; it must be '$ownerTitle'."
+
+# 6. A document does not describe itself as part of a pull request: that wording is wrong the day the pull request merges.
+$prose = @('README.md', 'CONTRIBUTING.md', 'SECURITY.md') + @(Get-ChildItem -LiteralPath (Join-Path $RepoPath 'docs') -Filter *.md | Where-Object Name -ne 'TOP-10-IMPROVEMENTS.md' | ForEach-Object { "docs\$($_.Name)" })
+foreach ($doc in $prose) {
+    $m = [regex]::Match((Read-RepoText $doc), '(?i)\b(?:in|with|plus) this (?:pull request|PR)\b')
+    Assert-That (-not $m.Success) "$doc says '$($m.Value)', which is stale once the pull request is merged; describe what the document covers instead."
+}
 
 "Checked $checks statements against $checkCount check rows and $itemCount checklist items."
 if ($failures.Count) {
