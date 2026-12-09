@@ -3871,6 +3871,7 @@ function Test-DeepAgents {
 
 # ---- agents: who may chat (access control policy) and when sign-in is asked for (Dataverse bot table)
 function Test-AgentAccessControl {
+        if (Test-DataverseUnreachable $e) { $failed++; continue }
     param($EnvMap, $AgentView)
     $targets = @(Get-DataverseTargets $EnvMap)
     if ($targets.Count -eq 0) { return }
@@ -4110,6 +4111,7 @@ function Test-DataverseAccess {
             }
             # Production only: people who hold a build role through a team. A failure here leaves the direct list as it is and marks the environment as partly read.
             if ($e.Type -eq 'Production') {
+        if (Test-DataverseUnreachable $e) { $failed++; continue }
                 try {
                     $th = Get-TeamRoleHolder $e @('Environment Maker', 'System Customizer')
                     if (-not $th.Complete) { $makerTeamPartial++ }
@@ -4211,6 +4213,7 @@ function Get-DataverseReadableTarget {
         if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { continue }
         [void]$out.Add($e)
     }
+        if (Test-DataverseUnreachable $e) { continue }
     return @($out)
 }
 
@@ -4324,6 +4327,12 @@ function Test-DataverseTeam {
                             Includes = $(if ($t.Type -eq 2 -or $t.Type -eq 3) { $t.Includes } else { '' })
                             Members = (Get-TeamMemberText $snap $t.Id)
                             Roles = ($tracked -join ', '); OtherRoles = (@($t.Roles).Count - $tracked.Count)
+function Test-DataverseUnreachable {
+    param($Env)
+    $f = $script:EnvFacts[([string]$Env.Id).ToLower()]
+    return ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess'])
+}
+
                             BusinessUnit = $t.BusinessUnit
                             Administrator = $(if ($t.Administrator -and $t.AdministratorDisabled -eq $true) { "$($t.Administrator) (disabled)" } else { $t.Administrator })
                             DefaultTeam = $(if ($null -eq $t.IsDefault) { '' } elseif ($t.IsDefault) { 'Yes' } else { 'No' })
