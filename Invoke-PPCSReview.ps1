@@ -176,7 +176,7 @@
     are not written without it. The Word and PowerPoint files are built from the same results as report.html, need no Office, module
     or download to create, and follow -Redact like every other file. If one of them cannot be written, the run goes on, writes
     the rest and records a limitation. With -OpenReport the first document that was written opens: HTML, then Word, then PowerPoint.
-    When you start the script with powershell.exe -File or pwsh -File, a comma-separated list is not split into values: give one
+    When you start the script with pwsh -File, a comma-separated list is not split into values: give one
     value, or start the script from a PowerShell prompt or with -Command.
 
 .PARAMETER ChecklistPath
@@ -207,12 +207,12 @@
     Opt-in. A folder where the run saves its results after the inventory and after every step, so an interrupted run (a closed window, a lost connection, Ctrl+C)
     can continue with -ResumeFrom instead of starting over. Nothing is saved without it. The folder must be new or empty and outside the output folder. The checkpoint
     holds the real names from the tenant even with -Redact (it is not a shareable file), never a token, and is deleted when the run finishes and the reports are written.
-    A checkpoint is tied to the script version, the tenant, the PowerShell edition, the -Redact setting and the scope and limit parameters (-Skip* switches, -Max* limits,
+    A checkpoint is tied to the script version, the tenant, the -Redact setting and the scope and limit parameters (-Skip* switches, -Max* limits,
     -StaleDays and similar); -ResumeFrom refuses one that does not match.
 
 .PARAMETER ResumeFrom
     Opt-in. The folder of a checkpoint made by an earlier run of this script (-CheckpointPath). The steps that were done are skipped and their saved results are used, so they are
-    as old as the checkpoint (the report says so); the other steps run. Give the same scope and limit parameters, -Redact setting, tenant, PowerShell edition and script version.
+    as old as the checkpoint (the report says so); the other steps run. Give the same scope and limit parameters, -Redact setting, tenant and script version.
     The run keeps saving to the same folder and deletes it when it finishes. The output folder can be a new one.
 
 .PARAMETER BapApiHost
@@ -350,7 +350,7 @@
     CSV cells that start with = + - @ are prefixed with an apostrophe so a maker-chosen name cannot run as a
     spreadsheet formula.
 
-    Run it with PowerShell 7 or later (Windows PowerShell 5.1 can fail on large inventory responses).
+    Run it with PowerShell 7 or later: pwsh -File .\Invoke-PPCSReview.ps1. Windows PowerShell 5.1 is not supported; the script stops at once with the install command.
 
     Exit codes (see -FailOn): 0 when the review finished (and, with -FailOn, no open gap reached the level), 1 for an unhandled error, 2 when -FailOn found an open
     gap at its level or higher, 3 when -FailOn found none but the tenant could not be rated.
@@ -434,10 +434,28 @@ param(
     [string]$ResumeFrom
 )
 
+# This script needs PowerShell 7. The whole file must stay parsable by Windows PowerShell 5.1 (no ternary, ??, ?. or pipeline chain operators), so that a 5.1 user reaches this
+# message and not a parser error: a #requires line would stop 5.1 first with a generic message that has no install command. tools\Test-TestPolicy.ps1 runs the script under
+# powershell.exe and checks the message and the exit code.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    $refusal = @(
+        ''
+        "Invoke-PPCSReview.ps1 needs PowerShell 7 or later. This session is Windows PowerShell $($PSVersionTable.PSVersion), which this script does not support."
+        'PowerShell 7 installs next to Windows PowerShell (it does not replace it) and starts with the pwsh command.'
+        '  1. Install it:  winget install --id Microsoft.PowerShell --source winget'
+        '     No winget (Windows Server 2022 and earlier) or no administrator rights? Use the MSI or ZIP package:'
+        '     https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows'
+        '  2. Run the script again with PowerShell 7:  pwsh -File .\Invoke-PPCSReview.ps1 <your parameters>'
+        ''
+    )
+    [Console]::Error.WriteLine(($refusal -join [Environment]::NewLine))
+    if ($MyInvocation.InvocationName -eq '.') { return }
+    exit 1
+}
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $ScriptVersion = '2.2.1'
-if ($PSVersionTable.PSVersion.Major -lt 7) { Write-Warning 'PowerShell 7 or later is recommended. Windows PowerShell 5.1 can fail on large inventory responses.' }
 if (-not $AccessToken -and $env:PPCS_ACCESS_TOKEN) { $AccessToken = $env:PPCS_ACCESS_TOKEN }
 if ($MyInvocation.BoundParameters.ContainsKey('AccessToken')) { Write-Warning 'A token passed with -AccessToken is visible in the shell history and in process listings. Set the PPCS_ACCESS_TOKEN environment variable instead.' }
 if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location).Path ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
@@ -653,8 +671,7 @@ function ConvertTo-ErrorSummary {
     return $b
 }
 
-# The body of a failed response. PowerShell 7 puts it in ErrorDetails; Windows PowerShell 5.1 does the same when the body is not empty, and the response itself
-# (a WebResponse stream or an HttpResponseMessage) is read as a second source so a body is not lost on either edition.
+# The body of a failed response: PowerShell puts it in ErrorDetails; when that is empty the response itself (an HttpResponseMessage) is read as a second source.
 function Read-HttpErrorBody {
     param($ErrorRecord)
     $t = $null
@@ -664,16 +681,7 @@ function Read-HttpErrorBody {
     try { $r = $ErrorRecord.Exception.Response } catch { Write-Verbose "No response on the exception: $($_.Exception.Message)" }
     if (-not $r) { return '' }
     try {
-        if ($r.PSObject.Methods['GetResponseStream']) {
-            $s = $r.GetResponseStream()
-            if ($s -and $s.CanRead) {
-                if ($s.CanSeek) { [void]$s.Seek(0, [System.IO.SeekOrigin]::Begin) }
-                $reader = New-Object System.IO.StreamReader($s)
-                try { $buf = New-Object char[] 4096; $n = $reader.Read($buf, 0, $buf.Length); if ($n -gt 0) { return [string]::new($buf, 0, $n) } }
-                finally { $reader.Dispose() }
-            }
-        }
-        elseif ($r.PSObject.Properties['Content'] -and $r.Content -and $r.Content.PSObject.Methods['ReadAsStringAsync']) {
+        if ($r.PSObject.Properties['Content'] -and $r.Content -and $r.Content.PSObject.Methods['ReadAsStringAsync']) {
             $s = [string]$r.Content.ReadAsStringAsync().GetAwaiter().GetResult()
             if ($s.Length -gt 4096) { $s = $s.Substring(0, 4096) }
             return $s
@@ -742,8 +750,7 @@ function Get-MissingPermission {
 }
 
 function Get-HeaderValue {
-    # The header collections are told apart by their members, never by type name: System.Net.Http is not loaded in Windows PowerShell 5.1, where naming one of its
-    # types throws, and the try block below would hide that and return nothing (no Retry-After, request ID or Location on that edition).
+    # The header collections of a failed answer (HttpResponseHeaders) and of a successful one (a dictionary of values) are told apart by their members, never by type name.
     param($Headers, [string[]]$Names)
     if (-not $Headers) { return '' }
     foreach ($n in $Names) {
@@ -759,25 +766,15 @@ function Get-HeaderValue {
 }
 
 function Get-RetryAfterSeconds {
-    # Honors Retry-After on PowerShell 7 (HttpResponseHeaders) and Windows PowerShell 5.1 (WebHeaderCollection), as seconds or as an HTTP date; capped at 2 minutes.
+    # Honors Retry-After (HttpResponseHeaders.RetryAfter), as seconds or as an HTTP date; capped at 2 minutes.
     param($ErrorRecord, [int]$Default)
     try {
         $h = $ErrorRecord.Exception.Response.Headers
         if ($h) {
             $ra = 0
-            $typed = $h.PSObject.Properties['RetryAfter']
-            if ($typed) {
-                $rv = $typed.Value
-                if ($rv -and $rv.Delta) { $ra = [int][Math]::Ceiling($rv.Delta.TotalSeconds) }
-                elseif ($rv -and $rv.Date) { $ra = [int][Math]::Ceiling(($rv.Date - [DateTimeOffset]::UtcNow).TotalSeconds) }
-            }
-            else {
-                $v = Get-HeaderValue $h @('Retry-After')
-                $n = 0
-                $when = [DateTimeOffset]::MinValue
-                if ($v -and [int]::TryParse($v, [ref]$n)) { $ra = $n }
-                elseif ($v -and [DateTimeOffset]::TryParse($v, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$when)) { $ra = [int][Math]::Ceiling(($when - [DateTimeOffset]::UtcNow).TotalSeconds) }
-            }
+            $rv = $h.RetryAfter
+            if ($rv -and $rv.Delta) { $ra = [int][Math]::Ceiling($rv.Delta.TotalSeconds) }
+            elseif ($rv -and $rv.Date) { $ra = [int][Math]::Ceiling(($rv.Date - [DateTimeOffset]::UtcNow).TotalSeconds) }
             if ($ra -gt 0) { return [Math]::Min($ra, 120) }
         }
     }
@@ -974,7 +971,7 @@ function Add-EnvFact {
 # Names of apps, flows and agents are chosen by makers, so every exported string cell is neutralized.
 function ConvertTo-SafeCsvCell {
     param($Value)
-    # DateTime values arrive on PowerShell 7 only; write them as ISO-8601 UTC so the CSV does not depend on the machine's culture.
+    # DateTime values are written as ISO-8601 UTC so the CSV does not depend on the machine's culture.
     if ($Value -is [datetime]) { return $(if ($Value.Kind -eq [DateTimeKind]::Unspecified) { $Value } else { $Value.ToUniversalTime() }).ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) }
     if ($Value -is [string] -and $Value.Length -gt 0) {
         if ($Value -match '^[=+\-@\t\r]') { return "'" + $Value }
@@ -1007,9 +1004,7 @@ function Export-SafeCsv {
         }
         [pscustomobject]$o
     }
-    # Windows PowerShell 5.1 needs -NoTypeInformation (otherwise a #TYPE line is written); PowerShell 7 never writes it and warns that the switch is obsolete.
-    $csvParam = if ($PSVersionTable.PSVersion.Major -lt 6) { @{ NoTypeInformation = $true } } else { @{} }
-    $lines = @($safe | ConvertTo-Csv @csvParam)
+    $lines = @($safe | ConvertTo-Csv)
     [System.IO.File]::WriteAllLines($Path, $lines, (New-Object System.Text.UTF8Encoding($true)))
 }
 
@@ -1190,7 +1185,7 @@ function Invoke-Api {
                     if ($Paged) {
                         try {
                             $json = $text | ConvertFrom-Json -ErrorAction Stop
-                            # Validate the original JSON first; a property then preserves root arrays on both editions.
+                            # Validate the original JSON first; a property then preserves root arrays.
                             if ($text.TrimStart().StartsWith('[')) { $json = ('{"page":' + $text + '}' | ConvertFrom-Json -ErrorAction Stop).page }
                         }
                         catch { $shapeError = "Page $($pages + 1) is not valid JSON." }
@@ -1285,7 +1280,7 @@ function New-TypeClause {
     param([string[]]$Types)
     $vals = @($Types | ForEach-Object { "'$_'" })
     # The Resource Query service rejects a clause unless $type is its first property ("KQLOM format is wrong"), and a plain hashtable does not keep its key order,
-    # so this one is ordered. Without it a run on PowerShell 7 failed at random and one on Windows PowerShell 5.1 always failed.
+    # so this one is ordered. Without it a run failed at random.
     return ,@([ordered]@{ '$type' = 'where'; FieldName = 'type'; Operator = 'in~'; Values = $vals })
 }
 
@@ -1386,7 +1381,7 @@ function Get-DaysSince {
     try { return [int]((Get-Date) - [datetime]$Date).TotalDays } catch { return $null }
 }
 
-# PowerShell 7 turns ISO timestamps into DateTime; Windows PowerShell 5.1 leaves strings. Show both the same way (UTC).
+# A timestamp arrives as a DateTime or as ISO text. Show both the same way (UTC).
 function Format-IsoDate {
     param($Value)
     if ($null -eq $Value -or "$Value" -eq '') { return '' }
@@ -1403,7 +1398,7 @@ function Format-IsoDate {
     return $d.ToString("yyyy-MM-dd HH:mm 'UTC'", $inv)
 }
 
-# On PowerShell 7 a DateTime cast to a string reads MM/dd/yyyy HH:mm:ss, which is ambiguous and sorts badly; rewrite that shape as ISO 8601.
+# A DateTime cast to a string reads MM/dd/yyyy HH:mm:ss, which is ambiguous and sorts badly; rewrite that shape as ISO 8601.
 function ConvertTo-IsoText {
     param([string]$Text)
     if ($Text -match '^(\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}:\d{2})$') { return "$($Matches[3])-$($Matches[1])-$($Matches[2]) $($Matches[4])" }
@@ -2952,7 +2947,7 @@ function Get-PolicyCsvRow {
 }
 
 # Writes a table the way Export-SafeCsv does (every cell quoted, formulas neutralized with an apostrophe, names replaced with -Redact, a UTF-8 BOM), but line by line:
-# these tables can have 100,000 rows, and building an object and a ConvertTo-Csv call for each of them takes minutes on Windows PowerShell 5.1.
+# these tables can have 100,000 rows, and building an object and a ConvertTo-Csv call for each of them takes minutes.
 function Write-PolicyCsv {
     param($Rows, [string]$Path)
     $items = @($Rows)
@@ -7171,8 +7166,7 @@ function Get-BaselineDiff {
     $file = $Path
     if (Test-Path -LiteralPath $Path -PathType Container) { $file = Join-Path $Path 'findings.json' }
     if (-not (Test-Path -LiteralPath $file)) { Add-Limitation 'Baseline' "Baseline findings.json was not found at $Path, so no comparison is shown."; return $null }
-    # foreach unrolls the array that Windows PowerShell 5.1 returns as a single object; @() alone does not.
-    try { $base = @(); foreach ($x in (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json)) { $base += $x } }
+    try { $base = @(Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json) }
     catch { Add-Limitation 'Baseline' "Baseline could not be read: $($_.Exception.Message)"; return $null }
     # A baseline from an unredacted run can name things that no longer exist (for example a deleted data policy), so register those names before the report is redacted.
     if ($script:Redaction.Active -and $script:Redaction.Ready) {
@@ -7437,8 +7431,7 @@ function ConvertTo-CsvRowSet {
         foreach ($p in $r.PSObject.Properties) { $o[$p.Name] = ConvertTo-SafeCsvCell $p.Value }
         [pscustomobject]$o
     }
-    $csvParam = if ($PSVersionTable.PSVersion.Major -lt 6) { @{ NoTypeInformation = $true } } else { @{} }
-    return @(@($safe | ConvertTo-Csv @csvParam) | ConvertFrom-Csv)
+    return @(@($safe | ConvertTo-Csv) | ConvertFrom-Csv)
 }
 
 # Evidence rows as Save-Evidence writes them (lists joined with a semicolon), then round tripped like any other CSV.
@@ -7630,7 +7623,6 @@ function Read-RunSnapshot {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return [pscustomobject]@{ Snapshot = $null; Problem = 'findings.json is missing' } }
     $rows = New-Object System.Collections.ArrayList
     try {
-        # foreach unrolls the array that Windows PowerShell 5.1 returns as a single object; @() alone does not.
         foreach ($x in (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json)) { if ($null -ne $x) { [void]$rows.Add((ConvertTo-SlimFinding $x)) } }
     }
     catch { return [pscustomobject]@{ Snapshot = $null; Problem = "findings.json could not be read: $($_.Exception.Message)" } }
@@ -11331,8 +11323,6 @@ function Test-OfficeXml {
 # a fixed time stamp (same data, same bytes) and no ZIP64. The file is written beside the target and moved into place, so a failure never leaves a half-written file.
 function Write-OfficePackage {
     param([string]$Path, $Parts)
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
     foreach ($name in $Parts.Keys) { Test-OfficeXml -Name $name -Xml ([string]$Parts[$name]) }
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     $tmp = $Path + '.tmp'
@@ -14325,8 +14315,6 @@ function Protect-Html {
 # The visible text of an Office file for the redaction scan: the text of every XML part, plus every attribute value (alt text, table captions, link targets, properties).
 function Get-OfficeScanText {
     param([string]$Path)
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $sb = New-Object System.Text.StringBuilder
     $zip = [System.IO.Compression.ZipFile]::OpenRead($Path)
     try {
@@ -14667,7 +14655,7 @@ function Get-BuiltInChecklist {
 # The folder holds a small manifest and the parts it names. A part is written to a temporary name and renamed, and the manifest is replaced last, so a run that stops
 # at any moment leaves the checkpoint of the last finished step. The parts hold results only (findings and their evidence, the inventory, the API log and what the
 # steps gathered): never a token, a response header or the sign-in. They are JSON in a fixed tagged format (see Add-CheckpointValue) that is read back without running
-# anything from the file, with limits on size, depth and the number of values, and only for the same script version, tenant, PowerShell edition, redaction setting and
+# anything from the file, with limits on size, depth and the number of values, and only for the same script version, tenant, redaction setting and
 # scope parameters. A script-scope variable that a step writes belongs in one of the two lists below; tools\Test-Checkpoint.ps1 fails when one is in neither.
 $script:Checkpoint = $null
 $script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
@@ -14841,9 +14829,7 @@ function Read-CheckpointJson {
     $info = Get-Item -LiteralPath $Path -ErrorAction Stop
     if ($info.Length -gt $MaxBytes) { throw "The checkpoint file $($info.Name) is $([int]($info.Length / 1MB)) MB, which is more than a review can produce ($([int]($MaxBytes / 1MB)) MB)." }
     $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
-    $parse = @{}
-    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('Depth')) { $parse.Depth = 100 }
-    try { return ($text | ConvertFrom-Json @parse) }
+    try { return ($text | ConvertFrom-Json -Depth 100) }
     catch { throw "The checkpoint file $($info.Name) is not valid JSON: $($_.Exception.Message)" }
 }
 
@@ -14883,7 +14869,6 @@ function Read-CheckpointManifest {
     if ($m -isnot [pscustomobject]) { throw "The checkpoint manifest in $Dir is not a JSON object." }
     if ($m.Format -cne 'ppcs-checkpoint' -or $m.Schema -ne 1) { $problems.Add('it is not a checkpoint of this kind (Format or Schema)') }
     if ($m.ScriptVersion -isnot [string] -or $m.ScriptVersion -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}$') { $problems.Add('ScriptVersion') }
-    if (($m.PowerShell -isnot [int] -and $m.PowerShell -isnot [long]) -or $m.PowerShell -lt 5 -or $m.PowerShell -gt 20) { $problems.Add('PowerShell') }
     if ($m.TenantId -isnot [string] -or $m.TenantId -notmatch $script:GuidRegex) { $problems.Add('TenantId') }
     if ($m.Redact -isnot [bool]) { $problems.Add('Redact') }
     if ($m.Fingerprint -isnot [string] -or $m.Fingerprint -notmatch '^[0-9a-f]{64}$') { $problems.Add('Fingerprint') }
@@ -14917,7 +14902,6 @@ function Initialize-CheckpointRun {
         if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "There is no checkpoint folder at $dir." }
         $m = Read-CheckpointManifest $dir
         if ($m.ScriptVersion -cne $ScriptVersion) { throw "The checkpoint was made by script version $($m.ScriptVersion) and this is version $ScriptVersion. A checkpoint can only be resumed by the version that made it; start a new run." }
-        if ($m.PowerShell -ne $PSVersionTable.PSVersion.Major) { throw "The checkpoint was made with PowerShell $($m.PowerShell) and this is PowerShell $($PSVersionTable.PSVersion.Major). Resume it with the same edition." }
         if ($m.Redact -ne [bool]$script:Redaction.Active) { throw "The checkpoint was made $(if ($m.Redact) { 'with' } else { 'without' }) -Redact, and this run is $(if ($script:Redaction.Active) { 'with' } else { 'without' }) it. Resume it with the same setting (the checkpoint holds the real names either way)." }
         if ($m.Fingerprint -cne $cp.Fingerprint) { throw 'The checkpoint was made with other scope or limit parameters (for example -SkipDataverse, -MaxDataverseEnvironments or -StaleDays) or another checklist. Resume it with the same ones, or start a new run.' }
         $cp.Manifest = $m
@@ -15035,7 +15019,7 @@ function Save-Checkpoint {
         $steps = @(if ($cp.Manifest) { @($cp.Manifest.Steps | ForEach-Object { [ordered]@{ Label = [string]$_.Label; Delta = [string]$_.Delta } }) })
         $steps += [ordered]@{ Label = $Label; Delta = "delta-$name.json" }
         $manifest = [ordered]@{
-            Format = 'ppcs-checkpoint'; Schema = 1; ScriptVersion = $ScriptVersion; PowerShell = [int]$PSVersionTable.PSVersion.Major; TenantId = [string]$script:Auth.TenantGuid
+            Format = 'ppcs-checkpoint'; Schema = 1; ScriptVersion = $ScriptVersion; TenantId = [string]$script:Auth.TenantGuid
             Redact = [bool]$script:Redaction.Active; Fingerprint = $cp.Fingerprint; Created = $(if ($cp.Manifest) { [string]$cp.Manifest.Created } else { $now }); Updated = $now
             Inventory = 'inventory.json'; State = "state-$name.json"; Steps = $steps
         }
