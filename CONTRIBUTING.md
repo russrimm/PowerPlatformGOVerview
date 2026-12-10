@@ -5,7 +5,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 ## Ground rules
 
 - **Read-only.** A check must never create, change or delete anything in a tenant. Use a POST only when a read endpoint requires it (the inventory query, and the Copilot Credit usage report, which the service builds asynchronously: submit it once, never retry the submission, and follow only the operation and file addresses on the Power Platform API host).
-- **Honest results.** If the data cannot be read, report Not verified (`Add-Unavailable`). Never report Pass for something you could not see. Check that a preview (Microsoft Graph beta) answer has the documented shape before you believe it: a missing property or an empty list is Not verified or "returned none", never "not configured" or a Pass.
+- **Honest results.** If the data cannot be read, report Not verified (`Add-Unavailable`). Never report Pass for something you could not see. Check that a preview (Microsoft Graph beta) answer has the documented shape before you believe it: a missing property or an empty list is Not verified or "returned none", never "not configured" or a Pass. Give a Not verified finding a `-Source` that starts with the host (`api.powerplatform.com`, `$GraphHost`, `$BapApiHost`) or names Dataverse and then the path, and put the status in its `-Detail` (`Add-Unavailable` does both): the "Getting more coverage" summary (`Get-CoverageGap`) groups Not verified findings by that service and status, and finds the refused calls in the API log from the path.
 - **Optional features are not gaps.** When a feature is each customer's decision (Managed Environments, default environment routing, the admin digest, IP firewall, cookie binding, sharing limits and similar), report Pass or Info with a "Recommended:" action. Reserve Fail and Warning for controls whose absence is a risk on its own.
 - **Say what you could not confirm.** If a setting might exist but the API data does not show it (for example HTTP endpoint filtering rules, or a missing flow trigger setting), report Warning or Info and say so. Never present "not seen" as "does not exist".
 - **US English** in all text.
@@ -15,6 +15,9 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 - **Record hosts, never URLs.** When evidence names a destination, record only the host (`Get-UrlHostName`, or `Get-HostFromUrl`, which drops the user name, password, query and fragment). Compare hosts on whole domain labels (`(^|\.)example\.com$`), never with a substring such as `-match 'azure'`, because a maker can name a host `azure-exfil.example.net`. Never record a secret, a token or a query string.
 - **Tokens go through `Invoke-Api` only.** It sends a bearer token only to the hosts the run is set up for (`Test-TokenHost`) and follows a next link only on the same host (`Test-NextLink`). Do not call `Invoke-WebRequest` or `Invoke-RestMethod` with an `Authorization` header anywhere else, and do not write a token to a file, the API log or the console.
 - **Bound the work a maker can cause.** A pattern that scans maker-written text (agent topic YAML, flow definitions) must not run quadratically: use `[ \t]*` for the indentation of a line, not `\s*`, which spans every blank line again from every line start. `tools\Test-Security.ps1` times the patterns on floods of blank lines.
+- **Say how far a long loop is.** A step that makes calls for each environment or resource, one after the other, must create `$progress = Get-LoopProgress '<step>' <count> ['<noun>']` before the loop and call `Step-LoopProgress $progress` first in every pass (not at the end: a `continue` would skip it). It prints a line every 15 seconds and nothing for a fast run, and the line never holds a name, an address or a token. `tools\Test-StepProgress.ps1` finds loops over `$targets` and the other per-environment lists in the syntax tree and fails when one has no progress call.
+- **A limit never hides what it cut.** A new limit on how many environments (or flows) a step covers uses `0` for no limit, takes the part to scan in the same order as the others (`Get-EnvironmentScanOrder`: Default, Production, Sandbox, then the rest), and calls `Add-CoverageRecord` with what it scanned out of the total, also when it scanned everything (add `-StepWide` when every finding of the step is affected, otherwise pass `-Coverage (Get-CoverageNote '<key>')` to the findings that are). The records feed the console lines, the Coverage notices in the reports, Getting more coverage and `run-summary.json`; do not write a limitation line on its own, and do not let a limit change an exit code. `tools\Test-EnvironmentCoverage.ps1` covers the pattern.
+- **Keep the per-cell code cheap.** `Export-SafeCsv`, `ConvertTo-CellText` and `Format-HtmlTable` run for every cell of every table and evidence file, which is millions of times for a large tenant, and a PowerShell function call costs far more than the work in it. They send a cell to a helper (`ConvertTo-IsoText`, `Resolve-OwnerLabel`, `ConvertTo-SafeCsvCell`, `Format-Html`) only when the cell can have the shape the helper changes, and decide per column once, not per cell. If you teach a helper a new shape, change the test in front of its call in the same way and extend the corpus in `tools\Test-OutputFastPaths.ps1`, which keeps the original code as a reference and fails when the output differs by a single byte.
 
 ## Script encoding
 
@@ -78,17 +81,35 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 # 13. Failed calls show the service's error code and message with no secret, a missing permission is named, and finding 18.6 falls back to the Copilot Credit usage report (runs without a tenant)
 .\tools\Test-ApiFailures.ps1
 
-# 13. Structured flow triggers keep inventory and usage findings readable without stopping later checks
+# 14. Structured flow triggers keep inventory and usage findings readable without stopping later checks
 .\tools\Test-FlowTrigger.ps1
 
-# 14. Paged API responses distinguish valid empty collections from malformed answers
+# 15. Paged API responses distinguish valid empty collections from malformed answers
 .\tools\Test-ApiPaging.ps1
 
-# 15. Missing historical evidence is a coverage limitation, not added or removed configuration
+# 16. Missing historical evidence is a coverage limitation, not added or removed configuration
 .\tools\Test-HistoryEvidence.ps1
 
-# 16. Finding links still navigate when clipboard copying is unavailable
+# 17. Finding links still navigate when clipboard copying is unavailable
 .\tools\Test-FindingLinks.ps1
+
+# 18. Retry-After, request IDs and Location headers are read from real HTTP responses on both editions (a server on the loopback address; no tenant)
+.\tools\Test-ResponseHeaders.ps1
+
+# 19. Evidence CSV files and report tables take the fast path for plain cells and write exactly what the original code wrote (no tenant)
+.\tools\Test-OutputFastPaths.ps1
+
+# 20. Not verified findings are grouped by cause with one action each, in the console, both appendices and run-summary.json (no tenant)
+.\tools\Test-CoverageGaps.ps1
+
+# 21. The -FailOn exit code gate counts the right findings and the real script exits with 0, 2 or 3 (no tenant)
+.\tools\Test-RunGate.ps1
+
+# 22. The long per-environment steps print their progress, stay quiet when fast and print no name, address or token (no tenant)
+.\tools\Test-StepProgress.ps1
+
+# 23. Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code, and the drift report notes a change in coverage (no tenant)
+.\tools\Test-EnvironmentCoverage.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.

@@ -115,6 +115,54 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
+      - name: Retry-After, request IDs and Location headers are read from real responses (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ResponseHeaders.ps1
+
+      - name: Retry-After, request IDs and Location headers are read from real responses (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-ResponseHeaders.ps1
+
+      - name: Plain cells skip the per-cell helpers and the evidence files and tables are written exactly as before (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-OutputFastPaths.ps1
+
+      - name: Plain cells skip the per-cell helpers and the evidence files and tables are written exactly as before (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-OutputFastPaths.ps1
+
+      - name: Not verified findings are grouped by cause with one action each (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-CoverageGaps.ps1
+
+      - name: Not verified findings are grouped by cause with one action each (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-CoverageGaps.ps1
+
+      - name: The -FailOn exit code gate counts the right findings and sets the exit code (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-RunGate.ps1
+
+      - name: The -FailOn exit code gate counts the right findings and sets the exit code (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-RunGate.ps1
+
+      - name: The long per-environment steps print their progress and stay quiet when fast (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-StepProgress.ps1
+
+      - name: The long per-environment steps print their progress and stay quiet when fast (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-StepProgress.ps1
+
+      - name: Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-EnvironmentCoverage.ps1
+
+      - name: Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tools\Test-EnvironmentCoverage.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-Security.ps1

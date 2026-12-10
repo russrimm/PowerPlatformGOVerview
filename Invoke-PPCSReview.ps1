@@ -192,6 +192,15 @@
     Increase it for unusually slow reads, for example -ApiTimeoutSec 900. Must be positive; 0 (unlimited) is not allowed.
     A timed-out request is logged as a failure and dependent checks remain Not verified; unrelated checks continue.
 
+.PARAMETER FailOn
+    Sets the exit code for pipelines and scheduled runs. None (the default) leaves it alone: the script ends with exit code 0 when the review finished.
+    With Critical, High, Medium or Low the script exits with code 2 when the review found at least one open gap (a Fail or Warning that is not an
+    accepted risk) of that severity or higher, and with code 3 when it found none but could not rate the tenant (fewer than 10 scored checks, so
+    "no gaps" would mean nothing). It exits with 0 otherwise. An unhandled error still exits with 1. The console and run-summary.json (Gate) say which
+    findings counted. Not verified findings never fail the gate; see the Coverage lines and Appendix > Getting more coverage for them. A scan limit that
+    cut a step short (for example -MaxDataverseEnvironments 10) is a coverage gap, not a gap in the tenant, so it does not change the exit code either:
+    the gate judges only what was scanned, and the console says so (Gate note). Every report and data file is written before the script exits.
+
 .PARAMETER BapApiHost
     Business Application Platform API host. Default api.bap.microsoft.com.
 
@@ -253,7 +262,8 @@
     administrator, maker or transcript role are always read in full, and access teams are only counted. Default 500.
 
 .PARAMETER MaxEntitlementEnvironments
-    Environments whose Copilot credit entitlements are read. Default 100.
+    Environments whose Copilot credit entitlements are read, default then production then sandbox first. Default 0, which reads all of them. A limit that
+    bites is reported on the console, in the report and in run-summary.json (Coverage).
 
 .PARAMETER UsageLookbackDays
     Look-back in days for credit consumption and flow runs. Default 30.
@@ -262,17 +272,21 @@
     Cloud flows sampled for run history. Default 100. Use 0 to skip run history.
 
 .PARAMETER MaxAppSharingEnvironments
-    Environments (those with the most apps) whose app sharing counts are read. Default 25.
+    Environments (those with the most apps first) whose app sharing counts are read. Default 0, which reads all of them.
 
 .PARAMETER TopN
     Rows in each top-N list. Default 15.
 
 .PARAMETER MaxDataverseEnvironments
-    Environments scanned in Dataverse, default then production then sandbox first. Default 10. A capped scan is
-    labeled Sample.
+    Environments scanned in Dataverse, default then production then sandbox first. Default 0, which scans all of them. Each environment takes about
+    thirty calls, one after the other, so a large tenant takes a while: the console says so up front and each step prints its progress. Use a number
+    to limit the scan. A limit that bites labels the findings Sample and is reported on the console (at the start and the end of the Dataverse checks),
+    on every affected finding, under Getting more coverage and in run-summary.json (Coverage), with the value that scans everything (0). It never
+    changes the exit code (see -FailOn).
 
 .PARAMETER MaxEnvironmentSettingsCalls
-    Environments whose management settings and Managed Environment settings are read. Default 200.
+    Environments whose management settings and Managed Environment settings are read, default then production then sandbox first. Default 0, which
+    reads all of them.
 
 .PARAMETER DefaultEnvironmentAssetWarnThreshold
     Number of apps, flows, agents and sites in the default environment above which it is flagged. Default 25.
@@ -305,6 +319,9 @@
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -UseAdminModules
 
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -FailOn High
+
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
         report.html, report.docx, report.pptx (which of the three depends on -Format; all by default), findings.csv, findings.json,
@@ -320,6 +337,9 @@
     spreadsheet formula.
 
     Run it with PowerShell 7 or later (Windows PowerShell 5.1 can fail on large inventory responses).
+
+    Exit codes (see -FailOn): 0 when the review finished (and, with -FailOn, no open gap reached the level), 1 for an unhandled error, 2 when -FailOn found an open
+    gap at its level or higher, 3 when -FailOn found none but the tenant could not be rated.
 
     Access needed (read only): a user who can see the tenant in the Power Platform admin center
     (Power Platform Administrator or equivalent). Graph checks need directory read rights
@@ -373,13 +393,13 @@ param(
     [int]$MaxAgentComponentsPerEnvironment = 2000,
     [int]$MaxFlowDefinitionsPerEnvironment = 300,
     [int]$MaxTeamsPerEnvironment = 500,
-    [int]$MaxEntitlementEnvironments = 100,
+    [ValidateRange(0, 2147483647)][int]$MaxEntitlementEnvironments = 0,
     [int]$UsageLookbackDays = 30,
     [int]$FlowRunSampleLimit = 100,
-    [int]$MaxAppSharingEnvironments = 25,
+    [ValidateRange(0, 2147483647)][int]$MaxAppSharingEnvironments = 0,
     [int]$TopN = 15,
-    [int]$MaxDataverseEnvironments = 10,
-    [int]$MaxEnvironmentSettingsCalls = 200,
+    [ValidateRange(0, 2147483647)][int]$MaxDataverseEnvironments = 0,
+    [ValidateRange(0, 2147483647)][int]$MaxEnvironmentSettingsCalls = 0,
     [int]$StaleDays = 365,
     [int]$DefaultEnvironmentAssetWarnThreshold = 25,
     [int]$EvidenceRowLimit = 500,
@@ -394,7 +414,8 @@ param(
     [switch]$Redact,
     [string]$RedactionMapPath,
     [switch]$OpenReport,
-    [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300
+    [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300,
+    [ValidateSet('None', 'Critical', 'High', 'Medium', 'Low')][string]$FailOn = 'None'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -451,6 +472,10 @@ $script:Executive = $null
 $script:ExtraReports = [ordered]@{}
 # The Word and PowerPoint files this run wrote (Docx and Pptx, path by format).
 $script:OfficeFiles = [ordered]@{}
+# The Not verified findings grouped by what blocked them (Get-CoverageGap), set when the report is written.
+$script:CoverageGaps = @()
+# The exit code gate (Get-RunGate), set when the report is written.
+$script:RunGate = $null
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -701,12 +726,14 @@ function Get-MissingPermission {
 }
 
 function Get-HeaderValue {
+    # The header collections are told apart by their members, never by type name: System.Net.Http is not loaded in Windows PowerShell 5.1, where naming one of its
+    # types throws, and the try block below would hide that and return nothing (no Retry-After, request ID or Location on that edition).
     param($Headers, [string[]]$Names)
     if (-not $Headers) { return '' }
     foreach ($n in $Names) {
         try {
             $v = $null
-            if ($Headers -is [System.Net.Http.Headers.HttpHeaders]) { $vals = $null; if ($Headers.TryGetValues($n, [ref]$vals)) { $v = @($vals)[0] } }
+            if ($Headers.PSObject.Methods['TryGetValues']) { $vals = $null; if ($Headers.TryGetValues($n, [ref]$vals)) { $v = @($vals)[0] } }
             else { $x = $Headers[$n]; if ($x) { $v = @($x)[0] } }
             if ($v) { return [string]$v }
         }
@@ -716,17 +743,25 @@ function Get-HeaderValue {
 }
 
 function Get-RetryAfterSeconds {
-    # Honors Retry-After on PowerShell 7 (HttpResponseHeaders) and Windows PowerShell 5.1 (WebHeaderCollection); capped at 2 minutes.
+    # Honors Retry-After on PowerShell 7 (HttpResponseHeaders) and Windows PowerShell 5.1 (WebHeaderCollection), as seconds or as an HTTP date; capped at 2 minutes.
     param($ErrorRecord, [int]$Default)
     try {
         $h = $ErrorRecord.Exception.Response.Headers
         if ($h) {
             $ra = 0
-            if ($h -is [System.Net.Http.Headers.HttpResponseHeaders]) {
-                if ($h.RetryAfter -and $h.RetryAfter.Delta) { $ra = [int][Math]::Ceiling($h.RetryAfter.Delta.TotalSeconds) }
-                elseif ($h.RetryAfter -and $h.RetryAfter.Date) { $ra = [int][Math]::Ceiling(($h.RetryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds) }
+            $typed = $h.PSObject.Properties['RetryAfter']
+            if ($typed) {
+                $rv = $typed.Value
+                if ($rv -and $rv.Delta) { $ra = [int][Math]::Ceiling($rv.Delta.TotalSeconds) }
+                elseif ($rv -and $rv.Date) { $ra = [int][Math]::Ceiling(($rv.Date - [DateTimeOffset]::UtcNow).TotalSeconds) }
             }
-            else { $v = Get-HeaderValue $h @('Retry-After'); if ($v) { $ra = [int]$v } }
+            else {
+                $v = Get-HeaderValue $h @('Retry-After')
+                $n = 0
+                $when = [DateTimeOffset]::MinValue
+                if ($v -and [int]::TryParse($v, [ref]$n)) { $ra = $n }
+                elseif ($v -and [DateTimeOffset]::TryParse($v, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$when)) { $ra = [int][Math]::Ceiling(($when - [DateTimeOffset]::UtcNow).TotalSeconds) }
+            }
             if ($ra -gt 0) { return [Math]::Min($ra, 120) }
         }
     }
@@ -775,6 +810,27 @@ function Wait-ApiRetry {
     }
 }
 
+# Progress for a loop that makes one or more calls for each environment or resource. A fast step stays quiet: a line is printed at the start of a pass only when
+# $script:ProgressSeconds seconds have gone by since the loop started or since its last line (0 prints one for every pass, which the tests use). The line says how many
+# are done and how long it has taken, never a name or an address.
+$script:ProgressSeconds = 15
+
+function Get-LoopProgress {
+    param([string]$Label, [int]$Total, [string]$Noun = 'environment')
+    return [pscustomobject]@{ Label = $Label; Total = $Total; Noun = $Noun; Index = 0; Timer = [Diagnostics.Stopwatch]::StartNew(); LastNote = [TimeSpan]::Zero }
+}
+
+# Call it first in every pass of the loop.
+function Step-LoopProgress {
+    param($Progress)
+    $Progress.Index++
+    if ($Progress.Index -le 1) { return }
+    $now = $Progress.Timer.Elapsed
+    if (($now - $Progress.LastNote).TotalSeconds -lt $script:ProgressSeconds) { return }
+    $Progress.LastNote = $now
+    Write-StepNote "$($Progress.Label): $($Progress.Index - 1) of $($Progress.Total) $($Progress.Noun)(s) done, $(Format-Elapsed $now) elapsed..."
+}
+
 function Add-ApiLog {
     param($Name, $Method, $Uri, $Status, $Ok, $Ms, $Rows, $Err, $RequestId = '')
     $safe = ($Uri -replace '\?.*$', '')
@@ -784,6 +840,101 @@ function Add-ApiLog {
 function Add-Limitation {
     param([string]$Area, [string]$Text)
     [void]$script:Limitations.Add([pscustomobject]@{ Area = $Area; Text = $Text })
+}
+
+# ---- scan coverage: how much of the environments each capped step covered
+# A cap of 0 means no cap. Every step that has a cap records what it covered (also when it covered everything), so the report, run-summary.json and the console
+# can say so; the records are written to run-summary.json (Coverage) and a capped one is listed under Getting more coverage.
+$script:CoverageRecords = New-Object System.Collections.ArrayList
+$script:StepCoverageNotes = @{}
+$script:StepCoverage = ''
+$script:StepCoverageKeys = New-Object System.Collections.ArrayList
+$script:ManyEnvironments = 25
+
+function Get-CapCount {
+    param([int]$Cap, [int]$Total)
+    if ($Cap -gt 0 -and $Cap -lt $Total) { return $Cap }
+    return $Total
+}
+
+# Default environment first, then production, then sandbox, then the rest, each group by name.
+function Get-EnvironmentScanOrder {
+    param($Environments)
+    return @($Environments | Sort-Object @{ Expression = { switch ($_.Type) { 'Default' { 0 } 'Production' { 1 } 'Sandbox' { 2 } default { 3 } } } }, Name, Id)
+}
+
+function Format-CapSetting {
+    param([int]$Value)
+    if ($Value -gt 0) { return [string]$Value }
+    return 'All'
+}
+
+function Get-CoverageUnitText {
+    param([string]$Unit, [int]$Count)
+    if ($Count -eq 1) { return $Unit }
+    return "${Unit}s"
+}
+
+# Records what a capped step covered and, the first time it is called for a step, tells the console. $Order says which ones come first when a cap bites.
+function Add-CoverageRecord {
+    param([string]$Key, [string]$Step, [string]$Unit = 'environment', [int]$Scanned, [int]$Total, [int]$Cap, [string]$Parameter, [string]$Order = '', [string]$Action = '', [switch]$Announce, [switch]$StepWide)
+    $units = Get-CoverageUnitText $Unit $Total
+    $truncated = ($Scanned -lt $Total)
+    $capText = if ($Cap -gt 0) { " (-$Parameter $Cap)" } else { '' }
+    if (-not $Action) { $Action = "To scan all of them, run with -$Parameter 0." }
+    $first = $true
+    foreach ($r in @($script:CoverageRecords)) { if ($r.Key -eq $Key) { $first = $false; [void]$script:CoverageRecords.Remove($r) } }
+    $rec = [pscustomobject]@{
+        Key = $Key; Step = $Step; Unit = $Unit; Scanned = $Scanned; Total = $Total; Cap = $Cap; Parameter = $Parameter; Truncated = $truncated
+        Summary = $(if ($truncated) { "$Step covered $Scanned of $Total $units$capText." } else { "$Step covered all $Total $units." })
+        Note = $(if ($truncated) { "Showing $Scanned of $Total $units$capText." } else { '' })
+        WhatToDo = $(if ($truncated) { $Action } else { '' })
+    }
+    [void]$script:CoverageRecords.Add($rec)
+    # The Dataverse checks come first, then the rest by name, so every report lists the limits in the same order.
+    $ordered = @($script:CoverageRecords | Sort-Object @{ Expression = { if ($_.Key -eq 'dataverse') { 0 } else { 1 } } }, Step)
+    $script:CoverageRecords.Clear()
+    foreach ($r in $ordered) { [void]$script:CoverageRecords.Add($r) }
+    if (-not $script:StepCoverageKeys.Contains($Key)) { [void]$script:StepCoverageKeys.Add($Key) }
+    # A step-wide note goes on every finding the step adds; any other note is passed to the findings it belongs to (Get-CoverageNote).
+    if ($StepWide) {
+        if ($truncated) { $script:StepCoverageNotes[$Key] = $rec.Note } else { $script:StepCoverageNotes.Remove($Key) }
+        $script:StepCoverage = (@($script:StepCoverageNotes.Keys | Sort-Object | ForEach-Object { $script:StepCoverageNotes[$_] }) -join ' ')
+    }
+    if ($first -and $truncated) {
+        $lead = if ($Order) { " $Order" } else { '' }
+        Write-Information "$Step will cover $Scanned of $Total $units$capText.$lead $Action" -InformationAction Continue
+    }
+    elseif ($first -and $Announce -and $Total -gt $script:ManyEnvironments) {
+        Write-Information "$Step will scan all $Total $units, one at a time. This can take a while in a large tenant, and each step prints its progress. To limit it, run with -$Parameter <n>." -InformationAction Continue
+    }
+}
+
+function Get-CoverageNote {
+    param([string]$Key)
+    $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq $Key })[0]
+    if ($rec) { return [string]$rec.Note }
+    return ''
+}
+
+# The closing line of a capped step.
+function Write-CoverageEnd {
+    param([string]$Key, [switch]$Announce)
+    $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq $Key })[0]
+    if (-not $rec) { return }
+    if ($rec.Truncated) { Write-Information "$($rec.Summary) $($rec.WhatToDo)" -InformationAction Continue }
+    elseif ($Announce -and $rec.Total -gt $script:ManyEnvironments) { Write-Information $rec.Summary -InformationAction Continue }
+}
+
+function Clear-StepCoverage {
+    $script:StepCoverageNotes.Clear()
+    $script:StepCoverage = ''
+    $script:StepCoverageKeys.Clear()
+}
+
+# After each step: the closing line of every capped scope the step touched. The Dataverse checks span many steps, so the main flow closes them once at the end.
+function Write-StepCoverageEnd {
+    foreach ($k in @($script:StepCoverageKeys)) { if ($k -ne 'dataverse') { Write-CoverageEnd $k } }
 }
 
 function Add-EnvFact {
@@ -807,15 +958,26 @@ function ConvertTo-SafeCsvCell {
 }
 
 function Export-SafeCsv {
-    param($Rows, [string]$Path, [switch]$Raw)
+    param($Rows, [string]$Path, [switch]$Raw, [switch]$FlattenCollections)
     # -Raw skips redaction; only the redaction map (which holds the real values on purpose) uses it.
+    # -FlattenCollections writes a cell that holds a list as its items joined with semicolons (the evidence files).
     $redact = ($script:Redaction.Active -and -not $Raw)
     $safe = foreach ($r in @($Rows)) {
         $o = [ordered]@{}
         foreach ($p in $r.PSObject.Properties) {
             $cell = $p.Value
+            if ($FlattenCollections -and $cell -is [System.Collections.IEnumerable] -and $cell -isnot [string]) { $cell = (@($cell) -join '; ') }
             if ($redact -and ($cell -is [string] -or $cell -is [guid] -or $cell -is [uri])) { $cell = Protect-Text ([string]$cell) }
-            $o[$p.Name] = ConvertTo-SafeCsvCell $cell
+            # Same result as ConvertTo-SafeCsvCell, which only the cells that can change are sent to: this runs for every cell of every CSV file.
+            if ($cell -is [string]) {
+                if ($cell.Length -gt 0) {
+                    $c0 = $cell[0]
+                    if ($c0 -eq '=' -or $c0 -eq '+' -or $c0 -eq '-' -or $c0 -eq '@' -or $c0 -eq "`t" -or $c0 -eq "`r") { $cell = "'" + $cell }
+                    elseif (($cell.Length -eq 19 -or $cell.Length -eq 20) -and $cell[2] -eq '/') { $cell = ConvertTo-SafeCsvCell $cell }
+                }
+            }
+            elseif ($null -ne $cell -and $cell -isnot [int] -and $cell -isnot [bool] -and $cell -isnot [long] -and $cell -isnot [double]) { $cell = ConvertTo-SafeCsvCell $cell }
+            $o[$p.Name] = $cell
         }
         [pscustomobject]$o
     }
@@ -1078,6 +1240,7 @@ function Invoke-InventoryQuery {
     param([string]$Name, [object[]]$Clauses, [int]$PageSize = 1000, [int]$MaxRows = 100000)
     $rows = New-Object System.Collections.ArrayList
     $skipToken = $null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $opts = @{ Top = $PageSize }
         if ($skipToken) { $opts.SkipToken = $skipToken } else { $opts.Skip = 0 }
@@ -1086,6 +1249,8 @@ function Invoke-InventoryQuery {
         if (-not $r.Ok) { return $r }
         foreach ($d in @(Get-Prop $r.Data 'data' @())) { [void]$rows.Add($d) }
         $skipToken = Get-Prop $r.Data 'skipToken'
+        # A query with another page is a large one: say how far it is, as the long reads of the later steps do.
+        if ($skipToken -and $rows.Count -lt $MaxRows) { Write-StepNote "${Name}: $($rows.Count) row(s) read so far, $(Format-Elapsed $timer.Elapsed) elapsed..." }
     } while ($skipToken -and $rows.Count -lt $MaxRows)
     return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = $rows.ToArray(); Truncated = [bool]$skipToken }
 }
@@ -1106,7 +1271,7 @@ function Add-Finding {
         [Parameter(Mandatory)][ValidateSet('Pass', 'Fail', 'Warning', 'Info', 'Unavailable')][string]$Status,
         [string]$Value = '', [string]$Detail = '', [string]$Recommendation = '', [string]$Source = '',
         [string]$Severity, [object[]]$Evidence = @(), [string[]]$AlsoCovers = @(),
-        [ValidateSet('', 'Configuration', 'Sample', 'Heuristic')][string]$Confidence = '', [string]$RollupKey = ''
+        [ValidateSet('', 'Configuration', 'Sample', 'Heuristic')][string]$Confidence = '', [string]$RollupKey = '', [string]$Coverage
     )
     $topic = 0
     [void][int]::TryParse(($Id.Split('.')[0]), [ref]$topic)
@@ -1125,7 +1290,7 @@ function Add-Finding {
         TopicName = $TopicNames[$topic]; Title = $Title; Status = $Status; Severity = $sev
         AlsoCovers = @($AlsoCovers); Value = $Value; Detail = $Detail; Recommendation = $Recommendation; Source = $Source
         EvidenceCount = @($Evidence | Where-Object { $null -ne $_ }).Count; EvidenceFile = ''; Evidence = @($Evidence | Where-Object { $null -ne $_ })
-        Confidence = $conf; RollupKey = $RollupKey; AcceptedFrom = ''; Acceptance = $null
+        Confidence = $conf; RollupKey = $RollupKey; AcceptedFrom = ''; Acceptance = $null; Coverage = $(if ($PSBoundParameters.ContainsKey('Coverage')) { $Coverage } else { $script:StepCoverage })
     }
     [void]$script:Findings.Add($f)
 }
@@ -1667,18 +1832,21 @@ function Get-AiFeatureSettingRow {
 
 function Test-EnvironmentSettings {
     param($EnvMap)
-    $allDv = @($EnvMap.Values | Where-Object { $_.DataverseId })
-    $targets = @($allDv | Select-Object -First $MaxEnvironmentSettingsCalls)
+    $allDv = @(Get-EnvironmentScanOrder @($EnvMap.Values | Where-Object { $_.DataverseId }))
+    $targets = @($allDv | Select-Object -First (Get-CapCount $MaxEnvironmentSettingsCalls $allDv.Count))
     if ($targets.Count -eq 0) { return }
     $aiRows = New-Object System.Collections.ArrayList
+    Add-CoverageRecord -Key 'environment-settings' -Step 'Environment settings' -Scanned $targets.Count -Total $allDv.Count -Cap $MaxEnvironmentSettingsCalls -Parameter 'MaxEnvironmentSettingsCalls' -Order 'Default, production and sandbox environments come first.' -StepWide
     if ($allDv.Count -gt $targets.Count) {
-        Add-Limitation 'Environment settings' "Settings were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls)."
+        Add-Limitation 'Environment settings' "Settings were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls). To read all of them, run with -MaxEnvironmentSettingsCalls 0."
         $script:StepConfidence = 'Sample'
     }
     $rows = New-Object System.Collections.ArrayList
     $sasRows = New-Object System.Collections.ArrayList
     $failures = 0
+    $progress = Get-LoopProgress 'Environment settings' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $r = Invoke-Api -Name "EnvironmentManagement: settings ($($e.Name))" -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments/$($e.Id)/settings?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
         if (-not $r.Ok) { $failures++; continue }
         $s = @(Get-Prop $r.Data 'objectResult' @())
@@ -1833,9 +2001,15 @@ function Test-ManagedEnvironmentConfiguration {
     }
     else { $last = $list }
     # The list may leave out the settings; fall back to reading each managed environment on its own.
-    $missing = @($managed | Where-Object { -not $cfg.ContainsKey($_.Id) -or $null -eq (Get-Prop $cfg[$_.Id] 'settings.extendedSettings' $null) })
-    if ($missing.Count -gt $MaxEnvironmentSettingsCalls) { Add-Limitation 'Managed Environments' "Managed Environment settings were read for $MaxEnvironmentSettingsCalls of $($missing.Count) managed environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls)." }
-    foreach ($e in ($missing | Select-Object -First $MaxEnvironmentSettingsCalls)) {
+    $missing = @(Get-EnvironmentScanOrder @($managed | Where-Object { -not $cfg.ContainsKey($_.Id) -or $null -eq (Get-Prop $cfg[$_.Id] 'settings.extendedSettings' $null) }))
+    $targets = @($missing | Select-Object -First (Get-CapCount $MaxEnvironmentSettingsCalls $missing.Count))
+    if ($missing.Count -gt 0) {
+        Add-CoverageRecord -Key 'managed-environment-settings' -Step 'Managed Environment settings' -Scanned $targets.Count -Total $missing.Count -Cap $MaxEnvironmentSettingsCalls -Parameter 'MaxEnvironmentSettingsCalls' -Order 'Default, production and sandbox environments come first.' -StepWide
+    }
+    if ($missing.Count -gt $targets.Count) { Add-Limitation 'Managed Environments' "Managed Environment settings were read for $($targets.Count) of $($missing.Count) managed environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls). To read all of them, run with -MaxEnvironmentSettingsCalls 0." }
+    $progress = Get-LoopProgress 'Managed Environment settings' $targets.Count
+    foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $d = Invoke-Api -Name "BAP: environment ($($e.Name))" -Uri "https://$BapApiHost/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$($e.Id)?api-version=$bapVersion" -Resource $BapResource
         if (-not $d.Ok) { $last = $d; continue }
         $gc = Get-Prop $d.Data 'properties.governanceConfiguration' $null
@@ -3193,7 +3367,9 @@ function Test-Dataverse {
     if ($targets.Count -eq 0) { return }
     $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
     $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
+    $progress = Get-LoopProgress 'Dataverse (per environment)' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = $e.Url.TrimEnd('/')
         $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
         $o = Invoke-Api -Name "Dataverse: organization ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled,isuseraccessauditenabled,isreadauditenabled,auditretentionperiodv2" -Resource $base -ExtraHeaders $h
@@ -3353,7 +3529,9 @@ function Test-DataverseEnvironmentSecurity {
     $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
     $csp = { param($enforced, $reporting) if ($null -eq $enforced) { 'Not reported' } elseif ([bool]$enforced) { 'Enforced' } elseif ($reporting) { 'Report-only' } else { 'Off' } }
     $timeout = { param($on, $mins) if ($null -eq $on) { 'Not reported' } elseif ([bool]$on) { $(if ($mins) { "On ($mins min)" } else { 'On' }) } else { 'Off' } }
+    $progress = Get-LoopProgress 'Dataverse security settings' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
         if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { $skipped++; continue }
         $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
@@ -3552,14 +3730,20 @@ function Get-FlowRunStats {
     param($Inv, $EnvMap)
     $flows = @(Get-OkRows $Inv.Flows | Where-Object { $_.type -eq 'microsoft.powerautomate/cloudflows' -and (Get-Prop $_ 'properties.workflowEntityId') })
     $total = $flows.Count
-    $cand = @($flows | Where-Object {
+    $eligible = @($flows | Where-Object {
             $k = ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower()
             $EnvMap.ContainsKey($k) -and $EnvMap[$k].DataverseId
-        } | Sort-Object { ConvertTo-SortableDate (Get-Prop $_ 'properties.lastModifiedAt' '') } -Descending | Select-Object -First $FlowRunSampleLimit)
+        } | Sort-Object { ConvertTo-SortableDate (Get-Prop $_ 'properties.lastModifiedAt' '') } -Descending)
+    $cand = @($eligible | Select-Object -First $FlowRunSampleLimit)
+    if ($eligible.Count -gt 0 -and $cand.Count -gt 0) {
+        Add-CoverageRecord -Key 'flow-runs' -Step 'Flow run history' -Unit 'cloud flow' -Scanned $cand.Count -Total $eligible.Count -Cap $FlowRunSampleLimit -Parameter 'FlowRunSampleLimit' -Order 'The most recently modified flows come first.' -Action 'To read more of them, raise -FlowRunSampleLimit (each flow is one call).'
+    }
     $stats = New-Object System.Collections.ArrayList
     $errors = 0; $consecutive = 0; $first = $null
     $since = (Get-Date).AddDays(-$UsageLookbackDays)
+    $progress = Get-LoopProgress 'Flow runs' $cand.Count 'flow'
     foreach ($f in $cand) {
+        Step-LoopProgress $progress
         $envId = [string](Get-Prop $f 'properties.environmentId' '')
         $wid = [string](Get-Prop $f 'properties.workflowEntityId' '')
         $r = Invoke-Api -Name "PowerAutomate: flow runs ($($f.name))" -Uri "https://$PowerPlatformApiHost/powerautomate/environments/$envId/flowRuns?workflowId=$wid&api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
@@ -3580,15 +3764,21 @@ function Get-FlowRunStats {
                 Trigger = Get-TriggerText (Get-Prop $f 'properties.trigger') -Default ''; Runs = $inWindow.Count; Failed = $failed.Count; LastRun = $last; LastModified = [string](Get-Prop $f 'properties.lastModifiedAt' '')
             })
     }
-    return [pscustomobject]@{ Stats = $stats.ToArray(); Total = $total; Sampled = $cand.Count; Errors = $errors; FirstError = $first }
+    return [pscustomobject]@{ Stats = $stats.ToArray(); Total = $total; Sampled = $cand.Count; Eligible = $eligible.Count; Errors = $errors; FirstError = $first }
 }
 
 function Get-AppReach {
     param($Inv, $EnvMap)
     $rows = New-Object System.Collections.ArrayList
-    $envIds = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() } | Sort-Object Count -Descending | Select-Object -First $MaxAppSharingEnvironments | ForEach-Object Name)
+    $byEnv = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name)
+    $envIds = @($byEnv | Select-Object -First (Get-CapCount $MaxAppSharingEnvironments $byEnv.Count) | ForEach-Object Name)
+    if ($byEnv.Count -gt 0) {
+        Add-CoverageRecord -Key 'app-sharing' -Step 'App sharing counts' -Scanned $envIds.Count -Total $byEnv.Count -Cap $MaxAppSharingEnvironments -Parameter 'MaxAppSharingEnvironments' -Order 'The environments with the most apps come first.'
+    }
     $fails = 0
+    $progress = Get-LoopProgress 'App sharing' $envIds.Count
     foreach ($e in $envIds) {
+        Step-LoopProgress $progress
         if (-not $e) { continue }
         $r = Invoke-Api -Name "PowerApps: admin apps ($(Get-EnvLabel $EnvMap $e))" -Uri "https://$PowerPlatformApiHost/powerapps/environments/$e/apps?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
         if (-not $r.Ok) { $fails++; continue }
@@ -3881,9 +4071,10 @@ function Test-Usage {
             Add-UsageList 'TopFlows' "Flows with the most runs (last $UsageLookbackDays days, sample of $($fr.Stats.Count) of $($fr.Total))" 'Source: flow runs API for a sample of Dataverse-backed cloud flows (most recently modified first). Run counts come from the first page of run history, so very busy flows are understated.' $topF -Metric 'Runs' -Group 'top'
             Add-UsageList 'UnusedFlows' "Flows with no runs (last $UsageLookbackDays days, sample)" 'Source: flow runs API. Zero runs can also mean the flow is off or only triggered rarely.' @($idleF | Select-Object Flow, Environment, Owner, Trigger, LastRun, LastModified) -Group 'unused'
             if ($fr.Total -gt $fr.Stats.Count) { Add-Limitation 'Usage' "Flow run history was read for $($fr.Stats.Count) of $($fr.Total) cloud flows (-FlowRunSampleLimit $FlowRunSampleLimit; most recently modified first)." }
-            Add-Finding -Id '18.4' -Title 'Most-run flows' -Status Info -Severity 'High' -Source $srcF -Confidence Sample -Value "Sample of $($fr.Stats.Count) of $($fr.Total) cloud flows ($($fr.Errors) call(s) failed). Busiest: $(($topF | Select-Object -First 3 | ForEach-Object { "$($_.Flow)=$($_.Runs)" }) -join ', ')" -Evidence $topF `
+            $frNote = Get-CoverageNote 'flow-runs'
+            Add-Finding -Id '18.4' -Title 'Most-run flows' -Status Info -Severity 'High' -Source $srcF -Confidence Sample -Coverage $frNote -Value "Sample of $($fr.Stats.Count) of $($fr.Total) cloud flows ($($fr.Errors) call(s) failed). Busiest: $(($topF | Select-Object -First 3 | ForEach-Object { "$($_.Flow)=$($_.Runs)" }) -join ', ')" -Evidence $topF `
                 -Recommendation 'For the busiest flows confirm solution-based delivery, a service identity, run-only access, error handling and licensing.'
-            Add-Finding -Id '18.5' -Title 'Flows with no runs or mostly failing' -Status $(if ($idleF.Count -gt 0 -or $failing.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $srcF -Confidence Sample `
+            Add-Finding -Id '18.5' -Title 'Flows with no runs or mostly failing' -Status $(if ($idleF.Count -gt 0 -or $failing.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $srcF -Confidence Sample -Coverage $frNote `
                 -Value "No runs in $UsageLookbackDays days: $($idleF.Count); mostly failing (50% or more of 5+ runs): $($failing.Count); sampled $($fr.Stats.Count)" -Evidence @(($idleF + $failing) | Select-Object -Unique | Select-Object Flow, Environment, Owner, Runs, Failed, LastRun, LastModified) `
                 -Recommendation $(if ($idleF.Count -gt 0 -or $failing.Count -gt 0) { 'Retire flows nobody triggers and fix or turn off flows that fail repeatedly; both leave connections and credentials active.' } else { '' })
             $script:Kpi['Flows with no runs (sample)'] = $idleF.Count
@@ -3910,10 +4101,11 @@ function Test-Usage {
         $staleShared = @($ar.Rows | Where-Object { ($_.SharedUsers + $_.SharedGroups) -ge 10 -and (Get-DaysSince $_.LastModified) -gt $StaleDays })
         $appEnvTotal = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() }).Count
         $arConf = if ($appEnvTotal -gt $ar.Environments) { 'Sample' } else { 'Configuration' }
-        if ($appEnvTotal -gt $ar.Environments) { Add-Limitation 'Usage' "App sharing counts were read for the $($ar.Environments) environments with the most apps, out of $appEnvTotal (-MaxAppSharingEnvironments $MaxAppSharingEnvironments)." }
-        Add-Finding -Id '18.2' -Title 'Widely shared apps (reach)' -Status Info -Source $srcA -Confidence $arConf -Value "$($ar.Rows.Count) apps read from $($ar.Environments - $ar.Failed) environment(s). Widest: $(($reach | Select-Object -First 3 | ForEach-Object { "$($_.App)=$($_.SharedUsers)u/$($_.SharedGroups)g" }) -join ', ')" -Evidence $reach `
+        if ($appEnvTotal -gt $ar.Environments) { Add-Limitation 'Usage' "App sharing counts were read for the $($ar.Environments) environments with the most apps, out of $appEnvTotal (-MaxAppSharingEnvironments $MaxAppSharingEnvironments). To read all of them, run with -MaxAppSharingEnvironments 0." }
+        $arNote = Get-CoverageNote 'app-sharing'
+        Add-Finding -Id '18.2' -Title 'Widely shared apps (reach)' -Status Info -Source $srcA -Confidence $arConf -Coverage $arNote -Value "$($ar.Rows.Count) apps read from $($ar.Environments - $ar.Failed) environment(s). Widest: $(($reach | Select-Object -First 3 | ForEach-Object { "$($_.App)=$($_.SharedUsers)u/$($_.SharedGroups)g" }) -join ', ')" -Evidence $reach `
             -Recommendation 'Treat widely shared apps as high-value: confirm ownership, managed environment, ALM and premium licensing.'
-        Add-Finding -Id '18.3' -Title "Widely shared apps not modified for over $StaleDays days" -Status $(if ($staleShared.Count -gt 0) { 'Warning' } else { 'Pass' }) -Source $srcA -Confidence $arConf -Value "$($staleShared.Count) app(s) shared with 10 or more users/groups and not modified in $StaleDays days" `
+        Add-Finding -Id '18.3' -Title "Widely shared apps not modified for over $StaleDays days" -Status $(if ($staleShared.Count -gt 0) { 'Warning' } else { 'Pass' }) -Source $srcA -Confidence $arConf -Coverage $arNote -Value "$($staleShared.Count) app(s) shared with 10 or more users/groups and not modified in $StaleDays days" `
             -Evidence @($staleShared | Select-Object App, Environment, Owner, SharedUsers, SharedGroups, LastModified) -Recommendation $(if ($staleShared.Count -gt 0) { 'Confirm these are still used (Advisor or PPAC analytics) before leaving broad access in place.' } else { '' })
         [void]$sourceNotes.Add("Admin apps read: $($ar.Rows.Count)")
     }
@@ -3951,12 +4143,16 @@ function Get-DataverseTargets {
         $script:DvNoUrlNoted = $true
         Add-Limitation 'Dataverse' 'No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise the signed-in user may lack access to those APIs.'
     }
-    $targets = @($all | Sort-Object @{ Expression = { switch ($_.Type) { 'Default' { 0 } 'Production' { 1 } 'Sandbox' { 2 } default { 3 } } } }, Name | Select-Object -First $MaxDataverseEnvironments)
+    $targets = @(Get-EnvironmentScanOrder $all)
+    $targets = @($targets | Select-Object -First (Get-CapCount $MaxDataverseEnvironments $targets.Count))
+    if ($all.Count -gt 0) {
+        Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned $targets.Count -Total $all.Count -Cap $MaxDataverseEnvironments -Parameter 'MaxDataverseEnvironments' -Order 'Default, production and sandbox environments come first.' -Announce -StepWide
+    }
     if ($all.Count -gt $targets.Count) {
         $script:StepConfidence = 'Sample'
         if (-not $script:DvLimitNoted) {
             $script:DvLimitNoted = $true
-            Add-Limitation 'Dataverse' "Dataverse checks ran on $($targets.Count) of $($all.Count) environments that have a Dataverse URL (-MaxDataverseEnvironments $MaxDataverseEnvironments). Default, production and sandbox environments are scanned first."
+            Add-Limitation 'Dataverse' "Dataverse checks ran on $($targets.Count) of $($all.Count) environments that have a Dataverse URL (-MaxDataverseEnvironments $MaxDataverseEnvironments). Default, production and sandbox environments are scanned first. To scan all of them, run with -MaxDataverseEnvironments 0."
         }
     }
     return $targets
@@ -4198,24 +4394,24 @@ function Add-DataverseTeamMemberCount {
     catch { Write-Verbose "Team member counts could not be read: $($_.Exception.Message)" }
 }
 
-# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests).
+# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests, two pages of 100: Dataverse ignores $top when a page size is set).
 function Add-DataverseGuestTeam {
     param($Env, $Snapshot)
     if ($Snapshot.GuestState -ne 'NotRead') { return }
     $Snapshot.GuestState = 'Failed'
     try {
         $base = ([string]$Env.Url).TrimEnd('/')
-        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)&`$top=200"
-        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
+        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)"
+        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -Paged -MaxPages 2 -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
         if (-not $r.Ok) { return }
-        $guests = @(Get-Prop $r.Data 'value' @())
+        $guests = @($r.Data)
         foreach ($u in $guests) {
             foreach ($tm in @(Get-Prop $u 'teammembership_association' @())) {
                 $id = ([string](Get-Prop $tm 'teamid' '')).ToLower()
                 if ($id) { $Snapshot.GuestTeams[$id] = 1 + [int]$Snapshot.GuestTeams[$id] }
             }
         }
-        $Snapshot.GuestsCapped = ($guests.Count -ge 200)
+        $Snapshot.GuestsCapped = ([bool]$r.Truncated -or $guests.Count -ge 200)
         $Snapshot.GuestState = 'Read'
     }
     catch { Write-Verbose "Guest team memberships could not be read: $($_.Exception.Message)" }
@@ -4315,7 +4511,10 @@ function Test-DeepAgents {
     $secretRows = New-Object System.Collections.ArrayList
     $failed = 0; $scanned = 0
     $pageCap = [int][math]::Ceiling($MaxAgentComponentsPerEnvironment / 100.0)
+    $progress = Get-LoopProgress 'Agent topics and knowledge' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
+        if (Test-DataverseUnreachable $e) { $failed++; continue }
         $base = $e.Url.TrimEnd('/')
         $h = Get-DataverseHeaders
         $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
@@ -4450,7 +4649,9 @@ function Test-AgentAccessControl {
     foreach ($d in @($script:DeepAgentRows)) { $deep[([string]$d.AgentId).ToLower()] = $d }
     $rows = New-Object System.Collections.ArrayList
     $failed = 0; $read = 0
+    $progress = Get-LoopProgress 'Agent access control' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
         if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { continue }
         $base = $e.Url.TrimEnd('/')
@@ -4550,7 +4751,10 @@ function Test-DeepFlows {
     $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
     $scanned = 0; $total = 0; $failed = 0
     $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
+    $progress = Get-LoopProgress 'Flow definitions' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
+        if (Test-DataverseUnreachable $e) { $failed++; continue }
         $base = $e.Url.TrimEnd('/')
         $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
         $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
@@ -4646,10 +4850,13 @@ function Test-DataverseAccess {
     $src = 'Dataverse security roles and users per environment'
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
     $viewers = New-Object System.Collections.ArrayList
-    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0
+    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
     $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
     $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
+    $progress = Get-LoopProgress 'Dataverse access review' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
+        if (Test-DataverseUnreachable $e) { continue }
         $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
         $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
         $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
@@ -4682,8 +4889,11 @@ function Test-DataverseAccess {
                 catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
             }
         }
-        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$top=200") -Resource $base -ExtraHeaders $h
-        if ($g.Ok) { foreach ($u in @(Get-Prop $g.Data 'value' @())) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) } }
+        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
+        if ($g.Ok) {
+            foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
+            if ($g.Truncated) { $guestCut++ }
+        }
         # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
         $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
         $teamsRead = $true
@@ -4749,6 +4959,7 @@ function Test-DataverseAccess {
         -Detail 'In production environments the list also includes the members of teams that hold these roles. A Microsoft Entra group team lists only the people recorded in Dataverse, which are those who have signed in to the environment.' `
         -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in production environments, then run the review again.' } else { '' })
     $prodGuests = @($guests | Where-Object { $_.Type -in @('Production', 'Default', 'Sandbox') })
+    if ($guestCut -gt 0) { Add-Limitation 'Dataverse guest users' "The guest user list was cut at 200 users in $guestCut environment(s), so the guest count there is a lower bound." }
     Add-Finding -Id '5.7' -Title 'Guest users present in Dataverse environments' -Status $(if ($prodGuests.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src `
         -Value "$($guests.Count) enabled guest user(s) in targeted environments ($($prodGuests.Count) in production, sandbox or default; list capped at 200 per environment)" -Evidence @($guests | Select-Object -First $EvidenceRowLimit) `
         -Recommendation $(if ($guests.Count -gt 0) { 'Review guest access with the business owner and restrict guest access on the environment.' } else { '' })
@@ -4759,6 +4970,12 @@ function Test-DataverseAccess {
 
 # ---- Dataverse teams (6.2): counts per environment, members per team, and teams that hold administrator or build roles
 # The Dataverse environments the earlier steps could open. One that was not reachable is left out; one that was never tried is attempted.
+function Test-DataverseUnreachable {
+    param($Env)
+    $f = $script:EnvFacts[([string]$Env.Id).ToLower()]
+    return ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess'])
+}
+
 function Get-DataverseReadableTarget {
     param($EnvMap)
     $out = New-Object System.Collections.ArrayList
@@ -4832,7 +5049,9 @@ function Test-DataverseTeam {
     $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
     $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
     $notRead = 'Not read'
+    $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $snap = Get-DataverseTeamSnapshot $e
         if (-not $snap.PrivRead) { $privUnread++ }
         try {
@@ -4965,7 +5184,9 @@ function Test-DataverseStructure {
     $buRows = New-Object System.Collections.ArrayList; $csRows = New-Object System.Collections.ArrayList
     $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
     $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
+    $progress = Get-LoopProgress 'Business units and column security' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         try {
             $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
@@ -5073,7 +5294,9 @@ function Test-DataverseAuthorRole {
     )
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $highest = @{}; $notRead = 'Not read'
+    $progress = Get-LoopProgress 'Agent author roles' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         $snap = Get-DataverseTeamSnapshot $e
         if ($snap.PrivRead -and @($snap.Teams).Count -gt 0) { try { Add-DataverseTeamMemberCount $e $snap } catch { Write-Verbose "Team member counts could not be read in $($e.Name): $($_.Exception.Message)" } }
@@ -5120,7 +5343,9 @@ function Test-DataverseApplicationUser {
     $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $cut = 0; $noRoles = 0
+    $progress = Get-LoopProgress 'Application users' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         try {
             $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
@@ -5163,7 +5388,9 @@ function Test-DataverseIntegration {
     $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
     # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
     $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
+    $progress = Get-LoopProgress 'Service endpoints and variables' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders; $ha = Get-DataverseHeaders -Annotated
         try {
             $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
@@ -5254,16 +5481,19 @@ function Test-DataverseIntegration {
 # ---- Copilot credit allocation and overage controls per environment
 function Test-CreditControls {
     param($EnvMap)
-    $allDv = @($EnvMap.Values | Where-Object { $_.DataverseId })
-    $targets = @($allDv | Select-Object -First $MaxEntitlementEnvironments)
+    $allDv = @(Get-EnvironmentScanOrder @($EnvMap.Values | Where-Object { $_.DataverseId }))
+    $targets = @($allDv | Select-Object -First (Get-CapCount $MaxEntitlementEnvironments $allDv.Count))
     if ($targets.Count -eq 0) { return }
+    Add-CoverageRecord -Key 'credit-entitlements' -Step 'Copilot credit entitlements' -Scanned $targets.Count -Total $allDv.Count -Cap $MaxEntitlementEnvironments -Parameter 'MaxEntitlementEnvironments' -Order 'Default, production and sandbox environments come first.' -StepWide
     if ($allDv.Count -gt $targets.Count) {
-        Add-Limitation 'Copilot credits' "Credit entitlements were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEntitlementEnvironments $MaxEntitlementEnvironments)."
+        Add-Limitation 'Copilot credits' "Credit entitlements were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEntitlementEnvironments $MaxEntitlementEnvironments). To read all of them, run with -MaxEntitlementEnvironments 0."
         $script:StepConfidence = 'Sample'
     }
     $src = 'api.powerplatform.com licensing/environments/{id}/entitlements (MCSMessages = Copilot credits)'
     $rows = New-Object System.Collections.ArrayList; $failed = 0
+    $progress = Get-LoopProgress 'Copilot credit controls' $targets.Count
     foreach ($e in $targets) {
+        Step-LoopProgress $progress
         $r = Invoke-Api -Name "Licensing: environment entitlements ($($e.Name))" -Uri "https://$PowerPlatformApiHost/licensing/environments/$($e.Id)/entitlements?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
         if (-not $r.Ok) { $failed++; continue }
         $list = if ($r.Data -is [array]) { @($r.Data) } else { @(Get-Prop $r.Data 'value' @($r.Data)) }
@@ -6363,12 +6593,7 @@ function Save-Evidence {
             if ($slug.Length -gt 50) { $slug = $slug.Substring(0, 50) }
             $name = "$($f.Key)-$($f.Id)-$slug.csv"
             try {
-                $flat = $f.Evidence | ForEach-Object {
-                    $o = [ordered]@{}
-                    foreach ($p in $_.PSObject.Properties) { $o[$p.Name] = if ($p.Value -is [System.Collections.IEnumerable] -and $p.Value -isnot [string]) { (@($p.Value) -join '; ') } else { $p.Value } }
-                    [pscustomobject]$o
-                }
-                Export-SafeCsv -Rows @($flat) -Path (Join-Path $Dir $name)
+                Export-SafeCsv -Rows @($f.Evidence) -Path (Join-Path $Dir $name) -FlattenCollections
                 $f.EvidenceFile = "evidence/$name"
             }
             catch { Add-Limitation 'Evidence files' "Could not write evidence file $name for finding $($f.Key): $($_.Exception.Message)" }
@@ -6688,6 +6913,156 @@ function Get-ApiHealth {
         })
     $slow = @($log | Sort-Object { [double]$_.Ms } -Descending | Select-Object -First 5 | ForEach-Object { [pscustomobject]@{ Call = $_.Name; Ms = $_.Ms; Status = $_.Status } })
     return [pscustomobject]@{ Total = $log.Count; Ok = ($log.Count - $failed.Count); Failed = $failed.Count; Hosts = $byHost; Causes = $causes; Slowest = $slow }
+}
+
+# ------------------------------------------------------------------ report model: coverage gaps
+# The Not verified findings grouped by what blocked them, with the one thing to do about each group, the group that adds the most coverage first. It uses only what
+# the run already learned: the status and message of the refused call (in the finding, or in the API log when the finding only says it could not be read) and the
+# hints of Get-FailureHint, so it never names a permission that the service did not name.
+function Get-GapService {
+    param([string]$Source)
+    $has = { param($t) $t -and $Source.IndexOf([string]$t, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+    if ($Source -ceq 'script') { return [pscustomobject]@{ Label = 'The script'; Host = '' } }
+    if (& $has 'PowerShell module') { return [pscustomobject]@{ Label = 'PowerShell module'; Host = '' } }
+    if (& $has 'Dataverse') { return [pscustomobject]@{ Label = 'Dataverse (per environment)'; Host = 'Dataverse (per environment)' } }
+    # The BAP sources say there is no api.powerplatform.com equivalent, so they are tested first.
+    if (& $has $BapApiHost) { return [pscustomobject]@{ Label = 'Business Application Platform (BAP)'; Host = $BapApiHost } }
+    if (& $has $PowerPlatformApiHost) { return [pscustomobject]@{ Label = 'Power Platform API'; Host = $PowerPlatformApiHost } }
+    if (& $has $GraphHost) { return [pscustomobject]@{ Label = 'Microsoft Graph'; Host = $GraphHost } }
+    return [pscustomobject]@{ Label = 'Other'; Host = '' }
+}
+
+# The refused calls of the same service as a finding, narrowed to the path its Source names when the log has such calls.
+function Get-GapCall {
+    param($Service, [string]$Source, $Failed)
+    if (-not $Service.Host) { return @() }
+    $same = @($Failed | Where-Object { (Get-ApiHostClass $_.Endpoint) -ieq $Service.Host })
+    $m = [regex]::Match($Source, '^\S+\s+/?(?:v1\.0/|beta/)?([A-Za-z]+)')
+    if ($m.Success -and $same.Count -gt 0) {
+        $token = $m.Groups[1].Value
+        $narrow = @($same | Where-Object { ([string]$_.Endpoint).IndexOf($token, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        if ($narrow.Count -gt 0) { return $narrow }
+    }
+    return $same
+}
+
+function Get-CoverageGap {
+    $open = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' })
+    $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($open.Count -eq 0 -and $capped.Count -eq 0) { return @() }
+    $failed = @($script:ApiLog | Where-Object { -not $_.Ok })
+    $groups = [ordered]@{}
+    foreach ($f in $open) {
+        $svc = Get-GapService ([string]$f.Source)
+        $detail = [string]$f.Detail
+        $status = 0; $errText = $detail; $switchName = ''
+        $skipped = [regex]::Match($detail, '^Skipped \((-Skip\w+)\)')
+        $http = [regex]::Match($detail, '\bHTTP (\d{3})\b')
+        if ($skipped.Success) { $switchName = $skipped.Groups[1].Value }
+        elseif ($http.Success) { $status = [int]$http.Groups[1].Value }
+        elseif ($detail -match '^No access token') { $status = 0 }
+        else {
+            $calls = @(Get-GapCall $svc ([string]$f.Source) $failed)
+            if ($calls.Count -gt 0) {
+                $top = @($calls | Group-Object { [int]$_.Status } | Sort-Object @{ Expression = 'Count'; Descending = $true }, @{ Expression = { [int]$_.Name } })[0]
+                $status = [int]$top.Name
+                $errText = [string]@($top.Group)[0].Error
+            }
+        }
+        $perm = if ($status -eq 403 -or $status -eq 401) { (@(Get-MissingPermission $errText) -join ', ') } else { '' }
+        $key = if ($switchName) { "switch|$switchName" } elseif ($svc.Label -eq 'The script') { 'script' } else { "$($svc.Label)|$status|$perm" }
+        if (-not $groups.Contains($key)) {
+            $cause = if ($switchName) { "Skipped with $switchName" }
+            elseif ($svc.Label -eq 'The script') { 'A check stopped with an error' }
+            elseif ($status -gt 0) { Get-FailureCause $status }
+            elseif ($detail -match '^No access token') { 'No access token for this service' }
+            else { 'Not available (see each finding)' }
+            if ($perm) { $cause += ", missing $perm" }
+            $todo = ''
+            if ($switchName) { $todo = "Run again without $switchName to verify these findings, or leave it out on purpose and treat them as unknown." }
+            elseif ($svc.Label -eq 'The script') { $todo = 'Read the Detail of each finding. If it repeats, report it with api-log.csv (run with -Redact first).' }
+            elseif ($status -gt 0 -or $detail -match '^No access token') { $todo = Get-FailureHint $svc.Host $status $errText }
+            if (-not $todo) { $todo = 'Read the Detail of each finding: it says what could not be read and what to check.' }
+            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo; Kind = 'Not verified' }
+        }
+        $g = $groups[$key]
+        $g.Findings++
+        if (-not $g.Ids.Contains([string]$f.Id)) { [void]$g.Ids.Add([string]$f.Id) }
+    }
+    # A scan limit that bit is a cause of its own: the findings of the capped step cover only part of the tenant, and one parameter changes that.
+    foreach ($r in $capped) {
+        $units = Get-CoverageUnitText $r.Unit $r.Total
+        $g = [pscustomobject]@{ Service = 'Scan limit'; Cause = "Capped by -$($r.Parameter) $($r.Cap): $($r.Step) covered $($r.Scanned) of $($r.Total) $units"; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $r.WhatToDo; Kind = 'Scan limit' }
+        foreach ($f in @($script:Findings | Where-Object { $_.Coverage -and ([string]$_.Coverage).IndexOf($r.Note, [StringComparison]::Ordinal) -ge 0 })) {
+            $g.Findings++
+            if (-not $g.Ids.Contains([string]$f.Id)) { [void]$g.Ids.Add([string]$f.Id) }
+        }
+        $groups["limit|$($r.Key)"] = $g
+    }
+    $rank = 0
+    return @($groups.Values | Sort-Object @{ Expression = 'Findings'; Descending = $true }, Service, Cause | ForEach-Object {
+            $rank++
+            $ids = @($_.Ids | Sort-Object { [version]($_ + '.0') })
+            [pscustomobject]@{ Rank = $rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = $ids; Checks = (@($ids | Select-Object -First 12) -join ', ') + $(if ($ids.Count -gt 12) { ", and $($ids.Count - 12) more" } else { '' }); WhatToDo = $_.WhatToDo; Kind = $_.Kind }
+        })
+}
+
+# The same list for the console: the five groups that add the most coverage, one line each, with what to do.
+function Write-CoverageGapSummary {
+    param($Gaps)
+    $gaps = @($Gaps | Where-Object { $null -ne $_ })
+    if ($gaps.Count -eq 0) { return }
+    $total = 0; $limited = 0
+    foreach ($g in $gaps) { if ($g.PSObject.Properties['Kind'] -and $g.Kind -eq 'Scan limit') { $limited += [int]$g.Findings } else { $total += [int]$g.Findings } }
+    if ($limited -eq 0) { Write-Information "Coverage: $total finding(s) are Not verified, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue }
+    elseif ($total -eq 0) { Write-Information "Coverage: $limited finding(s) cover only part of the tenant because of a scan limit, for $($gaps.Count) reason(s). Raising the first limits adds the most:" -InformationAction Continue }
+    else { Write-Information "Coverage: $total finding(s) are Not verified and $limited cover only part of the tenant because of a scan limit, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue }
+    foreach ($g in @($gaps | Select-Object -First 5)) {
+        Write-Information "  $($g.Rank). $($g.Service), $($g.Cause): $($g.Findings) finding(s) ($($g.Checks)). $(ConvertTo-ConsoleText $g.WhatToDo 260)" -InformationAction Continue
+    }
+    if ($gaps.Count -gt 5) { Write-Information "  ... and $($gaps.Count - 5) more reason(s)." -InformationAction Continue }
+    Write-Information '  The full list is under Appendix > Getting more coverage in the report and in run-summary.json (CoverageGaps).' -InformationAction Continue
+}
+
+# ------------------------------------------------------------------ exit code gate (-FailOn)
+# Open gaps are Fail and Warning findings that are not accepted risks (an accepted risk has the status Accepted). A Not verified finding is unknown, not a gap, so it
+# never fails the gate on its own; an unrated tenant (too few scored checks) is its own result, so a pipeline never reads "no gaps" from a run that verified almost nothing.
+function Get-RunGate {
+    param([string]$Level, $Overall)
+    if (-not $Level -or $Level -eq 'None') {
+        return [pscustomobject]@{ FailOn = 'None'; Enabled = $false; Passed = $true; ExitCode = 0; OpenGaps = 0; Critical = 0; High = 0; Medium = 0; Low = 0; Reason = '' }
+    }
+    $limit = [array]::IndexOf($SeverityOrder, $Level)
+    $hits = @($script:Findings | Where-Object {
+            $rank = [array]::IndexOf($SeverityOrder, [string]$_.Severity)
+            $_.Status -in @('Fail', 'Warning') -and $rank -ge 0 -and $rank -le $limit
+        })
+    $by = @{}
+    foreach ($s in $SeverityOrder) { $by[$s] = @($hits | Where-Object { $_.Severity -eq $s }).Count }
+    $code = 0
+    $reason = "No open gap at $Level or higher."
+    if ($hits.Count -gt 0) {
+        $code = 2
+        $parts = @($SeverityOrder | Where-Object { $by[$_] -gt 0 } | ForEach-Object { "$($by[$_]) $_" })
+        $reason = "$($hits.Count) open gap(s) at $Level or higher ($($parts -join ', '))."
+    }
+    elseif (-not $Overall.Rated) {
+        $code = 3
+        $reason = "The tenant could not be rated: only $($Overall.Scored) check(s) returned a result, so no gap at $Level or higher does not mean there is none."
+    }
+    return [pscustomobject]@{ FailOn = $Level; Enabled = $true; Passed = ($code -eq 0); ExitCode = $code; OpenGaps = $hits.Count; Critical = $by['Critical']; High = $by['High']; Medium = $by['Medium']; Low = $by['Low']; Reason = $reason }
+}
+
+# Says how the gate ended and sets the exit code. Without -FailOn nothing is printed and the script ends as it always did.
+function Exit-RunGate {
+    param($Gate)
+    if (-not $Gate -or -not $Gate.Enabled) { return }
+    $verdict = switch ($Gate.ExitCode) { 0 { 'passed' } 2 { 'FAILED' } default { 'could not decide' } }
+    Write-Information "Gate (-FailOn $($Gate.FailOn)): $verdict. $($Gate.Reason) Exit code $($Gate.ExitCode)." -InformationAction Continue
+    # A scan limit is a coverage gap, not a gap in the tenant, so it never changes the exit code; the line says the verdict covers only what was scanned.
+    $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($capped.Count -gt 0) { Write-Information "Gate note: $($capped.Count) scan limit(s) were reached, so the verdict covers only what was scanned (see the Coverage lines above and run-summary.json, Coverage)." -InformationAction Continue }
+    exit $Gate.ExitCode
 }
 
 # Compares this run with a previous run folder (or its findings.json): new, resolved, improved, regressed.
@@ -7044,8 +7419,58 @@ function ConvertTo-SlimFinding {
     }
 }
 
+# The scan coverage of a run as a set by key, from the records of this run or the Coverage block of an earlier run-summary.json.
+function ConvertTo-CoverageSet {
+    param($Records)
+    $set = @{}
+    foreach ($r in @($Records | Where-Object { $null -ne $_ })) {
+        $key = [string](Get-Prop $r 'Key' '')
+        if (-not $key) { continue }
+        $set[$key] = [pscustomobject]@{
+            Key = $key; Step = [string](Get-Prop $r 'Step' ''); Unit = [string](Get-Prop $r 'Unit' 'environment'); Scanned = [int](Get-Prop $r 'Scanned' 0); Total = [int](Get-Prop $r 'Total' 0)
+            Cap = [int](Get-Prop $r 'Cap' 0); Parameter = [string](Get-Prop $r 'Parameter' ''); Truncated = [bool](Get-Prop $r 'Truncated' $false); Legacy = $false
+        }
+    }
+    return $set
+}
+
+# A run summary from before coverage was recorded still names the caps it ran with. They only say how many environments a step could cover at most.
+function Get-LegacyCoverageSet {
+    param($Parameters)
+    $set = @{}
+    if ($null -eq $Parameters) { return $set }
+    $map = [ordered]@{ 'dataverse' = 'MaxDataverseEnvironments'; 'environment-settings' = 'MaxEnvironmentSettingsCalls'; 'managed-environment-settings' = 'MaxEnvironmentSettingsCalls'; 'credit-entitlements' = 'MaxEntitlementEnvironments'; 'app-sharing' = 'MaxAppSharingEnvironments' }
+    foreach ($key in $map.Keys) {
+        $cap = [int](Get-Prop $Parameters $map[$key] 0)
+        if ($cap -gt 0) { $set[$key] = [pscustomobject]@{ Key = $key; Step = ''; Unit = 'environment'; Scanned = 0; Total = 0; Cap = $cap; Parameter = $map[$key]; Truncated = $false; Legacy = $true } }
+    }
+    return $set
+}
+
+# What changed in scan coverage between the previous run and this one. A step that covered more or fewer environments finds more or fewer problems for that reason alone.
+function Get-CoverageChangeNote {
+    param($Previous, $Current)
+    $notes = New-Object System.Collections.ArrayList
+    if ($null -eq $Previous -or $null -eq $Previous.Coverage -or $null -eq $Current.Coverage) { return @() }
+    foreach ($key in @($Current.Coverage.Keys | Sort-Object)) {
+        $c = $Current.Coverage[$key]
+        if (-not $Previous.Coverage.ContainsKey($key)) { continue }
+        $p = $Previous.Coverage[$key]
+        $units = Get-CoverageUnitText $c.Unit 2
+        if ($p.Legacy) {
+            if ($p.Cap -gt 0 -and $c.Scanned -gt $p.Cap) {
+                [void]$notes.Add("Coverage changed between runs: the previous run limited this step to $($p.Cap) $units (-$($p.Parameter) $($p.Cap)) and this run covered $($c.Scanned) of $($c.Total), so findings from the additional $units show up as new problems. That is a difference in coverage, not drift. Step: $($c.Step).")
+            }
+        }
+        elseif (($p.Truncated -or $c.Truncated) -and ($p.Scanned -ne $c.Scanned -or $p.Total -ne $c.Total)) {
+            [void]$notes.Add("Coverage changed between runs: $($c.Step) covered $($p.Scanned) of $($p.Total) $units in the previous run and $($c.Scanned) of $($c.Total) $units now, so findings from $units that only one of the runs scanned show up as new problems or as no longer reported. That is a difference in coverage, not drift.")
+        }
+    }
+    return @($notes)
+}
+
 function ConvertTo-RunSnapshot {
-    param([string]$Name, $When, [string]$Version, [string]$Tenant, [string]$Customer, [bool]$Redacted, $Findings, $Kpis, $ApiTotal, $ApiOk, [string]$Scope, $Envs, $Agents, $Tables, [bool]$IsCurrent)
+    param([string]$Name, $When, [string]$Version, [string]$Tenant, [string]$Customer, [bool]$Redacted, $Findings, $Kpis, $ApiTotal, $ApiOk, [string]$Scope, $Envs, $Agents, $Tables, [bool]$IsCurrent, $Coverage = $null)
     $rows = @($Findings)
     $overall = Get-OverallStats -Findings $rows
     $entries = @(Get-ActionList -Findings $rows)
@@ -7056,7 +7481,7 @@ function ConvertTo-RunSnapshot {
         Score = $overall.Score; Band = $overall.Band.Name; BandKey = $overall.Band.Key; Rated = $overall.Rated; Provisional = $overall.Provisional
         Counts = $overall.Counts; Total = $overall.Total; Fix = (Get-FixSummary -Entries $entries -Rated ([bool]$overall.Rated)); AreaScore = $areaScore
         Kpis = $Kpis; ApiTotal = [int]$ApiTotal; ApiOk = [int]$ApiOk; Scope = $Scope
-        Findings = $rows; Envs = $Envs; Agents = $Agents; Tables = $Tables
+        Findings = $rows; Envs = $Envs; Agents = $Agents; Tables = $Tables; Coverage = $Coverage
     }
 }
 
@@ -7126,9 +7551,11 @@ function Read-RunSnapshot {
     $par = Get-Prop $s 'Parameters' $null
     $flags = @{}
     foreach ($n in @('SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'SkipDataverse', 'SkipDeepScan', 'SkipUsage')) { $flags[$n] = [bool](Get-Prop $par $n $false) }
+    $covBlock = Get-Prop $s 'Coverage' $null
+    $covSet = if ($null -ne $covBlock) { ConvertTo-CoverageSet $covBlock } else { Get-LegacyCoverageSet $par }
     $snap = ConvertTo-RunSnapshot -Name $Candidate.Name -When $Candidate.When -Version ([string](Get-Prop $s 'ScriptVersion' '')) -Tenant $Candidate.Tenant -Customer ([string](Get-Prop $s 'Customer' '')) -Redacted $false `
         -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' ''))) `
-        -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false
+        -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false -Coverage $covSet
     return [pscustomobject]@{ Snapshot = $snap; Problem = '' }
 }
 
@@ -7371,7 +7798,7 @@ function Get-DriftModel {
     param([string]$Dir, $Current)
     $model = [pscustomobject]@{
         Root = ''; Looked = 0; Used = 0; Skipped = @(); Runs = @($Current); Current = $Current; Previous = $null; First = $null
-        Events = @(); Latest = @(); History = @(); Kpis = @(); Areas = @(); Recurring = @(); Tables = @(); Notes = @()
+        Events = @(); Latest = @(); History = @(); Kpis = @(); Areas = @(); Recurring = @(); Tables = @(); Notes = @(); CoverageNotes = @()
     }
     $root = Get-HistoryRoot -Dir $Dir
     $model.Root = $root
@@ -7469,7 +7896,9 @@ function Get-DriftModel {
     $scopes = @($runs | ForEach-Object { $_.Scope } | Select-Object -Unique)
     if ($model.Previous.Scope -ne $Current.Scope) { [void]$notes.Add("This run and the previous run covered a different scope ($($Current.Scope) now, $($model.Previous.Scope) before), so a change in what could be verified is not drift.") }
     elseif ($scopes.Count -gt 1) { [void]$notes.Add('Some earlier runs covered a different scope (see the Scope column of the run history), so a change in what could be verified is not drift.') }
-    $model.Notes = @($notes)
+    $coverageNotes = @(Get-CoverageChangeNote -Previous $model.Previous -Current $Current)
+    $model.CoverageNotes = $coverageNotes
+    $model.Notes = @($coverageNotes) + @($notes)
     return $model
 }
 
@@ -7909,9 +8338,20 @@ function Resolve-OwnerLabel {
 function ConvertTo-CellText {
     param($Value)
     if ($null -eq $Value) { return '' }
+    # Plain text is by far the most common cell. The helpers below only change the shapes they handle (a US-format date time, an ISO timestamp, an account ID), so
+    # a string that cannot have one of those shapes is returned without calling them; this runs for every cell of every table in every report.
+    if ($Value -is [string]) {
+        $s = $Value
+        $n = $s.Length
+        if (($n -eq 19 -or $n -eq 20) -and $s[2] -eq '/') { $s = ConvertTo-IsoText $s; $n = $s.Length }
+        if ($n -ge 16 -and $s[4] -eq '-' -and $s -match '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}') { return $s.Substring(0, 10) }
+        if ($n -eq 36) { return (Resolve-OwnerLabel $s) }
+        return $s
+    }
     if ($Value -is [bool]) { return $(if ($Value) { 'Yes' } else { 'No' }) }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) { return [string]$Value }
     if ($Value -is [datetime]) { return $Value.ToString('yyyy-MM-dd') }
-    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) { return (@($Value | ForEach-Object { ConvertTo-CellText $_ }) -join '; ') }
+    if ($Value -is [System.Collections.IEnumerable]) { return (@($Value | ForEach-Object { ConvertTo-CellText $_ }) -join '; ') }
     $s = ConvertTo-IsoText ([string]$Value)
     if ($s -match '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}') { return $s.Substring(0, 10) }
     return (Resolve-OwnerLabel $s)
@@ -7975,25 +8415,32 @@ function Format-HtmlTable {
     [void]$sb.Append("<div class='tablewrap'><table class='data sortable $Class'$lim><thead><tr>")
     foreach ($c in $Columns) { [void]$sb.Append("<th scope='col'>$(Format-Html $c)</th>") }
     [void]$sb.Append('</tr></thead><tbody>')
+    # What each column is, decided once instead of for every cell; cell text is encoded directly because a table can hold thousands of cells.
+    $isHtml = @($Columns | ForEach-Object { [bool]($HtmlColumns -contains $_) })
+    $isBar = @($Columns | ForEach-Object { [bool]($BarColumn -and $_ -eq $BarColumn -and $max -gt 0) })
+    $isChip = @($Columns | ForEach-Object { [bool]($ChipColumns -contains $_) })
+    $isWide = @($Columns | ForEach-Object { [bool]($WideColumns -contains $_) })
+    $width = $Columns.Count
     $i = 0
     foreach ($r in $items) {
         $i++
         $x = if ($limited -and $i -gt $Limit) { " class='xrow'" } else { '' }
         [void]$sb.Append("<tr$x>")
-        foreach ($c in $Columns) {
-            $raw = $r.$c
+        for ($k = 0; $k -lt $width; $k++) {
+            $raw = $r.($Columns[$k])
+            if ($isHtml[$k]) { [void]$sb.Append("<td>$raw</td>"); continue }
             $txt = ConvertTo-CellText $raw
-            if ($HtmlColumns -contains $c) { [void]$sb.Append("<td>$raw</td>") }
-            elseif ($BarColumn -and $c -eq $BarColumn -and $max -gt 0) {
+            $enc = [System.Net.WebUtility]::HtmlEncode($txt)
+            if ($isBar[$k]) {
                 $v = 0.0
                 [void][double]::TryParse([string]$raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)
                 $pct = [int][math]::Round(100 * $v / $max, 0)
                 if ($v -gt 0 -and $pct -lt 3) { $pct = 3 }
-                [void]$sb.Append("<td class='barcell' data-v='$v'><span class='bar'><i style='width:$pct%'></i></span><b>$(Format-Html $txt)</b></td>")
+                [void]$sb.Append("<td class='barcell' data-v='$v'><span class='bar'><i style='width:$pct%'></i></span><b>$enc</b></td>")
             }
-            elseif ($ChipColumns -contains $c -and $txt) { [void]$sb.Append("<td><span class='chip r-$(Format-Html $txt)'>$(Format-Html $txt)</span></td>") }
-            elseif ($WideColumns -contains $c) { [void]$sb.Append("<td class='wide'>$(Format-Html $txt)</td>") }
-            else { [void]$sb.Append("<td>$(Format-Html $txt)</td>") }
+            elseif ($isChip[$k] -and $txt) { [void]$sb.Append("<td><span class='chip r-$enc'>$enc</span></td>") }
+            elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
+            else { [void]$sb.Append("<td>$enc</td>") }
         }
         [void]$sb.Append('</tr>')
     }
@@ -8840,6 +9287,7 @@ function Format-FindingCard {
     if ($F.Value) { $found += "<p>$(Format-Html $F.Value)</p>" }
     if ($F.Detail) { $found += "<p class='small'>$(Format-Html $F.Detail)</p>" }
     if (-not $found) { $found = "<p class='small'>No further detail.</p>" }
+    if ($F.Coverage) { $found += "<p class='small covnote'><b>Coverage:</b> $(Format-Html $F.Coverage) This finding does not cover the rest.</p>" }
     $one = if ($hasRec) { '' } else { ' one' }
     [void]$sb.Append("<div class='f-body$one'><div><div class='lbl'>What we found</div>$found</div>")
     if ($hasRec) {
@@ -8854,7 +9302,8 @@ function Format-FindingCard {
         $file = ''
         if ($F.EvidenceFile) { $file = " <a href='$(Format-Html $F.EvidenceFile)'>Open full list (CSV)</a>" }
         $trunc = if ($F.EvidenceCount -gt $shown.Count) { " Showing the first $($shown.Count) of $($F.EvidenceCount)." } else { '' }
-        [void]$sb.Append("<details class='ev'><summary>Evidence: $($F.EvidenceCount) row(s)</summary>$(Format-HtmlTable -Rows $shown -Columns $cols -Limit 12 -MoreLabel 'rows')<p class='small'>$trunc$file</p></details>")
+        $covEv = if ($F.Coverage) { "<b>$(Format-Html $F.Coverage)</b>" } else { '' }
+        [void]$sb.Append("<details class='ev'><summary>Evidence: $($F.EvidenceCount) row(s)</summary>$(Format-HtmlTable -Rows $shown -Columns $cols -Limit 12 -MoreLabel 'rows')<p class='small'>$covEv$trunc$file</p></details>")
     }
     if ($actionable -and $cl) {
         $extra = ''
@@ -8892,6 +9341,9 @@ function Write-Report {
     $envProfile = @(Get-EnvironmentProfile)
     $diff = Get-BaselineDiff -Path $BaselinePath
     $health = Get-ApiHealth
+    $gaps = @(Get-CoverageGap)
+    $script:CoverageGaps = $gaps
+    $script:RunGate = Get-RunGate -Level $FailOn -Overall $overall
     $manual = @($coverage | Where-Object { $_.Coverage -eq 'Manual' -or $_.Coverage -eq 'Attempted, unavailable' })
     $tenantLabel = if ($script:Auth.TenantGuid) { $script:Auth.TenantGuid } else { $TenantId }
     $exec = $null
@@ -8958,7 +9410,7 @@ function Write-Report {
                 -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod) `
                 -Envs $(if ($envProfile.Count -gt 0) { @(ConvertTo-CsvRowSet ($envProfile | Select-Object -Property $EnvProfileColumns)) } else { $null }) `
                 -Agents $(if ($agentRisk.Count -gt 0) { @(ConvertTo-CsvRowSet ($agentRisk | Select-Object -Property $AgentRiskColumns)) } else { $null }) `
-                -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true
+                -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true -Coverage (ConvertTo-CoverageSet @($script:CoverageRecords))
             $drift = Get-DriftModel -Dir $Dir -Current $curSnap
             $script:DriftModel = $drift
             if ($drift.Used -gt 0) {
@@ -8981,8 +9433,7 @@ function Write-Report {
     $m = @{
         Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
-        Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel
-    }
+        Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel    }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
     $exSummary = $null
@@ -9014,6 +9465,7 @@ function Write-Report {
             ConfigurationChanges = @($drift.Latest | Where-Object { $tableKinds -contains $_.Kind }).Count
             EnvironmentChanges = @($drift.Latest | Where-Object { $_.Kind -eq 'Environment' }).Count
             AgentChanges = @($drift.Latest | Where-Object { $_.Kind -eq 'Agent' }).Count
+            CoverageChanged = (@($drift.CoverageNotes).Count -gt 0)
         }
     }
     $policySummary = $null
@@ -9029,6 +9481,10 @@ function Write-Report {
         Redacted = [bool]$script:Redaction.Active
         PowerShell = $PSVersionTable.PSVersion.ToString()
         Scores = [ordered]@{ Overall = $overall.Score; Band = $overall.Band.Name; Capped = $overall.Band.Capped; Provisional = $overall.Provisional; ScoredChecks = $overall.Scored; CriticalGaps = $overall.CriticalFail }
+        Gate = [ordered]@{
+            FailOn = $script:RunGate.FailOn; Enabled = $script:RunGate.Enabled; Passed = $script:RunGate.Passed; ExitCode = $script:RunGate.ExitCode; OpenGaps = $script:RunGate.OpenGaps
+            Critical = $script:RunGate.Critical; High = $script:RunGate.High; Medium = $script:RunGate.Medium; Low = $script:RunGate.Low; Reason = $script:RunGate.Reason
+        }
         Counts = $summaryCounts
         Areas = @($areas | Select-Object Topic, Name, Section, Score, Band, Fail, Warning,         Pass, Info, Unavailable, Accepted)
         Kpis = $script:Kpi
@@ -9038,9 +9494,11 @@ function Write-Report {
         PolicyInventory = $policySummary
         Limitations = @($script:Limitations)
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
+        CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
+        Coverage = @($script:CoverageRecords | ForEach-Object { [ordered]@{ Key = $_.Key; Step = $_.Step; Unit = $_.Unit; Scanned = $_.Scanned; Total = $_.Total; Cap = $_.Cap; Parameter = $_.Parameter; Truncated = $_.Truncated; WhatToDo = $_.WhatToDo } })
         ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
-            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
+            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
@@ -9208,6 +9666,14 @@ function Get-HtmlPagedBody {
     return $sb.ToString()
 }
 
+# The scan limits that bit in this run, as a notice at the top of the summary: the findings of those steps describe only part of the tenant.
+function Get-HtmlCoverageNotice {
+    $caps = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($caps.Count -eq 0) { return '' }
+    $items = (@($caps | ForEach-Object { "<li>$(Format-Html $_.Summary) $(Format-Html $_.WhatToDo)</li>" })) -join ''
+    return "<div class='note covnote' role='note'><b>Coverage:</b> this run did not cover everything. The findings from these steps describe only part of the tenant.<ul>$items</ul></div>"
+}
+
 function Get-HtmlSummary {
     param($M)
     $o = $M.Overall
@@ -9307,7 +9773,7 @@ function Get-HtmlSummary {
     if ($lims.Count -gt 8) { $limHtml += "<details><summary class='small'>$($lims.Count - 8) more</summary><ul>" + ((@($lims | Select-Object -Skip 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul></details>' }
 
     return @"
-<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote
+<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote$(Get-HtmlCoverageNotice)
 <div class='grid g3'>
 <div class='box'><h3>Overall maturity</h3><div class='verdict b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><div><div class='big bandtxt'>$(Format-Html $o.Band.Name)</div>$cap<div class='small' style='margin-top:6px'>Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90+.</div></div></div><p class='headline'>$headline</p></div>
 <div class='box'><h3>Findings by status</h3><div class='donutbox'>$(Format-DonutSvg $c $o.Total)<ul class='legend'>$legend</ul></div></div>
@@ -10014,15 +10480,30 @@ function Get-HtmlAppendix {
 </tbody></table>
 '@)
     $hostRows = @($h.Hosts | Select-Object @{ n = 'Service'; e = { $_.Host } }, Calls, Succeeded, Failed, @{ n = 'Success rate'; e = { "$($_.SuccessRate)%" } })
+    $capRecords = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($capRecords.Count -gt 0) {
+        $covRows = @($script:CoverageRecords | Sort-Object @{ Expression = 'Truncated'; Descending = $true }, Step | ForEach-Object {
+                [pscustomobject]@{ Step = $_.Step; Covered = "$($_.Scanned) of $($_.Total) $(Get-CoverageUnitText $_.Unit $_.Total)"; Limit = $(if ($_.Truncated) { "-$($_.Parameter) $($_.Cap)" } else { 'None reached' }); 'What to do' = $(if ($_.Truncated) { $_.WhatToDo } else { 'Nothing: everything was covered.' }) }
+            })
+        [void]$sb.Append("<h3>Scan coverage</h3>" + (Get-HtmlCoverageNotice) + "<p class='small'>Each step with a scan limit, what it covered and the one change that covers more. Findings from a step that did not cover everything say so under What we found and above their evidence.</p>" + (Format-HtmlTable -Rows $covRows -Columns @('Step', 'Covered', 'Limit', 'What to do') -WideColumns @('What to do') -Class 'narrow'))
+    }
+    if (@($M.Gaps).Count -gt 0) {
+        $limitGaps = @($M.Gaps | Where-Object { $_.PSObject.Properties['Kind'] -and $_.Kind -eq 'Scan limit' })
+        $findingsHeader = if ($limitGaps.Count -gt 0) { 'Findings' } else { 'Not verified' }
+        $gapRows = @($M.Gaps | ForEach-Object { [pscustomobject]@{ '#' = $_.Rank; 'What is blocking' = "$($_.Service): $($_.Cause)"; $findingsHeader = $_.Findings; 'Checks' = $_.Checks; 'What to do' = $_.WhatToDo } })
+        $gapIntro = if ($limitGaps.Count -gt 0) { "The Not verified findings grouped by what blocked them, and the findings that cover only part of the tenant because of a scan limit, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward." } else { "The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward." }
+        [void]$sb.Append("<h3>Getting more coverage</h3><p class='small'>$gapIntro The service's own message for each refused call is under Why some data is missing below and in api-log.csv.</p>" + (Format-HtmlTable -Rows $gapRows -Columns @('#', 'What is blocking', $findingsHeader, 'Checks', 'What to do') -WideColumns @('What to do') -Limit 15 -MoreLabel 'reasons'))
+    }
     [void]$sb.Append("<h3>Data collection health</h3><p class='small'>$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is below and in api-log.csv (request IDs help when opening a support case).</p>")
     if ($hostRows.Count -gt 0) { [void]$sb.Append((Format-HtmlTable -Rows $hostRows -Columns @('Service', 'Calls', 'Succeeded', 'Failed', 'Success rate') -Class 'narrow')) }
     if (@($h.Causes).Count -gt 0) {
         $causeRows = @($h.Causes | Select-Object Host, Cause, Calls, @{ n = 'Example call'; e = { $_.Example } }, @{ n = 'Server message'; e = { Get-ShortText $_.Error 140 } }, @{ n = 'What to do'; e = { $_.WhatToDo } })
         [void]$sb.Append("<h3>Why some data is missing</h3>" + (Format-HtmlTable -Rows $causeRows -Columns @('Host', 'Cause', 'Calls', 'Example call', 'Server message', 'What to do') -Limit 15 -MoreLabel 'causes'))
     }
-    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
+    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = (Format-CapSetting $MaxDataverseEnvironments) }, @{ N = 'Environment settings calls (max)'; V = (Format-CapSetting $MaxEnvironmentSettingsCalls) }, @{ N = 'Credit entitlement environments (max)'; V = (Format-CapSetting $MaxEntitlementEnvironments) }, @{ N = 'App sharing environments (max)'; V = (Format-CapSetting $MaxAppSharingEnvironments) }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
+    $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
     $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }) }
@@ -10427,7 +10908,9 @@ function Get-HtmlDriftGlance {
         $net = "<p>Since the first run ($(Format-Html (Format-RunDate $first.When -DateOnly))): maturity $fs to $scoreNow, urgent and high-risk fixes $($first.Fix.UrgentOrHigh) to $($cur.Fix.UrgentOrHigh), recommended fixes $($first.Fix.Fixes) to $($cur.Fix.Fixes).</p>"
     }
     $range = "$($D.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
-    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$tileHtml$net</section>"
+    $covHtml = ''
+    if (@($D.CoverageNotes).Count -gt 0) { $covHtml = "<div class='note covnote' role='note'><b>Coverage:</b><ul>" + ((@($D.CoverageNotes | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul></div>' }
+    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$covHtml$tileHtml$net</section>"
 }
 
 function Get-HtmlDriftTrend {
@@ -11232,6 +11715,7 @@ function Get-DocxSummary {
     )
     [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Key results'))
     foreach ($n in @(Get-OfficeScoreNote $o)) { [void]$sb.Append((Get-DocxNote -Tone $n.Tone -Label $n.Label -Text $n.Text)) }
+    foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated })) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text "$($r.Summary) $($r.WhatToDo)")) }
     [void]$sb.Append((Get-DocxText (Get-OfficeHeadline $o) -Bold -After 120))
     if ($fix) {
         [void]$sb.Append((Get-DocxText $RiskMeaning[$fix.Level] -After 80))
@@ -11383,6 +11867,7 @@ function Get-DocxDrift {
     [void]$sb.Append((Get-DocxHeading 'Tenant configuration drift' 1))
     $range = "$($dm.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
     [void]$sb.Append((Get-DocxText "This run compared with $range of this tenant. Drift means a control that got worse, a new problem, or a change in the tenant's configuration. The full detail is in drift-history.csv and drift-changes.csv." -Style 'Lead'))
+    foreach ($n in @($dm.CoverageNotes)) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text ([string]$n))) }
     $scoreNow = if ($null -ne $cur.Score) { "$($cur.Score)%" } else { 'n/a' }
     $tiles = @(
         @{ Value = $scoreNow; Label = "Maturity score (previous run: $(if ($null -ne $prev.Score) { "$($prev.Score)%" } else { 'not rated' }))"; Tone = $cur.Band }
@@ -11403,7 +11888,7 @@ function Get-DocxDrift {
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 700 }, @{ Title = 'Control'; Width = 5500 }, @{ Title = 'Change'; Width = 2600 }, @{ Title = 'Severity'; Width = 1280 }) -Rows $rows -Caption 'Controls that got worse' -Description 'Controls whose result got worse since the previous run.'))
         if ($worse.Count -gt 20) { [void]$sb.Append((Get-DocxText "Showing the first 20 of $($worse.Count). Every change is in drift-changes.csv." -Style 'Small')) }
     }
-    foreach ($n in @($dm.Notes)) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Text ([string]$n))) }
+    foreach ($n in @($dm.Notes | Where-Object { @($dm.CoverageNotes) -notcontains $_ })) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Text ([string]$n))) }
     return $sb.ToString()
 }
 
@@ -11799,6 +12284,7 @@ function Get-DocxEvidenceTable {
     [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun "Evidence: $($F.EvidenceCount) row(s)" -Bold -Size 17 -Color $script:OfficeColor.Muted) -Style 'Label' -Chars 30))
     [void]$sb.Append((Get-DocxDataTable -Rows $shown -Columns $cols -MaxChars 110 -WideColumns @('Name', 'Agent', 'App', 'Flow', 'Detail', 'Value', 'Owner', 'Environment') -Size 16 -Caption "Evidence for $($F.Id) $($F.Title)" -Description "The first rows of evidence behind finding $($F.Id)."))
     $notes = @()
+    if ($F.Coverage) { $notes += [string]$F.Coverage }
     if ($F.EvidenceCount -gt $shown.Count) { $notes += "Showing the first $($shown.Count) of $($F.EvidenceCount) row(s)." }
     if ($all.Count -gt $cols.Count) { $notes += "$($all.Count - $cols.Count) more column(s) are in the CSV." }
     if ($F.EvidenceFile) { $notes += "Full list: $($F.EvidenceFile)" }
@@ -11831,6 +12317,7 @@ function Get-DocxFindingCard {
     [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun 'What we found') -Style 'Label' -BorderLeft $bar -Indent 160 -Chars 14))
     if ($found) { [void]$sb.Append((Get-DocxText $found -Style 'CardBody' -BorderLeft $bar -Max 1500)) }
     if ($F.Detail) { [void]$sb.Append((Get-DocxText $F.Detail -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted -Max 1500)) }
+    if ($F.Coverage) { [void]$sb.Append((Get-DocxText "Coverage: $($F.Coverage) This finding does not cover the rest." -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted -Max 600)) }
     if (-not $found -and -not $F.Detail) { [void]$sb.Append((Get-DocxText 'No further detail.' -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted)) }
     if ($F.Recommendation) {
         [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun 'Recommended action') -Style 'Label' -BorderLeft $bar -Indent 160 -Chars 18))
@@ -11981,6 +12468,25 @@ function Get-DocxAppendix {
         , @(@{ Text = 'Risk ratings'; Bold = $true; Fill = $oc.Soft }, 'Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.')
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 1500 }, @{ Title = ''; Width = 8580 }) -Rows $score -NoHeader -NoBand -Caption 'Severity, confidence and scoring'))
+    $capRecords = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($capRecords.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Scan coverage' 2))
+        foreach ($r in $capRecords) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text "$($r.Summary) $($r.WhatToDo)")) }
+        [void]$sb.Append((Get-DocxText 'Each step with a scan limit, what it covered and the one change that covers more.' -Style 'Small'))
+        $covRows = @($script:CoverageRecords | Sort-Object @{ Expression = 'Truncated'; Descending = $true }, Step | ForEach-Object {
+                , @(@{ Text = $_.Step; Max = 80 }, @{ Text = "$($_.Scanned) of $($_.Total) $(Get-CoverageUnitText $_.Unit $_.Total)"; Max = 80 }, @{ Text = $(if ($_.Truncated) { "-$($_.Parameter) $($_.Cap)" } else { 'None reached' }); Max = 80 }, @{ Text = $(if ($_.Truncated) { $_.WhatToDo } else { 'Nothing: everything was covered.' }); Max = 200 })
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Step'; Width = 2400 }, @{ Title = 'Covered'; Width = 2200 }, @{ Title = 'Limit'; Width = 2400 }, @{ Title = 'What to do'; Width = 3080 }) -Rows $covRows -Caption 'Scan coverage'))
+    }
+    if (@($M.Gaps).Count -gt 0) {
+        $limitGaps = @($M.Gaps | Where-Object { $_.PSObject.Properties['Kind'] -and $_.Kind -eq 'Scan limit' })
+        $findingsHeader = if ($limitGaps.Count -gt 0) { 'Findings' } else { 'Not verified' }
+        $gapIntro = if ($limitGaps.Count -gt 0) { 'The Not verified findings grouped by what blocked them, and the findings that cover only part of the tenant because of a scan limit, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward.' } else { 'The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward.' }
+        [void]$sb.Append((Get-DocxHeading 'Getting more coverage' 2))
+        [void]$sb.Append((Get-DocxText $gapIntro -Style 'Small'))
+        $gapRows = @($M.Gaps | Select-Object -First 15 | ForEach-Object { , @(@{ Text = $_.Rank; Align = 'right' }, @{ Text = "$($_.Service): $($_.Cause)"; Max = 160 }, @{ Text = $_.Findings; Align = 'right' }, @{ Text = $_.Checks; Max = 120 }, @{ Text = $_.WhatToDo; Max = 300 }) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 500; Align = 'right' }, @{ Title = 'What is blocking'; Width = 2500 }, @{ Title = $findingsHeader; Width = 900; Align = 'right' }, @{ Title = 'Checks'; Width = 1700 }, @{ Title = 'What to do'; Width = 4480 }) -Rows $gapRows -Caption 'Getting more coverage'))
+    }
     [void]$sb.Append((Get-DocxHeading 'Data collection health' 2))
     [void]$sb.Append((Get-DocxText "$($h.Ok) of $($h.Total) API calls succeeded. Failed calls produce Not verified findings rather than guesses. The full call log is in api-log.csv (request IDs help when opening a support case)." -Style 'Small'))
     $hostRows = @($h.Hosts | ForEach-Object { , @($_.Host, @{ Text = $_.Calls; Align = 'right' }, @{ Text = $_.Succeeded; Align = 'right' }, @{ Text = $_.Failed; Align = 'right' }, @{ Text = "$($_.SuccessRate)%"; Align = 'right' }) })
@@ -12002,10 +12508,13 @@ function Get-DocxAppendix {
         , @('Authentication method', $AuthMethod)
         , @('Report formats', $formats)
         , @('API request timeout (seconds)', "$script:ApiTimeoutSeconds")
+        , @('Exit code gate (-FailOn)', $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }))
         , @('Look-back (days)', "$UsageLookbackDays")
         , @('Stale after (days)', "$StaleDays")
-        , @('Dataverse environments scanned (max)', "$MaxDataverseEnvironments")
-        , @('Environment settings calls (max)', "$MaxEnvironmentSettingsCalls")
+        , @('Dataverse environments scanned (max)', (Format-CapSetting $MaxDataverseEnvironments))
+        , @('Environment settings calls (max)', (Format-CapSetting $MaxEnvironmentSettingsCalls))
+        , @('Credit entitlement environments (max)', (Format-CapSetting $MaxEntitlementEnvironments))
+        , @('App sharing environments (max)', (Format-CapSetting $MaxAppSharingEnvironments))
         , @('Flow run sample (max flows)', "$FlowRunSampleLimit")
         , @('Agent components per environment (max)', "$MaxAgentComponentsPerEnvironment")
         , @('Flow definitions per environment (max)', "$MaxFlowDefinitionsPerEnvironment")
@@ -12486,6 +12995,7 @@ function Add-PptxSummarySlide {
     $shapes = Get-PptxGauge -X 0.8 -Y 1.5 -Size 4.4 -Score $o.Score -Band $o.Band.Name -Tone $o.Band.Name
     $under = (Get-PptxText 'Overall maturity' -Size 12 -Bold -Color $oc.Muted -Align 'ctr' -After 4) + (Get-PptxText (Get-OfficeHeadline $o) -Size 14 -Bold -Color $oc.Ink -Align 'ctr' -After 6 -Max 230)
     foreach ($n in @(Get-OfficeScoreNote $o)) { $under += Get-PptxText "$($n.Label) $($n.Text)" -Size 11 -Color $oc.Muted -Align 'ctr' -Max 200 }
+    foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated } | Select-Object -First 2)) { $under += Get-PptxText "Coverage. $($r.Summary) $($r.WhatToDo)" -Size 11 -Color $oc.Ink -Align 'ctr' -Max 220 }
     $shapes += Get-PptxShape -X 0.8 -Y 3.85 -W 4.4 -H 2.9 -Name 'Headline' -Paras $under -TextBox -Inset 0
     $open = [int]$o.Counts.Fail + [int]$o.Counts.Warning
     $tiles = @(
@@ -13006,6 +13516,7 @@ function Add-PptxCoverageSlide {
     for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 3.0 -W 2.9 -H 1.3 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
     $lims = @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] } | Select-Object -First 4)
     $body = Get-PptxText 'Limitations to keep in mind' -Size 13 -Bold -Color $oc.Ink -After 4
+    foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated } | Select-Object -First 3)) { $body += Get-PptxText "Coverage: $($r.Summary) $($r.WhatToDo)" -Size 11 -Bold -Color $oc.Ink -After 3 -Bullet -Max 230 }
     $body += Get-PptxText 'Point-in-time, read-only snapshot. A pass means the specific test passed, not that the whole checklist item is met.' -Size 11 -Color $oc.Ink -After 3 -Bullet -Max 200
     foreach ($l in $lims) { $body += Get-PptxText "$($l.Area): $($l.Text)" -Size 11 -Color $oc.Ink -After 3 -Bullet -Max 210 }
     $shapes += Get-PptxShape -X 0.55 -Y 4.55 -W 12.23 -H 2.3 -Name 'Limitations' -Paras $body -TextBox -Inset 0
@@ -14107,8 +14618,11 @@ function Invoke-Review {
         param([string]$Label, [string]$FailId, [scriptblock]$Action)
         Write-Host "Checking: $Label" -ForegroundColor Cyan
         $script:StepConfidence = 'Configuration'
+        Clear-StepCoverage
         try { & $Action }
         catch { Add-Finding -Id $FailId -Title "Check failed: $Label" -Status Unavailable -Detail $_.Exception.Message -Source 'script' }
+        Write-StepCoverageEnd
+        Clear-StepCoverage
         $script:StepConfidence = 'Configuration'
     }
 
@@ -14160,6 +14674,7 @@ function Invoke-Review {
             Invoke-Step 'flow definitions (Dataverse)' '8.2' { Test-DeepFlows -EnvMap $envMap }
         }
         Invoke-Step 'agent access control and sign-in (Dataverse)' '9.1' { Test-AgentAccessControl -EnvMap $envMap -AgentView $agentView }
+        Write-CoverageEnd 'dataverse' -Announce
     }
 
     Add-TokenScopeLimitation
@@ -14189,6 +14704,7 @@ function Invoke-Review {
     Write-Host "Done. Fail=$($c.Fail) Warning=$($c.Warning) Pass=$($c.Pass) Info=$($c.Info) Unavailable=$($c.Unavailable)$(if ($script:ExceptionsLoaded) { " Accepted=$($c.Accepted)" })" -ForegroundColor Green
     $matText = if ($ov.Rated) { "$($ov.Band.Name) ($($ov.Score)%)$(if ($ov.Provisional) { ', provisional' })" } else { "not rated (only $($ov.Scored) check(s) returned a result)" }
     Write-Host "Maturity: $matText; Critical gaps: $($ov.CriticalFail); High gaps: $($ov.HighFail)" -ForegroundColor Green
+    Write-CoverageGapSummary $script:CoverageGaps
     if ($html) { Write-Host "Report: $html" }
     if ($script:OfficeFiles.Contains('Docx')) { Write-Information "Word report: $($script:OfficeFiles['Docx'])" -InformationAction Continue }
     if ($script:OfficeFiles.Contains('Pptx')) { Write-Information "PowerPoint deck: $($script:OfficeFiles['Pptx'])" -InformationAction Continue }
@@ -14221,6 +14737,7 @@ function Invoke-Review {
         if ($first) { Start-Process $first }
         foreach ($p in @($script:ExtraReports.Values)) { Start-Process $p }
     }
+    Exit-RunGate $script:RunGate
 }
 
 if (-not $env:PPCS_DOTSOURCE) { Invoke-Review }
