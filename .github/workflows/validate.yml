@@ -106,6 +106,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-StepProgress.ps1
 
+      - name: Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code
+        shell: pwsh
+        run: .\tools\Test-EnvironmentCoverage.ps1
+
       - name: The whole review runs end to end against a mock tenant, writes consistent files, redacts and exits as -FailOn says
         shell: pwsh
         timeout-minutes: 15
@@ -123,6 +127,10 @@ jobs:
       - name: The Word report and the PowerPoint deck are valid, safe and match the report
         shell: pwsh
         run: .\tools\Test-OfficeReports.ps1
+
+      - name: The Data policies page, its CSV files and its Word and PowerPoint sections behave as expected
+        shell: pwsh
+        run: .\tools\Test-DataPolicyPage.ps1
 
   # The one place that runs Windows PowerShell 5.1: the script still supports it, so a small set of tests checks the code that exists only for that edition.
   # Every smoke test is also run on PowerShell 7 above. The tests in this job must not carry '#requires -Version 7.0' (see tools\Test-TestPolicy.ps1).

@@ -53,6 +53,11 @@
     with this run's and writes a tenant configuration drift report (drift-report.html): score and risk trends, controls that got
     worse, tenant setting, data policy, admin role, environment and agent changes, and KPI and area trends.
 
+    The report also has a Data policies page (with a matching Word section, PowerPoint slides and six data-policy CSV files): every data
+    policy (DLP) and advanced connector policy (ACP), where each one is assigned, each one's settings, the policies that apply to every
+    environment and how each policy treats each connector. ACPs are read with one optional extra call on the Power Platform API host
+    (governance/ruleBasedPolicies and its assignments); the page adds no finding and changes no score.
+
     Primary data source : Power Platform API (https://api.powerplatform.com)
         - Inventory (Resource Query)            apps, flows, agents, sites, environments, connectors
         - Environment Management                environments, settings, environment groups, backups
@@ -194,8 +199,9 @@
     With Critical, High, Medium or Low the script exits with code 2 when the review found at least one open gap (a Fail or Warning that is not an
     accepted risk) of that severity or higher, and with code 3 when it found none but could not rate the tenant (fewer than 10 scored checks, so
     "no gaps" would mean nothing). It exits with 0 otherwise. An unhandled error still exits with 1. The console and run-summary.json (Gate) say which
-    findings counted. Not verified findings never fail the gate; see the Coverage lines and Appendix > Getting more coverage for them. Every report and
-    data file is written before the script exits.
+    findings counted. Not verified findings never fail the gate; see the Coverage lines and Appendix > Getting more coverage for them. A scan limit that
+    cut a step short (for example -MaxDataverseEnvironments 10) is a coverage gap, not a gap in the tenant, so it does not change the exit code either:
+    the gate judges only what was scanned, and the console says so (Gate note). Every report and data file is written before the script exits.
 
 .PARAMETER CheckpointPath
     Opt-in. A folder where the run saves its results after the inventory and after every step, so an interrupted run (a closed window, a lost connection, Ctrl+C)
@@ -270,7 +276,8 @@
     administrator, maker or transcript role are always read in full, and access teams are only counted. Default 500.
 
 .PARAMETER MaxEntitlementEnvironments
-    Environments whose Copilot credit entitlements are read. Default 100.
+    Environments whose Copilot credit entitlements are read, default then production then sandbox first. Default 0, which reads all of them. A limit that
+    bites is reported on the console, in the report and in run-summary.json (Coverage).
 
 .PARAMETER UsageLookbackDays
     Look-back in days for credit consumption and flow runs. Default 30.
@@ -279,17 +286,21 @@
     Cloud flows sampled for run history. Default 100. Use 0 to skip run history.
 
 .PARAMETER MaxAppSharingEnvironments
-    Environments (those with the most apps) whose app sharing counts are read. Default 25.
+    Environments (those with the most apps first) whose app sharing counts are read. Default 0, which reads all of them.
 
 .PARAMETER TopN
     Rows in each top-N list. Default 15.
 
 .PARAMETER MaxDataverseEnvironments
-    Environments scanned in Dataverse, default then production then sandbox first. Default 10. A capped scan is
-    labeled Sample.
+    Environments scanned in Dataverse, default then production then sandbox first. Default 0, which scans all of them. Each environment takes about
+    thirty calls, one after the other, so a large tenant takes a while: the console says so up front and each step prints its progress. Use a number
+    to limit the scan. A limit that bites labels the findings Sample and is reported on the console (at the start and the end of the Dataverse checks),
+    on every affected finding, under Getting more coverage and in run-summary.json (Coverage), with the value that scans everything (0). It never
+    changes the exit code (see -FailOn).
 
 .PARAMETER MaxEnvironmentSettingsCalls
-    Environments whose management settings and Managed Environment settings are read. Default 200.
+    Environments whose management settings and Managed Environment settings are read, default then production then sandbox first. Default 0, which
+    reads all of them.
 
 .PARAMETER DefaultEnvironmentAssetWarnThreshold
     Number of apps, flows, agents and sites in the default environment above which it is flagged. Default 25.
@@ -396,13 +407,13 @@ param(
     [int]$MaxAgentComponentsPerEnvironment = 2000,
     [int]$MaxFlowDefinitionsPerEnvironment = 300,
     [int]$MaxTeamsPerEnvironment = 500,
-    [int]$MaxEntitlementEnvironments = 100,
+    [ValidateRange(0, 2147483647)][int]$MaxEntitlementEnvironments = 0,
     [int]$UsageLookbackDays = 30,
     [int]$FlowRunSampleLimit = 100,
-    [int]$MaxAppSharingEnvironments = 25,
+    [ValidateRange(0, 2147483647)][int]$MaxAppSharingEnvironments = 0,
     [int]$TopN = 15,
-    [int]$MaxDataverseEnvironments = 10,
-    [int]$MaxEnvironmentSettingsCalls = 200,
+    [ValidateRange(0, 2147483647)][int]$MaxDataverseEnvironments = 0,
+    [ValidateRange(0, 2147483647)][int]$MaxEnvironmentSettingsCalls = 0,
     [int]$StaleDays = 365,
     [int]$DefaultEnvironmentAssetWarnThreshold = 25,
     [int]$EvidenceRowLimit = 500,
@@ -857,6 +868,101 @@ function Add-Limitation {
     [void]$script:Limitations.Add([pscustomobject]@{ Area = $Area; Text = $Text })
 }
 
+# ---- scan coverage: how much of the environments each capped step covered
+# A cap of 0 means no cap. Every step that has a cap records what it covered (also when it covered everything), so the report, run-summary.json and the console
+# can say so; the records are written to run-summary.json (Coverage) and a capped one is listed under Getting more coverage.
+$script:CoverageRecords = New-Object System.Collections.ArrayList
+$script:StepCoverageNotes = @{}
+$script:StepCoverage = ''
+$script:StepCoverageKeys = New-Object System.Collections.ArrayList
+$script:ManyEnvironments = 25
+
+function Get-CapCount {
+    param([int]$Cap, [int]$Total)
+    if ($Cap -gt 0 -and $Cap -lt $Total) { return $Cap }
+    return $Total
+}
+
+# Default environment first, then production, then sandbox, then the rest, each group by name.
+function Get-EnvironmentScanOrder {
+    param($Environments)
+    return @($Environments | Sort-Object @{ Expression = { switch ($_.Type) { 'Default' { 0 } 'Production' { 1 } 'Sandbox' { 2 } default { 3 } } } }, Name, Id)
+}
+
+function Format-CapSetting {
+    param([int]$Value)
+    if ($Value -gt 0) { return [string]$Value }
+    return 'All'
+}
+
+function Get-CoverageUnitText {
+    param([string]$Unit, [int]$Count)
+    if ($Count -eq 1) { return $Unit }
+    return "${Unit}s"
+}
+
+# Records what a capped step covered and, the first time it is called for a step, tells the console. $Order says which ones come first when a cap bites.
+function Add-CoverageRecord {
+    param([string]$Key, [string]$Step, [string]$Unit = 'environment', [int]$Scanned, [int]$Total, [int]$Cap, [string]$Parameter, [string]$Order = '', [string]$Action = '', [switch]$Announce, [switch]$StepWide)
+    $units = Get-CoverageUnitText $Unit $Total
+    $truncated = ($Scanned -lt $Total)
+    $capText = if ($Cap -gt 0) { " (-$Parameter $Cap)" } else { '' }
+    if (-not $Action) { $Action = "To scan all of them, run with -$Parameter 0." }
+    $first = $true
+    foreach ($r in @($script:CoverageRecords)) { if ($r.Key -eq $Key) { $first = $false; [void]$script:CoverageRecords.Remove($r) } }
+    $rec = [pscustomobject]@{
+        Key = $Key; Step = $Step; Unit = $Unit; Scanned = $Scanned; Total = $Total; Cap = $Cap; Parameter = $Parameter; Truncated = $truncated
+        Summary = $(if ($truncated) { "$Step covered $Scanned of $Total $units$capText." } else { "$Step covered all $Total $units." })
+        Note = $(if ($truncated) { "Showing $Scanned of $Total $units$capText." } else { '' })
+        WhatToDo = $(if ($truncated) { $Action } else { '' })
+    }
+    [void]$script:CoverageRecords.Add($rec)
+    # The Dataverse checks come first, then the rest by name, so every report lists the limits in the same order.
+    $ordered = @($script:CoverageRecords | Sort-Object @{ Expression = { if ($_.Key -eq 'dataverse') { 0 } else { 1 } } }, Step)
+    $script:CoverageRecords.Clear()
+    foreach ($r in $ordered) { [void]$script:CoverageRecords.Add($r) }
+    if (-not $script:StepCoverageKeys.Contains($Key)) { [void]$script:StepCoverageKeys.Add($Key) }
+    # A step-wide note goes on every finding the step adds; any other note is passed to the findings it belongs to (Get-CoverageNote).
+    if ($StepWide) {
+        if ($truncated) { $script:StepCoverageNotes[$Key] = $rec.Note } else { $script:StepCoverageNotes.Remove($Key) }
+        $script:StepCoverage = (@($script:StepCoverageNotes.Keys | Sort-Object | ForEach-Object { $script:StepCoverageNotes[$_] }) -join ' ')
+    }
+    if ($first -and $truncated) {
+        $lead = if ($Order) { " $Order" } else { '' }
+        Write-Information "$Step will cover $Scanned of $Total $units$capText.$lead $Action" -InformationAction Continue
+    }
+    elseif ($first -and $Announce -and $Total -gt $script:ManyEnvironments) {
+        Write-Information "$Step will scan all $Total $units, one at a time. This can take a while in a large tenant, and each step prints its progress. To limit it, run with -$Parameter <n>." -InformationAction Continue
+    }
+}
+
+function Get-CoverageNote {
+    param([string]$Key)
+    $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq $Key })[0]
+    if ($rec) { return [string]$rec.Note }
+    return ''
+}
+
+# The closing line of a capped step.
+function Write-CoverageEnd {
+    param([string]$Key, [switch]$Announce)
+    $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq $Key })[0]
+    if (-not $rec) { return }
+    if ($rec.Truncated) { Write-Information "$($rec.Summary) $($rec.WhatToDo)" -InformationAction Continue }
+    elseif ($Announce -and $rec.Total -gt $script:ManyEnvironments) { Write-Information $rec.Summary -InformationAction Continue }
+}
+
+function Clear-StepCoverage {
+    $script:StepCoverageNotes.Clear()
+    $script:StepCoverage = ''
+    $script:StepCoverageKeys.Clear()
+}
+
+# After each step: the closing line of every capped scope the step touched. The Dataverse checks span many steps, so the main flow closes them once at the end.
+function Write-StepCoverageEnd {
+    foreach ($k in @($script:StepCoverageKeys)) { if ($k -ne 'dataverse') { Write-CoverageEnd $k } }
+}
+
 function Add-EnvFact {
     param([string]$EnvId, [string]$Name, $Value)
     $k = ([string]$EnvId).ToLower()
@@ -1191,7 +1297,7 @@ function Add-Finding {
         [Parameter(Mandatory)][ValidateSet('Pass', 'Fail', 'Warning', 'Info', 'Unavailable')][string]$Status,
         [string]$Value = '', [string]$Detail = '', [string]$Recommendation = '', [string]$Source = '',
         [string]$Severity, [object[]]$Evidence = @(), [string[]]$AlsoCovers = @(),
-        [ValidateSet('', 'Configuration', 'Sample', 'Heuristic')][string]$Confidence = '', [string]$RollupKey = ''
+        [ValidateSet('', 'Configuration', 'Sample', 'Heuristic')][string]$Confidence = '', [string]$RollupKey = '', [string]$Coverage
     )
     $topic = 0
     [void][int]::TryParse(($Id.Split('.')[0]), [ref]$topic)
@@ -1210,7 +1316,7 @@ function Add-Finding {
         TopicName = $TopicNames[$topic]; Title = $Title; Status = $Status; Severity = $sev
         AlsoCovers = @($AlsoCovers); Value = $Value; Detail = $Detail; Recommendation = $Recommendation; Source = $Source
         EvidenceCount = @($Evidence | Where-Object { $null -ne $_ }).Count; EvidenceFile = ''; Evidence = @($Evidence | Where-Object { $null -ne $_ })
-        Confidence = $conf; RollupKey = $RollupKey; AcceptedFrom = ''; Acceptance = $null
+        Confidence = $conf; RollupKey = $RollupKey; AcceptedFrom = ''; Acceptance = $null; Coverage = $(if ($PSBoundParameters.ContainsKey('Coverage')) { $Coverage } else { $script:StepCoverage })
     }
     [void]$script:Findings.Add($f)
 }
@@ -1753,12 +1859,13 @@ function Get-AiFeatureSettingRow {
 
 function Test-EnvironmentSettings {
     param($EnvMap)
-    $allDv = @($EnvMap.Values | Where-Object { $_.DataverseId })
-    $targets = @($allDv | Select-Object -First $MaxEnvironmentSettingsCalls)
+    $allDv = @(Get-EnvironmentScanOrder @($EnvMap.Values | Where-Object { $_.DataverseId }))
+    $targets = @($allDv | Select-Object -First (Get-CapCount $MaxEnvironmentSettingsCalls $allDv.Count))
     if ($targets.Count -eq 0) { return }
     $aiRows = New-Object System.Collections.ArrayList
+    Add-CoverageRecord -Key 'environment-settings' -Step 'Environment settings' -Scanned $targets.Count -Total $allDv.Count -Cap $MaxEnvironmentSettingsCalls -Parameter 'MaxEnvironmentSettingsCalls' -Order 'Default, production and sandbox environments come first.' -StepWide
     if ($allDv.Count -gt $targets.Count) {
-        Add-Limitation 'Environment settings' "Settings were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls)."
+        Add-Limitation 'Environment settings' "Settings were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls). To read all of them, run with -MaxEnvironmentSettingsCalls 0."
         $script:StepConfidence = 'Sample'
     }
     $rows = New-Object System.Collections.ArrayList
@@ -1921,10 +2028,14 @@ function Test-ManagedEnvironmentConfiguration {
     }
     else { $last = $list }
     # The list may leave out the settings; fall back to reading each managed environment on its own.
-    $missing = @($managed | Where-Object { -not $cfg.ContainsKey($_.Id) -or $null -eq (Get-Prop $cfg[$_.Id] 'settings.extendedSettings' $null) })
-    if ($missing.Count -gt $MaxEnvironmentSettingsCalls) { Add-Limitation 'Managed Environments' "Managed Environment settings were read for $MaxEnvironmentSettingsCalls of $($missing.Count) managed environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls)." }
-    $progress = Get-LoopProgress 'Managed Environment settings' @($missing | Select-Object -First $MaxEnvironmentSettingsCalls).Count
-    foreach ($e in ($missing | Select-Object -First $MaxEnvironmentSettingsCalls)) {
+    $missing = @(Get-EnvironmentScanOrder @($managed | Where-Object { -not $cfg.ContainsKey($_.Id) -or $null -eq (Get-Prop $cfg[$_.Id] 'settings.extendedSettings' $null) }))
+    $targets = @($missing | Select-Object -First (Get-CapCount $MaxEnvironmentSettingsCalls $missing.Count))
+    if ($missing.Count -gt 0) {
+        Add-CoverageRecord -Key 'managed-environment-settings' -Step 'Managed Environment settings' -Scanned $targets.Count -Total $missing.Count -Cap $MaxEnvironmentSettingsCalls -Parameter 'MaxEnvironmentSettingsCalls' -Order 'Default, production and sandbox environments come first.' -StepWide
+    }
+    if ($missing.Count -gt $targets.Count) { Add-Limitation 'Managed Environments' "Managed Environment settings were read for $($targets.Count) of $($missing.Count) managed environments (-MaxEnvironmentSettingsCalls $MaxEnvironmentSettingsCalls). To read all of them, run with -MaxEnvironmentSettingsCalls 0." }
+    $progress = Get-LoopProgress 'Managed Environment settings' $targets.Count
+    foreach ($e in $targets) {
         Step-LoopProgress $progress
         $d = Invoke-Api -Name "BAP: environment ($($e.Name))" -Uri "https://$BapApiHost/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$($e.Id)?api-version=$bapVersion" -Resource $BapResource
         if (-not $d.Ok) { $last = $d; continue }
@@ -2143,6 +2254,7 @@ function Test-DataPolicies {
     $src = "$BapApiHost data policies (best effort; no api.powerplatform.com equivalent) or Get-DlpPolicy"
     if ($SkipLegacyApis) { Add-Finding -Id '4.1' -Title 'Data policies' -Status Unavailable -Detail 'Skipped (-SkipLegacyApis).' -Source $src; return }
     $r = Get-DataPolicies
+    $script:DataPolicyResult = $r
     if (-not $r -or -not $r.Ok) { Add-Unavailable '4.1' 'Data policies (DLP)' $r $src; return }
     $policies = @(@($r.Data) | ForEach-Object { ConvertTo-NormalizedPolicy $_ })
     if ($policies.Count -eq 0) {
@@ -2262,6 +2374,643 @@ function Test-DataPolicies {
         -Value "$($bad.Count) risky connector classification(s) in Business groups" -Evidence $bad.ToArray() `
         -Recommendation $(if ($bad.Count -gt 0) { 'Move consumer and external-service connectors out of the Business group, or block them.' } else { '' })
     $script:Kpi['Data policies'] = $policies.Count
+}
+
+# ------------------------------------------------------------------ data policies and advanced connector policies: the model behind the Data policies page
+# One model feeds the HTML page, the CSV files, the Word report and the PowerPoint deck, so they always agree. It is built from the data policy list that check 4.1
+# already fetched ($script:DataPolicyResult) and from one optional extra read on api.powerplatform.com: the rule-based policies, where an advanced connector policy (ACP)
+# is a policy with a ConnectorManagement rule set (an allowlist of connectors). It adds data and presentation only; no finding or score reads it.
+$script:DataPolicyResult = $null
+$script:PolicyModel = $null
+$script:PolicyCap = @{ Text = 300; CsvText = 2000; Rows = 100; Columns = 40; Cards = 250; Connectors = 5000; ProfileRows = 300; Listed = 25; Sets = 60 }
+
+$script:PolicyCtlRegex = New-Object System.Text.RegularExpressions.Regex('[\x00-\x1F\x7F-\x9F\u2028\u2029\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+')
+
+# Tenant text is shown on a page, in a table cell and in a CSV file, so it loses control characters, line breaks and bidirectional marks, and a very long value is cut.
+function ConvertTo-PolicyText {
+    param($Value, [int]$Max = 300)
+    if ($null -eq $Value) { return '' }
+    $s = [string]$Value
+    if ($script:PolicyCtlRegex.IsMatch($s)) { $s = $script:PolicyCtlRegex.Replace($s, ' ') }
+    $s = $s.Trim()
+    # A name must be replaced as a whole before it is cut: a cut name no longer matches the value that was registered.
+    if ($Max -gt 1 -and $s.Length -gt $Max -and $script:Redaction.Active -and $script:Redaction.Ready) { $s = $script:PolicyCtlRegex.Replace((Protect-Text $s), ' ').Trim() }
+    if ($Max -gt 1 -and $s.Length -gt $Max) {
+        $cut = $Max - 1
+        if ([char]::IsHighSurrogate($s[$cut - 1])) { $cut-- }
+        $s = $s.Substring(0, $cut).TrimEnd() + [string][char]0x2026
+    }
+    return $s
+}
+
+# An environment is matched by the last part of its id, in lower case, without the Default- prefix (the same rule Test-PolicyScope uses).
+function Get-PolicyEnvKey {
+    param($Value)
+    $s = ''
+    if ($Value -is [string]) { $s = $Value }
+    elseif ($null -ne $Value) { $s = [string](Get-Prop $Value 'name' (Get-Prop $Value 'id' '')) }
+    $s = ($s.Trim().TrimEnd('/') -split '/')[-1].ToLowerInvariant()
+    return ($s -replace '^default-', '')
+}
+
+# A connector is matched by the last part of its id (shared_sharepointonline), in lower case.
+function Get-PolicyConnectorKey {
+    param($Value)
+    $s = if ($null -eq $Value) { '' } else { [string]$Value }
+    return (($s.Trim().TrimEnd('/') -split '/')[-1]).ToLowerInvariant()
+}
+
+# Learn names the groups Business, Non-business and Blocked; the API and PowerShell say Confidential and General.
+function ConvertTo-PolicyClass {
+    param([string]$Value)
+    switch -Regex ($Value) {
+        '^(Confidential|Business)$' { return 'Business' }
+        '^(General|Non-?business)$' { return 'Non-business' }
+        '^Blocked$' { return 'Blocked' }
+        '^Ignore$' { return 'Ignore' }
+        default { return $Value }
+    }
+}
+
+# A number from the response, or the default when the value is not one (tenant text is never trusted to be numeric).
+function ConvertTo-PolicyInt {
+    param($Value, [int]$Default = 0)
+    $n = 0
+    if ([int]::TryParse(([string]$Value), [ref]$n)) { return $n }
+    return $Default
+}
+
+# True when the response carries the property at all, even as an empty list (Get-Prop cannot tell an empty list from a missing property).
+function Test-PolicyHasProp {
+    param($Obj, [string]$Name)
+    if ($null -eq $Obj) { return $false }
+    if ($Obj -is [System.Collections.IDictionary]) { return ($Obj.Contains($Name) -and $null -ne $Obj[$Name]) }
+    $p = $Obj.PSObject.Properties[$Name]
+    return ($null -ne $p -and $null -ne $p.Value)
+}
+
+function Get-PolicyPrincipal {
+    param($P)
+    if ($null -eq $P) { return '' }
+    if ($P -is [string]) { return (ConvertTo-PolicyText $P 120) }
+    foreach ($n in 'displayName', 'userPrincipalName', 'email', 'id') { $v = [string](Get-Prop $P $n ''); if ($v) { return (ConvertTo-PolicyText $v 120) } }
+    return ''
+}
+
+# One classic data policy, from the BAP policy JSON (properties.*) or from the Power Apps admin module (top-level properties).
+function ConvertTo-PolicyEntry {
+    param($Raw, [int]$N)
+    $props = Get-Prop $Raw 'properties' $Raw
+    $get = { param($n, $d) $v = Get-Prop $props $n $null; if ($null -eq $v) { $v = Get-Prop $Raw $n $null }; if ($null -eq $v) { $d } else { $v } }
+    $name = ConvertTo-PolicyText (& $get 'displayName' '') $script:PolicyCap.Text
+    if (-not $name) { $name = '(unnamed policy)' }
+    $code = [string](& $get 'environmentType' '')
+    $kind = if ($code -match 'AllEnvironments') { 'All' } elseif ($code -match 'ExceptEnvironments') { 'Except' } elseif ($code -match 'OnlyEnvironments') { 'Only' } elseif ($code -match 'SingleEnvironment') { 'Single' } else { 'Unknown' }
+    $envKeys = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($e in @(& $get 'environments' @())) { $k = Get-PolicyEnvKey $e; if ($k) { [void]$envKeys.Add($k) } }
+    $classes = [ordered]@{ Business = 0; 'Non-business' = 0; Blocked = 0 }
+    $conns = New-Object System.Collections.ArrayList
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $ctl = $script:PolicyCtlRegex
+    foreach ($g in @(& $get 'connectorGroups' @())) {
+        $cls = ConvertTo-PolicyClass ([string](Get-Prop $g 'classification' ''))
+        foreach ($c in @(Get-Prop $g 'connectors' @())) {
+            # The hot loop of a large tenant (thousands of connectors), so the common clean case avoids the helper calls.
+            $id = [string]$c.id
+            $nm = [string]$c.name
+            $trim = $id.Trim().TrimEnd('/')
+            $key = $trim.Substring($trim.LastIndexOf('/') + 1).Trim().ToLowerInvariant()
+            if (-not $key) { $key = Get-PolicyConnectorKey $nm }
+            if ($key -and ($key.Length -gt 200 -or $ctl.IsMatch($key))) { $key = (ConvertTo-PolicyText $key 200).ToLowerInvariant() }
+            if (-not $key -or -not $seen.Add($key)) { continue }
+            if ($classes.Contains($cls)) { $classes[$cls]++ }
+            $idText = if ($id.Length -le 200 -and -not $ctl.IsMatch($id)) { $id.Trim() } else { ConvertTo-PolicyText $id 200 }
+            $nameText = if ($nm.Length -le 120 -and -not $ctl.IsMatch($nm)) { $nm.Trim() } else { ConvertTo-PolicyText $nm 120 }
+            [void]$conns.Add([pscustomobject]@{ Key = $key; Id = $idText; Name = $nameText; Class = $cls })
+        }
+    }
+    $default = ConvertTo-PolicyClass ([string](& $get 'defaultConnectorsClassification' ''))
+    $label = "P$N"
+    # Custom connector URL pattern rules: an ordered list, with * last (Learn: Data policies for custom connectors).
+    $patterns = New-Object System.Collections.ArrayList
+    $defs = @(& $get 'customConnectorUrlPatternsDefinition' @())
+    $patternsRead = ((Test-PolicyHasProp $props 'customConnectorUrlPatternsDefinition') -or (Test-PolicyHasProp $Raw 'customConnectorUrlPatternsDefinition'))
+    foreach ($d in $defs) {
+        $rules = @(Get-Prop $d 'rules' @())
+        if ($rules.Count -eq 0 -and $null -ne (Get-Prop $d 'pattern')) { $rules = @($d) }
+        foreach ($r in $rules) {
+            $cls = ConvertTo-PolicyClass ([string](Get-Prop $r 'customConnectorRuleClassification' (Get-Prop $r 'classification' '')))
+            [void]$patterns.Add([pscustomobject]@{ Order = (ConvertTo-PolicyInt (Get-Prop $r 'order' '') ($patterns.Count + 1)); Pattern = (ConvertTo-PolicyText (Get-Prop $r 'pattern' '') $script:PolicyCap.CsvText); Class = $cls })
+        }
+    }
+    # Connector configurations: endpoint filtering rules (Allow or Deny per URL pattern, ascending order) and action rules (Allow or Block per action).
+    $cfg = & $get 'connectorConfigurations' $null
+    $configsRead = ((Test-PolicyHasProp $props 'connectorConfigurations') -or (Test-PolicyHasProp $Raw 'connectorConfigurations'))
+    $endpoints = New-Object System.Collections.ArrayList
+    foreach ($ec in @(Get-Prop $cfg 'endpointConfigurations' (& $get 'endpointConfigurations' @()))) {
+        $cid = Get-PolicyConnectorKey (Get-Prop $ec 'connectorId' '')
+        foreach ($r in @(Get-Prop $ec 'endpointRules' @())) {
+            [void]$endpoints.Add([pscustomobject]@{ Connector = $cid; Order = (ConvertTo-PolicyInt (Get-Prop $r 'order' '') ($endpoints.Count + 1)); Endpoint = (ConvertTo-PolicyText (Get-Prop $r 'endpoint' '') $script:PolicyCap.CsvText); Behavior = (ConvertTo-PolicyText (Get-Prop $r 'behavior' '') 20) })
+        }
+    }
+    $actions = New-Object System.Collections.ArrayList
+    foreach ($ac in @(Get-Prop $cfg 'connectorActionConfigurations' @())) {
+        $cid = Get-PolicyConnectorKey (Get-Prop $ac 'connectorId' '')
+        $defBehavior = ConvertTo-PolicyText (Get-Prop $ac 'defaultConnectorActionRuleBehavior' '') 20
+        $n2 = 0
+        foreach ($r in @(Get-Prop $ac 'actionRules' @())) {
+            $n2++
+            [void]$actions.Add([pscustomobject]@{ Connector = $cid; Order = $n2; Action = (ConvertTo-PolicyText (Get-Prop $r 'actionId' '') 300); Behavior = (ConvertTo-PolicyText (Get-Prop $r 'behavior' '') 20); Default = $defBehavior })
+        }
+        if ($n2 -eq 0 -and $defBehavior) { [void]$actions.Add([pscustomobject]@{ Connector = $cid; Order = 0; Action = ''; Behavior = ''; Default = $defBehavior }) }
+    }
+    return [pscustomobject]@{
+        Kind = 'Data policy'; N = $N; Label = $label; Anchor = "pol-$N"; PolicyId = (ConvertTo-PolicyText (Get-Prop $Raw 'name' (Get-Prop $Raw 'PolicyName' '')) 80); Name = $name
+        ScopeCode = $code; ScopeKind = $kind; EnvKeys = $envKeys; Default = $default; Classes = $classes; Connectors = $conns.ToArray()
+        Patterns = $patterns.ToArray(); PatternsRead = $patternsRead; Endpoints = $endpoints.ToArray(); Actions = $actions.ToArray(); ConfigsRead = $configsRead
+        CreatedBy = (Get-PolicyPrincipal (& $get 'createdBy' $null)); CreatedAt = (Format-IsoDate (& $get 'createdTime' '')); ModifiedBy = (Get-PolicyPrincipal (& $get 'lastModifiedBy' $null)); ModifiedAt = (Format-IsoDate (& $get 'lastModifiedTime' ''))
+        Applies = $null; AppliesCount = 0; ExcludedCount = 0; NotInInventory = 0
+    }
+}
+
+# One advanced connector policy: a rule-based policy with a ConnectorManagement rule set. AllowedConnectorList entries allow a connector (all or some of its actions);
+# a connector that is not listed is blocked (Learn: Advanced connector policies, Tutorial: Manage advanced connector policies programmatically).
+function ConvertTo-AcpEntry {
+    param($Raw, [int]$N, $Catalog)
+    $sets = @(Get-Prop $Raw 'ruleSets' @())
+    $cm = @($sets | Where-Object { [string](Get-Prop $_ 'id' '') -eq 'ConnectorManagement' } | Select-Object -First 1)
+    if ($cm.Count -eq 0) { return $null }
+    $allowed = New-Object System.Collections.ArrayList
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $ctl = $script:PolicyCtlRegex
+    foreach ($a in @(Get-Prop $cm[0] 'inputs.AllowedConnectorList' @())) {
+        $id = [string]$a.AllowedConnector
+        $trim = $id.Trim().TrimEnd('/')
+        $key = $trim.Substring($trim.LastIndexOf('/') + 1).Trim().ToLowerInvariant()
+        if ($key -and ($key.Length -gt 200 -or $ctl.IsMatch($key))) { $key = (ConvertTo-PolicyText $key 200).ToLowerInvariant() }
+        if (-not $key -or -not $seen.Add($key)) { continue }
+        $mode = [string]$a.AllowedActionsMode
+        $some = ($mode -eq 'SomeAllowed')
+        $acts = @()
+        if ($a.AllowedActions) { $acts = @(@($a.AllowedActions) | ForEach-Object { ConvertTo-PolicyText $_ 200 }) }
+        $nm = $key
+        if ($Catalog -and $Catalog.ContainsKey($key) -and $Catalog[$key].Name) { $nm = [string]$Catalog[$key].Name }
+        [void]$allowed.Add([pscustomobject]@{ Key = $key; Id = (ConvertTo-PolicyText $id 200); Name = (ConvertTo-PolicyText $nm 120); ActionsMode = (ConvertTo-PolicyText $mode 40); Some = $some; Actions = $acts; ConnectionTypes = (ConvertTo-PolicyText $a.AllowedConnectionTypesMode 40) })
+    }
+    $name = ConvertTo-PolicyText (Get-Prop $Raw 'name' '') $script:PolicyCap.Text
+    if (-not $name) { $name = '(unnamed policy)' }
+    $other = @($sets | Where-Object { [string](Get-Prop $_ 'id' '') -ne 'ConnectorManagement' } | ForEach-Object { ConvertTo-PolicyText (Get-Prop $_ 'id' '') 80 } | Where-Object { $_ })
+    return [pscustomobject]@{
+        Kind = 'Advanced connector policy'; N = $N; Label = "A$N"; Anchor = "acp-$N"; PolicyId = (ConvertTo-PolicyText (Get-Prop $Raw 'id' '') 80); Name = $name
+        ModifiedAt = (Format-IsoDate (Get-Prop $Raw 'lastModified' '')); Version = [string](Get-Prop $cm[0] 'version' ''); OtherRuleSets = $other
+        Allowed = $allowed.ToArray(); AllowedCount = $allowed.Count; SomeCount = @($allowed | Where-Object { $_.Some }).Count
+        Assignments = @(); Applies = $null; AppliesCount = 0
+    }
+}
+
+# Applies = $true, $false, or $null when the scope cannot be interpreted (an unknown scope, or a selected-environments policy with an empty list). Same rule as Test-PolicyScope.
+function Test-PolicyInScope {
+    param($Policy, [string]$EnvKey)
+    switch ($Policy.ScopeKind) {
+        'All' { return $true }
+        'Except' { return (-not $Policy.EnvKeys.Contains($EnvKey)) }
+        { $_ -in @('Only', 'Single') } { if ($Policy.EnvKeys.Count -eq 0) { return $null }; return $Policy.EnvKeys.Contains($EnvKey) }
+        default { return $null }
+    }
+}
+
+function Get-PolicyScopeLabel {
+    param($Policy)
+    switch ($Policy.ScopeKind) {
+        'All' { 'All environments' }
+        'Except' { 'All except selected' }
+        'Only' { 'Selected environments' }
+        'Single' { 'Single environment' }
+        default { 'Scope not recognized' }
+    }
+}
+
+function Get-PolicyScopeSentence {
+    param($Policy)
+    $n = $Policy.EnvKeys.Count
+    switch ($Policy.ScopeKind) {
+        'All' { 'Applies to every environment in the tenant, including environments created later.' }
+        'Except' { "Applies to every environment except the $n it lists, so environments created later are covered automatically." }
+        'Only' { "Applies only to the $n environment(s) it lists. Environments created later are not covered." }
+        'Single' { 'An environment-level policy: it applies to one environment.' }
+        default { "The scope value ('$($Policy.ScopeCode)') is not one this script recognizes, so it cannot say which environments the policy covers." }
+    }
+}
+
+# ------------------------------------------------------------------ Data policies page: the model
+# Environments, policies, the policy set each environment gets (environments with the same policies share one set), the connectors every policy lists and the connector rules.
+function ConvertTo-PolicyModel {
+    param($ClassicRows, [string]$ClassicState = 'Read', [string]$ClassicNote = '', $AcpRows, $AssignmentRows, [string]$AcpState = 'Read', [string]$AssignState = 'Read', [string]$AcpNote = '', $EnvMap, $Catalog, $GroupNames)
+    $cap = $script:PolicyCap
+    $cat = @{}
+    foreach ($c in @($Catalog.Values)) { $k = Get-PolicyConnectorKey $c.ConnectorId; if ($k) { $cat[$k] = $c } }
+    if (-not $GroupNames) { $GroupNames = @{} }
+
+    # ---- environments
+    $envs = New-Object System.Collections.ArrayList
+    $byKey = @{}
+    $n = 0
+    foreach ($e in @($EnvMap.Values | Sort-Object -Property @{ Expression = { [string]$_.Name } }, @{ Expression = { [string]$_.Id } })) {
+        $n++
+        $key = Get-PolicyEnvKey $e.Id
+        $gid = ([string]$e.GroupId).ToLowerInvariant()
+        $gname = [string]$e.Group
+        if (-not $gname -and $gid -and $GroupNames.ContainsKey($gid)) { $gname = [string]$GroupNames[$gid] }
+        $rec = [pscustomobject]@{
+            N = $n; Anchor = "polenv-$n"; Key = $key; Id = [string]$e.Id; Name = (ConvertTo-PolicyText $e.Name $cap.Text); Type = (ConvertTo-PolicyText $e.Type 40)
+            Managed = $(if ($e.Type -eq 'Teams') { 'n/a' } elseif ($e.IsManaged) { 'Yes' } else { 'No' }); GroupId = $gid; Group = (ConvertTo-PolicyText $gname $cap.Text)
+            DataPolicies = @(); Acp = $null; AcpSource = ''; AcpAlso = ''; Mode = ''; Status = ''; StatusKind = ''; Set = 0; Excluded = @()
+        }
+        [void]$envs.Add($rec)
+        if ($key) { $byKey[$key] = $rec }
+    }
+
+    # ---- classic data policies
+    $policies = New-Object System.Collections.ArrayList
+    if ($ClassicState -eq 'Read') {
+        $i = 0
+        foreach ($raw in @($ClassicRows | Where-Object { $null -ne $_ })) { $i++; [void]$policies.Add((ConvertTo-PolicyEntry $raw $i)) }
+    }
+    foreach ($p in $policies) {
+        $set = New-Object 'System.Collections.Generic.HashSet[string]'
+        $unknownIds = 0
+        foreach ($k in $p.EnvKeys) { if (-not $byKey.ContainsKey($k)) { $unknownIds++ } }
+        $excl = 0
+        foreach ($e in $envs) {
+            $a = Test-PolicyInScope $p $e.Key
+            if ($a -eq $true) { [void]$set.Add($e.Key) }
+            elseif ($a -eq $false -and $p.ScopeKind -eq 'Except') { $e.Excluded += $p; $excl++ }
+        }
+        $p.Applies = $set
+        $p.AppliesCount = $set.Count
+        $p.ExcludedCount = $excl
+        $p.NotInInventory = $unknownIds
+    }
+
+    # ---- advanced connector policies and where they are assigned
+    $acps = New-Object System.Collections.ArrayList
+    $otherRuleBased = 0
+    if ($AcpState -eq 'Read') {
+        $i = 0
+        foreach ($raw in @($AcpRows | Where-Object { $null -ne $_ })) {
+            $a = ConvertTo-AcpEntry $raw ($i + 1) $cat
+            if ($a) { $i++; [void]$acps.Add($a) } else { $otherRuleBased++ }
+        }
+    }
+    $acpById = @{}
+    foreach ($a in $acps) { if ($a.PolicyId) { $acpById[$a.PolicyId.ToLowerInvariant()] = $a } }
+    $directAcp = @{}
+    $groupAcp = @{}
+    $assignList = @{}
+    if ($AcpState -eq 'Read' -and $AssignState -eq 'Read') {
+        foreach ($as in @($AssignmentRows | Where-Object { $null -ne $_ })) {
+            $pid2 = ([string](Get-Prop $as 'policyId' '')).ToLowerInvariant()
+            if (-not $acpById.ContainsKey($pid2)) { continue }
+            $a = $acpById[$pid2]
+            $type = [string](Get-Prop $as 'resourceType' '')
+            $rid = [string](Get-Prop $as 'resourceId' '')
+            if (-not $assignList.ContainsKey($a.N)) { $assignList[$a.N] = New-Object System.Collections.ArrayList }
+            if ($type -eq 'EnvironmentGroup') {
+                $gid = $rid.ToLowerInvariant()
+                $members = @($envs | Where-Object { $_.GroupId -eq $gid })
+                $gn = if ($GroupNames.ContainsKey($gid)) { [string]$GroupNames[$gid] } elseif ($members.Count -gt 0 -and $members[0].Group) { $members[0].Group } else { '(environment group not found in the inventory)' }
+                [void]$assignList[$a.N].Add([pscustomobject]@{ Type = 'Environment group'; Target = (ConvertTo-PolicyText $gn $cap.Text); TargetId = $gid; Members = $members.Count })
+                if (-not $groupAcp.ContainsKey($gid)) { $groupAcp[$gid] = $a }
+            }
+            elseif ($type -eq 'Environment') {
+                $k = Get-PolicyEnvKey $rid
+                $en = if ($byKey.ContainsKey($k)) { $byKey[$k].Name } else { '(environment not found in the inventory)' }
+                [void]$assignList[$a.N].Add([pscustomobject]@{ Type = 'Environment'; Target = $en; TargetId = $k; Members = $(if ($byKey.ContainsKey($k)) { 1 } else { 0 }) })
+                if (-not $directAcp.ContainsKey($k)) { $directAcp[$k] = $a }
+            }
+            else { [void]$assignList[$a.N].Add([pscustomobject]@{ Type = 'Not specified'; Target = (ConvertTo-PolicyText $rid 80); TargetId = ''; Members = 0 }) }
+        }
+    }
+    foreach ($a in $acps) { if ($assignList.ContainsKey($a.N)) { $a.Assignments = $assignList[$a.N].ToArray() } }
+
+    # ---- what applies to each environment
+    $classicKnown = ($ClassicState -eq 'Read')
+    $acpKnown = ($AcpState -eq 'Read' -and $AssignState -eq 'Read')
+    $unclear = @($policies | Where-Object { $_.ScopeKind -eq 'Unknown' -or ($_.ScopeKind -in @('Only', 'Single') -and $_.EnvKeys.Count -eq 0) }).Count
+    foreach ($e in $envs) {
+        $e.DataPolicies = @($policies | Where-Object { $_.Applies.Contains($e.Key) })
+        $g = $null; $d = $null
+        if ($e.GroupId -and $groupAcp.ContainsKey($e.GroupId)) { $g = $groupAcp[$e.GroupId] }
+        if ($directAcp.ContainsKey($e.Key)) { $d = $directAcp[$e.Key] }
+        if ($g) {
+            $e.Acp = $g; $e.AcpSource = 'Environment group'
+            if ($d -and $d.N -ne $g.N) { $e.AcpAlso = "Also assigned directly: $($d.Label). A rule published on an environment group takes precedence over the same setting on the environment." }
+        }
+        elseif ($d) { $e.Acp = $d; $e.AcpSource = 'This environment' }
+        $dp = $e.DataPolicies.Count
+        if ($dp -gt 0 -and $e.Acp) { $e.Status = 'Data policy and ACP'; $e.StatusKind = 'covered'; $e.Mode = 'Data policies and ACP are both evaluated; the most restrictive result applies (mixed mode)' }
+        elseif ($dp -gt 0) { $e.Status = 'Data policy'; $e.StatusKind = 'covered'; $e.Mode = $(if ($acpKnown) { 'Data policies only' } else { 'Data policies (advanced connector policies were not read)' }) }
+        elseif ($e.Acp) { $e.Status = 'ACP only'; $e.StatusKind = 'acp'; $e.Mode = $(if ($classicKnown) { 'ACP only: no data policy applies' } else { 'ACP (data policies were not read)' }) }
+        elseif ($classicKnown -and $acpKnown -and $unclear -eq 0) { $e.Status = 'No policy'; $e.StatusKind = 'none'; $e.Mode = 'No data policy or ACP applies' }
+        else { $e.Status = 'Not determined'; $e.StatusKind = 'unknown'; $e.Mode = 'Not determined: some policy data was not read or has a scope this script cannot interpret' }
+    }
+
+    # ---- policy sets: environments with the same policies share one set
+    foreach ($a in $acps) { $a.AppliesCount = @($envs | Where-Object { $_.Acp -and $_.Acp.N -eq $a.N }).Count }
+    $setMap = [ordered]@{}
+    foreach ($e in $envs) {
+        $k = (@($e.DataPolicies | ForEach-Object { $_.N }) -join ',') + '|' + $(if ($e.Acp) { $e.Acp.N } else { '' }) + '|' + $e.StatusKind
+        if (-not $setMap.Contains($k)) { $setMap[$k] = New-Object System.Collections.ArrayList }
+        [void]$setMap[$k].Add($e)
+    }
+    $sets = New-Object System.Collections.ArrayList
+    $sn = 0
+    foreach ($k in @($setMap.Keys | Sort-Object -Property @{ Expression = { 0 - @($setMap[$_]).Count } }, @{ Expression = { [string]$_ } })) {
+        $sn++
+        $members = $setMap[$k].ToArray()
+        foreach ($m in $members) { $m.Set = $sn }
+        [void]$sets.Add([pscustomobject]@{ N = $sn; Anchor = "pset-$sn"; Environments = $members; Count = $members.Count; DataPolicies = $members[0].DataPolicies; Acp = $members[0].Acp; AcpSource = $members[0].AcpSource; Status = $members[0].Status; StatusKind = $members[0].StatusKind; Connectors = @() })
+    }
+
+    # ---- connectors: one record per connector, with how each policy treats it
+    $conn = @{}
+    $touch = {
+        param($key, $name)
+        if (-not $conn.ContainsKey($key)) {
+            $c = $cat[$key]
+            $nm = $name
+            if (-not $nm -and $c) { $nm = $c.Name }
+            if (-not $nm) { $nm = $key }
+            $conn[$key] = [pscustomobject]@{ Key = $key; Name = (ConvertTo-PolicyText $nm 120); Publisher = $(if ($c) { ConvertTo-PolicyText $c.Publisher 80 } else { '' }); Tier = $(if ($c) { ConvertTo-PolicyText $c.Tier 40 } else { '' }); InCatalog = [bool]$c; Cells = @{}; Differs = ''; ConflictEnvs = 0 }
+        }
+        $conn[$key]
+    }
+    foreach ($p in $policies) { foreach ($c in $p.Connectors) { $r = & $touch $c.Key $c.Name; $r.Cells[$p.Label] = $c.Class } }
+    foreach ($a in $acps) { foreach ($c in $a.Allowed) { $r = & $touch $c.Key $c.Name; $r.Cells[$a.Label] = $(if ($c.Some) { 'Some actions' } else { 'Allowed' }) } }
+    $isAllow = { param($v) $v -in @('Business', 'Non-business', 'Allowed', 'Some actions') }
+    $cmpText = {
+        param($vals)
+        $v = @($vals | Select-Object -Unique)
+        $blocked = $v -contains 'Blocked'
+        $allow = @($v | Where-Object { & $isAllow $_ })
+        if ($blocked -and $allow.Count -gt 0) { return 'Blocked vs allowed' }
+        if (($v -contains 'Business') -and ($v -contains 'Non-business')) { return 'Business vs Non-business' }
+        return ''
+    }
+    foreach ($r in $conn.Values) { $r.Differs = & $cmpText @($r.Cells.Values) }
+
+    # ---- the effective connector view of each policy set (documented rule: Blocked in any applicable policy blocks the connector; an allow never overrides a block)
+    foreach ($s in $sets) {
+        # A tenant with a different policy mix on nearly every environment would make this the slowest part of the run, so only the largest sets get the connector detail.
+        if ($s.N -gt $script:PolicyCap.Sets) { $s | Add-Member -NotePropertyName Detail -NotePropertyValue $false; continue }
+        $s | Add-Member -NotePropertyName Detail -NotePropertyValue $true
+        $rows = New-Object System.Collections.ArrayList
+        $setLabels = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($p in $s.DataPolicies) { [void]$setLabels.Add($p.Label) }
+        if ($s.Acp) { [void]$setLabels.Add($s.Acp.Label) }
+        $dpList = @($s.DataPolicies)
+        $acpLabel = if ($s.Acp) { $s.Acp.Label } else { '' }
+        foreach ($r in $conn.Values) {
+            $cells = $r.Cells
+            $hit = $false
+            foreach ($lab in $cells.Keys) { if ($setLabels.Contains($lab)) { $hit = $true; break } }
+            if (-not $hit) { continue }
+            $reasonText = ''; $useText = ''
+            $fBlocked = $false; $fBusiness = $false; $fNon = $false; $fAllow = $false
+            foreach ($p in $dpList) {
+                if ($cells.ContainsKey($p.Label)) {
+                    $cl = [string]$cells[$p.Label]
+                    if ($cl -eq 'Blocked') { $fBlocked = $true; $reasonText += $(if ($reasonText) { '; ' } else { '' }) + "$($p.Label) blocks it" }
+                    else {
+                        if ($cl -eq 'Business') { $fBusiness = $true; $fAllow = $true } elseif ($cl -eq 'Non-business') { $fNon = $true; $fAllow = $true }
+                        $useText += $(if ($useText) { '; ' } else { '' }) + "$cl in $($p.Label)"
+                    }
+                }
+                elseif ($p.Default -eq 'Blocked') { $reasonText += $(if ($reasonText) { '; ' } else { '' }) + "$($p.Label) default group is Blocked" }
+            }
+            if ($acpLabel) {
+                if ($cells.ContainsKey($acpLabel)) { $fAllow = $true; $useText += $(if ($useText) { '; ' } else { '' }) + $(if ([string]$cells[$acpLabel] -eq 'Some actions') { "$acpLabel allows some actions" } else { "$acpLabel allows it" }) }
+                elseif ($r.InCatalog) { $fBlocked = $true; $reasonText += $(if ($reasonText) { '; ' } else { '' }) + "$acpLabel does not allow it" }
+            }
+            $blocked = ($reasonText -ne '')
+            $conflict = (($fBlocked -and $fAllow) -or ($fBusiness -and $fNon))
+            $detail = if ($blocked) { $reasonText + $(if ($useText) { '. Elsewhere: ' + $useText } else { '' }) } else { $useText }
+            [void]$rows.Add([pscustomobject]@{ Set = $s.N; Connector = $r.Name; ConnectorId = $r.Key; Effective = $(if ($blocked) { 'Blocked' } else { 'Allowed' }); Detail = $detail; Conflict = $conflict })
+            if ($conflict) { $r.ConflictEnvs += $s.Count }
+        }
+        $s.Connectors = @($rows | Sort-Object -Property @{ Expression = { if ($_.Effective -eq 'Blocked') { 0 } else { 1 } } }, @{ Expression = { $_.Connector } })
+    }
+
+    # ---- counts and plain-language call-outs
+    $withPolicy = @($envs | Where-Object { $_.StatusKind -in @('covered', 'acp') }).Count
+    $none = @($envs | Where-Object { $_.StatusKind -eq 'none' })
+    $sum = [ordered]@{
+        DataPolicies = $policies.Count; Acps = $acps.Count; TenantWide = @($policies | Where-Object { $_.ScopeKind -in @('All', 'Except') }).Count
+        EnvironmentScoped = @($policies | Where-Object { $_.ScopeKind -in @('Only', 'Single') }).Count; Environments = $envs.Count; Covered = $withPolicy; NoPolicy = $none.Count
+        NotDetermined = @($envs | Where-Object { $_.StatusKind -eq 'unknown' }).Count; WithAcp = @($envs | Where-Object { $_.Acp }).Count; Sets = $sets.Count
+        ConnectorsListed = $conn.Count; BlockedSomewhere = @($conn.Values | Where-Object { @($_.Cells.Values) -contains 'Blocked' }).Count
+        BusinessSomewhere = @($conn.Values | Where-Object { @($_.Cells.Values) -contains 'Business' }).Count; NonBusinessSomewhere = @($conn.Values | Where-Object { @($_.Cells.Values) -contains 'Non-business' }).Count
+        Conflicts = @($conn.Values | Where-Object { $_.ConflictEnvs -gt 0 }).Count; OtherRuleBasedPolicies = $otherRuleBased
+    }
+    $callouts = New-Object System.Collections.ArrayList
+    $say = { param($tone, $text, $href) [void]$callouts.Add([pscustomobject]@{ Tone = $tone; Text = $text; Href = $href }) }
+    if ($ClassicState -ne 'Read') { & $say 'Warning' $(if ($ClassicNote) { $ClassicNote } else { 'Data policies were not read, so this page cannot show them or say which environments they cover.' }) 'policies-list' }
+    if ($AcpState -ne 'Read') { & $say 'Warning' $(if ($AcpNote) { $AcpNote } else { 'Advanced connector policies were not read, so this page cannot show them.' }) 'policies-list' }
+    elseif ($AssignState -ne 'Read') { & $say 'Warning' 'Advanced connector policy assignments were not read, so this page cannot say which environments they cover.' 'policies-list' }
+    if ($classicKnown -and $policies.Count -eq 0) { & $say 'Warning' 'No data policy was returned. Without one, nothing classifies or blocks connectors in any environment.' 'policies-list' }
+    if ($none.Count -gt 0) { & $say 'Warning' "$($none.Count) of $($envs.Count) environment(s) have no data policy or ACP: $(@($none | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')$(if ($none.Count -gt 3) { ' and more' })." 'policies-environments' }
+    foreach ($p in @($policies | Where-Object { $_.ScopeKind -eq 'Except' } | Select-Object -First 5)) { & $say 'Info' "$($p.Label) $($p.Name) applies to all environments except $($p.EnvKeys.Count) it lists$(if ($p.EnvKeys.Count -gt 0 -and $p.EnvKeys.Count -le 3) { ': ' + (@($envs | Where-Object { $p.EnvKeys.Contains($_.Key) } | ForEach-Object { $_.Name }) -join ', ') })." $p.Anchor }
+    foreach ($p in @($policies | Where-Object { $_.ScopeKind -in @('All', 'Except') -and $_.Default -and $_.Default -ne 'Blocked' } | Select-Object -First 5)) { & $say 'Info' "$($p.Label) $($p.Name): connectors it does not list go to the $($p.Default) group by default." $p.Anchor }
+    foreach ($p in @($policies | Where-Object { $_.ScopeKind -ne 'Unknown' -and $_.AppliesCount -eq 0 } | Select-Object -First 5)) { & $say 'Info' "$($p.Label) $($p.Name) does not apply to any environment in this inventory." $p.Anchor }
+    foreach ($a in @($acps | Where-Object { $_.Assignments.Count -eq 0 } | Select-Object -First 5)) { if ($acpKnown) { & $say 'Info' "$($a.Label) $($a.Name) is not assigned to any environment or environment group." $a.Anchor } }
+    if ($sum.WithAcp -gt 0) { & $say 'Info' "$($sum.WithAcp) environment(s) are covered by an ACP. ACP-only mode ('Advanced connector policies only') would make data policies stop applying there; this script cannot read that setting, so confirm it in the Power Platform admin center." 'policies-environments' }
+    if ($sum.Conflicts -gt 0) { & $say 'Info' "$($sum.Conflicts) connector(s) are classified differently by policies that apply to the same environments. Blocked in any applicable policy blocks the connector." 'policies-connectors' }
+    if ($unclear -gt 0) { & $say 'Warning' "$unclear data policy/policies have a scope this script cannot interpret, so environments without a recognized policy are reported as not determined." 'policies-list' }
+
+    return [pscustomobject]@{
+        ClassicState = $ClassicState; ClassicNote = $ClassicNote; AcpState = $AcpState; AssignState = $AssignState; AcpNote = $AcpNote
+        Policies = $policies.ToArray(); Acps = $acps.ToArray(); Environments = $envs.ToArray(); Sets = $sets.ToArray(); Connectors = @($conn.Values | Sort-Object -Property @{ Expression = { $_.Name } }, @{ Expression = { $_.Key } })
+        Summary = $sum; Callouts = $callouts.ToArray(); Catalog = ($cat.Count -gt 0)
+    }
+}
+
+# Reads the advanced connector policies and where they are assigned (an optional extra read on the Power Platform API host and token the review already uses: a failure becomes a
+# note on the page, never a failed run) and builds the model from them and from the data policies that check 4.1 read.
+function Get-PolicyInventory {
+    param($EnvMap, $Catalog)
+    $classicState = 'Read'; $classicNote = ''; $classicRows = @()
+    if ($SkipLegacyApis) { $classicState = 'Skipped'; $classicNote = 'Data policies were not read because this run used -SkipLegacyApis, so this page cannot show them or say which environments they cover.' }
+    elseif ($script:DataPolicyResult -and $script:DataPolicyResult.Ok) { $classicRows = @($script:DataPolicyResult.Data) }
+    else {
+        $classicState = 'NotRead'
+        $why = if ($script:DataPolicyResult) { " (HTTP $($script:DataPolicyResult.Status))" } else { '' }
+        $classicNote = "Data policies could not be read$why, so this page cannot show them or say which environments they cover. The Data policies finding (4.1) explains why."
+    }
+    $base = "https://$PowerPlatformApiHost"
+    $acpRows = @(); $assignRows = @(); $acpState = 'Read'; $assignState = 'Read'; $acpNote = ''
+    $r = Invoke-Api -Name 'Governance: advanced connector policies (rule-based policies)' -Uri "$base/governance/ruleBasedPolicies?api-version=$ApiVersion" -Resource $base -Paged -NoServerRetry
+    if ($r.Ok) {
+        $acpRows = @($r.Data)
+        if ($r.Truncated) { Add-Limitation 'Advanced connector policies' 'The list of rule-based policies reached the page cap, so some advanced connector policies may be missing from the Data policies page.' }
+    }
+    else {
+        $acpState = 'NotRead'; $assignState = 'NotRead'
+        $acpNote = "Advanced connector policies could not be read (HTTP $($r.Status)), so they are missing from this page; that does not mean none exist."
+        Add-Limitation 'Advanced connector policies' $acpNote
+    }
+    if ($acpState -eq 'Read') {
+        $a = Invoke-Api -Name 'Governance: advanced connector policy assignments' -Uri "$base/governance/ruleBasedPolicies/assignments?includeRuleSetCounts=true&api-version=$ApiVersion" -Resource $base -Paged -NoServerRetry
+        if ($a.Ok) {
+            $assignRows = @($a.Data)
+            if ($a.Truncated) { Add-Limitation 'Advanced connector policies' 'The list of rule-based policy assignments reached the page cap, so some assignments may be missing from the Data policies page.' }
+        }
+        else {
+            $assignState = 'NotRead'
+            Add-Limitation 'Advanced connector policies' "The assignments of advanced connector policies could not be read (HTTP $($a.Status)), so the page cannot say which environments they cover."
+        }
+    }
+    $groupNames = @{}
+    if ($script:Inventory) { foreach ($g in (Get-OkRows $script:Inventory.Groups)) { $gk = ([string]$g.name).ToLowerInvariant(); if ($gk) { $groupNames[$gk] = [string](Get-Prop $g 'properties.displayName' $g.name) } } }
+    return (ConvertTo-PolicyModel -ClassicRows $classicRows -ClassicState $classicState -ClassicNote $classicNote -AcpRows $acpRows -AssignmentRows $assignRows -AcpState $acpState -AssignState $assignState -AcpNote $acpNote -EnvMap $EnvMap -Catalog $Catalog -GroupNames $groupNames)
+}
+
+# ------------------------------------------------------------------ Data policies page: CSV files
+function Get-PolicyCsvRow {
+    param($Model)
+    $csv = $script:PolicyCap.CsvText
+    $cidx = @{}
+    foreach ($c in $Model.Connectors) { $cidx[$c.Key] = $c }
+    $eidx = @{}
+    foreach ($e in $Model.Environments) { if ($e.Key) { $eidx[$e.Key] = $e } }
+    $pol = New-Object System.Collections.ArrayList
+    $con = New-Object System.Collections.ArrayList
+    $rul = New-Object System.Collections.ArrayList
+    $asg = New-Object System.Collections.ArrayList
+    $effc = New-Object System.Collections.ArrayList
+    foreach ($p in $Model.Policies) {
+        [void]$pol.Add([pscustomobject][ordered]@{
+                Type = $p.Kind; Label = $p.Label; Policy = $p.Name; PolicyId = $p.PolicyId; Scope = (Get-PolicyScopeLabel $p); ScopeValue = $p.ScopeCode; EnvironmentsListed = $p.EnvKeys.Count; EnvironmentsCovered = $p.AppliesCount
+                DefaultGroup = $p.Default; Business = $p.Classes['Business']; NonBusiness = $p.Classes['Non-business']; Blocked = $p.Classes['Blocked']; ConnectorsAllowed = ''; ConnectorsWithActionLimits = ''
+                CustomConnectorUrlRules = @($p.Patterns).Count; EndpointRules = @($p.Endpoints).Count; ActionRules = @($p.Actions).Count; OtherRuleSets = ''
+                CreatedBy = $p.CreatedBy; Created = $p.CreatedAt; ModifiedBy = $p.ModifiedBy; Modified = $p.ModifiedAt
+            })
+        foreach ($c in $p.Connectors) {
+            $cr = $cidx[$c.Key]
+            [void]$con.Add([pscustomobject][ordered]@{ Type = $p.Kind; Label = $p.Label; Policy = $p.Name; Connector = $c.Name; ConnectorId = $c.Id; Publisher = $(if ($cr) { $cr.Publisher } else { '' }); Tier = $(if ($cr) { $cr.Tier } else { '' }); Classification = $c.Class; Actions = '' })
+        }
+        foreach ($r in $p.Patterns) { [void]$rul.Add([pscustomobject][ordered]@{ Type = $p.Kind; Label = $p.Label; Policy = $p.Name; RuleType = 'Custom connector URL pattern'; Connector = ''; Order = $r.Order; Match = $r.Pattern; Behavior = $r.Class; Meaning = 'Classifies custom connectors whose host URL matches the pattern. Rules are an ordered list with * last; Ignore defers to other policies.' }) }
+        foreach ($r in $p.Endpoints) { [void]$rul.Add([pscustomobject][ordered]@{ Type = $p.Kind; Label = $p.Label; Policy = $p.Name; RuleType = 'Connector endpoint rule'; Connector = $r.Connector; Order = $r.Order; Match = $r.Endpoint; Behavior = $r.Behavior; Meaning = 'Allow or Deny calls to endpoints that match. Rules run in ascending order; the last rule for a connector is always * Allow or * Deny.' }) }
+        foreach ($r in $p.Actions) { [void]$rul.Add([pscustomobject][ordered]@{ Type = $p.Kind; Label = $p.Label; Policy = $p.Name; RuleType = 'Connector action rule'; Connector = $r.Connector; Order = $r.Order; Match = $r.Action; Behavior = $(if ($r.Action) { $r.Behavior } else { "Default for other actions: $($r.Default)" }); Meaning = 'Allow or Block an individual action of the connector; the default behavior covers actions the policy does not list.' }) }
+        $scopeType = Get-PolicyScopeLabel $p
+        if ($p.ScopeKind -in @('All', 'Except')) { [void]$asg.Add([pscustomobject][ordered]@{ Type = $p.Kind; Label = $p.Label; Policy = $p.Name; AssignedTo = 'Tenant'; Scope = $scopeType; Target = '(every environment in the tenant)'; TargetId = ''; TargetType = ''; Relationship = 'Applies'; EnvironmentsCovered = $p.AppliesCount }) }
+        foreach ($k in @($p.EnvKeys | Sort-Object)) {
+            $e = $eidx[$k]
+            [void]$asg.Add([pscustomobject][ordered]@{ Type = $p.Kind; Label = $p.Label; Policy = $p.Name; AssignedTo = 'Environment'; Scope = $scopeType; Target = $(if ($e) { $e.Name } else { '(not in the inventory)' }); TargetId = $k; TargetType = $(if ($e) { $e.Type } else { '' }); Relationship = $(if ($p.ScopeKind -eq 'Except') { 'Excluded' } else { 'Applies' }); EnvironmentsCovered = $(if ($e -and $p.ScopeKind -ne 'Except') { 1 } else { 0 }) })
+        }
+    }
+    foreach ($a in $Model.Acps) {
+        [void]$pol.Add([pscustomobject][ordered]@{
+                Type = $a.Kind; Label = $a.Label; Policy = $a.Name; PolicyId = $a.PolicyId; Scope = $(if ($a.Assignments.Count -gt 0) { 'Assigned to ' + (@($a.Assignments | ForEach-Object { $_.Type } | Select-Object -Unique) -join ' and ').ToLowerInvariant() } else { 'Not assigned' }); ScopeValue = ''; EnvironmentsListed = $a.Assignments.Count; EnvironmentsCovered = $a.AppliesCount
+                DefaultGroup = 'Blocked (default-deny)'; Business = ''; NonBusiness = ''; Blocked = ''; ConnectorsAllowed = $a.AllowedCount; ConnectorsWithActionLimits = $a.SomeCount
+                CustomConnectorUrlRules = ''; EndpointRules = ''; ActionRules = ''; OtherRuleSets = ($a.OtherRuleSets -join '; ')
+                CreatedBy = ''; Created = ''; ModifiedBy = ''; Modified = $a.ModifiedAt
+            })
+        foreach ($c in $a.Allowed) {
+            $cr = $cidx[$c.Key]
+            [void]$con.Add([pscustomobject][ordered]@{ Type = $a.Kind; Label = $a.Label; Policy = $a.Name; Connector = $c.Name; ConnectorId = $c.Id; Publisher = $(if ($cr) { $cr.Publisher } else { '' }); Tier = $(if ($cr) { $cr.Tier } else { '' }); Classification = $(if ($c.Some) { 'Allowed (some actions)' } else { 'Allowed (all actions)' }); Actions = (ConvertTo-PolicyText ($c.Actions -join '; ') $csv) })
+            if ($c.Some) { foreach ($act in $c.Actions) { [void]$rul.Add([pscustomobject][ordered]@{ Type = $a.Kind; Label = $a.Label; Policy = $a.Name; RuleType = 'ACP allowed action'; Connector = $c.Key; Order = ''; Match = $act; Behavior = 'Allow'; Meaning = 'With SomeAllowed, only the listed actions are allowed on this connector; every other action, including ones added later, is blocked.' }) } }
+        }
+        foreach ($x in $a.Assignments) { [void]$asg.Add([pscustomobject][ordered]@{ Type = $a.Kind; Label = $a.Label; Policy = $a.Name; AssignedTo = $x.Type; Scope = ''; Target = $x.Target; TargetId = $x.TargetId; TargetType = ''; Relationship = 'Assigned'; EnvironmentsCovered = $x.Members }) }
+    }
+    $env = New-Object System.Collections.ArrayList
+    foreach ($e in $Model.Environments) {
+        [void]$env.Add([pscustomobject][ordered]@{
+                Environment = $e.Name; EnvironmentId = $e.Id; Type = $e.Type; Managed = $e.Managed; EnvironmentGroup = $e.Group; Status = $e.Status
+                DataPolicyCount = @($e.DataPolicies).Count; DataPolicies = ((@($e.DataPolicies | ForEach-Object { "$($_.Label) $($_.Name)" })) -join '; ')
+                Acp = $(if ($e.Acp) { "$($e.Acp.Label) $($e.Acp.Name)" } else { '' }); AcpSource = $e.AcpSource; Mode = $e.Mode; PolicySet = $e.Set; Note = $e.AcpAlso
+            })
+    }
+    foreach ($s in $Model.Sets) {
+        foreach ($r in $s.Connectors) { [void]$effc.Add([pscustomobject][ordered]@{ PolicySet = $s.N; Environments = $s.Count; Connector = $r.Connector; ConnectorId = $r.ConnectorId; Effective = $r.Effective; Detail = $r.Detail; PoliciesDiffer = $(if ($r.Conflict) { 'Yes' } else { 'No' }) }) }
+    }
+    return [pscustomobject]@{ Policies = $pol.ToArray(); Connectors = $con.ToArray(); Rules = $rul.ToArray(); Assignments = $asg.ToArray(); Environments = $env.ToArray(); Effective = $effc.ToArray() }
+}
+
+# Writes a table the way Export-SafeCsv does (every cell quoted, formulas neutralized with an apostrophe, names replaced with -Redact, a UTF-8 BOM), but line by line:
+# these tables can have 100,000 rows, and building an object and a ConvertTo-Csv call for each of them takes minutes on Windows PowerShell 5.1.
+function Write-PolicyCsv {
+    param($Rows, [string]$Path)
+    $items = @($Rows)
+    if ($items.Count -eq 0) { return }
+    $redact = [bool]$script:Redaction.Active
+    $nl = [Environment]::NewLine
+    $names = @($items[0].PSObject.Properties.Name)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"').Append(($names -join '","')).Append('"').Append($nl)
+    foreach ($r in $items) {
+        for ($i = 0; $i -lt $names.Count; $i++) {
+            $v = $r.($names[$i])
+            if ($i -gt 0) { [void]$sb.Append(',') }
+            if ($null -eq $v) { [void]$sb.Append('""'); continue }
+            if ($v -is [string]) {
+                if ($v.Length -gt 0) {
+                    if ($redact) { $v = Protect-Text $v }
+                    $c = $v[0]
+                    if ($c -eq '=' -or $c -eq '+' -or $c -eq '-' -or $c -eq '@' -or $c -eq "`t" -or $c -eq "`r") { $v = "'" + $v }
+                    elseif ($v.Length -eq 19) { $v = ConvertTo-IsoText $v }
+                }
+            }
+            [void]$sb.Append('"').Append(([string]$v).Replace('"', '""')).Append('"')
+        }
+        [void]$sb.Append($nl)
+    }
+    [System.IO.File]::WriteAllText($Path, $sb.ToString(), (New-Object System.Text.UTF8Encoding($true)))
+}
+
+# Writes the six CSV files and returns their names.
+function Export-PolicyCsv {
+    param([string]$Dir, $Model)
+    $rows = Get-PolicyCsvRow $Model
+    $files = New-Object System.Collections.ArrayList
+    foreach ($spec in @(@('data-policies.csv', 'Policies'), @('data-policy-connectors.csv', 'Connectors'), @('data-policy-rules.csv', 'Rules'), @('data-policy-assignments.csv', 'Assignments'), @('environment-effective-policies.csv', 'Environments'), @('data-policy-effective-connectors.csv', 'Effective'))) {
+        $set = @($rows.($spec[1]))
+        if ($set.Count -eq 0) { continue }
+        Write-PolicyCsv -Rows $set -Path (Join-Path $Dir $spec[0])
+        [void]$files.Add($spec[0])
+    }
+    return $files.ToArray()
+}
+
+# Names the model holds that -Redact must replace: policies, who changed them, custom connectors and the hosts in URL patterns and endpoint rules.
+function Register-PolicyRedaction {
+    $m = $script:PolicyModel
+    if (-not $m) { return }
+    $skipHost = '(^|\.)(microsoft\.com|microsoftonline\.com|office\.com|office365\.com|aka\.ms)$'
+    $text = {
+        param($t)
+        $s = ([string]$t).Trim()
+        if ($s.Length -lt 3) { return }
+        $bare = ($s -replace '^[A-Za-z][A-Za-z0-9+.-]*://', '')
+        $h = (($bare -split '[/?#]')[0] -replace '^[\*\.]+', '' -replace '[\*:].*$', '')
+        if ($h -notmatch '[A-Za-z0-9]') { return }
+        if ($h -match '\.' -and $h -notmatch $skipHost) { [void](Add-RedactionValue $h 'Host' -AsHost) }
+        elseif ($h -notmatch '\.') { return }
+        if ($h -notmatch $skipHost) { [void](Add-RedactionValue $s 'Item') }
+    }
+    foreach ($p in @($m.Policies)) {
+        [void](Add-RedactionValue ([string]$p.Name) 'Policy')
+        [void](Add-RedactionValue ([string]$p.PolicyId) 'Policy')
+        foreach ($u in @($p.CreatedBy, $p.ModifiedBy)) { if ($u) { [void](Add-RedactionUser ([string]$u)) } }
+        foreach ($r in @($p.Patterns)) { & $text $r.Pattern }
+        foreach ($r in @($p.Endpoints)) { & $text $r.Endpoint }
+    }
+    foreach ($a in @($m.Acps)) {
+        [void](Add-RedactionValue ([string]$a.Name) 'Policy')
+        [void](Add-RedactionValue ([string]$a.PolicyId) 'Policy')
+        foreach ($x in @($a.Assignments)) { if ($x.Type -eq 'Environment group' -and $x.Target -notmatch '^\(') { [void](Add-RedactionValue ([string]$x.Target) 'Group') } }
+    }
+    # A connector that is not in the connector catalog is a custom connector: its name and id are chosen by a maker.
+    foreach ($c in @($m.Connectors)) { if (-not $c.InCatalog) { [void](Add-RedactionValue ([string]$c.Name) 'Item'); [void](Add-RedactionValue ([string]$c.Key) 'Item') } }
 }
 
 # ------------------------------------------------------------------ checks: agents
@@ -3008,10 +3757,14 @@ function Get-FlowRunStats {
     param($Inv, $EnvMap)
     $flows = @(Get-OkRows $Inv.Flows | Where-Object { $_.type -eq 'microsoft.powerautomate/cloudflows' -and (Get-Prop $_ 'properties.workflowEntityId') })
     $total = $flows.Count
-    $cand = @($flows | Where-Object {
+    $eligible = @($flows | Where-Object {
             $k = ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower()
             $EnvMap.ContainsKey($k) -and $EnvMap[$k].DataverseId
-        } | Sort-Object { ConvertTo-SortableDate (Get-Prop $_ 'properties.lastModifiedAt' '') } -Descending | Select-Object -First $FlowRunSampleLimit)
+        } | Sort-Object { ConvertTo-SortableDate (Get-Prop $_ 'properties.lastModifiedAt' '') } -Descending)
+    $cand = @($eligible | Select-Object -First $FlowRunSampleLimit)
+    if ($eligible.Count -gt 0 -and $cand.Count -gt 0) {
+        Add-CoverageRecord -Key 'flow-runs' -Step 'Flow run history' -Unit 'cloud flow' -Scanned $cand.Count -Total $eligible.Count -Cap $FlowRunSampleLimit -Parameter 'FlowRunSampleLimit' -Order 'The most recently modified flows come first.' -Action 'To read more of them, raise -FlowRunSampleLimit (each flow is one call).'
+    }
     $stats = New-Object System.Collections.ArrayList
     $errors = 0; $consecutive = 0; $first = $null
     $since = (Get-Date).AddDays(-$UsageLookbackDays)
@@ -3038,13 +3791,17 @@ function Get-FlowRunStats {
                 Trigger = Get-TriggerText (Get-Prop $f 'properties.trigger') -Default ''; Runs = $inWindow.Count; Failed = $failed.Count; LastRun = $last; LastModified = [string](Get-Prop $f 'properties.lastModifiedAt' '')
             })
     }
-    return [pscustomobject]@{ Stats = $stats.ToArray(); Total = $total; Sampled = $cand.Count; Errors = $errors; FirstError = $first }
+    return [pscustomobject]@{ Stats = $stats.ToArray(); Total = $total; Sampled = $cand.Count; Eligible = $eligible.Count; Errors = $errors; FirstError = $first }
 }
 
 function Get-AppReach {
     param($Inv, $EnvMap)
     $rows = New-Object System.Collections.ArrayList
-    $envIds = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() } | Sort-Object Count -Descending | Select-Object -First $MaxAppSharingEnvironments | ForEach-Object Name)
+    $byEnv = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name)
+    $envIds = @($byEnv | Select-Object -First (Get-CapCount $MaxAppSharingEnvironments $byEnv.Count) | ForEach-Object Name)
+    if ($byEnv.Count -gt 0) {
+        Add-CoverageRecord -Key 'app-sharing' -Step 'App sharing counts' -Scanned $envIds.Count -Total $byEnv.Count -Cap $MaxAppSharingEnvironments -Parameter 'MaxAppSharingEnvironments' -Order 'The environments with the most apps come first.'
+    }
     $fails = 0
     $progress = Get-LoopProgress 'App sharing' $envIds.Count
     foreach ($e in $envIds) {
@@ -3341,9 +4098,10 @@ function Test-Usage {
             Add-UsageList 'TopFlows' "Flows with the most runs (last $UsageLookbackDays days, sample of $($fr.Stats.Count) of $($fr.Total))" 'Source: flow runs API for a sample of Dataverse-backed cloud flows (most recently modified first). Run counts come from the first page of run history, so very busy flows are understated.' $topF -Metric 'Runs' -Group 'top'
             Add-UsageList 'UnusedFlows' "Flows with no runs (last $UsageLookbackDays days, sample)" 'Source: flow runs API. Zero runs can also mean the flow is off or only triggered rarely.' @($idleF | Select-Object Flow, Environment, Owner, Trigger, LastRun, LastModified) -Group 'unused'
             if ($fr.Total -gt $fr.Stats.Count) { Add-Limitation 'Usage' "Flow run history was read for $($fr.Stats.Count) of $($fr.Total) cloud flows (-FlowRunSampleLimit $FlowRunSampleLimit; most recently modified first)." }
-            Add-Finding -Id '18.4' -Title 'Most-run flows' -Status Info -Severity 'High' -Source $srcF -Confidence Sample -Value "Sample of $($fr.Stats.Count) of $($fr.Total) cloud flows ($($fr.Errors) call(s) failed). Busiest: $(($topF | Select-Object -First 3 | ForEach-Object { "$($_.Flow)=$($_.Runs)" }) -join ', ')" -Evidence $topF `
+            $frNote = Get-CoverageNote 'flow-runs'
+            Add-Finding -Id '18.4' -Title 'Most-run flows' -Status Info -Severity 'High' -Source $srcF -Confidence Sample -Coverage $frNote -Value "Sample of $($fr.Stats.Count) of $($fr.Total) cloud flows ($($fr.Errors) call(s) failed). Busiest: $(($topF | Select-Object -First 3 | ForEach-Object { "$($_.Flow)=$($_.Runs)" }) -join ', ')" -Evidence $topF `
                 -Recommendation 'For the busiest flows confirm solution-based delivery, a service identity, run-only access, error handling and licensing.'
-            Add-Finding -Id '18.5' -Title 'Flows with no runs or mostly failing' -Status $(if ($idleF.Count -gt 0 -or $failing.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $srcF -Confidence Sample `
+            Add-Finding -Id '18.5' -Title 'Flows with no runs or mostly failing' -Status $(if ($idleF.Count -gt 0 -or $failing.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $srcF -Confidence Sample -Coverage $frNote `
                 -Value "No runs in $UsageLookbackDays days: $($idleF.Count); mostly failing (50% or more of 5+ runs): $($failing.Count); sampled $($fr.Stats.Count)" -Evidence @(($idleF + $failing) | Select-Object -Unique | Select-Object Flow, Environment, Owner, Runs, Failed, LastRun, LastModified) `
                 -Recommendation $(if ($idleF.Count -gt 0 -or $failing.Count -gt 0) { 'Retire flows nobody triggers and fix or turn off flows that fail repeatedly; both leave connections and credentials active.' } else { '' })
             $script:Kpi['Flows with no runs (sample)'] = $idleF.Count
@@ -3370,10 +4128,11 @@ function Test-Usage {
         $staleShared = @($ar.Rows | Where-Object { ($_.SharedUsers + $_.SharedGroups) -ge 10 -and (Get-DaysSince $_.LastModified) -gt $StaleDays })
         $appEnvTotal = @(Get-OkRows $Inv.Apps | Group-Object { ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower() }).Count
         $arConf = if ($appEnvTotal -gt $ar.Environments) { 'Sample' } else { 'Configuration' }
-        if ($appEnvTotal -gt $ar.Environments) { Add-Limitation 'Usage' "App sharing counts were read for the $($ar.Environments) environments with the most apps, out of $appEnvTotal (-MaxAppSharingEnvironments $MaxAppSharingEnvironments)." }
-        Add-Finding -Id '18.2' -Title 'Widely shared apps (reach)' -Status Info -Source $srcA -Confidence $arConf -Value "$($ar.Rows.Count) apps read from $($ar.Environments - $ar.Failed) environment(s). Widest: $(($reach | Select-Object -First 3 | ForEach-Object { "$($_.App)=$($_.SharedUsers)u/$($_.SharedGroups)g" }) -join ', ')" -Evidence $reach `
+        if ($appEnvTotal -gt $ar.Environments) { Add-Limitation 'Usage' "App sharing counts were read for the $($ar.Environments) environments with the most apps, out of $appEnvTotal (-MaxAppSharingEnvironments $MaxAppSharingEnvironments). To read all of them, run with -MaxAppSharingEnvironments 0." }
+        $arNote = Get-CoverageNote 'app-sharing'
+        Add-Finding -Id '18.2' -Title 'Widely shared apps (reach)' -Status Info -Source $srcA -Confidence $arConf -Coverage $arNote -Value "$($ar.Rows.Count) apps read from $($ar.Environments - $ar.Failed) environment(s). Widest: $(($reach | Select-Object -First 3 | ForEach-Object { "$($_.App)=$($_.SharedUsers)u/$($_.SharedGroups)g" }) -join ', ')" -Evidence $reach `
             -Recommendation 'Treat widely shared apps as high-value: confirm ownership, managed environment, ALM and premium licensing.'
-        Add-Finding -Id '18.3' -Title "Widely shared apps not modified for over $StaleDays days" -Status $(if ($staleShared.Count -gt 0) { 'Warning' } else { 'Pass' }) -Source $srcA -Confidence $arConf -Value "$($staleShared.Count) app(s) shared with 10 or more users/groups and not modified in $StaleDays days" `
+        Add-Finding -Id '18.3' -Title "Widely shared apps not modified for over $StaleDays days" -Status $(if ($staleShared.Count -gt 0) { 'Warning' } else { 'Pass' }) -Source $srcA -Confidence $arConf -Coverage $arNote -Value "$($staleShared.Count) app(s) shared with 10 or more users/groups and not modified in $StaleDays days" `
             -Evidence @($staleShared | Select-Object App, Environment, Owner, SharedUsers, SharedGroups, LastModified) -Recommendation $(if ($staleShared.Count -gt 0) { 'Confirm these are still used (Advisor or PPAC analytics) before leaving broad access in place.' } else { '' })
         [void]$sourceNotes.Add("Admin apps read: $($ar.Rows.Count)")
     }
@@ -3411,12 +4170,16 @@ function Get-DataverseTargets {
         $script:DvNoUrlNoted = $true
         Add-Limitation 'Dataverse' 'No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise the signed-in user may lack access to those APIs.'
     }
-    $targets = @($all | Sort-Object @{ Expression = { switch ($_.Type) { 'Default' { 0 } 'Production' { 1 } 'Sandbox' { 2 } default { 3 } } } }, Name | Select-Object -First $MaxDataverseEnvironments)
+    $targets = @(Get-EnvironmentScanOrder $all)
+    $targets = @($targets | Select-Object -First (Get-CapCount $MaxDataverseEnvironments $targets.Count))
+    if ($all.Count -gt 0) {
+        Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned $targets.Count -Total $all.Count -Cap $MaxDataverseEnvironments -Parameter 'MaxDataverseEnvironments' -Order 'Default, production and sandbox environments come first.' -Announce -StepWide
+    }
     if ($all.Count -gt $targets.Count) {
         $script:StepConfidence = 'Sample'
         if (-not $script:DvLimitNoted) {
             $script:DvLimitNoted = $true
-            Add-Limitation 'Dataverse' "Dataverse checks ran on $($targets.Count) of $($all.Count) environments that have a Dataverse URL (-MaxDataverseEnvironments $MaxDataverseEnvironments). Default, production and sandbox environments are scanned first."
+            Add-Limitation 'Dataverse' "Dataverse checks ran on $($targets.Count) of $($all.Count) environments that have a Dataverse URL (-MaxDataverseEnvironments $MaxDataverseEnvironments). Default, production and sandbox environments are scanned first. To scan all of them, run with -MaxDataverseEnvironments 0."
         }
     }
     return $targets
@@ -3658,24 +4421,24 @@ function Add-DataverseTeamMemberCount {
     catch { Write-Verbose "Team member counts could not be read: $($_.Exception.Message)" }
 }
 
-# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests).
+# Which teams have an enabled guest as a member, from one read of the guest users and their team memberships (the first 200 guests, two pages of 100: Dataverse ignores $top when a page size is set).
 function Add-DataverseGuestTeam {
     param($Env, $Snapshot)
     if ($Snapshot.GuestState -ne 'NotRead') { return }
     $Snapshot.GuestState = 'Failed'
     try {
         $base = ([string]$Env.Url).TrimEnd('/')
-        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)&`$top=200"
-        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
+        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$expand=teammembership_association(`$select=teamid)"
+        $r = Invoke-Api -Name "Dataverse: guest team memberships ($($Env.Name))" -Uri $uri -Resource $base -Paged -MaxPages 2 -ExtraHeaders (Get-DataverseHeaders) -NoServerRetry
         if (-not $r.Ok) { return }
-        $guests = @(Get-Prop $r.Data 'value' @())
+        $guests = @($r.Data)
         foreach ($u in $guests) {
             foreach ($tm in @(Get-Prop $u 'teammembership_association' @())) {
                 $id = ([string](Get-Prop $tm 'teamid' '')).ToLower()
                 if ($id) { $Snapshot.GuestTeams[$id] = 1 + [int]$Snapshot.GuestTeams[$id] }
             }
         }
-        $Snapshot.GuestsCapped = ($guests.Count -ge 200)
+        $Snapshot.GuestsCapped = ([bool]$r.Truncated -or $guests.Count -ge 200)
         $Snapshot.GuestState = 'Read'
     }
     catch { Write-Verbose "Guest team memberships could not be read: $($_.Exception.Message)" }
@@ -3778,6 +4541,7 @@ function Test-DeepAgents {
     $progress = Get-LoopProgress 'Agent topics and knowledge' $targets.Count
     foreach ($e in $targets) {
         Step-LoopProgress $progress
+        if (Test-DataverseUnreachable $e) { $failed++; continue }
         $base = $e.Url.TrimEnd('/')
         $h = Get-DataverseHeaders
         $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
@@ -4017,6 +4781,7 @@ function Test-DeepFlows {
     $progress = Get-LoopProgress 'Flow definitions' $targets.Count
     foreach ($e in $targets) {
         Step-LoopProgress $progress
+        if (Test-DataverseUnreachable $e) { $failed++; continue }
         $base = $e.Url.TrimEnd('/')
         $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
         $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
@@ -4112,12 +4877,13 @@ function Test-DataverseAccess {
     $src = 'Dataverse security roles and users per environment'
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
     $viewers = New-Object System.Collections.ArrayList
-    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0
+    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
     $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
     $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
     $progress = Get-LoopProgress 'Dataverse access review' $targets.Count
     foreach ($e in $targets) {
         Step-LoopProgress $progress
+        if (Test-DataverseUnreachable $e) { continue }
         $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
         $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
         $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
@@ -4150,8 +4916,11 @@ function Test-DataverseAccess {
                 catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
             }
         }
-        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')&`$top=200") -Resource $base -ExtraHeaders $h
-        if ($g.Ok) { foreach ($u in @(Get-Prop $g.Data 'value' @())) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) } }
+        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
+        if ($g.Ok) {
+            foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
+            if ($g.Truncated) { $guestCut++ }
+        }
         # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
         $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
         $teamsRead = $true
@@ -4217,6 +4986,7 @@ function Test-DataverseAccess {
         -Detail 'In production environments the list also includes the members of teams that hold these roles. A Microsoft Entra group team lists only the people recorded in Dataverse, which are those who have signed in to the environment.' `
         -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in production environments, then run the review again.' } else { '' })
     $prodGuests = @($guests | Where-Object { $_.Type -in @('Production', 'Default', 'Sandbox') })
+    if ($guestCut -gt 0) { Add-Limitation 'Dataverse guest users' "The guest user list was cut at 200 users in $guestCut environment(s), so the guest count there is a lower bound." }
     Add-Finding -Id '5.7' -Title 'Guest users present in Dataverse environments' -Status $(if ($prodGuests.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src `
         -Value "$($guests.Count) enabled guest user(s) in targeted environments ($($prodGuests.Count) in production, sandbox or default; list capped at 200 per environment)" -Evidence @($guests | Select-Object -First $EvidenceRowLimit) `
         -Recommendation $(if ($guests.Count -gt 0) { 'Review guest access with the business owner and restrict guest access on the environment.' } else { '' })
@@ -4227,6 +4997,12 @@ function Test-DataverseAccess {
 
 # ---- Dataverse teams (6.2): counts per environment, members per team, and teams that hold administrator or build roles
 # The Dataverse environments the earlier steps could open. One that was not reachable is left out; one that was never tried is attempted.
+function Test-DataverseUnreachable {
+    param($Env)
+    $f = $script:EnvFacts[([string]$Env.Id).ToLower()]
+    return ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess'])
+}
+
 function Get-DataverseReadableTarget {
     param($EnvMap)
     $out = New-Object System.Collections.ArrayList
@@ -4732,11 +5508,12 @@ function Test-DataverseIntegration {
 # ---- Copilot credit allocation and overage controls per environment
 function Test-CreditControls {
     param($EnvMap)
-    $allDv = @($EnvMap.Values | Where-Object { $_.DataverseId })
-    $targets = @($allDv | Select-Object -First $MaxEntitlementEnvironments)
+    $allDv = @(Get-EnvironmentScanOrder @($EnvMap.Values | Where-Object { $_.DataverseId }))
+    $targets = @($allDv | Select-Object -First (Get-CapCount $MaxEntitlementEnvironments $allDv.Count))
     if ($targets.Count -eq 0) { return }
+    Add-CoverageRecord -Key 'credit-entitlements' -Step 'Copilot credit entitlements' -Scanned $targets.Count -Total $allDv.Count -Cap $MaxEntitlementEnvironments -Parameter 'MaxEntitlementEnvironments' -Order 'Default, production and sandbox environments come first.' -StepWide
     if ($allDv.Count -gt $targets.Count) {
-        Add-Limitation 'Copilot credits' "Credit entitlements were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEntitlementEnvironments $MaxEntitlementEnvironments)."
+        Add-Limitation 'Copilot credits' "Credit entitlements were read for $($targets.Count) of $($allDv.Count) Dataverse environments (-MaxEntitlementEnvironments $MaxEntitlementEnvironments). To read all of them, run with -MaxEntitlementEnvironments 0."
         $script:StepConfidence = 'Sample'
     }
     $src = 'api.powerplatform.com licensing/environments/{id}/entitlements (MCSMessages = Copilot credits)'
@@ -6254,7 +7031,8 @@ function Get-GapCall {
 
 function Get-CoverageGap {
     $open = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' })
-    if ($open.Count -eq 0) { return @() }
+    $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($open.Count -eq 0 -and $capped.Count -eq 0) { return @() }
     $failed = @($script:ApiLog | Where-Object { -not $_.Ok -and -not $_.Expected })
     $groups = [ordered]@{}
     foreach ($f in $open) {
@@ -6289,17 +7067,27 @@ function Get-CoverageGap {
             elseif ($svc.Label -eq 'The script') { $todo = 'Read the Detail of each finding. If it repeats, report it with api-log.csv (run with -Redact first).' }
             elseif ($status -gt 0 -or $detail -match '^No access token') { $todo = Get-FailureHint $svc.Host $status $errText }
             if (-not $todo) { $todo = 'Read the Detail of each finding: it says what could not be read and what to check.' }
-            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo }
+            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo; Kind = 'Not verified' }
         }
         $g = $groups[$key]
         $g.Findings++
         if (-not $g.Ids.Contains([string]$f.Id)) { [void]$g.Ids.Add([string]$f.Id) }
     }
+    # A scan limit that bit is a cause of its own: the findings of the capped step cover only part of the tenant, and one parameter changes that.
+    foreach ($r in $capped) {
+        $units = Get-CoverageUnitText $r.Unit $r.Total
+        $g = [pscustomobject]@{ Service = 'Scan limit'; Cause = "Capped by -$($r.Parameter) $($r.Cap): $($r.Step) covered $($r.Scanned) of $($r.Total) $units"; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $r.WhatToDo; Kind = 'Scan limit' }
+        foreach ($f in @($script:Findings | Where-Object { $_.Coverage -and ([string]$_.Coverage).IndexOf($r.Note, [StringComparison]::Ordinal) -ge 0 })) {
+            $g.Findings++
+            if (-not $g.Ids.Contains([string]$f.Id)) { [void]$g.Ids.Add([string]$f.Id) }
+        }
+        $groups["limit|$($r.Key)"] = $g
+    }
     $rank = 0
     return @($groups.Values | Sort-Object @{ Expression = 'Findings'; Descending = $true }, Service, Cause | ForEach-Object {
             $rank++
             $ids = @($_.Ids | Sort-Object { [version]($_ + '.0') })
-            [pscustomobject]@{ Rank = $rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = $ids; Checks = (@($ids | Select-Object -First 12) -join ', ') + $(if ($ids.Count -gt 12) { ", and $($ids.Count - 12) more" } else { '' }); WhatToDo = $_.WhatToDo }
+            [pscustomobject]@{ Rank = $rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = $ids; Checks = (@($ids | Select-Object -First 12) -join ', ') + $(if ($ids.Count -gt 12) { ", and $($ids.Count - 12) more" } else { '' }); WhatToDo = $_.WhatToDo; Kind = $_.Kind }
         })
 }
 
@@ -6308,9 +7096,11 @@ function Write-CoverageGapSummary {
     param($Gaps)
     $gaps = @($Gaps | Where-Object { $null -ne $_ })
     if ($gaps.Count -eq 0) { return }
-    $total = 0
-    foreach ($g in $gaps) { $total += [int]$g.Findings }
-    Write-Information "Coverage: $total finding(s) are Not verified, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue
+    $total = 0; $limited = 0
+    foreach ($g in $gaps) { if ($g.PSObject.Properties['Kind'] -and $g.Kind -eq 'Scan limit') { $limited += [int]$g.Findings } else { $total += [int]$g.Findings } }
+    if ($limited -eq 0) { Write-Information "Coverage: $total finding(s) are Not verified, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue }
+    elseif ($total -eq 0) { Write-Information "Coverage: $limited finding(s) cover only part of the tenant because of a scan limit, for $($gaps.Count) reason(s). Raising the first limits adds the most:" -InformationAction Continue }
+    else { Write-Information "Coverage: $total finding(s) are Not verified and $limited cover only part of the tenant because of a scan limit, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue }
     foreach ($g in @($gaps | Select-Object -First 5)) {
         Write-Information "  $($g.Rank). $($g.Service), $($g.Cause): $($g.Findings) finding(s) ($($g.Checks)). $(ConvertTo-ConsoleText $g.WhatToDo 260)" -InformationAction Continue
     }
@@ -6353,6 +7143,9 @@ function Exit-RunGate {
     if (-not $Gate -or -not $Gate.Enabled) { return }
     $verdict = switch ($Gate.ExitCode) { 0 { 'passed' } 2 { 'FAILED' } default { 'could not decide' } }
     Write-Information "Gate (-FailOn $($Gate.FailOn)): $verdict. $($Gate.Reason) Exit code $($Gate.ExitCode)." -InformationAction Continue
+    # A scan limit is a coverage gap, not a gap in the tenant, so it never changes the exit code; the line says the verdict covers only what was scanned.
+    $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($capped.Count -gt 0) { Write-Information "Gate note: $($capped.Count) scan limit(s) were reached, so the verdict covers only what was scanned (see the Coverage lines above and run-summary.json, Coverage)." -InformationAction Continue }
     exit $Gate.ExitCode
 }
 
@@ -6710,8 +7503,58 @@ function ConvertTo-SlimFinding {
     }
 }
 
+# The scan coverage of a run as a set by key, from the records of this run or the Coverage block of an earlier run-summary.json.
+function ConvertTo-CoverageSet {
+    param($Records)
+    $set = @{}
+    foreach ($r in @($Records | Where-Object { $null -ne $_ })) {
+        $key = [string](Get-Prop $r 'Key' '')
+        if (-not $key) { continue }
+        $set[$key] = [pscustomobject]@{
+            Key = $key; Step = [string](Get-Prop $r 'Step' ''); Unit = [string](Get-Prop $r 'Unit' 'environment'); Scanned = [int](Get-Prop $r 'Scanned' 0); Total = [int](Get-Prop $r 'Total' 0)
+            Cap = [int](Get-Prop $r 'Cap' 0); Parameter = [string](Get-Prop $r 'Parameter' ''); Truncated = [bool](Get-Prop $r 'Truncated' $false); Legacy = $false
+        }
+    }
+    return $set
+}
+
+# A run summary from before coverage was recorded still names the caps it ran with. They only say how many environments a step could cover at most.
+function Get-LegacyCoverageSet {
+    param($Parameters)
+    $set = @{}
+    if ($null -eq $Parameters) { return $set }
+    $map = [ordered]@{ 'dataverse' = 'MaxDataverseEnvironments'; 'environment-settings' = 'MaxEnvironmentSettingsCalls'; 'managed-environment-settings' = 'MaxEnvironmentSettingsCalls'; 'credit-entitlements' = 'MaxEntitlementEnvironments'; 'app-sharing' = 'MaxAppSharingEnvironments' }
+    foreach ($key in $map.Keys) {
+        $cap = [int](Get-Prop $Parameters $map[$key] 0)
+        if ($cap -gt 0) { $set[$key] = [pscustomobject]@{ Key = $key; Step = ''; Unit = 'environment'; Scanned = 0; Total = 0; Cap = $cap; Parameter = $map[$key]; Truncated = $false; Legacy = $true } }
+    }
+    return $set
+}
+
+# What changed in scan coverage between the previous run and this one. A step that covered more or fewer environments finds more or fewer problems for that reason alone.
+function Get-CoverageChangeNote {
+    param($Previous, $Current)
+    $notes = New-Object System.Collections.ArrayList
+    if ($null -eq $Previous -or $null -eq $Previous.Coverage -or $null -eq $Current.Coverage) { return @() }
+    foreach ($key in @($Current.Coverage.Keys | Sort-Object)) {
+        $c = $Current.Coverage[$key]
+        if (-not $Previous.Coverage.ContainsKey($key)) { continue }
+        $p = $Previous.Coverage[$key]
+        $units = Get-CoverageUnitText $c.Unit 2
+        if ($p.Legacy) {
+            if ($p.Cap -gt 0 -and $c.Scanned -gt $p.Cap) {
+                [void]$notes.Add("Coverage changed between runs: the previous run limited this step to $($p.Cap) $units (-$($p.Parameter) $($p.Cap)) and this run covered $($c.Scanned) of $($c.Total), so findings from the additional $units show up as new problems. That is a difference in coverage, not drift. Step: $($c.Step).")
+            }
+        }
+        elseif (($p.Truncated -or $c.Truncated) -and ($p.Scanned -ne $c.Scanned -or $p.Total -ne $c.Total)) {
+            [void]$notes.Add("Coverage changed between runs: $($c.Step) covered $($p.Scanned) of $($p.Total) $units in the previous run and $($c.Scanned) of $($c.Total) $units now, so findings from $units that only one of the runs scanned show up as new problems or as no longer reported. That is a difference in coverage, not drift.")
+        }
+    }
+    return @($notes)
+}
+
 function ConvertTo-RunSnapshot {
-    param([string]$Name, $When, [string]$Version, [string]$Tenant, [string]$Customer, [bool]$Redacted, $Findings, $Kpis, $ApiTotal, $ApiOk, [string]$Scope, $Envs, $Agents, $Tables, [bool]$IsCurrent)
+    param([string]$Name, $When, [string]$Version, [string]$Tenant, [string]$Customer, [bool]$Redacted, $Findings, $Kpis, $ApiTotal, $ApiOk, [string]$Scope, $Envs, $Agents, $Tables, [bool]$IsCurrent, $Coverage = $null)
     $rows = @($Findings)
     $overall = Get-OverallStats -Findings $rows
     $entries = @(Get-ActionList -Findings $rows)
@@ -6722,7 +7565,7 @@ function ConvertTo-RunSnapshot {
         Score = $overall.Score; Band = $overall.Band.Name; BandKey = $overall.Band.Key; Rated = $overall.Rated; Provisional = $overall.Provisional
         Counts = $overall.Counts; Total = $overall.Total; Fix = (Get-FixSummary -Entries $entries -Rated ([bool]$overall.Rated)); AreaScore = $areaScore
         Kpis = $Kpis; ApiTotal = [int]$ApiTotal; ApiOk = [int]$ApiOk; Scope = $Scope
-        Findings = $rows; Envs = $Envs; Agents = $Agents; Tables = $Tables
+        Findings = $rows; Envs = $Envs; Agents = $Agents; Tables = $Tables; Coverage = $Coverage
     }
 }
 
@@ -6792,9 +7635,11 @@ function Read-RunSnapshot {
     $par = Get-Prop $s 'Parameters' $null
     $flags = @{}
     foreach ($n in @('SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'SkipDataverse', 'SkipDeepScan', 'SkipUsage')) { $flags[$n] = [bool](Get-Prop $par $n $false) }
+    $covBlock = Get-Prop $s 'Coverage' $null
+    $covSet = if ($null -ne $covBlock) { ConvertTo-CoverageSet $covBlock } else { Get-LegacyCoverageSet $par }
     $snap = ConvertTo-RunSnapshot -Name $Candidate.Name -When $Candidate.When -Version ([string](Get-Prop $s 'ScriptVersion' '')) -Tenant $Candidate.Tenant -Customer ([string](Get-Prop $s 'Customer' '')) -Redacted $false `
         -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' ''))) `
-        -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false
+        -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false -Coverage $covSet
     return [pscustomobject]@{ Snapshot = $snap; Problem = '' }
 }
 
@@ -7037,7 +7882,7 @@ function Get-DriftModel {
     param([string]$Dir, $Current)
     $model = [pscustomobject]@{
         Root = ''; Looked = 0; Used = 0; Skipped = @(); Runs = @($Current); Current = $Current; Previous = $null; First = $null
-        Events = @(); Latest = @(); History = @(); Kpis = @(); Areas = @(); Recurring = @(); Tables = @(); Notes = @()
+        Events = @(); Latest = @(); History = @(); Kpis = @(); Areas = @(); Recurring = @(); Tables = @(); Notes = @(); CoverageNotes = @()
     }
     $root = Get-HistoryRoot -Dir $Dir
     $model.Root = $root
@@ -7135,7 +7980,9 @@ function Get-DriftModel {
     $scopes = @($runs | ForEach-Object { $_.Scope } | Select-Object -Unique)
     if ($model.Previous.Scope -ne $Current.Scope) { [void]$notes.Add("This run and the previous run covered a different scope ($($Current.Scope) now, $($model.Previous.Scope) before), so a change in what could be verified is not drift.") }
     elseif ($scopes.Count -gt 1) { [void]$notes.Add('Some earlier runs covered a different scope (see the Scope column of the run history), so a change in what could be verified is not drift.') }
-    $model.Notes = @($notes)
+    $coverageNotes = @(Get-CoverageChangeNote -Previous $model.Previous -Current $Current)
+    $model.CoverageNotes = $coverageNotes
+    $model.Notes = @($coverageNotes) + @($notes)
     return $model
 }
 
@@ -7342,7 +8189,137 @@ table.data tr.xrow{display:table-row}details.area>summary:before{display:none}
 '@
 }
 
+function Get-PolicyScript {
+    return @'
+(function(){
+'use strict';
+var root=document.getElementById('policies');if(!root)return;
+function q(s,r){return (r||root).querySelector(s)}
+function qa(s,r){return Array.prototype.slice.call((r||root).querySelectorAll(s))}
+function el(tag,txt,cls){var e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e}
+function lnk(href,txt){var a=el('a',txt);a.setAttribute('href',href);return a}
+function ct(c){return (c.textContent||'').replace(/\s+/g,' ').trim()}
+var live=q('#pol-live');function say(t){if(live)live.textContent=t}
+var tbls=[];
+function makeTable(id,pred,countId,showId,label){
+var t=document.getElementById(id);if(!t||!t.tBodies.length)return null;
+var o={t:t,all:false,pred:pred,lim:parseInt(t.getAttribute('data-plimit')||'0',10),cnt:document.getElementById(countId),btn:document.getElementById(showId),label:label,match:0};
+o.refresh=function(){var rows=t.tBodies[0].rows,match=0,shown=0,i,r,ok,vis;
+for(i=0;i<rows.length;i++){r=rows[i];ok=o.pred?o.pred(r):true;if(ok)match++;vis=ok&&(o.all||!o.lim||shown<o.lim);if(vis)shown++;r.hidden=!vis;r.classList.toggle('plim',ok&&!vis)}
+o.match=match;
+if(o.cnt)o.cnt.textContent='Showing '+shown+' of '+rows.length+' '+label+(match!==rows.length?' ('+match+' match the filters)':'');
+if(o.btn){o.btn.hidden=!(o.lim>0&&match>o.lim);o.btn.textContent=o.all?'Show only the first '+o.lim:'Show all '+match+' '+label}};
+if(o.btn)o.btn.addEventListener('click',function(){o.all=!o.all;o.refresh()});
+t.addEventListener('click',function(e){if(e.target.closest&&e.target.closest('th'))setTimeout(o.refresh,0)});
+t.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.tagName==='TH')setTimeout(o.refresh,0)});
+qa('th.pc a',t).forEach(function(a){['click','keydown'].forEach(function(n){a.addEventListener(n,function(e){e.stopPropagation()})})});
+tbls.push(o);return o}
+function lower(r,n){if(r._t===undefined){var s='',i;for(i=0;i<Math.min(n,r.cells.length);i++)s+=' '+ct(r.cells[i]);if(r.querySelector('th'))s=ct(r.querySelector('th'))+s;r._t=s.toLowerCase()}return r._t}
+function val(id){var e=document.getElementById(id);return e?e.value:''}
+/* policies: search, type, scope, expand and collapse */
+var cards=qa('#pol-list details.pcard'),sets=qa('details.pset-sec');
+function sync(d){var s=d.querySelector('summary');if(s)s.setAttribute('aria-expanded',d.open?'true':'false')}
+cards.concat(sets).forEach(function(d){sync(d);d.addEventListener('toggle',function(){sync(d)})});
+function filterCards(){var s=val('pol-q').toLowerCase().trim(),k=val('pol-kind')||'all',sc=val('pol-scope')||'all',n=0;
+cards.forEach(function(d){if(d._t===undefined)d._t=ct(d).toLowerCase();var ok=(!s||d._t.indexOf(s)>=0)&&(k==='all'||d.getAttribute('data-kind')===k)&&(sc==='all'||d.getAttribute('data-scope')===sc);d.hidden=!ok;if(ok)n++});
+var c=document.getElementById('pol-count');if(c)c.textContent='Showing '+n+' of '+cards.length+' policies'}
+['pol-q','pol-kind','pol-scope'].forEach(function(id){var e=document.getElementById(id);if(e)e.addEventListener(id==='pol-q'?'input':'change',filterCards)});
+function setOpen(list,open){list.forEach(function(d){if(!d.hidden){d.open=open;sync(d)}})}
+var bx=document.getElementById('pol-expand'),bc=document.getElementById('pol-collapse');
+if(bx)bx.addEventListener('click',function(){setOpen(cards.concat(sets),true);say('All policies expanded')});
+if(bc)bc.addEventListener('click',function(){setOpen(cards.concat(sets),false);say('All policies collapsed')});
+/* environments */
+var eq=document.getElementById('pol-eq'),et=document.getElementById('pol-etype'),en=document.getElementById('pol-enone'),envSel=document.getElementById('pol-env'),panel=document.getElementById('pol-envpanel'),setAll=document.getElementById('pol-setall');
+var envT=makeTable('pol-envtbl',function(r){var s=eq?eq.value.toLowerCase().trim():'';if(s&&lower(r,8).indexOf(s)<0)return false;
+var t=et?et.value:'all';if(t!=='all'&&ct(r.cells[1])!==t)return false;
+if(en&&en.getAttribute('aria-pressed')==='true'&&r.getAttribute('data-none')!=='1')return false;return true},'pol-envcount','pol-eshow','environments');
+function showSet(k){sets.forEach(function(s){s.hidden=k?s.id!=='pset-'+k:false;if(k&&s.id==='pset-'+k){s.open=true;sync(s)}});if(setAll)setAll.hidden=!k}
+if(setAll)setAll.addEventListener('click',function(){showSet('')});
+function names(row,attr,kind){var v=(row.getAttribute(attr)||'').split(/\s+/),out=[],i;for(i=0;i<v.length;i++){if(!/^\d+$/.test(v[i]))continue;var d=document.getElementById(kind+'-'+v[i]),p=d?d.querySelector('.pname'):null;out.push([kind+'-'+v[i],(kind==='acp'?'A':'P')+v[i]+' '+(p?p.textContent:'')])}return out}
+function selectEnv(n,quiet){if(!/^\d+$/.test(String(n)))return;var row=document.getElementById('polenv-'+n);if(!row||!row.closest('#pol-envtbl'))return;
+if(eq)eq.value='';if(et)et.value='all';if(en)en.setAttribute('aria-pressed','false');
+if(envT){envT.refresh();if(row.hidden){envT.all=true;envT.refresh()}}
+qa('#pol-envtbl tr.sel').forEach(function(r){r.classList.remove('sel')});row.classList.add('sel');
+if(envSel)envSel.value=String(n);
+if(panel){var c=row.cells,grp=ct(c[3]);panel.textContent='';panel.appendChild(el('h4',ct(c[0])));
+var ul=el('ul');ul.appendChild(el('li','Type: '+ct(c[1])+'. Managed: '+ct(c[2])+(grp?'. Environment group: '+grp:'')+'.'));
+ul.appendChild(el('li','Status: '+ct(c[6])+'.'));
+var li=el('li','Data policies that apply: '),dp=names(row,'data-dp','pol'),i;
+if(!dp.length)li.appendChild(document.createTextNode('none'));
+for(i=0;i<dp.length;i++){if(i)li.appendChild(document.createTextNode('; '));li.appendChild(lnk('#'+dp[i][0],dp[i][1]))}
+ul.appendChild(li);
+var li2=el('li','Advanced connector policy: '),ap=names(row,'data-acp','acp');
+if(!ap.length)li2.appendChild(document.createTextNode('none'));
+for(i=0;i<ap.length;i++)li2.appendChild(lnk('#'+ap[i][0],ap[i][1]));
+ul.appendChild(li2);
+var set=row.getAttribute('data-set');if(/^\d+$/.test(set||'')){var li3=el('li','Combined effect: ');li3.appendChild(lnk('#pset-'+set,'policy set '+set));ul.appendChild(li3)}
+panel.appendChild(ul);panel.hidden=false;if(/^\d+$/.test(set||''))showSet(set)}
+say('Showing the policies for '+ct(row.cells[0]));
+if(!quiet){row.scrollIntoView({block:'center'});if(panel)panel.focus({preventScroll:true})}}
+if(envSel)envSel.addEventListener('change',function(){if(envSel.value)selectEnv(envSel.value,false)});
+if(eq)eq.addEventListener('input',function(){if(envT)envT.refresh()});
+if(et)et.addEventListener('change',function(){if(envT)envT.refresh()});
+if(en)en.addEventListener('click',function(){en.setAttribute('aria-pressed',en.getAttribute('aria-pressed')==='true'?'false':'true');if(envT)envT.refresh()});
+/* matrix */
+var mq=document.getElementById('pol-mq');
+var mtx=makeTable('pol-mtx',function(r){var s=mq?mq.value.toLowerCase().trim():'';return !s||lower(r,2).indexOf(s)>=0},'pol-mcount','pol-mshow','environments');
+if(mq)mq.addEventListener('input',function(){if(mtx)mtx.refresh()});
+/* connectors */
+var cq=document.getElementById('pol-cq'),ccls=document.getElementById('pol-ccls'),cpol=document.getElementById('pol-cpol'),cdiff=document.getElementById('pol-cdiff'),cmpd=document.getElementById('pol-cmpdiff');
+var ctbl=document.getElementById('pol-ctbl'),ccols={};
+if(ctbl)qa('th.pc',ctbl).forEach(function(th){ccols[th.getAttribute('data-col')]=th.cellIndex});
+function cmpSel(){var out=[],i,v;for(i=1;i<=3;i++){v=val('pol-cmp'+i);if(v&&out.indexOf(v)<0&&ccols[v]!==undefined)out.push(v)}return out}
+var cT=makeTable('pol-ctbl',function(r){var s=cq?cq.value.toLowerCase().trim():'';if(s&&lower(r,3).indexOf(s)<0)return false;
+if(cdiff&&cdiff.checked&&r.getAttribute('data-d')!=='1')return false;
+var cl=ccls?ccls.value:'all';if(cl!=='all'&&!r.getElementsByClassName(cl).length)return false;
+var pl=cpol?cpol.value:'';if(pl){var i=ccols[pl];if(i===undefined||!r.cells[i]||r.cells[i].textContent==='')return false}
+var sel=cmpSel();if(sel.length>1&&cmpd&&cmpd.checked){var first=null,same=true;sel.forEach(function(l){var c=r.cells[ccols[l]],v=c?c.className.replace(/\boff\b/,'').trim():'';if(first===null)first=v;else if(v!==first)same=false});if(same)return false}
+return true},'pol-ccount','pol-cshow','connectors');
+function applyCompare(){if(!ctbl)return;var sel=cmpSel(),on=sel.length>0,rows=ctbl.tBodies[0].rows;
+qa('th.pc',ctbl).forEach(function(th){var off=on&&sel.indexOf(th.getAttribute('data-col'))<0;if(th._off===off)return;th._off=off;th.classList.toggle('off',off);var i=th.cellIndex,k;for(k=0;k<rows.length;k++){if(rows[k].cells[i])rows[k].cells[i].classList.toggle('off',off)}});
+if(cT)cT.refresh();if(on)say('Comparing '+sel.join(', '))}
+[cq].forEach(function(e){if(e)e.addEventListener('input',function(){if(cT)cT.refresh()})});
+[ccls,cpol,cdiff].forEach(function(e){if(e)e.addEventListener('change',function(){if(cT)cT.refresh()})});
+['pol-cmp1','pol-cmp2','pol-cmp3'].forEach(function(id){var e=document.getElementById(id);if(e)e.addEventListener('change',applyCompare)});
+if(cmpd)cmpd.addEventListener('change',function(){if(cT)cT.refresh()});
+/* CSV of the table as it is shown, built in the page: formulas are neutralized the same way as the CSV files */
+function cc(v){if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}
+function csvOf(t){var hr=t.tHead.rows[0],cols=[],i,k,out=[],rows=t.tBodies[0].rows;
+for(i=0;i<hr.cells.length;i++){if(!hr.cells[i].classList.contains('off'))cols.push(i)}
+out.push(cols.map(function(i){return cc(ct(hr.cells[i]))}).join(','));
+for(k=0;k<rows.length;k++){var r=rows[k];if(r.hidden&&!r.classList.contains('plim'))continue;
+out.push(cols.map(function(i){var c=r.cells[i],v=c?ct(c):'';if(c&&/^(c|m)[a-z0-9]$/.test(c.className.replace(/\s*off\s*/,'')))v=v.replace(/^[^A-Za-z0-9]+/,'');return cc(v)}).join(','))}
+return out.join('\r\n')}
+function fallback(text){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);say(ok?'CSV copied to the clipboard':'Copy was not possible. Use Download CSV.')}
+function copyText(text){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){say('CSV copied to the clipboard')},function(){fallback(text)})}else fallback(text)}
+function download(name,text){try{var b=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),u=URL.createObjectURL(b),a=document.createElement('a');a.setAttribute('href',u);a.setAttribute('download',name);a.hidden=true;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(u)},3000);say('Downloaded '+name)}catch(x){say('Download is not possible here. Use Copy CSV.')}}
+qa('button[data-csv]').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.getAttribute('data-csv'));if(!t||!t.tHead)return;var text=csvOf(t);if(b.getAttribute('data-act')==='download')download(b.getAttribute('data-file')||'table.csv',text);else copyText(text)})});
+/* deep links: #polenv-N, #pol-N, #acp-N and #pset-N, matched against the numbers this page wrote, never used as a selector */
+function onHash(first){var h=location.hash.slice(1),m=/^polenv-(\d+)$/.exec(h);
+if(m){selectEnv(m[1],true);var r=document.getElementById(h);if(r)setTimeout(function(){r.scrollIntoView({block:'center'})},0);return}
+m=/^(pol|acp|pset)-(\d+)$/.exec(h);if(!m)return;var d=document.getElementById(h);
+if(m[1]==='pset')showSet(m[2]);if(d&&d.tagName==='DETAILS'){d.hidden=false;d.open=true;sync(d)}}
+window.addEventListener('hashchange',function(){onHash(false)});
+/* start: the cards open without JavaScript; with it only the one that was asked for stays open */
+var target=location.hash.slice(1);
+cards.concat(sets).forEach(function(d){if(d.id!==target){d.open=false;sync(d)}});
+tbls.forEach(function(o){o.refresh()});filterCards();
+onHash(true);
+var was=[];
+window.addEventListener('beforeprint',function(){was=tbls.map(function(o){return o.all});tbls.forEach(function(o){o.all=true;o.refresh()})});
+window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all=was[i];o.refresh()})});
+})();
+'@
+}
+
 function Get-ReportJs {
+    $base = Get-ReportJsBase
+    # The Data policies page adds its own script to the same inline script, so the page keeps the two inline scripts the content security policy allows by hash.
+    if ($script:PolicyModel -and (Get-ReportFormat).Html) { return $base + "`n" + (Get-PolicyScript) }
+    return $base
+}
+
+function Get-ReportJsBase {
     return @'
 (function(){
 'use strict';
@@ -8394,6 +9371,7 @@ function Format-FindingCard {
     if ($F.Value) { $found += "<p>$(Format-Html $F.Value)</p>" }
     if ($F.Detail) { $found += "<p class='small'>$(Format-Html $F.Detail)</p>" }
     if (-not $found) { $found = "<p class='small'>No further detail.</p>" }
+    if ($F.Coverage) { $found += "<p class='small covnote'><b>Coverage:</b> $(Format-Html $F.Coverage) This finding does not cover the rest.</p>" }
     $one = if ($hasRec) { '' } else { ' one' }
     [void]$sb.Append("<div class='f-body$one'><div><div class='lbl'>What we found</div>$found</div>")
     if ($hasRec) {
@@ -8408,7 +9386,8 @@ function Format-FindingCard {
         $file = ''
         if ($F.EvidenceFile) { $file = " <a href='$(Format-Html $F.EvidenceFile)'>Open full list (CSV)</a>" }
         $trunc = if ($F.EvidenceCount -gt $shown.Count) { " Showing the first $($shown.Count) of $($F.EvidenceCount)." } else { '' }
-        [void]$sb.Append("<details class='ev'><summary>Evidence: $($F.EvidenceCount) row(s)</summary>$(Format-HtmlTable -Rows $shown -Columns $cols -Limit 12 -MoreLabel 'rows')<p class='small'>$trunc$file</p></details>")
+        $covEv = if ($F.Coverage) { "<b>$(Format-Html $F.Coverage)</b>" } else { '' }
+        [void]$sb.Append("<details class='ev'><summary>Evidence: $($F.EvidenceCount) row(s)</summary>$(Format-HtmlTable -Rows $shown -Columns $cols -Limit 12 -MoreLabel 'rows')<p class='small'>$covEv$trunc$file</p></details>")
     }
     if ($actionable -and $cl) {
         $extra = ''
@@ -8421,6 +9400,7 @@ function Format-FindingCard {
         [void]$sb.Append("<div class='learn'><span class='lbl'>Microsoft Learn</span><ul>$li</ul></div>")
     }
     $also = if (@($F.AlsoCovers).Count -gt 0) { ' &middot; Also covers ' + (Format-Html (@($F.AlsoCovers) -join ', ')) } else { '' }
+    if ($script:PolicyModel -and [string]$F.Id -match '^4\.(1|3|4)$') { $also += " &middot; <a href='#policies'>Open the Data policies page</a>" }
     [void]$sb.Append("<footer class='f-meta'>Source: $(Format-Html $F.Source)$also</footer></article>")
     return $sb.ToString()
 }
@@ -8498,6 +9478,11 @@ function Write-Report {
     if ($script:HandoffEnabled) { Export-Handoff -Dir $Dir -Actions $actions -AgentRisk $agentRisk }
     if ($agentRisk.Count -gt 0) { Export-SafeCsv -Rows ($agentRisk | Select-Object -Property $AgentRiskColumns) -Path (Join-Path $Dir 'agent-risk-register.csv') }
     if ($envProfile.Count -gt 0) { Export-SafeCsv -Rows ($envProfile | Select-Object -Property $EnvProfileColumns) -Path (Join-Path $Dir 'environment-profile.csv') }
+    $policyFiles = @()
+    if ($script:PolicyModel) {
+        try { $policyFiles = @(Export-PolicyCsv -Dir $Dir -Model $script:PolicyModel) }
+        catch { Add-Limitation 'Data policies page' "The Data policies CSV files could not be written: $($_.Exception.Message)" }
+    }
 
     # ---- earlier runs of this tenant next to this folder: combine their statistics with this run's (the tenant configuration drift model)
     $script:DriftModel = $null
@@ -8509,7 +9494,7 @@ function Write-Report {
                 -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod) `
                 -Envs $(if ($envProfile.Count -gt 0) { @(ConvertTo-CsvRowSet ($envProfile | Select-Object -Property $EnvProfileColumns)) } else { $null }) `
                 -Agents $(if ($agentRisk.Count -gt 0) { @(ConvertTo-CsvRowSet ($agentRisk | Select-Object -Property $AgentRiskColumns)) } else { $null }) `
-                -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true
+                -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true -Coverage (ConvertTo-CoverageSet @($script:CoverageRecords))
             $drift = Get-DriftModel -Dir $Dir -Current $curSnap
             $script:DriftModel = $drift
             if ($drift.Used -gt 0) {
@@ -8532,8 +9517,7 @@ function Write-Report {
     $m = @{
         Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
-        Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray()
-    }
+        Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel    }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
     $exSummary = $null
@@ -8565,6 +9549,15 @@ function Write-Report {
             ConfigurationChanges = @($drift.Latest | Where-Object { $tableKinds -contains $_.Kind }).Count
             EnvironmentChanges = @($drift.Latest | Where-Object { $_.Kind -eq 'Environment' }).Count
             AgentChanges = @($drift.Latest | Where-Object { $_.Kind -eq 'Agent' }).Count
+            CoverageChanged = (@($drift.CoverageNotes).Count -gt 0)
+        }
+    }
+    $policySummary = $null
+    if ($script:PolicyModel) {
+        $ps = $script:PolicyModel.Summary
+        $policySummary = [ordered]@{
+            DataPolicies = $ps.DataPolicies; AdvancedConnectorPolicies = $ps.Acps; Environments = $ps.Environments; EnvironmentsCovered = $ps.Covered; EnvironmentsWithNoPolicy = $ps.NoPolicy
+            PolicySets = $ps.Sets; ConnectorsListed = $ps.ConnectorsListed; DataPoliciesRead = $script:PolicyModel.ClassicState; AdvancedConnectorPoliciesRead = $script:PolicyModel.AcpState; Files = @($policyFiles)
         }
     }
     $summary = [ordered]@{
@@ -8582,9 +9575,11 @@ function Write-Report {
         Risk = $riskSummary
         Drift = $driftSummary
                 Exceptions = $exSummary
+        PolicyInventory = $policySummary
         Limitations = @($script:Limitations)
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed; Expected = $health.Expected }
         CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
+        Coverage = @($script:CoverageRecords | ForEach-Object { [ordered]@{ Key = $_.Key; Step = $_.Step; Unit = $_.Unit; Scanned = $_.Scanned; Total = $_.Total; Cap = $_.Cap; Parameter = $_.Parameter; Truncated = $_.Truncated; WhatToDo = $_.WhatToDo } })
         ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
         Parameters = [ordered]@{
             AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
@@ -8610,7 +9605,7 @@ function Write-Report {
         # The extra pages are built before the report so a problem building one is listed under Limitations.
         $pageHtml = Get-InsightPage $m
         $sb = New-Object System.Text.StringBuilder
-        [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)</style><script>$($script:JsMarker)</script></head><body>")
+        [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)$(if ($script:PolicyModel) { Get-PolicyCss })</style><script>$($script:JsMarker)</script></head><body>")
         [void]$sb.Append((Get-HtmlHero $m))
         # Each section is its own page. Without JavaScript the pages stay stacked, as before.
         $sections = @(
@@ -8623,6 +9618,7 @@ function Write-Report {
             @{ Id = 'usage'; Label = 'Usage'; Html = (Get-HtmlUsage) }
             @{ Id = 'agents'; Label = 'Agents'; Html = (Get-HtmlAgents $m) }
             @{ Id = 'environments'; Label = 'Environments'; Html = (Get-HtmlEnvironments $m) }
+            @{ Id = 'policies'; Label = 'Data policies'; Html = (Get-HtmlPolicyPage $m) }
             @{ Id = 'findings'; Label = 'All findings'; Html = (Get-HtmlFindings $m) }
             @{ Id = 'manual'; Label = 'Manual checks'; Html = (Get-HtmlManual $m) }
             @{ Id = 'appendix'; Label = 'Appendix'; Html = (Get-HtmlAppendix $m) }
@@ -8754,6 +9750,14 @@ function Get-HtmlPagedBody {
     return $sb.ToString()
 }
 
+# The scan limits that bit in this run, as a notice at the top of the summary: the findings of those steps describe only part of the tenant.
+function Get-HtmlCoverageNotice {
+    $caps = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($caps.Count -eq 0) { return '' }
+    $items = (@($caps | ForEach-Object { "<li>$(Format-Html $_.Summary) $(Format-Html $_.WhatToDo)</li>" })) -join ''
+    return "<div class='note covnote' role='note'><b>Coverage:</b> this run did not cover everything. The findings from these steps describe only part of the tenant.<ul>$items</ul></div>"
+}
+
 function Get-HtmlSummary {
     param($M)
     $o = $M.Overall
@@ -8853,7 +9857,7 @@ function Get-HtmlSummary {
     if ($lims.Count -gt 8) { $limHtml += "<details><summary class='small'>$($lims.Count - 8) more</summary><ul>" + ((@($lims | Select-Object -Skip 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul></details>' }
 
     return @"
-<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote
+<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote$(Get-HtmlCoverageNotice)
 <div class='grid g3'>
 <div class='box'><h3>Overall maturity</h3><div class='verdict b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><div><div class='big bandtxt'>$(Format-Html $o.Band.Name)</div>$cap<div class='small' style='margin-top:6px'>Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90+.</div></div></div><p class='headline'>$headline</p></div>
 <div class='box'><h3>Findings by status</h3><div class='donutbox'>$(Format-DonutSvg $c $o.Total)<ul class='legend'>$legend</ul></div></div>
@@ -8910,7 +9914,7 @@ function Get-HtmlStartHere {
         $res = if ($r.Status -eq 'Manual') { "<span class='chip s-Manual'>Manual</span>" } else { Format-StatusChip $r.Status }
         if ($r.Unverified -gt 0 -and $r.Status -ne 'Unavailable') { $res += "<div class='small'>$($r.Unverified) not verified</div>" }
         $ids = (@($r.Ids | ForEach-Object { Get-FindingLink $_ })) -join ', '
-        [void]$sb.Append("<tr><td>$($r.N)</td><td><b>$(Format-Html $r.Check)</b><div class='small'>$(Format-Html $r.Question)</div></td><td>$res</td><td class='found'>$found</td><td><a href='#area-$($r.Area)'>$($r.Area)</a></td><td>$ids</td></tr>")
+        [void]$sb.Append("<tr><td>$($r.N)</td><td><b>$(Format-Html $r.Check)</b><div class='small'>$(Format-Html $r.Question)</div>$(if ($script:PolicyModel -and @($r.Ids) -contains '4.1') { "<div class='small'><a href='#policies'>Open the Data policies page</a></div>" })</td><td>$res</td><td class='found'>$found</td><td><a href='#area-$($r.Area)'>$($r.Area)</a></td><td>$ids</td></tr>")
     }
     [void]$sb.Append('</tbody></table></div></section>')
     return $sb.ToString()
@@ -8997,6 +10001,7 @@ function Get-HtmlScorecard {
             $chip = if ($null -ne $a.Score) { "<span class='chip bd'>$(Format-Html $a.Band) $($a.Score)%</span>" } else { "<span class='chip s-Manual'>Not scored</span>" }
             $counts = "$($a.Fail) fail &middot; $($a.Warning) warning &middot; $($a.Pass) pass &middot; $($a.Info) info &middot; $($a.Unavailable) not verified$(if ([int]$a.Accepted -gt 0) { " &middot; $($a.Accepted) accepted" })"
             $link = if ($a.Total -gt 0) { "<a class='go' href='#area-$($a.Topic)'>View $($a.Total) finding(s)</a>" } else { "<span class='small'>No automated checks. $($a.ChecklistItems) checklist item(s) need a manual review.</span>" }
+            if ($a.Topic -eq 4 -and $script:PolicyModel) { $link += " <a class='go' href='#policies'>Open the Data policies page</a>" }
             [void]$sb.Append("<div class='acard b-$($a.BandKey)'><div class='h'><b><span class='num'>$($a.Topic)</span>$(Format-Html $a.Name)</b>$chip</div>$(Format-StackedBar $a.Fail $a.Warning $a.Pass $a.Info $a.Unavailable $a.Accepted)<div class='counts'>$counts</div><p>$(Format-Html $a.Why)</p>$link</div>")
         }
         [void]$sb.Append('</div>')
@@ -9071,6 +10076,401 @@ function Get-HtmlEnvironments {
         })
     $tbl = Format-HtmlTable -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk', 'Flags') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -MoreLabel 'environments'
     return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>Every environment on one line with the signals that decide its risk: management, security group, audit, admin count, assets and agent exposure. Sorted by risk; select a column heading to re-sort. Assets shows apps / flows / agents / sites. Audit shows Copilot Studio conversation audit logging / Dataverse auditing (n/a when the environment could not be read). Admins counts interactive System Administrators.</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.</p></section>"
+}
+
+# ------------------------------------------------------------------ Data policies page (report.html)
+# Everything on the page is real HTML (tables and details) that reads without JavaScript; the script in Get-PolicyScript only adds search, filters, sorting, the environment picker,
+# the compare view and the CSV buttons. Every tenant string is cut and encoded here (ConvertTo-PolicyText, Format-Html); the script never builds HTML from data.
+function Get-PolicyHtml {
+    param($Text, [int]$Max = 300)
+    return (Format-Html (ConvertTo-PolicyText $Text $Max))
+}
+
+function Get-PolicyCss {
+    return @'
+#policies .jump{display:flex;flex-wrap:wrap;gap:6px 8px;margin:0 0 14px}
+#policies .jump a{display:inline-block;padding:5px 13px;border:1px solid var(--line);border-radius:18px;text-decoration:none;font-weight:600;font-size:12.5px;color:var(--brand2);background:var(--card)}
+#policies .jump a:hover{background:var(--soft)}
+#policies h3.psec{margin:26px 0 4px;font-size:17px}#policies h4{margin:14px 0 6px;font-size:13.5px}
+#policies .pexplain ol{margin:8px 0 0;padding-left:20px}#policies .pexplain li{margin:7px 0;max-width:1000px}
+#policies .cls{display:inline-block;padding:1px 8px;border-radius:6px;font-weight:650;font-size:12px;white-space:nowrap}
+#policies .cb{background:var(--info-bg);color:var(--info)}#policies .cn{background:var(--na-bg);color:var(--na)}#policies .cx{background:var(--fail-bg);color:var(--fail)}
+#policies .ca,#policies .ma{background:var(--pass-bg);color:var(--pass)}#policies .cs,#policies .mx{background:var(--warn-bg);color:var(--warn)}
+#policies td.cb,#policies td.cn,#policies td.cx,#policies td.ca,#policies td.cs,#policies td.ma,#policies td.mx{font-weight:600;white-space:nowrap}
+#policies table.data th a{color:inherit;font-weight:700}
+#policies table.data tbody th[scope=row]{background:transparent;color:var(--ink);position:static;font-weight:600;text-align:left}
+#policies tr.sel td,#policies tr.sel th{background:var(--soft);box-shadow:inset 0 2px 0 var(--brand2),inset 0 -2px 0 var(--brand2)}
+#policies tr[data-none="1"]>td:first-child,#policies tr[data-none="1"]>th:first-child{box-shadow:inset 5px 0 0 var(--c-warn)}
+#policies .ptools{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:8px 0}
+#policies .ptools label{font-size:12px;color:var(--muted);font-weight:600;margin-right:4px}
+#policies .ptools input[type=search],#policies .ptools select{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:13px;max-width:100%}
+#policies .ptools input[type=search]{min-width:220px}
+#policies button.pbtn{border:1px solid var(--line);background:var(--card);color:var(--brand2);border-radius:8px;padding:5px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+#policies button.pbtn[aria-pressed=true]{background:var(--brand);color:#fff;border-color:var(--brand)}
+#policies .pcount{font-size:12px;color:var(--muted);margin:2px 0 6px}
+#policies fieldset.cmp{border:1px solid var(--line);border-radius:10px;padding:6px 12px;margin:0}#policies fieldset.cmp legend{font-size:12px;color:var(--muted);font-weight:600;padding:0 4px}
+details.pcard{border:1px solid var(--line);border-radius:12px;margin:0 0 10px;background:var(--card)}details.pcard[hidden]{display:none}
+details.pcard>summary{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;cursor:pointer;padding:11px 16px;list-style:none;border-radius:12px}
+details.pcard>summary::-webkit-details-marker{display:none}
+details.pcard>summary:before{content:"\25B8";color:var(--muted)}details.pcard[open]>summary:before{transform:rotate(90deg)}
+details.pcard>summary:hover{background:var(--soft)}
+details.pcard .plab{display:inline-grid;place-items:center;min-width:30px;height:26px;padding:0 6px;border-radius:8px;background:var(--brand);color:#fff;font-weight:700;font-size:12.5px}
+@media (prefers-color-scheme:dark){details.pcard .plab{color:#06182b}#policies button.pbtn[aria-pressed=true]{color:#06182b}}
+details.pcard .pname{font-weight:650;font-size:14.5px;overflow-wrap:anywhere}details.pcard .pmeta{font-size:12.5px;color:var(--muted)}
+details.pcard .pbody{padding:2px 18px 16px}
+#policies .pplain{margin:4px 0 10px;max-width:980px}
+#policies dl.pset{display:grid;grid-template-columns:minmax(150px,230px) 1fr;gap:5px 16px;margin:8px 0;font-size:13px}#policies dl.pset dt{color:var(--muted);font-weight:600}#policies dl.pset dd{margin:0;overflow-wrap:anywhere}
+#policies .tablewrap[role=region]:focus{outline:2px solid var(--brand2);outline-offset:1px}
+#policies td.num,#policies th.num{text-align:right}
+#policies .plegend{font-size:12.5px;margin:6px 0 10px}#policies .plegend a{font-weight:600;text-decoration:none}
+#policies .pcallouts{display:grid;gap:8px;margin:14px 0 4px}#policies .pcallouts .note{margin:0}
+#policies .pcallouts .note a{font-weight:600}
+#policies .off{display:none}
+#policies .pnote{font-size:12px;color:var(--muted);max-width:1000px}
+#policies .pset-sec[hidden]{display:none}
+#policies .ppanel{border:1px solid var(--brand2);border-radius:12px;padding:12px 16px;margin:10px 0;background:var(--soft)}#policies .ppanel[hidden]{display:none}#policies .ppanel h4{margin:0 0 6px;font-size:15px}
+#policies .ppanel ul{margin:4px 0;padding-left:18px}
+html:not(.js) #policies .jsonly{display:none}
+@media (prefers-reduced-motion:reduce){details.pcard>summary:before{transition:none}}
+@media (max-width:720px){#policies dl.pset{grid-template-columns:1fr}#policies .ptools input[type=search]{min-width:0;width:100%}}
+@media print{#policies .jsonly,#policies .jump{display:none!important}#policies tr.plim{display:table-row!important}details.pcard{break-inside:auto}#policies .tablewrap{overflow:visible}}
+'@
+}
+
+# One classification cell. A policy that does not list the connector leaves the cell empty (its default group applies); an ACP column that does not list it is blocked (default-deny).
+function Get-PolicyClassCell {
+    param([string]$Value)
+    switch ($Value) {
+        'Business' { return "<td class='cb'>&#9670; Business</td>" }
+        'Non-business' { return "<td class='cn'>&#9671; Non-business</td>" }
+        'Blocked' { return "<td class='cx'>&#10005; Blocked</td>" }
+        'Allowed' { return "<td class='ca'>&#10003; Allowed</td>" }
+        'Some actions' { return "<td class='cs'>&#10003; Some actions</td>" }
+        default { return '<td></td>' }
+    }
+}
+
+function Get-PolicyClassBadge {
+    param([string]$Value)
+    switch ($Value) {
+        'Business' { return "<span class='cls cb'>&#9670; Business</span>" }
+        'Non-business' { return "<span class='cls cn'>&#9671; Non-business</span>" }
+        'Blocked' { return "<span class='cls cx'>&#10005; Blocked</span>" }
+        'Allowed' { return "<span class='cls ca'>&#10003; Allowed</span>" }
+        default { return "<span class='cls cn'>$(Get-PolicyHtml $Value 40)</span>" }
+    }
+}
+
+function Get-PolicyStatusChip {
+    param($Env)
+    $cls = switch ($Env.StatusKind) { 'none' { 's-Warning' } 'covered' { 's-Pass' } 'acp' { 's-Info' } default { 's-Unavailable' } }
+    $sym = switch ($Env.StatusKind) { 'none' { '&#9888; ' } 'covered' { '&#10003; ' } 'acp' { '&#10003; ' } default { '? ' } }
+    return "<span class='chip $cls'>$sym$(Get-PolicyHtml $Env.Status 40)</span>"
+}
+
+# A list of environments with a link to each one's row in the environments table, cut at $Max.
+function Get-PolicyEnvList {
+    param($Envs, [int]$Max = 25)
+    $items = @($Envs)
+    if ($items.Count -eq 0) { return "<p class='small'>None.</p>" }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<div class='tablewrap'><table class='data'><caption class='sr'>Environments</caption><thead><tr><th scope='col'>Environment</th><th scope='col'>Type</th><th scope='col'>Managed</th><th scope='col'>Status</th></tr></thead><tbody>")
+    foreach ($e in @($items | Select-Object -First $Max)) { [void]$sb.Append("<tr><td><a href='#$($e.Anchor)'>$(Get-PolicyHtml $e.Name)</a></td><td>$(Get-PolicyHtml $e.Type 40)</td><td>$(Get-PolicyHtml $e.Managed 10)</td><td>$(Get-PolicyStatusChip $e)</td></tr>") }
+    [void]$sb.Append('</tbody></table></div>')
+    if ($items.Count -gt $Max) { [void]$sb.Append("<p class='small'>Showing $Max of $($items.Count) environments. The full list is in the environments table below and in data-policy-assignments.csv.</p>") }
+    return $sb.ToString()
+}
+
+function Get-HtmlPolicyCard {
+    param($P, $Model)
+    $cap = $script:PolicyCap
+    $total = @($Model.Environments).Count
+    $sb = New-Object System.Text.StringBuilder
+    $scope = Get-PolicyScopeLabel $P
+    $none = if ($P.ScopeKind -eq 'Unknown') { '' } else { "Applies to $($P.AppliesCount) of $total environment(s)" }
+    [void]$sb.Append("<details class='pcard' id='$($P.Anchor)' open data-kind='dp' data-scope='$($P.ScopeKind)'><summary><span class='plab'>$($P.Label)</span><span class='pname'>$(Get-PolicyHtml $P.Name)</span><span class='chip s-Info'>$(Format-Html $scope)</span><span class='pmeta'>$none</span><span class='pmeta'>Default group: $(Get-PolicyHtml $(if ($P.Default) { $P.Default } else { 'not returned' }) 40)</span></summary><div class='pbody'>")
+    $defSentence = switch ($P.Default) {
+        'Blocked' { 'Connectors this policy does not list are blocked, including connectors added later, until an admin moves them.' }
+        'Business' { 'Connectors this policy does not list go to the Business group, including connectors added later.' }
+        'Non-business' { 'Connectors this policy does not list go to the Non-business group, including connectors added later.' }
+        default { 'The default group for connectors the policy does not list was not returned.' }
+    }
+    [void]$sb.Append("<p class='pplain'>$(Format-Html (Get-PolicyScopeSentence $P)) $(Format-Html $defSentence)</p><dl class='pset'>")
+    [void]$sb.Append("<dt>Type</dt><dd>Data policy (classic): sorts connectors into Business, Non-business and Blocked</dd><dt>Scope</dt><dd>$(Format-Html $scope)")
+    if ($P.ScopeKind -eq 'Unknown') { [void]$sb.Append(" ($(Get-PolicyHtml $P.ScopeCode 60))") }
+    [void]$sb.Append('</dd>')
+    $appl = "$($P.AppliesCount) of $total environment(s) in this inventory"
+    if ($P.ScopeKind -eq 'Except') { $appl += "; $($P.ExcludedCount) excluded" }
+    if ($P.NotInInventory -gt 0) { $appl += "; $($P.NotInInventory) listed environment id(s) are not in the inventory" }
+    [void]$sb.Append("<dt>Applies to</dt><dd>$(Format-Html $appl)</dd><dt>Default group</dt><dd>$(Get-PolicyClassBadge $P.Default) for connectors the policy does not list</dd>")
+    [void]$sb.Append("<dt>Connectors listed</dt><dd>$(Get-PolicyClassBadge 'Business') $($P.Classes['Business']) &middot; $(Get-PolicyClassBadge 'Non-business') $($P.Classes['Non-business']) &middot; $(Get-PolicyClassBadge 'Blocked') $($P.Classes['Blocked'])")
+    if (@($P.Connectors).Count -gt 0) { [void]$sb.Append(" &middot; <a href='#policies-connectors'>see every connector</a>") }
+    [void]$sb.Append('</dd>')
+    $notRead = 'not returned by the policy data in this run; check it in the Power Platform admin center'
+    [void]$sb.Append("<dt>Custom connector URL patterns</dt><dd>$(if ($P.PatternsRead) { "$(@($P.Patterns).Count) rule(s)" } else { $notRead })</dd>")
+    [void]$sb.Append("<dt>Connector endpoint rules</dt><dd>$(if ($P.ConfigsRead) { "$(@($P.Endpoints).Count) rule(s) (preview feature per Learn)" } else { $notRead })</dd>")
+    [void]$sb.Append("<dt>Connector action rules</dt><dd>$(if ($P.ConfigsRead) { "$(@($P.Actions).Count) rule(s)" } else { $notRead })</dd>")
+    [void]$sb.Append("<dt>Created</dt><dd>$(Get-PolicyHtml (($P.CreatedBy, $P.CreatedAt | Where-Object { $_ }) -join ', ') 200)</dd><dt>Last modified</dt><dd>$(Get-PolicyHtml (($P.ModifiedBy, $P.ModifiedAt | Where-Object { $_ }) -join ', ') 200)</dd>")
+    [void]$sb.Append('</dl>')
+    # where it is assigned
+    [void]$sb.Append('<h4>Where it is assigned</h4>')
+    if ($P.ScopeKind -eq 'All') { [void]$sb.Append("<p class='pplain'>Every environment in the tenant: $($P.AppliesCount) in this inventory, including environments created later.</p>") }
+    elseif ($P.ScopeKind -eq 'Except') {
+        $ex = @($Model.Environments | Where-Object { $_.Excluded -contains $P })
+        [void]$sb.Append("<p class='pplain'>Every environment except the $($P.EnvKeys.Count) listed here ($($P.AppliesCount) covered).</p>")
+        [void]$sb.Append((Get-PolicyEnvList $ex $cap.Listed))
+    }
+    elseif ($P.ScopeKind -in @('Only', 'Single')) {
+        $on = @($Model.Environments | Where-Object { $P.Applies.Contains($_.Key) })
+        [void]$sb.Append("<p class='pplain'>Only these environments ($($P.AppliesCount)).</p>")
+        [void]$sb.Append((Get-PolicyEnvList $on $cap.Listed))
+    }
+    else { [void]$sb.Append("<p class='small'>The scope is not recognized, so the environments cannot be listed.</p>") }
+    # rules
+    if (@($P.Patterns).Count -gt 0) {
+        [void]$sb.Append("<h4>Custom connector URL patterns</h4><p class='pnote'>An ordered list that classifies custom connectors by host URL; the * rule is last. Ignore leaves the decision to other policies. Patterns are shown as text only.</p><div class='tablewrap'><table class='data'><caption class='sr'>Custom connector URL patterns of $(Get-PolicyHtml $P.Name)</caption><thead><tr><th scope='col' class='num'>Order</th><th scope='col'>URL pattern</th><th scope='col'>Classification</th></tr></thead><tbody>")
+        foreach ($r in @($P.Patterns | Sort-Object Order | Select-Object -First 50)) { [void]$sb.Append("<tr><td class='num'>$($r.Order)</td><td>$(Get-PolicyHtml $r.Pattern)</td><td>$(Get-PolicyClassBadge $r.Class)</td></tr>") }
+        [void]$sb.Append('</tbody></table></div>')
+        if (@($P.Patterns).Count -gt 50) { [void]$sb.Append("<p class='small'>Showing 50 of $(@($P.Patterns).Count) rules. The full list is in data-policy-rules.csv.</p>") }
+    }
+    if (@($P.Endpoints).Count -gt 0) {
+        [void]$sb.Append("<h4>Connector endpoint rules</h4><p class='pnote'>Allow or Deny calls to the endpoints a connector may reach (for example HTTP, SQL Server or SMTP). Rules run in ascending order, and the last rule for a connector is always * Allow or * Deny.</p><div class='tablewrap'><table class='data'><caption class='sr'>Connector endpoint rules of $(Get-PolicyHtml $P.Name)</caption><thead><tr><th scope='col'>Connector</th><th scope='col' class='num'>Order</th><th scope='col'>Endpoint</th><th scope='col'>Behavior</th></tr></thead><tbody>")
+        foreach ($r in @($P.Endpoints | Sort-Object Connector, Order | Select-Object -First 100)) { [void]$sb.Append("<tr><td>$(Get-PolicyHtml $r.Connector 80)</td><td class='num'>$($r.Order)</td><td>$(Get-PolicyHtml $r.Endpoint)</td><td>$(Get-PolicyHtml $r.Behavior 20)</td></tr>") }
+        [void]$sb.Append('</tbody></table></div>')
+        if (@($P.Endpoints).Count -gt 100) { [void]$sb.Append("<p class='small'>Showing 100 of $(@($P.Endpoints).Count) rules. The full list is in data-policy-rules.csv.</p>") }
+    }
+    if (@($P.Actions).Count -gt 0) {
+        [void]$sb.Append("<h4>Connector action rules</h4><p class='pnote'>Allow or Block individual actions of a connector. The default behavior covers actions the policy does not list.</p><div class='tablewrap'><table class='data'><caption class='sr'>Connector action rules of $(Get-PolicyHtml $P.Name)</caption><thead><tr><th scope='col'>Connector</th><th scope='col'>Action</th><th scope='col'>Behavior</th><th scope='col'>Default for other actions</th></tr></thead><tbody>")
+        foreach ($r in @($P.Actions | Sort-Object Connector, Order | Select-Object -First 100)) { [void]$sb.Append("<tr><td>$(Get-PolicyHtml $r.Connector 80)</td><td>$(Get-PolicyHtml $r.Action)</td><td>$(Get-PolicyHtml $r.Behavior 20)</td><td>$(Get-PolicyHtml $r.Default 20)</td></tr>") }
+        [void]$sb.Append('</tbody></table></div>')
+        if (@($P.Actions).Count -gt 100) { [void]$sb.Append("<p class='small'>Showing 100 of $(@($P.Actions).Count) rules. The full list is in data-policy-rules.csv.</p>") }
+    }
+    [void]$sb.Append('</div></details>')
+    return $sb.ToString()
+}
+
+function Get-HtmlAcpCard {
+    param($A, $Model)
+    $cap = $script:PolicyCap
+    $where = if ($A.Assignments.Count -eq 0) { 'Not assigned' } else { 'Assigned to ' + (@($A.Assignments | ForEach-Object { $_.Type } | Select-Object -Unique) -join ' and ').ToLowerInvariant() }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<details class='pcard' id='$($A.Anchor)' open data-kind='acp' data-scope='ACP'><summary><span class='plab'>$($A.Label)</span><span class='pname'>$(Get-PolicyHtml $A.Name)</span><span class='chip s-Manual'>Advanced connector policy</span><span class='pmeta'>$(Format-Html $where); covers $($A.AppliesCount) of $(@($Model.Environments).Count) environment(s)</span><span class='pmeta'>Allows $($A.AllowedCount) connector(s)</span></summary><div class='pbody'>")
+    [void]$sb.Append("<p class='pplain'>A strict allowlist: every connector or action that is not allowed here is blocked, including connectors added later. It has no Business or Non-business groups. It applies to the environments and environment groups it is assigned to, not to the whole tenant, and it covers certified connectors (custom and HTTP connectors stay under data policies).</p><dl class='pset'>")
+    [void]$sb.Append("<dt>Type</dt><dd>Advanced connector policy (ACP)</dd><dt>Rule set</dt><dd>ConnectorManagement$(if ($A.Version) { ', version ' + (Get-PolicyHtml $A.Version 20) })</dd>")
+    [void]$sb.Append("<dt>Default</dt><dd>$(Get-PolicyClassBadge 'Blocked') every connector that is not on the allowlist</dd>")
+    [void]$sb.Append("<dt>Connectors allowed</dt><dd>$($A.AllowedCount) ($($A.AllowedCount - $A.SomeCount) with all actions, $($A.SomeCount) limited to some actions)")
+    if ($A.AllowedCount -gt 0) { [void]$sb.Append(" &middot; <a href='#policies-connectors'>see every connector</a>") }
+    [void]$sb.Append('</dd>')
+    [void]$sb.Append("<dt>Enforcement mode</dt><dd>Mixed mode (the default) evaluates this policy and the data policies together, and the most restrictive result applies. If ACP-only mode is on for the scope, data policies are ignored there. This script cannot read that setting.</dd>")
+    if (@($A.OtherRuleSets).Count -gt 0) { [void]$sb.Append("<dt>Other rule sets in this policy</dt><dd>$(Get-PolicyHtml (@($A.OtherRuleSets) -join ', ') 200)</dd>") }
+    [void]$sb.Append("<dt>Last modified</dt><dd>$(Get-PolicyHtml $A.ModifiedAt 60)</dd></dl><h4>Where it is assigned</h4>")
+    if ($A.Assignments.Count -eq 0) { [void]$sb.Append("<p class='small'>$(if ($Model.AssignState -eq 'Read') { 'No environment or environment group is assigned to this policy.' } else { 'Assignments were not read.' })</p>") }
+    else {
+        [void]$sb.Append("<div class='tablewrap'><table class='data'><caption class='sr'>Assignments of $(Get-PolicyHtml $A.Name)</caption><thead><tr><th scope='col'>Assigned to</th><th scope='col'>Name</th><th scope='col' class='num'>Environments</th></tr></thead><tbody>")
+        foreach ($x in @($A.Assignments | Select-Object -First 100)) { [void]$sb.Append("<tr><td>$(Get-PolicyHtml $x.Type 40)</td><td>$(Get-PolicyHtml $x.Target)</td><td class='num'>$($x.Members)</td></tr>") }
+        [void]$sb.Append('</tbody></table></div>')
+        $cov = @($Model.Environments | Where-Object { $_.Acp -and $_.Acp.N -eq $A.N })
+        if ($cov.Count -gt 0) { [void]$sb.Append("<h4>Environments it covers ($($cov.Count))</h4>"); [void]$sb.Append((Get-PolicyEnvList $cov $cap.Listed)) }
+    }
+    $lim = @($A.Allowed | Where-Object { $_.Some })
+    if ($lim.Count -gt 0) {
+        [void]$sb.Append("<h4>Connectors limited to some actions</h4><p class='pnote'>Only the listed actions are allowed on these connectors. Every other action, including actions added later, is blocked.</p><div class='tablewrap'><table class='data'><caption class='sr'>Connectors limited to some actions in $(Get-PolicyHtml $A.Name)</caption><thead><tr><th scope='col'>Connector</th><th scope='col' class='num'>Actions allowed</th><th scope='col'>Allowed actions</th></tr></thead><tbody>")
+        foreach ($c in @($lim | Select-Object -First 25)) { [void]$sb.Append("<tr><td>$(Get-PolicyHtml $c.Name 120)</td><td class='num'>$(@($c.Actions).Count)</td><td>$(Get-PolicyHtml ((@($c.Actions | Select-Object -First 12)) -join ', ') 400)$(if (@($c.Actions).Count -gt 12) { ' ...' })</td></tr>") }
+        [void]$sb.Append('</tbody></table></div>')
+        if ($lim.Count -gt 25) { [void]$sb.Append("<p class='small'>Showing 25 of $($lim.Count). The full list is in data-policy-rules.csv.</p>") }
+    }
+    [void]$sb.Append('</div></details>')
+    return $sb.ToString()
+}
+
+# ------------------------------------------------------------------ keep the page functions together; the sections follow
+function Get-HtmlPolicyEnvironment {
+    param($Model)
+    $envs = @($Model.Environments)
+    $lim = $script:PolicyCap.Rows
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 class='psec' id='policies-environments'>Environments: what applies to each one</h3><p class='lead'>Every environment with the policies that apply to it. A policy applies to an environment when its scope says so: all environments, all except a list that does not name it, or a list that names it. Environments with no policy are marked and listed first when you sort by Status.</p>")
+    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-env'>Pick an environment</label><select id='pol-env'><option value=''>Choose...</option>")
+    foreach ($e in @($envs | Select-Object -First 1000)) { [void]$sb.Append("<option value='$($e.N)'>$(Get-PolicyHtml $e.Name 80)</option>") }
+    [void]$sb.Append("</select><label for='pol-eq'>Search</label><input type='search' id='pol-eq' placeholder='Name, type, policy...' autocomplete='off'><label for='pol-etype'>Type</label><select id='pol-etype'><option value='all'>All types</option>")
+    foreach ($t in @($envs | ForEach-Object { $_.Type } | Where-Object { $_ } | Sort-Object -Unique)) { [void]$sb.Append("<option value='$(Get-PolicyHtml $t 40)'>$(Get-PolicyHtml $t 40)</option>") }
+    [void]$sb.Append("</select><button type='button' class='pbtn' id='pol-enone' aria-pressed='false'>Only environments with no policy</button><button type='button' class='pbtn' data-csv='pol-envtbl' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-envtbl' data-act='download' data-file='environments-policies.csv'>Download CSV</button></div>")
+    [void]$sb.Append("<div id='pol-envpanel' class='ppanel' role='region' aria-label='Selected environment' tabindex='-1' hidden></div>")
+    [void]$sb.Append("<p class='pcount' id='pol-envcount'>$($envs.Count) environment(s)</p>")
+    [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Environments and the policies that apply to them' tabindex='0'><table class='data sortable' id='pol-envtbl' data-plimit='$lim'><caption class='sr'>Environments and the policies that apply to them</caption><thead><tr><th scope='col'>Environment</th><th scope='col'>Type</th><th scope='col'>Managed</th><th scope='col'>Environment group</th><th scope='col'>Data policies</th><th scope='col'>ACP</th><th scope='col'>Status</th><th scope='col'>Policy set</th></tr></thead><tbody>")
+    foreach ($e in $envs) {
+        $dpIds = (@($e.DataPolicies | ForEach-Object { $_.N }) -join ' ')
+        $dpLinks = (@($e.DataPolicies | ForEach-Object { "<a href='#$($_.Anchor)'>$($_.Label)</a>" }) -join ', ')
+        $acpCell = if ($e.Acp) { "<a href='#$($e.Acp.Anchor)'>$($e.Acp.Label)</a> <span class='small'>($(Format-Html $e.AcpSource.ToLowerInvariant()))</span>" } else { '' }
+        $acpId = if ($e.Acp) { $e.Acp.N } else { '' }
+        $noneAttr = if ($e.StatusKind -eq 'none') { " data-none='1'" } else { '' }
+        $title = if ($e.AcpAlso) { " title='$(Get-PolicyHtml $e.AcpAlso 300)'" } else { '' }
+        [void]$sb.Append("<tr id='$($e.Anchor)' data-dp='$dpIds' data-acp='$acpId' data-set='$($e.Set)'$noneAttr$title><th scope='row'>$(Get-PolicyHtml $e.Name)</th><td>$(Get-PolicyHtml $e.Type 40)</td><td>$(Get-PolicyHtml $e.Managed 10)</td><td>$(Get-PolicyHtml $e.Group)</td><td data-v='$(@($e.DataPolicies).Count)'>$dpLinks</td><td>$acpCell</td><td>$(Get-PolicyStatusChip $e)</td><td><a href='#pset-$($e.Set)'>Set $($e.Set)</a></td></tr>")
+    }
+    [void]$sb.Append("</tbody></table></div><button type='button' class='pbtn jsonly' id='pol-eshow' hidden>Show all</button>")
+    if ($envs.Count -eq 0) { [void]$sb.Append("<p class='small'>No environments were returned, so nothing can be mapped to policies.</p>") }
+    # policy sets
+    [void]$sb.Append("<h3 class='psec' id='policies-sets'>Policy sets: the combined effect for environments with the same policies</h3><p class='lead'>Environments that get exactly the same policies are grouped into one set, so you read the combined result once. Learn documents the combined effect of several data policies: a connector that any applicable policy blocks is blocked, and an allow in one control never overrides a block in another. Connectors that are Business in one policy and Non-business in another are grouped per policy, so apps and flows can only combine connectors that share a group in every applicable policy. A connector a policy does not list takes that policy's default group.")
+    [void]$sb.Append(" <span class='jsonly'><button type='button' class='pbtn' id='pol-setall' hidden>Show all policy sets</button></span></p>")
+    foreach ($s in $Model.Sets) {
+        $names = (@($s.DataPolicies | ForEach-Object { "<a href='#$($_.Anchor)'>$($_.Label)</a> $(Get-PolicyHtml $_.Name 80)" }) -join '; ')
+        if (-not $names) { $names = 'none' }
+        $acpText = if ($s.Acp) { "<a href='#$($s.Acp.Anchor)'>$($s.Acp.Label)</a> $(Get-PolicyHtml $s.Acp.Name 80) ($(Format-Html $s.AcpSource.ToLowerInvariant()))" } else { 'none' }
+        [void]$sb.Append("<details class='pcard pset-sec' id='$($s.Anchor)' open><summary><span class='plab'>Set $($s.N)</span><span class='pname'>$($s.Count) environment(s)</span><span class='chip s-$(switch ($s.StatusKind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Info' } default { 'Unavailable' } })'>$(Get-PolicyHtml $s.Status 40)</span></summary><div class='pbody'>")
+        [void]$sb.Append("<dl class='pset'><dt>Data policies</dt><dd>$names</dd><dt>ACP</dt><dd>$acpText</dd><dt>Environments</dt><dd>$((@($s.Environments | Select-Object -First 12 | ForEach-Object { "<a href='#$($_.Anchor)'>$(Get-PolicyHtml $_.Name 60)</a>" }) -join ', '))$(if ($s.Count -gt 12) { " and $($s.Count - 12) more" })</dd></dl>")
+        $rows = @($s.Connectors)
+        if ($s.StatusKind -eq 'none') { [void]$sb.Append("<p class='pplain'>No data policy or ACP applies, so connectors are not classified or blocked by a policy in these environments.</p>") }
+        elseif (-not $s.Detail) { [void]$sb.Append("<p class='small'>Connector detail is shown for the $($script:PolicyCap.Sets) largest sets only. The policies above apply to these environments; read each policy for its connectors.</p>") }
+        elseif ($rows.Count -eq 0) { [void]$sb.Append("<p class='small'>The policies in this set list no connectors.</p>") }
+        else {
+            $cap = $script:PolicyCap.ProfileRows
+            $blocked = @($rows | Where-Object { $_.Effective -eq 'Blocked' }).Count
+            [void]$sb.Append("<p class='pplain'>$($rows.Count) connector(s) are listed by these policies: <b>$blocked blocked</b> and $($rows.Count - $blocked) allowed. Blocked connectors come first.</p><div class='tablewrap' role='region' aria-label='Effective connectors for policy set $($s.N)' tabindex='0'><table class='data' id='pol-set-$($s.N)'><caption class='sr'>Effective connectors for policy set $($s.N)</caption><thead><tr><th scope='col'>Connector</th><th scope='col'>Effective result</th><th scope='col'>Why</th></tr></thead><tbody>")
+            foreach ($r in @($rows | Select-Object -First $cap)) { [void]$sb.Append("<tr><td>$(Get-PolicyHtml $r.Connector 120)</td>$(if ($r.Effective -eq 'Blocked') { "<td class='cx'>&#10005; Blocked</td>" } else { "<td class='ca'>&#10003; Allowed</td>" })<td>$(Get-PolicyHtml $r.Detail 400)</td></tr>") }
+            [void]$sb.Append('</tbody></table></div>')
+            if ($rows.Count -gt $cap) { [void]$sb.Append("<p class='small'>Showing $cap of $($rows.Count) connectors. The full list is in data-policy-effective-connectors.csv.</p>") }
+        }
+        [void]$sb.Append('</div></details>')
+    }
+    return $sb.ToString()
+}
+
+function Get-HtmlPolicyMatrix {
+    param($Model)
+    $cap = $script:PolicyCap
+    $envs = @($Model.Environments)
+    $pols = @(@($Model.Policies) + @($Model.Acps))
+    $cols = @($pols | Select-Object -First $cap.Columns)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 class='psec' id='policies-matrix'>Environment by policy matrix</h3><p class='lead'>Rows are environments and columns are policies. A check mark with Yes means the policy applies; Excl. means a policy for all environments except a list names the environment; a blank cell means it does not apply. Select a policy label to open the policy, or an environment to open its row.</p>")
+    if ($cols.Count -eq 0 -or $envs.Count -eq 0) { return $sb.ToString() + "<p class='small'>There is nothing to show: no policy or no environment was returned.</p>" }
+    if ($pols.Count -gt $cols.Count) { [void]$sb.Append("<p class='note info'>The matrix shows the first $($cols.Count) of $($pols.Count) policies. Every policy is in the lists above and in data-policy-assignments.csv.</p>") }
+    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-mq'>Search</label><input type='search' id='pol-mq' placeholder='Environment name or type' autocomplete='off'><button type='button' class='pbtn' data-csv='pol-mtx' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-mtx' data-act='download' data-file='environment-policy-matrix.csv'>Download CSV</button></div><p class='pcount' id='pol-mcount'>$($envs.Count) environment(s)</p>")
+    [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Environment by policy matrix' tabindex='0'><table class='data sortable' id='pol-mtx' data-plimit='$($cap.Rows)'><caption class='sr'>Which policies apply to which environment</caption><thead><tr><th scope='col'>Environment</th><th scope='col'>Type</th>")
+    foreach ($p in $cols) { [void]$sb.Append("<th scope='col' class='pc' data-col='$($p.Label)'><a href='#$($p.Anchor)' title='$(Get-PolicyHtml $p.Name 120)'>$($p.Label)</a></th>") }
+    [void]$sb.Append('</tr></thead><tbody>')
+    foreach ($e in $envs) {
+        $inSet = New-Object 'System.Collections.Generic.HashSet[int]'
+        foreach ($p in $e.DataPolicies) { [void]$inSet.Add([int]$p.N) }
+        $exSet = New-Object 'System.Collections.Generic.HashSet[int]'
+        foreach ($p in $e.Excluded) { [void]$exSet.Add([int]$p.N) }
+        [void]$sb.Append("<tr><th scope='row'><a href='#$($e.Anchor)'>$(Get-PolicyHtml $e.Name)</a></th><td>$(Get-PolicyHtml $e.Type 40)</td>")
+        foreach ($p in $cols) {
+            if ($p.Kind -eq 'Data policy') {
+                if ($inSet.Contains([int]$p.N)) { [void]$sb.Append("<td class='ma'>&#10003; Yes</td>") }
+                elseif ($exSet.Contains([int]$p.N)) { [void]$sb.Append("<td class='mx'>&#10005; Excl.</td>") }
+                else { [void]$sb.Append('<td></td>') }
+            }
+            elseif ($e.Acp -and $e.Acp.N -eq $p.N) { [void]$sb.Append("<td class='ma'>&#10003; $(if ($e.AcpSource -eq 'Environment group') { 'Group' } else { 'Direct' })</td>") }
+            else { [void]$sb.Append('<td></td>') }
+        }
+        [void]$sb.Append('</tr>')
+    }
+    [void]$sb.Append("</tbody></table></div><button type='button' class='pbtn jsonly' id='pol-mshow' hidden>Show all</button>")
+    return $sb.ToString()
+}
+
+function Get-HtmlPolicyConnector {
+    param($Model)
+    $cap = $script:PolicyCap
+    $pols = @(@($Model.Policies) + @($Model.Acps))
+    $cols = @($pols | Select-Object -First $cap.Columns)
+    $conns = @($Model.Connectors)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 class='psec' id='policies-connectors'>Connectors: how each policy treats them</h3><p class='lead'>Every connector that at least one policy lists, with its classification in each policy. A blank cell in a data policy column means the policy does not list the connector, so its default group applies. A blank cell in an ACP column means the connector is not on the allowlist, so it is blocked (custom and HTTP connectors are not covered by ACP). Policies that treat a connector differently are marked; Blocked in any applicable policy blocks the connector.</p>")
+    if ($conns.Count -eq 0 -or $cols.Count -eq 0) { return $sb.ToString() + "<p class='small'>No policy lists any connector, so there is nothing to compare.</p>" }
+    if ($pols.Count -gt $cols.Count) { [void]$sb.Append("<p class='note info'>The matrix shows the first $($cols.Count) of $($pols.Count) policies. Every connector row is in data-policy-connectors.csv.</p>") }
+    $shownConns = @($conns | Select-Object -First $cap.Connectors)
+    [void]$sb.Append("<p class='plegend'>Policy key: " + ((@($cols | ForEach-Object { "<a href='#$($_.Anchor)'><b>$($_.Label)</b></a> $(Get-PolicyHtml $_.Name 60)" })) -join ' &middot; ') + '</p>')
+    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-cq'>Search connectors</label><input type='search' id='pol-cq' placeholder='Connector or publisher' autocomplete='off'><label for='pol-ccls'>Classification</label><select id='pol-ccls'><option value='all'>Any</option><option value='cb'>Business</option><option value='cn'>Non-business</option><option value='cx'>Blocked</option><option value='ca'>Allowed (ACP)</option></select><label for='pol-cpol'>Listed by</label><select id='pol-cpol'><option value=''>Any policy</option>")
+    foreach ($p in $cols) { [void]$sb.Append("<option value='$($p.Label)'>$($p.Label) $(Get-PolicyHtml $p.Name 50)</option>") }
+    [void]$sb.Append("</select><label><input type='checkbox' id='pol-cdiff'> Only connectors the policies treat differently</label></div>")
+    [void]$sb.Append("<div class='ptools jsonly'><fieldset class='cmp'><legend>Compare up to three policies side by side</legend>")
+    for ($i = 1; $i -le 3; $i++) {
+        [void]$sb.Append("<label for='pol-cmp$i'>Policy $i</label><select id='pol-cmp$i'><option value=''>(none)</option>")
+        foreach ($p in $cols) { [void]$sb.Append("<option value='$($p.Label)'>$($p.Label) $(Get-PolicyHtml $p.Name 50)</option>") }
+        [void]$sb.Append('</select> ')
+    }
+    [void]$sb.Append("<label><input type='checkbox' id='pol-cmpdiff'> Show only differences</label></fieldset><button type='button' class='pbtn' data-csv='pol-ctbl' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-ctbl' data-act='download' data-file='connectors-by-policy.csv'>Download CSV</button></div>")
+    [void]$sb.Append("<p class='pcount' id='pol-ccount'>$($shownConns.Count) connector(s)</p>")
+    [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Connectors by policy' tabindex='0'><table class='data sortable' id='pol-ctbl' data-plimit='$($cap.Rows)'><caption class='sr'>How each policy classifies each connector</caption><thead><tr><th scope='col'>Connector</th><th scope='col'>Publisher</th><th scope='col'>Tier</th><th scope='col'>Policies differ</th>")
+    foreach ($p in $cols) { [void]$sb.Append("<th scope='col' class='pc' data-col='$($p.Label)'><a href='#$($p.Anchor)' title='$(Get-PolicyHtml $p.Name 120)'>$($p.Label)</a></th>") }
+    [void]$sb.Append('</tr></thead><tbody>')
+    foreach ($c in $shownConns) {
+        $diff = ''
+        if ($c.Differs) { $diff = (Get-PolicyHtml $c.Differs 40) + $(if ($c.ConflictEnvs -gt 0) { " <span class='small'>(together in $($c.ConflictEnvs) environment(s))</span>" } else { " <span class='small'>(not applied together anywhere)</span>" }) }
+        $dattr = if ($c.Differs) { " data-d='1'" } else { '' }
+        [void]$sb.Append("<tr$dattr><th scope='row'>$(Get-PolicyHtml $c.Name 120)</th><td>$(Get-PolicyHtml $c.Publisher 60)</td><td>$(Get-PolicyHtml $(if ($c.InCatalog) { $c.Tier } else { 'not in catalog' }) 30)</td><td>$diff</td>")
+        foreach ($p in $cols) { [void]$sb.Append((Get-PolicyClassCell ([string]$c.Cells[$p.Label]))) }
+        [void]$sb.Append('</tr>')
+    }
+    [void]$sb.Append("</tbody></table></div><button type='button' class='pbtn jsonly' id='pol-cshow' hidden>Show all</button>")
+    if ($conns.Count -gt $shownConns.Count) { [void]$sb.Append("<p class='note info'>Showing $($shownConns.Count) of $($conns.Count) connectors. Every connector is in data-policy-connectors.csv.</p>") }
+    return $sb.ToString()
+}
+
+function Get-HtmlPolicyPage {
+    param($M)
+    $model = $M.Policies
+    if (-not $model) { return '' }
+    $cap = $script:PolicyCap
+    $s = $model.Summary
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='policies'><h2>Data policies and advanced connector policies</h2><p class='lead'>Every data policy and advanced connector policy (ACP) the review could read, where each one is assigned, what each one sets, and what that adds up to for every environment and every connector. Select a policy, environment or connector to see the detail; everything on this page is also written to CSV files.</p>")
+    [void]$sb.Append("<div class='sr' id='pol-live' role='status' aria-live='polite'></div><nav class='jump' aria-label='On this page'><a href='#policies-summary'>Summary</a><a href='#policies-list'>Policies</a><a href='#policies-environments'>Environments</a><a href='#policies-sets'>Policy sets</a><a href='#policies-matrix'>Matrix</a><a href='#policies-connectors'>Connectors</a><a href='#policies-notes'>Notes and limits</a></nav>")
+    # how to read
+    [void]$sb.Append("<div class='box pexplain'><h3>How to read this page</h3><ol>")
+    [void]$sb.Append("<li><b>Data policies</b> (also called DLP policies) sort connectors into three groups: $(Get-PolicyClassBadge 'Business') and $(Get-PolicyClassBadge 'Non-business') connectors cannot be used together in the same app, flow or agent, and $(Get-PolicyClassBadge 'Blocked') connectors cannot be used at all. A connector the policy does not list goes to its <i>default group</i>, which is also where connectors added later land.</li>")
+    [void]$sb.Append("<li><b>Advanced connector policies (ACP)</b> are a newer, separate control: a strict allowlist. Every connector or action that is not allowed is blocked, including new ones, and there are no Business or Non-business groups. An ACP is assigned to environments or environment groups, not to the whole tenant. $(Get-PolicyClassBadge 'Allowed') means the ACP allows the connector.</li>")
+    [void]$sb.Append("<li><b>Where a policy applies</b>: a data policy covers all environments, all except a list, a list of environments, or one environment. When several policies apply to an environment, the most restrictive result wins: a connector that any of them blocks is blocked, and an allow never overrides a block.</li>")
+    [void]$sb.Append("<li><b>Policy sets</b> group the environments that get exactly the same policies, so you read the combined result once. Environments with no policy are marked with a warning; they have no connector classification or blocking at all.</li></ol>")
+    $learn = @(
+        @('Data policies', 'https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention'), @('Advanced connector policies', 'https://learn.microsoft.com/en-us/power-platform/admin/advanced-connector-policies')
+        @('Combined effect of multiple data policies', 'https://learn.microsoft.com/en-us/power-platform/admin/dlp-combined-effect-multiple-policies'), @('Data policy scope', 'https://learn.microsoft.com/en-us/power-platform/admin/dlp-policy-scope')
+        @('Connector endpoint filtering (preview)', 'https://learn.microsoft.com/en-us/power-platform/admin/connector-endpoint-filtering'), @('Connector action control', 'https://learn.microsoft.com/en-us/power-platform/admin/connector-action-control')
+        ,@('Data policies for custom connectors', 'https://learn.microsoft.com/en-us/power-platform/admin/dlp-custom-connector-parity')
+    )
+    $li = ($learn | ForEach-Object { "<li><a href='$(Format-Html $_[1])' target='_blank' rel='noopener noreferrer'>$(Format-Html $_[0])<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens Microsoft Learn in a new tab)</span></a></li>" }) -join ''
+    [void]$sb.Append("<div class='learn'><span class='lbl'>Microsoft Learn</span><ul>$li</ul></div></div>")
+    # summary
+    [void]$sb.Append("<h3 class='psec' id='policies-summary'>Summary</h3>")
+    $tile = { param($v, $l, $c) "<div class='tile $c'><b>$(Format-Html $v)</b><span>$(Format-Html $l)</span></div>" }
+    $noPolicyCls = if ($s.NoPolicy -gt 0) { 'warn' } elseif ($s.NotDetermined -gt 0) { '' } else { 'good' }
+    $tiles = (& $tile $s.DataPolicies 'data policies' '') + (& $tile $s.Acps 'advanced connector policies' '') + (& $tile $s.TenantWide 'tenant-wide data policies (all or all except)' '') + (& $tile $s.EnvironmentScoped 'environment-scoped data policies (selected or single)' '')
+    $tiles += (& $tile $s.Environments 'environments' '') + (& $tile $s.Covered 'environments covered by a policy' $(if ($s.Covered -gt 0) { 'good' } else { '' })) + (& $tile $s.NoPolicy 'environments with no policy' $noPolicyCls) + (& $tile $s.Sets 'policy sets' '')
+    $tiles += (& $tile $s.BlockedSomewhere 'connectors blocked by a policy' '') + (& $tile $s.BusinessSomewhere 'connectors in a Business group' '') + (& $tile $s.NonBusinessSomewhere 'connectors in a Non-business group' '') + (& $tile $s.Conflicts 'connectors policies treat differently' $(if ($s.Conflicts -gt 0) { 'warn' } else { '' }))
+    [void]$sb.Append("<div class='tiles' role='group' aria-label='Data policy summary'>$tiles</div>")
+    if (@($model.Callouts).Count -gt 0) {
+        [void]$sb.Append("<div class='pcallouts' role='group' aria-label='What stands out'>")
+        foreach ($c in @($model.Callouts | Select-Object -First 12)) {
+            $cls = if ($c.Tone -eq 'Warning') { 'note' } else { 'note info' }
+            $link = if ($c.Href) { " <a href='#$(Format-Html $c.Href)'>Show</a>" } else { '' }
+            [void]$sb.Append("<div class='$cls'>$(Get-PolicyHtml $c.Text 500)$link</div>")
+        }
+        [void]$sb.Append('</div>')
+    }
+    # the policies
+    [void]$sb.Append("<h3 class='psec' id='policies-list'>All policies and their settings</h3><p class='lead'>Each policy opens to its settings in plain language, where it is assigned and its rules. Search and filter the list, or expand and collapse everything.</p>")
+    $all = @(@($model.Policies) + @($model.Acps))
+    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-q'>Search</label><input type='search' id='pol-q' placeholder='Policy name or text' autocomplete='off'><label for='pol-kind'>Type</label><select id='pol-kind'><option value='all'>All types</option><option value='dp'>Data policies</option><option value='acp'>Advanced connector policies</option></select><label for='pol-scope'>Scope</label><select id='pol-scope'><option value='all'>Any scope</option><option value='All'>All environments</option><option value='Except'>All except selected</option><option value='Only'>Selected environments</option><option value='Single'>Single environment</option><option value='ACP'>ACP (environments and groups)</option></select><button type='button' class='pbtn' id='pol-expand'>Expand all</button><button type='button' class='pbtn' id='pol-collapse'>Collapse all</button></div><p class='pcount' id='pol-count'>$($all.Count) polic$(if ($all.Count -eq 1) { 'y' } else { 'ies' })</p><div id='pol-list'>")
+    if ($all.Count -eq 0) { [void]$sb.Append("<p class='small'>No data policy or advanced connector policy was returned.</p>") }
+    $shown = 0
+    foreach ($p in @($model.Policies)) { if ($shown -ge $cap.Cards) { break }; [void]$sb.Append((Get-HtmlPolicyCard $p $model)); $shown++ }
+    foreach ($a in @($model.Acps)) { if ($shown -ge $cap.Cards) { break }; [void]$sb.Append((Get-HtmlAcpCard $a $model)); $shown++ }
+    [void]$sb.Append('</div>')
+    if ($all.Count -gt $shown) { [void]$sb.Append("<p class='note info'>Showing the first $shown of $($all.Count) policies. Every policy is in data-policies.csv.</p>") }
+    [void]$sb.Append((Get-HtmlPolicyEnvironment $model))
+    [void]$sb.Append((Get-HtmlPolicyMatrix $model))
+    [void]$sb.Append((Get-HtmlPolicyConnector $model))
+    # notes
+    [void]$sb.Append("<h3 class='psec' id='policies-notes'>Notes and limits</h3><ul class='small pnote'>")
+    [void]$sb.Append('<li>Data policies are read from the same source as check 4.1. Advanced connector policies and their assignments are read from the Power Platform API (rule-based policies), with the same sign-in and no extra permission. A policy that the signed-in account cannot see is not listed.</li>')
+    [void]$sb.Append('<li>An environment is covered by a data policy when the policy scope says so (all environments, all except a list that does not name it, or a list that names it). Connectors a data policy does not list take its default group. Connector endpoint rules, action rules and custom connector URL patterns are shown only when the policy data includes them.</li>')
+    [void]$sb.Append('<li>ACP-only mode (the Advanced connector policies only rule) is not read: Learn does not document how it appears in the API. Where an ACP applies, confirm the mode in the Power Platform admin center.</li>')
+    [void]$sb.Append("<li>CSV files with the full data: data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv and data-policy-effective-connectors.csv.</li>")
+    foreach ($n in @($model.ClassicNote, $model.AcpNote) | Where-Object { $_ }) { [void]$sb.Append("<li>$(Get-PolicyHtml $n 500)</li>") }
+    [void]$sb.Append('</ul></section>')
+    return $sb.ToString()
 }
 
 function Get-HtmlFindings {
@@ -9164,9 +10564,19 @@ function Get-HtmlAppendix {
 </tbody></table>
 '@)
     $hostRows = @($h.Hosts | Select-Object @{ n = 'Service'; e = { $_.Host } }, Calls, Succeeded, Failed, @{ n = 'Success rate'; e = { "$($_.SuccessRate)%" } })
+    $capRecords = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($capRecords.Count -gt 0) {
+        $covRows = @($script:CoverageRecords | Sort-Object @{ Expression = 'Truncated'; Descending = $true }, Step | ForEach-Object {
+                [pscustomobject]@{ Step = $_.Step; Covered = "$($_.Scanned) of $($_.Total) $(Get-CoverageUnitText $_.Unit $_.Total)"; Limit = $(if ($_.Truncated) { "-$($_.Parameter) $($_.Cap)" } else { 'None reached' }); 'What to do' = $(if ($_.Truncated) { $_.WhatToDo } else { 'Nothing: everything was covered.' }) }
+            })
+        [void]$sb.Append("<h3>Scan coverage</h3>" + (Get-HtmlCoverageNotice) + "<p class='small'>Each step with a scan limit, what it covered and the one change that covers more. Findings from a step that did not cover everything say so under What we found and above their evidence.</p>" + (Format-HtmlTable -Rows $covRows -Columns @('Step', 'Covered', 'Limit', 'What to do') -WideColumns @('What to do') -Class 'narrow'))
+    }
     if (@($M.Gaps).Count -gt 0) {
-        $gapRows = @($M.Gaps | ForEach-Object { [pscustomobject]@{ '#' = $_.Rank; 'What is blocking' = "$($_.Service): $($_.Cause)"; 'Not verified' = $_.Findings; 'Checks' = $_.Checks; 'What to do' = $_.WhatToDo } })
-        [void]$sb.Append("<h3>Getting more coverage</h3><p class='small'>The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward. The service's own message for each refused call is under Why some data is missing below and in api-log.csv.</p>" + (Format-HtmlTable -Rows $gapRows -Columns @('#', 'What is blocking', 'Not verified', 'Checks', 'What to do') -WideColumns @('What to do') -Limit 15 -MoreLabel 'reasons'))
+        $limitGaps = @($M.Gaps | Where-Object { $_.PSObject.Properties['Kind'] -and $_.Kind -eq 'Scan limit' })
+        $findingsHeader = if ($limitGaps.Count -gt 0) { 'Findings' } else { 'Not verified' }
+        $gapRows = @($M.Gaps | ForEach-Object { [pscustomobject]@{ '#' = $_.Rank; 'What is blocking' = "$($_.Service): $($_.Cause)"; $findingsHeader = $_.Findings; 'Checks' = $_.Checks; 'What to do' = $_.WhatToDo } })
+        $gapIntro = if ($limitGaps.Count -gt 0) { "The Not verified findings grouped by what blocked them, and the findings that cover only part of the tenant because of a scan limit, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward." } else { "The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward." }
+        [void]$sb.Append("<h3>Getting more coverage</h3><p class='small'>$gapIntro The service's own message for each refused call is under Why some data is missing below and in api-log.csv.</p>" + (Format-HtmlTable -Rows $gapRows -Columns @('#', 'What is blocking', $findingsHeader, 'Checks', 'What to do') -WideColumns @('What to do') -Limit 15 -MoreLabel 'reasons'))
     }
     [void]$sb.Append("<h3>Data collection health</h3><p class='small'>$($h.Ok) of $($h.Total) API calls succeeded.$(Get-ExpectedAnswerNote $h) Failed calls produce Not verified findings rather than guesses. The full call log is below and in api-log.csv (request IDs help when opening a support case).</p>")
     if ($hostRows.Count -gt 0) { [void]$sb.Append((Format-HtmlTable -Rows $hostRows -Columns @('Service', 'Calls', 'Succeeded', 'Failed', 'Success rate') -Class 'narrow')) }
@@ -9174,7 +10584,7 @@ function Get-HtmlAppendix {
         $causeRows = @($h.Causes | Select-Object Host, Cause, Calls, @{ n = 'Example call'; e = { $_.Example } }, @{ n = 'Server message'; e = { Get-ShortText $_.Error 140 } }, @{ n = 'What to do'; e = { $_.WhatToDo } })
         [void]$sb.Append("<h3>Why some data is missing</h3>" + (Format-HtmlTable -Rows $causeRows -Columns @('Host', 'Cause', 'Calls', 'Example call', 'Server message', 'What to do') -Limit 15 -MoreLabel 'causes'))
     }
-    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = $MaxDataverseEnvironments }, @{ N = 'Environment settings calls (max)'; V = $MaxEnvironmentSettingsCalls }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
+    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = (Format-CapSetting $MaxDataverseEnvironments) }, @{ N = 'Environment settings calls (max)'; V = (Format-CapSetting $MaxEnvironmentSettingsCalls) }, @{ N = 'Credit entitlement environments (max)'; V = (Format-CapSetting $MaxEntitlementEnvironments) }, @{ N = 'App sharing environments (max)'; V = (Format-CapSetting $MaxAppSharingEnvironments) }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
     $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
@@ -9582,7 +10992,9 @@ function Get-HtmlDriftGlance {
         $net = "<p>Since the first run ($(Format-Html (Format-RunDate $first.When -DateOnly))): maturity $fs to $scoreNow, urgent and high-risk fixes $($first.Fix.UrgentOrHigh) to $($cur.Fix.UrgentOrHigh), recommended fixes $($first.Fix.Fixes) to $($cur.Fix.Fixes).</p>"
     }
     $range = "$($D.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
-    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$tileHtml$net</section>"
+    $covHtml = ''
+    if (@($D.CoverageNotes).Count -gt 0) { $covHtml = "<div class='note covnote' role='note'><b>Coverage:</b><ul>" + ((@($D.CoverageNotes | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul></div>' }
+    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$covHtml$tileHtml$net</section>"
 }
 
 function Get-HtmlDriftTrend {
@@ -10387,6 +11799,7 @@ function Get-DocxSummary {
     )
     [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Key results'))
     foreach ($n in @(Get-OfficeScoreNote $o)) { [void]$sb.Append((Get-DocxNote -Tone $n.Tone -Label $n.Label -Text $n.Text)) }
+    foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated })) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text "$($r.Summary) $($r.WhatToDo)")) }
     [void]$sb.Append((Get-DocxText (Get-OfficeHeadline $o) -Bold -After 120))
     if ($fix) {
         [void]$sb.Append((Get-DocxText $RiskMeaning[$fix.Level] -After 80))
@@ -10538,6 +11951,7 @@ function Get-DocxDrift {
     [void]$sb.Append((Get-DocxHeading 'Tenant configuration drift' 1))
     $range = "$($dm.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
     [void]$sb.Append((Get-DocxText "This run compared with $range of this tenant. Drift means a control that got worse, a new problem, or a change in the tenant's configuration. The full detail is in drift-history.csv and drift-changes.csv." -Style 'Lead'))
+    foreach ($n in @($dm.CoverageNotes)) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text ([string]$n))) }
     $scoreNow = if ($null -ne $cur.Score) { "$($cur.Score)%" } else { 'n/a' }
     $tiles = @(
         @{ Value = $scoreNow; Label = "Maturity score (previous run: $(if ($null -ne $prev.Score) { "$($prev.Score)%" } else { 'not rated' }))"; Tone = $cur.Band }
@@ -10558,7 +11972,7 @@ function Get-DocxDrift {
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'ID'; Width = 700 }, @{ Title = 'Control'; Width = 5500 }, @{ Title = 'Change'; Width = 2600 }, @{ Title = 'Severity'; Width = 1280 }) -Rows $rows -Caption 'Controls that got worse' -Description 'Controls whose result got worse since the previous run.'))
         if ($worse.Count -gt 20) { [void]$sb.Append((Get-DocxText "Showing the first 20 of $($worse.Count). Every change is in drift-changes.csv." -Style 'Small')) }
     }
-    foreach ($n in @($dm.Notes)) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Text ([string]$n))) }
+    foreach ($n in @($dm.Notes | Where-Object { @($dm.CoverageNotes) -notcontains $_ })) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Text ([string]$n))) }
     return $sb.ToString()
 }
 
@@ -10828,6 +12242,120 @@ function Get-DocxEnvironment {
     return $sb.ToString()
 }
 
+function Get-DocxPolicyTone {
+    param([string]$Kind)
+    switch ($Kind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Info' } default { 'Unavailable' } }
+}
+
+function Get-DocxPolicy {
+    param($M)
+    $model = $M.Policies
+    if (-not $model) { return '' }
+    $s = $model.Summary
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Data policies and advanced connector policies' 1))
+    [void]$sb.Append((Get-DocxText 'Every data policy and advanced connector policy (ACP) the review could read, where each one is assigned, what each one sets, and what that adds up to for every environment. The HTML report has the same data as an interactive page; the full lists are in the CSV files named below.' -Style 'Lead'))
+    $tiles = @(
+        @{ Value = "$($s.DataPolicies)"; Label = 'Data policies'; Tone = 'Info' }
+        @{ Value = "$($s.Acps)"; Label = 'Advanced connector policies'; Tone = 'Info' }
+        @{ Value = "$($s.Covered)"; Label = "Environments covered (of $($s.Environments))"; Tone = $(if ($s.Covered -gt 0) { 'Pass' } else { 'Info' }) }
+        @{ Value = "$($s.NoPolicy)"; Label = 'Environments with no policy'; Tone = $(if ($s.NoPolicy -gt 0) { 'Warning' } else { 'Pass' }) }
+    )
+    [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Data policy summary'))
+    foreach ($c in @($model.Callouts | Select-Object -First 6)) { [void]$sb.Append((Get-DocxNote -Text ([string]$c.Text) -Tone $(if ($c.Tone -eq 'Warning') { 'Warning' } else { 'Info' }))) }
+    [void]$sb.Append((Get-DocxHeading 'How to read this section' 2))
+    [void]$sb.Append((Get-DocxText 'Data policies (also called DLP policies) sort connectors into Business, Non-business and Blocked. Business and Non-business connectors cannot be used together in the same app, flow or agent; Blocked connectors cannot be used at all. A connector a policy does not list goes to its default group, which is also where connectors added later land.' -Style 'ListBullet' -Num 1))
+    [void]$sb.Append((Get-DocxText 'Advanced connector policies (ACP) are a separate, newer control: a strict allowlist. Every connector or action that is not allowed is blocked, including new ones, and there are no Business or Non-business groups. An ACP is assigned to environments or environment groups, not to the whole tenant.' -Style 'ListBullet' -Num 1))
+    [void]$sb.Append((Get-DocxText 'A data policy covers all environments, all except a list, a list of environments, or one environment. When several policies apply to an environment, the most restrictive result applies: a connector that any of them blocks is blocked, and an allow never overrides a block (Microsoft Learn: combined effect of multiple data policies; advanced connector policies).' -Style 'ListBullet' -Num 1))
+
+    # ---- the policies
+    $all = @(@($model.Policies) + @($model.Acps))
+    [void]$sb.Append((Get-DocxHeading "All policies ($($all.Count))" 2))
+    if ($all.Count -eq 0) { [void]$sb.Append((Get-DocxText 'No data policy or advanced connector policy was returned.' -Style 'Small')) }
+    else {
+        $rows = @(foreach ($p in $all) {
+                if ($p.Kind -eq 'Data policy') {
+                    , @(@{ Text = "$($p.Label) $($p.Name)"; Bold = $true; Max = 70 }, 'Data policy', (Get-PolicyScopeLabel $p), @{ Text = "$($p.AppliesCount) of $($s.Environments)"; Align = 'right' }, $(if ($p.Default) { $p.Default } else { 'not returned' }), "Business $($p.Classes['Business']), Non-business $($p.Classes['Non-business']), Blocked $($p.Classes['Blocked'])")
+                }
+                else {
+                    , @(@{ Text = "$($p.Label) $($p.Name)"; Bold = $true; Max = 70 }, 'ACP', $(if ($p.Assignments.Count -gt 0) { 'Assigned to ' + (@($p.Assignments | ForEach-Object { $_.Type } | Select-Object -Unique) -join ' and ').ToLowerInvariant() } else { 'Not assigned' }), @{ Text = "$($p.AppliesCount) of $($s.Environments)"; Align = 'right' }, 'Allowlist', "$($p.AllowedCount) allowed ($($p.SomeCount) with action limits)")
+                }
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Policy'; Width = 2800 }, @{ Title = 'Type'; Width = 1200 }, @{ Title = 'Scope'; Width = 1900 }, @{ Title = 'Covers'; Width = 1000; Align = 'right' }, @{ Title = 'Default'; Width = 1300 }, @{ Title = 'Connectors'; Width = 2100 }) -Rows $rows -Caption 'Data policies and advanced connector policies' -Description 'Every policy with its type, scope, number of environments it covers, default group and connector counts.'))
+        # ---- settings of each policy
+        [void]$sb.Append((Get-DocxHeading 'Settings of each policy' 2))
+        $limit = 20
+        foreach ($p in @($all | Select-Object -First $limit)) {
+            [void]$sb.Append((Get-DocxHeading "$($p.Label) $($p.Name)" 3 -NoToc))
+            $lab = { param($t) @{ Text = $t; Bold = $true; Fill = $oc.Soft } }
+            if ($p.Kind -eq 'Data policy') {
+                $names = @()
+                if ($p.ScopeKind -eq 'Except') { $names = @($model.Environments | Where-Object { $_.Excluded -contains $p } | Select-Object -First 8 | ForEach-Object { $_.Name }) }
+                elseif ($p.ScopeKind -in @('Only', 'Single')) { $names = @($model.Environments | Where-Object { $p.Applies.Contains($_.Key) } | Select-Object -First 8 | ForEach-Object { $_.Name }) }
+                $listLabel = if ($p.ScopeKind -eq 'Except') { 'Excluded environments' } else { 'Environments' }
+                $rows2 = @(
+                    , @((& $lab 'Scope'), (Get-PolicyScopeSentence $p))
+                    , @((& $lab 'Covers'), "$($p.AppliesCount) of $($s.Environments) environment(s)")
+                )
+                if ($names.Count -gt 0) { $rows2 += , @((& $lab $listLabel), @{ Text = ($names -join ', ') + $(if ($p.EnvKeys.Count -gt 8) { " and $($p.EnvKeys.Count - 8) more" } else { '' }); Max = 400 }) }
+                $rows2 += , @((& $lab 'Default group'), "$(if ($p.Default) { $p.Default } else { 'not returned' }) for connectors the policy does not list")
+                $rows2 += , @((& $lab 'Connectors listed'), "Business $($p.Classes['Business']); Non-business $($p.Classes['Non-business']); Blocked $($p.Classes['Blocked'])")
+                $blockedNames = @($p.Connectors | Where-Object { $_.Class -eq 'Blocked' } | Select-Object -First 8 | ForEach-Object { $_.Name })
+                if ($blockedNames.Count -gt 0) { $rows2 += , @((& $lab 'Blocked connectors'), @{ Text = ($blockedNames -join ', ') + $(if ($p.Classes['Blocked'] -gt 8) { " and $($p.Classes['Blocked'] - 8) more (see data-policy-connectors.csv)" } else { '' }); Max = 400 }) }
+                $rows2 += , @((& $lab 'Rules'), $(if ($p.PatternsRead -or $p.ConfigsRead) { "$(@($p.Patterns).Count) custom connector URL pattern(s); $(@($p.Endpoints).Count) endpoint rule(s); $(@($p.Actions).Count) action rule(s)" } else { 'Not returned by the policy data in this run' }))
+                $rows2 += , @((& $lab 'Changed'), @{ Text = "Created $((@($p.CreatedBy, $p.CreatedAt) | Where-Object { $_ }) -join ', '); last modified $((@($p.ModifiedBy, $p.ModifiedAt) | Where-Object { $_ }) -join ', ')"; Max = 300 })
+            }
+            else {
+                $rows2 = @(
+                    , @((& $lab 'Type'), 'Advanced connector policy: a strict allowlist; every connector or action that is not allowed is blocked, including new ones')
+                    , @((& $lab 'Allowed'), "$($p.AllowedCount) connector(s): $($p.AllowedCount - $p.SomeCount) with all actions, $($p.SomeCount) limited to some actions")
+                    , @((& $lab 'Assigned to'), @{ Text = $(if ($p.Assignments.Count -gt 0) { (@($p.Assignments | Select-Object -First 6 | ForEach-Object { "$($_.Type): $($_.Target)" }) -join '; ') } else { 'Not assigned to an environment or environment group' }); Max = 400 })
+                    , @((& $lab 'Covers'), "$($p.AppliesCount) of $($s.Environments) environment(s)")
+                    , @((& $lab 'Mode'), 'Mixed mode (the default) evaluates this policy with the data policies and the most restrictive result applies; ACP-only mode would ignore data policies. This script cannot read the mode.')
+                )
+            }
+            [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 2000 }, @{ Title = ''; Width = 8080 }) -Rows $rows2 -NoHeader -NoBand -Caption "Settings of $($p.Label)" -Description "The settings of $($p.Label) in plain language."))
+        }
+        if ($all.Count -gt $limit) { [void]$sb.Append((Get-DocxText "Showing the settings of the first $limit of $($all.Count) policies. Every policy is in data-policies.csv, and every rule is in data-policy-rules.csv." -Style 'Small')) }
+    }
+
+    # ---- environments
+    $envs = @($model.Environments)
+    if ($envs.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Environments and the policies that apply' 2))
+        $order = @($envs | Sort-Object -Property @{ Expression = { if ($_.StatusKind -eq 'none') { 0 } elseif ($_.StatusKind -eq 'unknown') { 1 } else { 2 } } }, @{ Expression = { $_.Name } })
+        $maxRows = 150
+        $erows = @(foreach ($e in @($order | Select-Object -First $maxRows)) {
+                , @(@{ Text = $e.Name; Bold = $true; Max = 60 }, @{ Text = $e.Type; Max = 20 }, @{ Text = $e.Managed; Max = 10 }, @{ Text = ((@($e.DataPolicies | ForEach-Object { $_.Label })) -join ', '); Max = 40 }, @{ Text = $(if ($e.Acp) { "$($e.Acp.Label) ($($e.AcpSource.ToLowerInvariant()))" } else { '' }); Max = 40 }, (Get-DocxToneCell (Get-DocxPolicyTone $e.StatusKind) $e.Status))
+            })
+        $more = if ($envs.Count -gt $maxRows) { " Showing the first $maxRows of $($envs.Count); the full list is in environment-effective-policies.csv." } else { ' The full list is in environment-effective-policies.csv.' }
+        [void]$sb.Append((Get-DocxText "Environments with no policy come first.$more" -Style 'Small'))
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Environment'; Width = 2900 }, @{ Title = 'Type'; Width = 1100 }, @{ Title = 'Managed'; Width = 800 }, @{ Title = 'Data policies'; Width = 1700 }, @{ Title = 'ACP'; Width = 1700 }, @{ Title = 'Status'; Width = 1880 }) -Rows $erows -Caption 'Environments and the policies that apply' -Description 'Each environment with the data policies and advanced connector policy that apply to it and its coverage status.'))
+        # ---- policy sets
+        [void]$sb.Append((Get-DocxHeading 'Policy sets: the combined effect' 2))
+        [void]$sb.Append((Get-DocxText 'Environments that get exactly the same policies share one set. In a set, a connector that any applicable policy blocks is blocked, and an allow never overrides a block.' -Style 'Small'))
+        $srows = @(foreach ($set in @($model.Sets | Select-Object -First 25)) {
+                $blocked = @($set.Connectors | Where-Object { $_.Effective -eq 'Blocked' }).Count
+                , @(@{ Text = "Set $($set.N)"; Bold = $true }, @{ Text = $set.Count; Align = 'right' }, @{ Text = ((@($set.DataPolicies | ForEach-Object { $_.Label })) -join ', '); Max = 40 }, @{ Text = $(if ($set.Acp) { $set.Acp.Label } else { '' }) }, (Get-DocxToneCell (Get-DocxPolicyTone $set.StatusKind) $set.Status), @{ Text = "$blocked blocked, $(@($set.Connectors).Count - $blocked) allowed"; Max = 50 })
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Set'; Width = 900 }, @{ Title = 'Environments'; Width = 1300; Align = 'right' }, @{ Title = 'Data policies'; Width = 2200 }, @{ Title = 'ACP'; Width = 900 }, @{ Title = 'Status'; Width = 2000 }, @{ Title = 'Listed connectors'; Width = 2780 }) -Rows $srows -Caption 'Policy sets' -Description 'Groups of environments that share the same policies and what they block.'))
+    }
+
+    # ---- connectors
+    $conns = @($model.Connectors)
+    [void]$sb.Append((Get-DocxHeading 'Connectors' 2))
+    [void]$sb.Append((Get-DocxText "$($conns.Count) connector(s) are listed by at least one policy: $($s.BlockedSomewhere) blocked by a policy, $($s.BusinessSomewhere) in a Business group and $($s.NonBusinessSomewhere) in a Non-business group. $($s.Conflicts) are treated differently by policies that apply to the same environments. The complete list, with the classification in every policy, is in data-policy-connectors.csv and in the Connectors view of the HTML report." -Style 'Small'))
+    $diff = @($conns | Where-Object { $_.Differs } | Sort-Object -Property @{ Expression = { 0 - $_.ConflictEnvs } }, @{ Expression = { $_.Name } } | Select-Object -First 25)
+    if ($diff.Count -gt 0) {
+        $drows = @(foreach ($c in $diff) { , @(@{ Text = $c.Name; Bold = $true; Max = 60 }, @{ Text = $c.Differs; Max = 40 }, @{ Text = $(if ($c.ConflictEnvs -gt 0) { "$($c.ConflictEnvs) environment(s)" } else { 'never applied together' }) }, @{ Text = ((@($c.Cells.GetEnumerator() | Sort-Object Name | Select-Object -First 8 | ForEach-Object { "$($_.Name) $($_.Value)" })) -join '; '); Max = 160 }) })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Connector'; Width = 2400 }, @{ Title = 'Policies differ'; Width = 2000 }, @{ Title = 'Applied together in'; Width = 1800 }, @{ Title = 'Classification by policy'; Width = 3880 }) -Rows $drows -Caption 'Connectors that policies treat differently' -Description 'Connectors with different classifications in different policies.'))
+        if (@($conns | Where-Object { $_.Differs }).Count -gt 25) { [void]$sb.Append((Get-DocxText 'Showing the first 25. The rest are in data-policy-connectors.csv.' -Style 'Small')) }
+    }
+    [void]$sb.Append((Get-DocxText 'Files with the full data: data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv and data-policy-effective-connectors.csv.' -Style 'Small'))
+    return $sb.ToString()
+}
+
 # ---- findings
 function Get-DocxEvidenceTable {
     param($F)
@@ -10840,6 +12368,7 @@ function Get-DocxEvidenceTable {
     [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun "Evidence: $($F.EvidenceCount) row(s)" -Bold -Size 17 -Color $script:OfficeColor.Muted) -Style 'Label' -Chars 30))
     [void]$sb.Append((Get-DocxDataTable -Rows $shown -Columns $cols -MaxChars 110 -WideColumns @('Name', 'Agent', 'App', 'Flow', 'Detail', 'Value', 'Owner', 'Environment') -Size 16 -Caption "Evidence for $($F.Id) $($F.Title)" -Description "The first rows of evidence behind finding $($F.Id)."))
     $notes = @()
+    if ($F.Coverage) { $notes += [string]$F.Coverage }
     if ($F.EvidenceCount -gt $shown.Count) { $notes += "Showing the first $($shown.Count) of $($F.EvidenceCount) row(s)." }
     if ($all.Count -gt $cols.Count) { $notes += "$($all.Count - $cols.Count) more column(s) are in the CSV." }
     if ($F.EvidenceFile) { $notes += "Full list: $($F.EvidenceFile)" }
@@ -10872,6 +12401,7 @@ function Get-DocxFindingCard {
     [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun 'What we found') -Style 'Label' -BorderLeft $bar -Indent 160 -Chars 14))
     if ($found) { [void]$sb.Append((Get-DocxText $found -Style 'CardBody' -BorderLeft $bar -Max 1500)) }
     if ($F.Detail) { [void]$sb.Append((Get-DocxText $F.Detail -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted -Max 1500)) }
+    if ($F.Coverage) { [void]$sb.Append((Get-DocxText "Coverage: $($F.Coverage) This finding does not cover the rest." -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted -Max 600)) }
     if (-not $found -and -not $F.Detail) { [void]$sb.Append((Get-DocxText 'No further detail.' -Style 'CardBody' -BorderLeft $bar -Color $oc.Muted)) }
     if ($F.Recommendation) {
         [void]$sb.Append((Get-DocxPara -Runs (Get-DocxRun 'Recommended action') -Style 'Label' -BorderLeft $bar -Indent 160 -Chars 18))
@@ -10985,6 +12515,7 @@ function Get-ReportFileRow {
     [void]$rows.Add(@('findings.csv, findings.json', 'Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).'))
     [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
     [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
+    if ($script:PolicyModel) { [void]$rows.Add(@('data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv, data-policy-effective-connectors.csv', 'The data behind the Data policies page: every data policy and advanced connector policy, the connectors and rules in them, where each is assigned, the policies that apply to each environment and the combined result for each policy set.')) }
     if ($script:HandoffEnabled) {
         [void]$rows.Add(@('owner-outreach.csv', 'One row per asset owner with the assets that need attention and the recommended action.'))
         [void]$rows.Add(@('workitems-azure-devops.csv, workitems-jira.csv', 'The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira.'))
@@ -11021,11 +12552,24 @@ function Get-DocxAppendix {
         , @(@{ Text = 'Risk ratings'; Bold = $true; Fill = $oc.Soft }, 'Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.')
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 1500 }, @{ Title = ''; Width = 8580 }) -Rows $score -NoHeader -NoBand -Caption 'Severity, confidence and scoring'))
+    $capRecords = @($script:CoverageRecords | Where-Object { $_.Truncated })
+    if ($capRecords.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Scan coverage' 2))
+        foreach ($r in $capRecords) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text "$($r.Summary) $($r.WhatToDo)")) }
+        [void]$sb.Append((Get-DocxText 'Each step with a scan limit, what it covered and the one change that covers more.' -Style 'Small'))
+        $covRows = @($script:CoverageRecords | Sort-Object @{ Expression = 'Truncated'; Descending = $true }, Step | ForEach-Object {
+                , @(@{ Text = $_.Step; Max = 80 }, @{ Text = "$($_.Scanned) of $($_.Total) $(Get-CoverageUnitText $_.Unit $_.Total)"; Max = 80 }, @{ Text = $(if ($_.Truncated) { "-$($_.Parameter) $($_.Cap)" } else { 'None reached' }); Max = 80 }, @{ Text = $(if ($_.Truncated) { $_.WhatToDo } else { 'Nothing: everything was covered.' }); Max = 200 })
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Step'; Width = 2400 }, @{ Title = 'Covered'; Width = 2200 }, @{ Title = 'Limit'; Width = 2400 }, @{ Title = 'What to do'; Width = 3080 }) -Rows $covRows -Caption 'Scan coverage'))
+    }
     if (@($M.Gaps).Count -gt 0) {
+        $limitGaps = @($M.Gaps | Where-Object { $_.PSObject.Properties['Kind'] -and $_.Kind -eq 'Scan limit' })
+        $findingsHeader = if ($limitGaps.Count -gt 0) { 'Findings' } else { 'Not verified' }
+        $gapIntro = if ($limitGaps.Count -gt 0) { 'The Not verified findings grouped by what blocked them, and the findings that cover only part of the tenant because of a scan limit, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward.' } else { 'The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward.' }
         [void]$sb.Append((Get-DocxHeading 'Getting more coverage' 2))
-        [void]$sb.Append((Get-DocxText 'The Not verified findings grouped by what blocked them, the group that would add the most coverage first. Each group has one thing to do; run the review again afterward.' -Style 'Small'))
+        [void]$sb.Append((Get-DocxText $gapIntro -Style 'Small'))
         $gapRows = @($M.Gaps | Select-Object -First 15 | ForEach-Object { , @(@{ Text = $_.Rank; Align = 'right' }, @{ Text = "$($_.Service): $($_.Cause)"; Max = 160 }, @{ Text = $_.Findings; Align = 'right' }, @{ Text = $_.Checks; Max = 120 }, @{ Text = $_.WhatToDo; Max = 300 }) })
-        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 500; Align = 'right' }, @{ Title = 'What is blocking'; Width = 2500 }, @{ Title = 'Not verified'; Width = 900; Align = 'right' }, @{ Title = 'Checks'; Width = 1700 }, @{ Title = 'What to do'; Width = 4480 }) -Rows $gapRows -Caption 'Getting more coverage'))
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 500; Align = 'right' }, @{ Title = 'What is blocking'; Width = 2500 }, @{ Title = $findingsHeader; Width = 900; Align = 'right' }, @{ Title = 'Checks'; Width = 1700 }, @{ Title = 'What to do'; Width = 4480 }) -Rows $gapRows -Caption 'Getting more coverage'))
     }
     [void]$sb.Append((Get-DocxHeading 'Data collection health' 2))
     [void]$sb.Append((Get-DocxText "$($h.Ok) of $($h.Total) API calls succeeded.$(Get-ExpectedAnswerNote $h) Failed calls produce Not verified findings rather than guesses. The full call log is in api-log.csv (request IDs help when opening a support case)." -Style 'Small'))
@@ -11051,8 +12595,10 @@ function Get-DocxAppendix {
         , @('Exit code gate (-FailOn)', $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }))
         , @('Look-back (days)', "$UsageLookbackDays")
         , @('Stale after (days)', "$StaleDays")
-        , @('Dataverse environments scanned (max)', "$MaxDataverseEnvironments")
-        , @('Environment settings calls (max)', "$MaxEnvironmentSettingsCalls")
+        , @('Dataverse environments scanned (max)', (Format-CapSetting $MaxDataverseEnvironments))
+        , @('Environment settings calls (max)', (Format-CapSetting $MaxEnvironmentSettingsCalls))
+        , @('Credit entitlement environments (max)', (Format-CapSetting $MaxEntitlementEnvironments))
+        , @('App sharing environments (max)', (Format-CapSetting $MaxAppSharingEnvironments))
         , @('Flow run sample (max flows)', "$FlowRunSampleLimit")
         , @('Agent components per environment (max)', "$MaxAgentComponentsPerEnvironment")
         , @('Flow definitions per environment (max)', "$MaxFlowDefinitionsPerEnvironment")
@@ -11107,6 +12653,7 @@ function Write-DocxReport {
     [void]$plan.Add(@('Usage and adoption', { Get-DocxUsage }))
     [void]$plan.Add(@('Agent risk register', { Get-DocxAgent $Model }))
     [void]$plan.Add(@('Environment profile', { Get-DocxEnvironment $Model }))
+    if ($Model.Policies) { [void]$plan.Add(@('Data policies', { Get-DocxPolicy $Model })) }
     [void]$plan.Add(@('All findings', { Get-DocxFinding }))
     [void]$plan.Add(@('Manual checks', { Get-DocxManual $Model }))
     [void]$plan.Add(@('Appendix', { Get-DocxAppendix $Model }))
@@ -11511,11 +13058,12 @@ function Add-PptxAgendaSlide {
     $oc = $script:OfficeColor
     $shapes = ''
     $perCol = [Math]::Max(1, [int][Math]::Ceiling($Items.Count / 2.0))
+    $pitch = if ($perCol -gt 8) { 0.58 } else { 0.66 }
     for ($i = 0; $i -lt $Items.Count; $i++) {
         $col = [Math]::Floor($i / $perCol)
         $row = $i % $perCol
         $x = 0.8 + $col * 6.2
-        $y = 1.5 + $row * 0.66
+        $y = 1.5 + $row * $pitch
         $shapes += Get-PptxShape -X $x -Y $y -W 0.46 -H 0.46 -Name 'Number' -Fill $oc.Brand -Geom 'ellipse' -Paras (Get-PptxText "$($i + 1)" -Size 14 -Bold -Color 'FFFFFF' -Align 'ctr') -Anchor 'ctr' -Inset 0
         $shapes += Get-PptxShape -X ($x + 0.65) -Y $y -W 5.2 -H 0.46 -Name 'Agenda item' -Paras (Get-PptxText $Items[$i] -Size 18 -Color $oc.Ink -Max 48) -Anchor 'ctr' -TextBox -Inset 0
     }
@@ -11531,6 +13079,7 @@ function Add-PptxSummarySlide {
     $shapes = Get-PptxGauge -X 0.8 -Y 1.5 -Size 4.4 -Score $o.Score -Band $o.Band.Name -Tone $o.Band.Name
     $under = (Get-PptxText 'Overall maturity' -Size 12 -Bold -Color $oc.Muted -Align 'ctr' -After 4) + (Get-PptxText (Get-OfficeHeadline $o) -Size 14 -Bold -Color $oc.Ink -Align 'ctr' -After 6 -Max 230)
     foreach ($n in @(Get-OfficeScoreNote $o)) { $under += Get-PptxText "$($n.Label) $($n.Text)" -Size 11 -Color $oc.Muted -Align 'ctr' -Max 200 }
+    foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated } | Select-Object -First 2)) { $under += Get-PptxText "Coverage. $($r.Summary) $($r.WhatToDo)" -Size 11 -Color $oc.Ink -Align 'ctr' -Max 220 }
     $shapes += Get-PptxShape -X 0.8 -Y 3.85 -W 4.4 -H 2.9 -Name 'Headline' -Paras $under -TextBox -Inset 0
     $open = [int]$o.Counts.Fail + [int]$o.Counts.Warning
     $tiles = @(
@@ -11884,6 +13433,100 @@ function Add-PptxEnvironmentSlide {
     )
 }
 
+function Get-PptxPolicyTone {
+    param([string]$Kind)
+    switch ($Kind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Accepted' } default { 'Unavailable' } }
+}
+
+# Three slides at most: the summary with the coverage bar, the policies, and the policy sets. Text on a slide is cut with an ellipsis (the full lists are in the Word report, the HTML report and the CSV files).
+function Add-PptxPolicySummarySlide {
+    param($M)
+    $model = $M.Policies
+    $s = $model.Summary
+    $oc = $script:OfficeColor
+    $shapes = ''
+    $tiles = @(
+        @{ V = $s.DataPolicies; L = 'Data policies'; T = 'Info' }, @{ V = $s.Acps; L = 'Advanced connector policies'; T = 'Info' }
+        @{ V = $s.Covered; L = "Environments covered (of $($s.Environments))"; T = $(if ($s.Covered -gt 0) { 'Pass' } else { 'Info' }) }, @{ V = $s.NoPolicy; L = 'Environments with no policy'; T = $(if ($s.NoPolicy -gt 0) { 'Warning' } else { 'Pass' }) }
+    )
+    for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 1.45 -W 2.9 -H 1.15 -Value "$($tiles[$i].V)" -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 28 }
+    $envs = @($model.Environments)
+    $segs = @(
+        @{ Tone = 'Pass'; Count = @($envs | Where-Object { $_.Status -eq 'Data policy and ACP' }).Count; Label = 'Data policy and ACP' }
+        @{ Tone = 'Info'; Count = @($envs | Where-Object { $_.Status -eq 'Data policy' }).Count; Label = 'Data policy' }
+        @{ Tone = 'Accepted'; Count = @($envs | Where-Object { $_.Status -eq 'ACP only' }).Count; Label = 'ACP only' }
+        @{ Tone = 'Warning'; Count = @($envs | Where-Object { $_.StatusKind -eq 'none' }).Count; Label = 'No policy' }
+        @{ Tone = 'Unavailable'; Count = @($envs | Where-Object { $_.StatusKind -eq 'unknown' }).Count; Label = 'Not determined' }
+    )
+    if ($envs.Count -gt 0) {
+        $shapes += Get-PptxShape -X 0.55 -Y 2.8 -W 8 -H 0.3 -Name 'Coverage title' -Paras (Get-PptxText 'Environments by policy coverage' -Size 12 -Bold -Color $oc.Muted) -TextBox -Inset 0
+        $shapes += Get-PptxStackedBar -X 0.55 -Y 3.15 -W 12.2 -H 0.45 -Segments $segs -Name 'Environments by policy coverage'
+        $shapes += Get-PptxLegend -X 0.55 -Y 3.7 -Items @($segs | Where-Object { $_.Count -gt 0 } | ForEach-Object { @{ Tone = $_.Tone; Label = "$($_.Label): $($_.Count)" } }) -Gap 2.45
+    }
+    $paras = ''
+    foreach ($c in @($model.Callouts | Select-Object -First 4)) { $paras += Get-PptxText ([string]$c.Text) -Size 13 -Color $oc.Ink -Max 210 -Bullet -After 5 }
+    if (-not $paras) { $paras = Get-PptxText 'Nothing stands out: every environment is covered and no connector is treated differently.' -Size 13 -Color $oc.Ink }
+    $shapes += Get-PptxShape -X 0.55 -Y 4.3 -W 12.2 -H 2.5 -Name 'What stands out' -Paras $paras -TextBox -Inset 0
+    Add-PptxSlide -Title 'Data policies and advanced connector policies' -Shapes $shapes -Notes @(
+        "There are $($s.DataPolicies) data policies and $($s.Acps) advanced connector policies. $($s.Covered) of $($s.Environments) environments are covered by at least one of them.",
+        $(if ($s.NoPolicy -gt 0) { "$($s.NoPolicy) environment(s) have no data policy or ACP, so connectors there are not classified or blocked." } else { 'Every environment the review could map is covered.' }),
+        'Data policies sort connectors into Business, Non-business and Blocked. An advanced connector policy is a strict allowlist. When several apply to an environment the most restrictive result wins. The HTML report has the interactive page.'
+    )
+}
+
+function Add-PptxPolicyListSlide {
+    param($M)
+    $model = $M.Policies
+    $s = $model.Summary
+    $all = @(@($model.Policies) + @($model.Acps))
+    if ($all.Count -eq 0) { return }
+    $per = 9
+    $pages = [Math]::Min(2, [int][Math]::Ceiling($all.Count / [double]$per))
+    for ($pg = 0; $pg -lt $pages; $pg++) {
+        $chunk = @($all | Select-Object -Skip ($pg * $per) -First $per)
+        $rows = @(foreach ($p in $chunk) {
+                if ($p.Kind -eq 'Data policy') {
+                    , @("$($p.Label) $($p.Name)", 'Data policy', (Get-PolicyScopeLabel $p), @{ Text = "$($p.AppliesCount) of $($s.Environments)"; Align = 'r' }, $(if ($p.Default) { $p.Default } else { 'not returned' }), "Business $($p.Classes['Business']), Non-business $($p.Classes['Non-business']), Blocked $($p.Classes['Blocked'])", "$(@($p.Patterns).Count) URL, $(@($p.Endpoints).Count) endpoint, $(@($p.Actions).Count) action")
+                }
+                else {
+                    , @("$($p.Label) $($p.Name)", 'ACP', $(if ($p.Assignments.Count -gt 0) { 'Assigned to ' + (@($p.Assignments | ForEach-Object { $_.Type } | Select-Object -Unique) -join ' and ').ToLowerInvariant() } else { 'Not assigned' }), @{ Text = "$($p.AppliesCount) of $($s.Environments)"; Align = 'r' }, 'Allowlist', "$($p.AllowedCount) allowed", "$($p.SomeCount) with action limits")
+                }
+            })
+        $title = if ($pages -gt 1) { "Policies and where they apply ($($pg + 1) of $pages)" } else { 'Policies and where they apply' }
+        $shapes = Get-PptxTable -X 0.55 -Y 1.45 -Widths @(2.75, 1.25, 2.0, 1.1, 1.4, 2.2, 1.5) -Headers @('Policy', 'Type', 'Scope', 'Covers', 'Default group', 'Connectors', 'Rules') -Rows $rows -RowHeight 0.52 -Size 10.5 -Name 'Policies' -Descr 'Each policy with its type, scope, the number of environments it covers, its default group, connector counts and rules. An advanced connector policy is an allowlist: anything not allowed is blocked.' -CellLines @(2, 1, 2, 1, 1, 2, 2)
+        $foot = if ($all.Count -gt $pages * $per) { "Showing $($pages * $per) of $($all.Count) policies. All of them are in data-policies.csv and in the Word and HTML reports." } else { 'Every policy is in data-policies.csv. The Word and HTML reports show each policy setting by setting.' }
+        $shapes += Get-PptxShape -X 0.55 -Y 6.65 -W 12.2 -H 0.35 -Name 'Note' -Paras (Get-PptxText $foot -Size 11 -Color $script:OfficeColor.Muted -Max 200) -TextBox -Inset 0
+        Add-PptxSlide -Title $title -Shapes $shapes -Notes @(
+            'Each row is one policy: what type it is, which environments it covers, where connectors it does not list go by default, and how many connectors and rules it holds.',
+            'Scope matters most for data policies. All environments or all except a short list is the usual baseline; selected environments leave new environments uncovered.',
+            'An advanced connector policy is an allowlist assigned to environments or environment groups, so anything not on it is blocked.'
+        )
+    }
+}
+
+function Add-PptxPolicySetSlide {
+    param($M)
+    $model = $M.Policies
+    $sets = @($model.Sets)
+    if ($sets.Count -eq 0) { return }
+    $oc = $script:OfficeColor
+    $rows = @(foreach ($set in @($sets | Select-Object -First 8)) {
+            $blocked = @($set.Connectors | Where-Object { $_.Effective -eq 'Blocked' }).Count
+            $t = $script:OfficeTone[(Get-PptxPolicyTone $set.StatusKind)]
+            , @("Set $($set.N)", @{ Text = $set.Count; Align = 'r' }, ((@($set.DataPolicies | ForEach-Object { $_.Label })) -join ', '), $(if ($set.Acp) { $set.Acp.Label } else { '' }), @{ Text = $set.Status; Fill = $t.Fill; Color = $t.Text; Bold = $true }, "$blocked blocked, $(@($set.Connectors).Count - $blocked) allowed")
+        })
+    $shapes = Get-PptxTable -X 0.55 -Y 1.45 -Widths @(1.1, 1.5, 2.6, 1.2, 2.6, 3.2) -Headers @('Set', 'Environments', 'Data policies', 'ACP', 'Status', 'Listed connectors') -Rows $rows -RowHeight 0.5 -Size 11 -Name 'Policy sets' -Descr 'Groups of environments that share the same policies, with the policies in each set and how many listed connectors are blocked or allowed.' -CellLines @(1, 1, 2, 1, 1, 1)
+    $none = @($model.Environments | Where-Object { $_.StatusKind -eq 'none' })
+    $text = if ($none.Count -gt 0) { "No policy applies to $($none.Count) environment(s), for example: $((@($none | Select-Object -First 4 | ForEach-Object { $_.Name })) -join ', ')." } else { 'Every environment the review could map has at least one policy.' }
+    $more = if ($sets.Count -gt 8) { " Showing 8 of $($sets.Count) sets; the rest are in environment-effective-policies.csv." } else { ' The environment-to-policy table is in environment-effective-policies.csv.' }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.0 -W 12.2 -H 0.9 -Name 'Environments without a policy' -Paras ((Get-PptxText $text -Size 13 -Bold -Color $oc.Ink -Max 220 -After 4) + (Get-PptxText ("Environments that get exactly the same policies share a set; in a set a connector that any policy blocks is blocked." + $more) -Size 11 -Color $oc.Muted -Max 240)) -TextBox -Inset 0
+    Add-PptxSlide -Title 'Policy sets: the combined effect' -Shapes $shapes -Notes @(
+        'Environments that get the same policies are grouped into a set so we read the combined result once.',
+        'The rule Microsoft documents is that the most restrictive result applies: a connector any applicable policy blocks is blocked, and an allow never overrides a block.',
+        $(if ($none.Count -gt 0) { 'Start with the environments that have no policy: add them to a policy, or remove them from the exclusions of a tenant-wide policy.' } else { '' })
+    )
+}
+
 function Add-PptxFindingSlide {
     param($M)
     $oc = $script:OfficeColor
@@ -11957,6 +13600,7 @@ function Add-PptxCoverageSlide {
     for ($i = 0; $i -lt $tiles.Count; $i++) { $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 3.0 -W 2.9 -H 1.3 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize 30 }
     $lims = @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] } | Select-Object -First 4)
     $body = Get-PptxText 'Limitations to keep in mind' -Size 13 -Bold -Color $oc.Ink -After 4
+    foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated } | Select-Object -First 3)) { $body += Get-PptxText "Coverage: $($r.Summary) $($r.WhatToDo)" -Size 11 -Bold -Color $oc.Ink -After 3 -Bullet -Max 230 }
     $body += Get-PptxText 'Point-in-time, read-only snapshot. A pass means the specific test passed, not that the whole checklist item is met.' -Size 11 -Color $oc.Ink -After 3 -Bullet -Max 200
     foreach ($l in $lims) { $body += Get-PptxText "$($l.Area): $($l.Text)" -Size 11 -Color $oc.Ink -After 3 -Bullet -Max 210 }
     $shapes += Get-PptxShape -X 0.55 -Y 4.55 -W 12.23 -H 2.3 -Name 'Limitations' -Paras $body -TextBox -Inset 0
@@ -12051,6 +13695,7 @@ function Write-PptxReport {
     if ($usage) { [void]$agenda.Add('Usage and adoption') }
     if (@($Model.AgentRisk).Count -gt 0) { [void]$agenda.Add('Agent risk register') }
     if (@($Model.EnvProfile).Count -gt 0) { [void]$agenda.Add('Environment profile') }
+    if ($Model.Policies) { [void]$agenda.Add('Data policies') }
     foreach ($a in @('Critical and high findings', 'Manual review items', 'How complete is this picture', 'Next steps', 'Appendix')) { [void]$agenda.Add($a) }
     $plan = New-Object System.Collections.ArrayList
     [void]$plan.Add(@('title', { Add-PptxTitleSlide $Model }))
@@ -12067,6 +13712,7 @@ function Write-PptxReport {
     if ($usage) { [void]$plan.Add(@('usage', { Add-PptxUsageSlide })) }
     if (@($Model.AgentRisk).Count -gt 0) { [void]$plan.Add(@('agents', { Add-PptxAgentSlide $Model })) }
     if (@($Model.EnvProfile).Count -gt 0) { [void]$plan.Add(@('environments', { Add-PptxEnvironmentSlide $Model })) }
+    if ($Model.Policies) { [void]$plan.Add(@('data policies', { Add-PptxPolicySummarySlide $Model; Add-PptxPolicyListSlide $Model; Add-PptxPolicySetSlide $Model })) }
     [void]$plan.Add(@('critical and high findings', { Add-PptxFindingSlide $Model }))
     [void]$plan.Add(@('manual review items', { Add-PptxManualSlide $Model }))
     [void]$plan.Add(@('data quality', { Add-PptxCoverageSlide $Model }))
@@ -12477,6 +14123,7 @@ function Register-RedactionSource {
         }
     }
     # ---- evidence, usage and scan rows
+    Register-PolicyRedaction
     foreach ($f in @($script:Findings)) { foreach ($row in @($f.Evidence)) { Register-RedactionRow $row } }
     foreach ($u in @($script:Usage.Values)) { foreach ($row in @($u.Rows)) { Register-RedactionRow $row } }
     foreach ($row in @($script:DeepAgentRows)) { Register-RedactionRow $row }
@@ -13472,8 +15119,11 @@ function Invoke-Review {
         if ($script:Checkpoint -and $script:Checkpoint.Done.Contains($Label)) { Write-Information "Skipping: $Label (done in the checkpoint)" -InformationAction Continue; return }
         Write-Host "Checking: $Label" -ForegroundColor Cyan
         $script:StepConfidence = 'Configuration'
+        Clear-StepCoverage
         try { & $Action }
         catch { Add-Finding -Id $FailId -Title "Check failed: $Label" -Status Unavailable -Detail $_.Exception.Message -Source 'script' }
+        Write-StepCoverageEnd
+        Clear-StepCoverage
         $script:StepConfidence = 'Configuration'
         Save-Checkpoint $Label
     }
@@ -13487,6 +15137,10 @@ function Invoke-Review {
     Invoke-Step 'Tenant settings' '2.3' { Test-TenantSettings }
     Invoke-Step 'Tenant isolation' '2.5' { Test-TenantIsolation }
     Invoke-Step 'Data policies' '4.1' { Test-DataPolicies -EnvMap $envMap }
+    # The Data policies page reads what check 4.1 read, plus the advanced connector policies. It adds no finding: a problem becomes a limitation and the page is left out.
+    Write-StepNote 'Reading data policy and advanced connector policy inventory (adds no finding)...'
+    try { $script:PolicyModel = Get-PolicyInventory -EnvMap $envMap -Catalog $catalog }
+    catch { Add-Limitation 'Data policies page' "The Data policies page could not be built, so it was left out: $($_.Exception.Message)" }
     $agentView = @(Invoke-Step 'Copilot Studio agents' '9.1' { Test-Agents -Inv $inv -EnvMap $envMap })
     # A step that was done in the checkpoint is skipped and returns nothing, so its result comes from the checkpoint.
     if ($resumed -and $script:Checkpoint.Done.Contains('Copilot Studio agents')) { $agentView = @($script:AgentView) }
@@ -13524,6 +15178,7 @@ function Invoke-Review {
             Invoke-Step 'flow definitions (Dataverse)' '8.2' { Test-DeepFlows -EnvMap $envMap }
         }
         Invoke-Step 'agent access control and sign-in (Dataverse)' '9.1' { Test-AgentAccessControl -EnvMap $envMap -AgentView $agentView }
+        Write-CoverageEnd 'dataverse' -Announce
     }
 
     Add-TokenScopeLimitation
