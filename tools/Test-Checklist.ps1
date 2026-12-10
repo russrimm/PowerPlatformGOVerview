@@ -11,11 +11,12 @@
          document cannot drift apart, and a lost file is rebuilt with one command);
       3. the compressed copy built into the review script equals the CSV (so a script copied on its own still has it);
       4. every check ID the review script reports exists in the checklist.
-    It exits with code 1 when anything is wrong. Run it with the other checks in CONTRIBUTING.md, and it runs in CI.
+    It exits with code 1 when anything is wrong. Run it with the other checks in CONTRIBUTING.md. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .EXAMPLE
     .\tools\Test-Checklist.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$ScriptPath,

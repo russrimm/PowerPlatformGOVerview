@@ -19,7 +19,7 @@
          500 are still reported as failed resource calls;
       7. that documented answer is also not a failed call in Data collection health (the totals, the host row and the failure causes) or when a Not verified
          finding looks for the refused calls behind it, while api-log.csv still lists it as answered (the report tests in Test-CoverageGaps.ps1 check the files).
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER Show
     Prints the console lines of the main scenario, so you can read what a person sees.
@@ -27,6 +27,7 @@
 .EXAMPLE
     .\tools\Test-AdvisorProgress.ps1 -Show
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [switch]$Show)
 
@@ -37,10 +38,6 @@ if (-not $ScriptPath) { $ScriptPath = Join-Path (Split-Path -Parent $toolsDir) '
 
 $env:PPCS_DOTSOURCE = '1'
 . $ScriptPath
-
-# Get-RetryAfterSeconds names System.Net.Http types, which a fresh Windows PowerShell 5.1 session has not loaded (a session that signed in with Az has). Load it so
-# the made-up Retry-After header is read the same way on both editions.
-Add-Type -AssemblyName System.Net.Http
 
 $failures = New-Object System.Collections.Generic.List[string]
 $checks = 0

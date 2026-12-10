@@ -17,10 +17,11 @@
       8. every parameter of the script has .PARAMETER help and a row in the README parameter table, and neither names a parameter that does not exist;
       9. the README says that Start here has as many rows as the script lists, the framework's highest-value checks plus the usage-first rows.
     A CHANGELOG section for an older release keeps the figures that were true for it, so only a figure that contradicts another figure in the same
-    section is reported. It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    section is reported. It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .EXAMPLE
     .\tools\Test-DocsConsistency.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$RepoPath)
 

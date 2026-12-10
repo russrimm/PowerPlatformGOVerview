@@ -15,7 +15,8 @@
          (the same IDs, statuses and severities as the run without it) and exits 0 without -FailOn;
       5. a tenant where every call is refused (HTTP 403) is Not verified, not rated and exits with 3 under -FailOn, with the missing permission named in the coverage
          groups, and writes only the formats it was asked for.
-    It prints how long each run took and exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It prints how long each run took and exits with code 1 when anything is wrong. It is one of the Windows PowerShell 5.1 smoke tests: it deliberately has no #requires
+    line, runs on PowerShell 7 and on Windows PowerShell 5.1 in CI, and starts the real script in the same edition as the one that runs the test.
 .PARAMETER KeepPath
     Folder to write the run folders to (and keep) so you can open them. Without it they are written to a temporary folder and deleted.
 .EXAMPLE

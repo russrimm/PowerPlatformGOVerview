@@ -20,7 +20,7 @@
          readable color contrast.
     With -OpenInOffice it also opens both files in Word and PowerPoint through COM (when they are installed) to confirm they open
     without a repair prompt. CI does not have Office, so this is off by default.
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER KeepReportPath
     Folder to write the files to (and keep) so you can open them. Without it the files are written to a temporary folder and deleted.
@@ -34,6 +34,7 @@
 .EXAMPLE
     .\tools\Test-OfficeReports.ps1 -KeepReportPath C:\Temp\office -OpenInOffice
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath, [switch]$OpenInOffice)
 
@@ -345,7 +346,7 @@ try {
     Assert-That ($htmlAll -match '<th>report\.docx</th>' -and $htmlAll -match '<th>report\.pptx</th>') 'With -Format All the HTML appendix should list report.docx and report.pptx.'
 
     # ---- 1b: an invalid value is rejected before anything runs
-    $exe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }
+    $exe = (Get-Process -Id $PID).Path
     $ErrorActionPreference = 'Continue'
     $bad1 = & $exe -NoProfile -ExecutionPolicy Bypass -File $ScriptPath -Format Pdf -OutputPath (Join-Path $root 'never') 2>&1 | Out-String
     $code1 = $LASTEXITCODE

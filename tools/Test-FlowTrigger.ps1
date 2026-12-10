@@ -4,7 +4,9 @@
 .DESCRIPTION
     Exercises the real inventory checks and flow run reader with string, object,
     mixed and missing triggers. Only token acquisition and HTTP are mocked.
+    Needs PowerShell 7 and runs in CI on PowerShell 7.
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 

@@ -12,10 +12,11 @@
          every table shape, including hashtable, string and object rows, owners that differ only by case, empty and missing owners, a name two resources share, and
          the accounts looked up in Microsoft Graph in the same order, and that they read a table without a function call per row.
     It prints the time the references and the current code take for the same rows, so a slowdown is visible; the pass or fail does not depend on timing.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .EXAMPLE
     .\tools\Test-OutputFastPaths.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 
@@ -59,8 +60,7 @@ function Export-SafeCsvReference {
         }
         [pscustomobject]$o
     }
-    $csvParam = if ($PSVersionTable.PSVersion.Major -lt 6) { @{ NoTypeInformation = $true } } else { @{} }
-    $lines = @($safe | ConvertTo-Csv @csvParam)
+    $lines = @($safe | ConvertTo-Csv)
     [System.IO.File]::WriteAllLines($Path, $lines, (New-Object System.Text.UTF8Encoding($true)))
 }
 
