@@ -120,6 +120,30 @@ foreach ($name in $corpus.Keys) {
     Assert-That (-not $problem) "A value ($name) should read back as the same type and value: $problem"
 }
 $withHeaders = [pscustomobject]@{ Ok = $true; Data = @(1); Headers = @{ 'Set-Cookie' = 'secret=1'; 'Retry-After' = '5' } }
+# The Data policies page model and the scan coverage records are results too: a model built from a data policy and a record of a limit that bit must read back unchanged.
+$policyEnvMap = @{ 'e0000000-0000-0000-0000-000000000002' = [pscustomobject]@{
+        Id = 'e0000000-0000-0000-0000-000000000002'; Name = 'Prod env'; Type = 'Production'; IsManaged = $true; GroupId = ''; Group = ''; CreatedById = ''; CreatedAt = '2025-01-01'; Url = ''; DataverseId = ''; SecurityGroupId = ''
+        Apps = 1; Flows = 1; Agents = 1; Sites = 0; Retention = 'P7D'; State = 'Ready'; Geo = 'US'; Location = 'unitedstates'
+    }
+}
+$policyRaw = [pscustomobject]@{ name = 'pol-tenant'; properties = [pscustomobject][ordered]@{
+        displayName = 'Tenant baseline'; environmentType = 'AllEnvironments'; defaultConnectorsClassification = 'General'; environments = @()
+        connectorGroups = @([pscustomobject]@{ classification = 'Blocked'; connectors = @([pscustomobject]@{ id = '/providers/Microsoft.PowerApps/apis/shared_dropbox'; name = 'shared_dropbox'; type = 'x' }) })
+    }
+}
+$policyInput = @{
+    ClassicRows = @($policyRaw); ClassicState = 'Read'; ClassicNote = ''; AcpRows = @(); AssignmentRows = @(); AcpState = 'Read'; AssignState = 'Read'; AcpNote = ''; GroupNames = @{ '11111111-1111-1111-1111-111111111111' = 'Prod zone' }
+}
+Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned 10 -Total 84 -Cap 10 -Parameter 'MaxDataverseEnvironments' 6>$null
+foreach ($pair in @(@('What the Data policies page is built from', $policyInput), @('The scan coverage records', $script:CoverageRecords))) {
+    $back = $null; $problem = ''
+    try { $back = Convert-RoundTrip $pair[1]; $problem = Compare-Value $pair[1] $back } catch { $problem = "the round trip failed: $($_.Exception.Message)" }
+    Assert-That (-not $problem -and $null -ne $back) "$($pair[0]) should read back as the same type and value: $problem"
+}
+$modelBefore = ConvertTo-PolicyInventory -PolicyInput $policyInput -EnvMap $policyEnvMap -Catalog @{}
+$modelAfter = ConvertTo-PolicyInventory -PolicyInput (Convert-RoundTrip $policyInput) -EnvMap $policyEnvMap -Catalog @{}
+Assert-That ($modelBefore.Policies.Count -eq 1 -and -not (Compare-Value $modelBefore $modelAfter)) "The Data policies page built from a saved input should equal the page built from the input itself: $(Compare-Value $modelBefore $modelAfter)"
+Assert-That ($script:CoverageRecords.Count -eq 1 -and $script:CoverageRecords[0].Truncated) 'The coverage record of a limit that bit should be kept.'
 $sb = New-Object System.Text.StringBuilder; Add-CheckpointValue $sb $withHeaders 0 'test'
 Assert-That ($sb.ToString() -notmatch 'secret|Retry-After|Set-Cookie') 'A property called Headers should never be written.'
 $headersBack = Convert-RoundTrip $withHeaders
@@ -265,6 +289,7 @@ function Reset-ResultState {
     $script:Kpi = [ordered]@{}; $script:EnvFacts = @{}; $script:EnvMap = @{}; $script:AgentView = @(); $script:DeepAgentRows = @(); $script:AgentAccess = @{}; $script:OrphanedAssets = @(); $script:AgentCredits = @{}
     $script:OwnerNames = @{}; $script:OwnerUpns = @{}; $script:OwnerState = @{}; $script:OwnerCandidates = @(); $script:OwnerLookupFailed = $false; $script:AdvisorData = @{}; $script:Usage = [ordered]@{}
     $script:AdminPrincipalIds = @{}; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}; $script:DvLimitNoted = $false; $script:DvNoUrlNoted = $false; $script:Inventory = $null
+    $script:CoverageRecords.Clear(); $script:PolicyInput = $null
 }
 function Get-ResultDump {
     $sb = New-Object System.Text.StringBuilder
@@ -292,6 +317,8 @@ Add-ApiLog 'Graph: owners' 'POST' 'https://graph.microsoft.com/v1.0/directoryObj
 Add-ExpectedApiAnswer 'Graph: owners'
 $script:OwnerNames['3f2b6d1a-0000-4000-8000-0123456789ab'] = 'Avery Nguyen'; $script:AgentView = @([pscustomobject]@{ Agent = 'HR Bot'; Id = 'a1' }); $script:OwnerLookupFailed = $true
 $script:Usage['TopAgents'] = [pscustomobject]@{ Title = 'Top'; Rows = @([pscustomobject]@{ Agent = 'HR Bot'; Credits = 12.5 }) }
+$script:PolicyInput = $policyInput
+Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned 10 -Total 84 -Cap 10 -Parameter 'MaxDataverseEnvironments' 6>$null
 Save-Checkpoint 'Copilot Studio agents'
 $expectedDump = (Get-ResultDump).Replace('Bearer secret-token', '')
 Assert-That (-not $script:Checkpoint.Disabled) 'Saving made-up results should work.'
@@ -312,7 +339,13 @@ $resumedLimitation = @($script:Limitations | Where-Object { $_.Area -eq 'Resumed
 Assert-That ($resumedLimitation.Count -eq 1 -and $resumedLimitation[0].Text -match 'checkpoint saved at \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC\)') 'A resumed run should say that the results of the finished steps are from the checkpoint time.'
 $script:Limitations.RemoveAt($script:Limitations.Count - 1)
 $restoredDump = Get-ResultDump
-Assert-That ($restoredDump -ceq $expectedDump) 'A restore should put back exactly what was saved (every result, type and order).'
+$dumpDifference = if ($restoredDump -ceq $expectedDump) { '' } else {
+    $left = $expectedDump -split "`n"; $right = $restoredDump -split "`n"
+    $at = @(for ($i = 0; $i -lt [Math]::Max($left.Count, $right.Count); $i++) { if ($left[$i] -cne $right[$i]) { $i } })[0]
+    $a = [string]$left[$at]; $b = [string]$right[$at]; $k = 0; while ($k -lt [Math]::Min($a.Length, $b.Length) -and $a[$k] -ceq $b[$k]) { $k++ }
+    "$(($a -split '=')[0]) (at character ${k}: saved '$($a.Substring([Math]::Max(0, $k - 20), [Math]::Min(60, $a.Length - [Math]::Max(0, $k - 20))))' restored '$($b.Substring([Math]::Max(0, $k - 20), [Math]::Min(60, $b.Length - [Math]::Max(0, $k - 20))))')"
+}
+Assert-That (-not $dumpDifference) "A restore should put back exactly what was saved (every result, type and order); the first result that differs is $dumpDifference."
 Assert-That ($script:Kpi -is [System.Collections.Specialized.OrderedDictionary] -and $script:Usage -is [System.Collections.Specialized.OrderedDictionary] -and $script:EnvMap -is [hashtable] -and $script:Findings -is [System.Collections.ArrayList] -and $script:Findings[0].Key -ceq 'F001') 'The restored results should keep their types.'
 Add-Finding -Id '7.4' -Title 'Added after the restore' -Status Warning
 Assert-That ($script:Findings[$script:Findings.Count - 1].Key -ceq 'F003') 'A finding added after a restore should continue the numbering.'
@@ -377,6 +410,8 @@ $notResults = @{
     ExceptionRows = 'read again from the exceptions file'; ExceptionsLoaded = 'read again from the exceptions file'; StepConfidence = 'reset by every step'; Redaction = 'built when the files are written'
     CoverageGaps = 'built by Write-Report'; DriftModel = 'built by Write-Report'; Executive = 'built by Write-Report'; ExtraReports = 'built by Write-Report'; OfficeFiles = 'built by Write-Report'; RunGate = 'built by Write-Report'
     DocxLinks = 'kept while the Word report is written'; DocxState = 'kept while the Word report is written'; PptxDeck = 'kept while the deck is written'; PptxSlide = 'kept while the deck is written'
+    StepCoverage = 'cleared before and after every step'; StepCoverageKeys = 'cleared before and after every step'; StepCoverageNotes = 'cleared before and after every step'
+    DataPolicyResult = 'read only by the Data policies page input, which is read in the same step and saved as PolicyInput'; PolicyModel = 'built from PolicyInput after the steps, so a resumed run does not read again'
 }
 $errorsOut = $null
 $tree = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$errorsOut)
@@ -485,6 +520,14 @@ try {
     # The rows of some evidence tables come out in the order of a hashtable, which differs between any two processes, so the rows are compared as a set.
     $sameEvidence = @($evidencePlain | Where-Object { ((@(Get-Content -LiteralPath (Join-Path $plain.Dir "evidence\$_")) | Sort-Object) -join "`n") -cne ((@(Get-Content -LiteralPath (Join-Path $resumed.Dir "evidence\$_")) | Sort-Object) -join "`n") })
     Assert-That ($sameEvidence.Count -eq 0) "The evidence files of the resumed run should hold the same rows as those of the uninterrupted run (different: $($sameEvidence -join ', '))."
+    # The Data policies page is built from what the Data policies step read, so a resumed run must write the same policy files without reading them again.
+    $policyFiles = @(Get-ChildItem -LiteralPath $plain.Dir -Filter 'data-polic*.csv' -File | ForEach-Object { $_.Name } | Sort-Object)
+    $policyFilesResumed = @(Get-ChildItem -LiteralPath $resumed.Dir -Filter 'data-polic*.csv' -File | ForEach-Object { $_.Name } | Sort-Object)
+    Assert-That (($policyFiles -join '|') -ceq ($policyFilesResumed -join '|')) "The resumed run should write the same Data policies files as the uninterrupted run ($($policyFiles.Count) and $($policyFilesResumed.Count) files)."
+    $policyDiff = @($policyFiles | Where-Object { ((@(Get-Content -LiteralPath (Join-Path $plain.Dir $_)) | Sort-Object) -join "`n") -cne ((@(Get-Content -LiteralPath (Join-Path $resumed.Dir $_)) | Sort-Object) -join "`n") })
+    Assert-That ($policyDiff.Count -eq 0) "The Data policies files of the resumed run should hold the same rows as those of the uninterrupted run (different: $($policyDiff -join ', '))."
+    $coveragePlain = ($plainSummary.Coverage | ConvertTo-Json -Compress -Depth 5); $coverageResumed = ($resumedSummary.Coverage | ConvertTo-Json -Compress -Depth 5)
+    Assert-That ($coveragePlain -ceq $coverageResumed) 'The scan coverage records of the resumed run should equal those of the uninterrupted run.'
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 
