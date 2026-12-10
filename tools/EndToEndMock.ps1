@@ -7,8 +7,7 @@
     made-up tenant, "Fabrikam Test Tenant". The tenant has four environments, three agents, four apps, three flows, a Power Pages site, an Advisor recommendation that
     answers HTTP 400 "does not support resource listing", a disabled owner and a few gaps, so every run has the same findings whatever the date (ages are relative to now)
     and no random numbers are used. Any path without a handler answers with an empty list. PPCS_E2E_SCENARIO=denied makes every service call answer HTTP 403.
-    This file is a helper of the Windows PowerShell 5.1 smoke tests (Test-EndToEnd.ps1 and Test-Checkpoint.ps1), which dot-source it in the same edition as the host. It
-    deliberately has no #requires line: it runs on PowerShell 7 and on Windows PowerShell 5.1.
+    This file is a helper of Test-EndToEnd.ps1 and Test-Checkpoint.ps1, which start a PowerShell 7 process that dot-sources it. It is not a test, so it has no #requires line.
 .EXAMPLE
     . .\tools\EndToEndMock.ps1; Invoke-E2ERun -Script .\Invoke-PPCSReview.ps1 -ArgumentJson '{"OutputPath":"C:\\Temp\\e2e"}'
 #>

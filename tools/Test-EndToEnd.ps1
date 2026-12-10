@@ -4,7 +4,7 @@
 .DESCRIPTION
     The other tests load functions and call them one at a time. This one starts the real Invoke-PPCSReview.ps1 in separate PowerShell processes (so the real sign-in,
     Invoke-Review, every step, the writers and the exit code gate run, wired together as they are in a real review) against tools\EndToEndMock.ps1, a small made-up
-    tenant ("Fabrikam Test Tenant") whose answers do not depend on the date or on random numbers. It checks, on the edition it runs on, that:
+    tenant ("Fabrikam Test Tenant") whose answers do not depend on the date or on random numbers. It checks that:
       1. a run with -Format All writes every file (report.html, executive-overview.html, report.docx, report.pptx, the CSV and JSON files, the hand-off files and an
          evidence file for every finding that lists evidence), that no step stopped with an error ("Check failed"), and that findings.csv, findings.json,
          run-summary.json and api-log.csv agree with each other (counts, IDs, evidence files, API calls and the expected Advisor answer);
@@ -15,13 +15,14 @@
          (the same IDs, statuses and severities as the run without it) and exits 0 without -FailOn;
       5. a tenant where every call is refused (HTTP 403) is Not verified, not rated and exits with 3 under -FailOn, with the missing permission named in the coverage
          groups, and writes only the formats it was asked for.
-    It prints how long each run took and exits with code 1 when anything is wrong. It is one of the Windows PowerShell 5.1 smoke tests: it deliberately has no #requires
-    line, runs on PowerShell 7 and on Windows PowerShell 5.1 in CI, and starts the real script in the same edition as the one that runs the test.
+    It prints how long each run took and exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7; the real script is started in the
+    same PowerShell that runs the test.
 .PARAMETER KeepPath
     Folder to write the run folders to (and keep) so you can open them. Without it they are written to a temporary folder and deleted.
 .EXAMPLE
     .\tools\Test-EndToEnd.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepPath)
 
@@ -32,7 +33,6 @@ if (-not $ScriptPath) { $ScriptPath = Join-Path (Split-Path -Parent $toolsDir) '
 $ScriptPath = (Resolve-Path -LiteralPath $ScriptPath).Path
 $mock = Join-Path $toolsDir 'EndToEndMock.ps1'
 $hostExe = (Get-Process -Id $PID).Path
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $failures = New-Object System.Collections.Generic.List[string]
 $checks = 0
@@ -46,7 +46,7 @@ function Invoke-ChildCommand {
     param([string]$Command, [int]$TimeoutSeconds = 900)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $hostExe
-    # The command holds no double quote, so it can be wrapped in one (Windows PowerShell 5.1 does not escape them in an argument).
+    # The command holds no double quote, so it can be wrapped in one.
     $psi.Arguments = '-NoProfile -NonInteractive -Command "' + $Command + '"'
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -60,7 +60,7 @@ function Invoke-ChildCommand {
     if ($timedOut) { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null } else { $proc.WaitForExit() }
     [pscustomobject]@{ Code = $(if ($timedOut) { -1 } else { $proc.ExitCode }); Text = ($stdout.Result + $stderr.Result); TimedOut = $timedOut }
 }
-# One run of the real script against the mock. The arguments travel in an environment variable, because Windows PowerShell 5.1 does not pass double quotes to a command.
+# One run of the real script against the mock. The arguments travel in an environment variable, so no quoting is needed on the command line.
 $quotedMock = $mock.Replace("'", "''")
 $quotedScript = $ScriptPath.Replace("'", "''")
 function Invoke-Run {
@@ -78,7 +78,7 @@ function Invoke-Run {
     [pscustomobject]@{ Name = $Name; Dir = $dir; Code = $r.Code; Text = $r.Text; Seconds = $timer.Elapsed.TotalSeconds }
 }
 
-# Windows PowerShell 5.1 returns a JSON array as one object, so the items are sent on one by one.
+# A JSON array is read as a list of items, which are sent on one by one.
 function Read-Json { param([string]$Path) $parsed = [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json; foreach ($item in $parsed) { $item } }
 function Get-ZipText {
     param([string]$Path)

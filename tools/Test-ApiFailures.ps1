@@ -5,7 +5,7 @@
 .DESCRIPTION
     Loads Invoke-PPCSReview.ps1 without a tenant (PPCS_DOTSOURCE), answers every HTTP call with a made-up answer and runs the real Invoke-Api and Test-Usage. It covers:
       1. a refused call (HTTP 403) with an InsufficientDelegatedPermissions body names the missing permission in the finding and says what to change on the app
-         registration, with the body read from ErrorDetails (PowerShell 7), from a WebResponse stream (Windows PowerShell 5.1) and from an HttpResponseMessage;
+         registration, with the body read from ErrorDetails and from an HttpResponseMessage;
       2. a role failure, an empty body (with and without safe header details), JSON, OAuth, problem document, HTML and plain text bodies;
       3. 429 and 5xx answers keep their retry behavior and their generic recommendation;
       4. a token, a signed address or a control character in an error body never reaches a finding, the API log, the console or a limitation, and -Redact still
@@ -53,18 +53,6 @@ public class ApiFailException : System.Exception {
     public object Response;
     public ApiFailException(string message, object response) : base(message) { Response = response; }
 }
-public class FakeWebResponse : System.Net.WebResponse {
-    public int StatusCode;
-    private System.IO.Stream body;
-    private System.Net.WebHeaderCollection headers;
-    public FakeWebResponse(int code, string text, System.Net.WebHeaderCollection h) {
-        StatusCode = code;
-        body = new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(text == null ? "" : text));
-        headers = h == null ? new System.Net.WebHeaderCollection() : h;
-    }
-    public override System.IO.Stream GetResponseStream() { return body; }
-    public override System.Net.WebHeaderCollection Headers { get { return headers; } }
-}
 '@
 }
 
@@ -100,19 +88,10 @@ function Invoke-WebRequest {
         }
         $status = if ($x.ContainsKey('Status')) { [int]$x.Status } else { 200 }
         if ($status -ge 400) {
-            $resp = $null
-            if ($x.ContainsKey('Stream') -and $x.Stream -eq 'web') {
-                $wh = New-Object System.Net.WebHeaderCollection
-                if ($x.Headers) { foreach ($k in $x.Headers.Keys) { $wh.Add($k, [string]$x.Headers[$k]) } }
-                $resp = New-Object FakeWebResponse -ArgumentList @($status, [string]$x.StreamBody, $wh)
-                $message = "The remote server returned an error: ($status) $($x.Reason)."
-            }
-            else {
-                $resp = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], $status))
-                if ($x.ContainsKey('StreamBody')) { $resp.Content = New-Object System.Net.Http.StringContent([string]$x.StreamBody) }
-                if ($x.Headers) { foreach ($k in $x.Headers.Keys) { [void]$resp.Headers.TryAddWithoutValidation($k, [string]$x.Headers[$k]) } }
-                $message = "Response status code does not indicate success: $status ($($x.Reason))."
-            }
+            $resp = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], $status))
+            if ($x.ContainsKey('StreamBody')) { $resp.Content = New-Object System.Net.Http.StringContent([string]$x.StreamBody) }
+            if ($x.Headers) { foreach ($k in $x.Headers.Keys) { [void]$resp.Headers.TryAddWithoutValidation($k, [string]$x.Headers[$k]) } }
+            $message = "Response status code does not indicate success: $status ($($x.Reason))."
             $er = New-Object System.Management.Automation.ErrorRecord((New-Object ApiFailException($message, $resp)), 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
             if ($x.ContainsKey('ErrorDetails')) { $er.ErrorDetails = New-Object System.Management.Automation.ErrorDetails([string]$x.ErrorDetails) }
             $PSCmdlet.ThrowTerminatingError($er)
@@ -205,9 +184,8 @@ Assert-That (-not $r.Ok -and $null -eq $r.Data -and $script:Calls.Count -eq 2 -a
 
 # ---- 1: a missing delegated permission is named, on every way a body can arrive
 $bodyShapes = @(
-    @{ Label = 'ErrorDetails (PowerShell 7 and Windows PowerShell 5.1)'; Answer = @{ Status = 403; Reason = 'Forbidden'; ErrorDetails = $permBody } }
-    @{ Label = 'WebResponse stream (Windows PowerShell 5.1 convention)'; Answer = @{ Status = 403; Reason = 'Forbidden'; Stream = 'web'; StreamBody = $permBody } }
-    @{ Label = 'HttpResponseMessage content (PowerShell 7 convention)'; Answer = @{ Status = 403; Reason = 'Forbidden'; StreamBody = $permBody } }
+    @{ Label = 'ErrorDetails'; Answer = @{ Status = 403; Reason = 'Forbidden'; ErrorDetails = $permBody } }
+    @{ Label = 'HttpResponseMessage content'; Answer = @{ Status = 403; Reason = 'Forbidden'; StreamBody = $permBody } }
 )
 foreach ($shape in $bodyShapes) {
     Reset-State

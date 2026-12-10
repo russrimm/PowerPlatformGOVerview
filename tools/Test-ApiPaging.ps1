@@ -64,7 +64,8 @@ function Invoke-WebRequest {
     if ($index -ge $script:Answers.Count) { throw 'Unexpected HTTP request.' }
     $answer = $script:Answers[$index]
     if ($answer -is [int]) {
-        $response = [pscustomobject]@{ StatusCode = $answer; Headers = @{ 'Retry-After' = '1' } }
+        $response = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], $answer))
+        [void]$response.Headers.TryAddWithoutValidation('Retry-After', '1')
         $exception = New-Object PagingTestException -ArgumentList $response
         $record = New-Object System.Management.Automation.ErrorRecord($exception, 'PagingTestHttpFailure', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
         $PSCmdlet.ThrowTerminatingError($record)

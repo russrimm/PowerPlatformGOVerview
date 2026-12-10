@@ -8,7 +8,7 @@
       2. a checkpoint file is treated as untrusted input: an unknown tag, a wrong shape, a number or date out of range, a nesting deeper than the limit, too many values, a
          text that is too long, an oversized or malformed manifest and a file name with a path in it are refused, and text that looks like code is only text;
       3. the parameter rules (a folder inside the output folder, an existing checkpoint, a folder that is not empty, both parameters with different folders) and the
-         refusals for another script version, PowerShell edition, redaction setting, scope parameters and tenant;
+         refusals for another script version, redaction setting, scope parameters and tenant;
       4. parts are written whole (no temporary file stays, only the latest state file is kept), Save-Checkpoint never stops the run when it cannot save, a restore puts back
          exactly what was saved, and Clear-Checkpoint deletes only the files a checkpoint is made of;
       5. every script-scope variable that a function writes is either saved by the checkpoint or on the list of variables that are not results (sign-in, the checklist, what the
@@ -16,12 +16,11 @@
     Part 2 runs the real script against the end-to-end mock (tools\EndToEndMock.ps1) in separate processes: a run that is stopped abruptly part-way through the steps
     leaves a checkpoint, -ResumeFrom skips the steps that were done, makes fewer API calls, writes the same findings as an uninterrupted run and deletes the checkpoint, and a
     checkpoint is refused for another redaction setting, tenant, scope parameter or script version, and when a part is damaged or holds an unknown tag.
-    It exits with code 1 when anything is wrong. It is one of the Windows PowerShell 5.1 smoke tests: it deliberately has no #requires line, runs on PowerShell 7 and
-    on Windows PowerShell 5.1 in CI, and part 2 starts the real script in the same edition as the one that runs the test (the resume path has a Windows PowerShell 5.1
-    branch, because ConvertFrom-Json has no -Depth parameter there).
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7; part 2 starts the real script in the same PowerShell that runs the test.
 .EXAMPLE
     .\tools\Test-Checkpoint.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 
@@ -54,15 +53,13 @@ function Assert-Throws {
 
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-checkpoint-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $root | Out-Null
-$parseParams = @{}
-if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('Depth')) { $parseParams.Depth = 100 }
 
 # ---- the round trip of a value through the writer, the JSON parser and the reader
 function Convert-RoundTrip {
     param($Value)
     $sb = New-Object System.Text.StringBuilder
     Add-CheckpointValue $sb $Value 0 'test'
-    $parsed = ('{"v":' + $sb.ToString() + '}') | ConvertFrom-Json @parseParams
+    $parsed = ('{"v":' + $sb.ToString() + '}') | ConvertFrom-Json -Depth 100
     $script:CheckpointBudget = @{ Nodes = 0 }
     return , (ConvertFrom-CheckpointNode $parsed.v 0)
 }
@@ -158,7 +155,7 @@ Assert-Throws { $sb = New-Object System.Text.StringBuilder; Add-CheckpointValue 
 function Read-Node {
     param([string]$Json)
     $script:CheckpointBudget = @{ Nodes = 0 }
-    $parsed = ('{"v":' + $Json + '}') | ConvertFrom-Json @parseParams
+    $parsed = ('{"v":' + $Json + '}') | ConvertFrom-Json -Depth 100
     ConvertFrom-CheckpointNode $parsed.v 0
 }
 $crafted = [ordered]@{
@@ -189,7 +186,7 @@ Assert-That ($code -ceq '$(Get-Date) ; ${env:OS} ; calc.exe') 'Text that looks l
 function New-Manifest {
     param([hashtable]$Change = @{}, [string[]]$Remove = @())
     $m = [ordered]@{
-        Format = 'ppcs-checkpoint'; Schema = 1; ScriptVersion = $ScriptVersion; PowerShell = [int]$PSVersionTable.PSVersion.Major; TenantId = [string]$script:Auth.TenantGuid; Redact = $false
+        Format = 'ppcs-checkpoint'; Schema = 1; ScriptVersion = $ScriptVersion; TenantId = [string]$script:Auth.TenantGuid; Redact = $false
         Fingerprint = 'a' * 64; Created = '639000000000000000'; Updated = '639000000000000000'; Inventory = 'inventory.json'; State = 'state-001.json'
         Steps = @([ordered]@{ Label = '(inventory)'; Delta = 'delta-001.json' })
     }
@@ -207,7 +204,7 @@ Write-Manifest $mdir (New-Manifest)
 $ok = Read-CheckpointManifest $mdir
 Assert-That ($ok.ScriptVersion -ceq $ScriptVersion -and @($ok.Steps).Count -eq 1) 'A valid manifest should be accepted.'
 $badManifests = [ordered]@{
-    'another format' = @{ Format = 'something' }; 'another schema' = @{ Schema = 2 }; 'a script version that is not a version' = @{ ScriptVersion = '1.2.3; calc' }; 'a PowerShell version that is text' = @{ PowerShell = 'seven' }
+    'another format' = @{ Format = 'something' }; 'another schema' = @{ Schema = 2 };     'a script version that is not a version' = @{ ScriptVersion = '1.2.3; calc' }
     'a tenant that is not an ID' = @{ TenantId = 'contoso' }; 'a redact flag that is text' = @{ Redact = 'no' }; 'a fingerprint that is short' = @{ Fingerprint = 'abc' }; 'an inventory file with a path' = @{ Inventory = '..\evil.json' }
     'a state file with a path' = @{ State = '..\state-001.json' }; 'a state file with a drive' = @{ State = 'C:\Windows\state-001.json' }; 'a state file with another name' = @{ State = 'inventory.json' }; 'no steps' = @{ Steps = @() }
     'a step with a path' = @{ Steps = @([ordered]@{ Label = 'x'; Delta = '..\delta-001.json' }) }; 'a step with no label' = @{ Steps = @([ordered]@{ Label = ''; Delta = 'delta-001.json' }) }; 'a time that is a date' = @{ Updated = '2026-01-01T00:00:00Z' }
@@ -257,7 +254,6 @@ $fp = Get-CheckpointFingerprint
 $resumeDir = Join-Path $root 'resume'
 $cases = @(
     @{ Name = 'another script version'; Change = @{ ScriptVersion = '0.0.1' }; Pattern = 'version 0\.0\.1' }
-    @{ Name = 'another PowerShell edition'; Change = @{ PowerShell = ([int]$PSVersionTable.PSVersion.Major + 1) }; Pattern = 'PowerShell \d+ and this is' }
     @{ Name = 'another redaction setting'; Change = @{ Redact = $true }; Pattern = 'with -Redact' }
     @{ Name = 'other scope parameters'; Change = @{ Fingerprint = ('b' * 64) }; Pattern = 'scope or limit parameters' }
 )
@@ -292,8 +288,24 @@ function Reset-ResultState {
     $script:CoverageRecords.Clear(); $script:PolicyInput = $null
 }
 function Get-ResultDump {
+    # A text of every result with the type of every value. The keys of a hashtable are sorted, because their enumeration order differs between two processes and between
+    # two hashtables that were filled in a different order; an ordered dictionary, a list and the properties of an object keep their order.
+    function ConvertTo-CanonicalText {
+        param($Value)
+        if ($null -eq $Value) { return 'null' }
+        if ($Value -is [string]) { return 'string:' + $Value }
+        if ($Value -is [datetime]) { return 'datetime:' + $Value.ToString('o') + $Value.Kind }
+        if ($Value -is [System.Collections.Specialized.OrderedDictionary]) { return 'ordered{' + ((@($Value.Keys) | ForEach-Object { "$_=" + (ConvertTo-CanonicalText $Value[$_]) }) -join ';') + '}' }
+        if ($Value -is [System.Collections.IDictionary]) { return $Value.GetType().Name + '{' + ((@($Value.Keys) | Sort-Object | ForEach-Object { "$_=" + (ConvertTo-CanonicalText $Value[$_]) }) -join ';') + '}' }
+        if ($Value -is [System.Collections.IEnumerable]) { return $Value.GetType().Name + '[' + ((@($Value) | ForEach-Object { ConvertTo-CanonicalText $_ }) -join ';') + ']' }
+        # A property called Headers is never saved (the writer keeps it empty), so it is compared as empty.
+        if ($Value -is [pscustomobject]) { return 'object{' + ((@($Value.PSObject.Properties) | ForEach-Object { "$($_.Name)=" + $(if ($_.Name -ceq 'Headers') { 'null' } else { ConvertTo-CanonicalText $_.Value }) }) -join ';') + '}' }
+        return $Value.GetType().Name + ':' + $Value
+    }
     $sb = New-Object System.Text.StringBuilder
-    foreach ($n in @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory')) { [void]$sb.Append($n).Append('=').Append((& { $x = New-Object System.Text.StringBuilder; Add-CheckpointValue $x (Get-Variable -Name $n -Scope Script -ValueOnly) 0 $n; $x.ToString() })).Append("`n") }
+    foreach ($n in @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory')) {
+        [void]$sb.Append($n).Append('=').Append((ConvertTo-CanonicalText (Get-Variable -Name $n -Scope Script -ValueOnly))).Append("`n")
+    }
     return $sb.ToString()
 }
 $cpDir = Join-Path $root 'saved'
@@ -320,7 +332,7 @@ $script:Usage['TopAgents'] = [pscustomobject]@{ Title = 'Top'; Rows = @([pscusto
 $script:PolicyInput = $policyInput
 Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned 10 -Total 84 -Cap 10 -Parameter 'MaxDataverseEnvironments' 6>$null
 Save-Checkpoint 'Copilot Studio agents'
-$expectedDump = (Get-ResultDump).Replace('Bearer secret-token', '')
+$expectedDump = Get-ResultDump
 Assert-That (-not $script:Checkpoint.Disabled) 'Saving made-up results should work.'
 $names = @(Get-ChildItem -LiteralPath $cpDir -File | ForEach-Object { $_.Name } | Sort-Object)
 Assert-That (($names -join ',') -ceq 'delta-001.json,delta-002.json,delta-003.json,inventory.json,ppcs-checkpoint.json,state-003.json') "The folder should hold the three deltas, the inventory, the manifest and only the latest state file (got $($names -join ', '))."
