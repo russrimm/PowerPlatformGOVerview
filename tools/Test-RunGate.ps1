@@ -10,10 +10,11 @@
       4. the real script exits with those codes in a separate PowerShell process (the code that runs at the end of a review), prints the verdict and
          refuses a level that is not allowed before it does anything else;
       5. run-summary.json carries the Gate block and Parameters.FailOn, and the appendix of the HTML and Word reports show the gate.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7; the separate process it starts is the same PowerShell.
 .EXAMPLE
     .\tools\Test-RunGate.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 

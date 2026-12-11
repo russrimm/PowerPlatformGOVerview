@@ -22,6 +22,7 @@
 .EXAMPLE
     .\tools\Test-EnvironmentCoverage.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

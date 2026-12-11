@@ -2,11 +2,11 @@
 
 *A walkthrough of PowerPlatformGOVerview version 2.2.0 (see the [CHANGELOG](../CHANGELOG.md)).*
 
-> **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
+> **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Principal Microsoft Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
 
 Most Power Platform governance conversations start with the same questions. How many environments do we have, and which ones are managed? Which Copilot Studio agents are reachable without sign-in? Who holds System Administrator in Dataverse? Are we better off than we were last quarter?
 
-`Invoke-PPCSReview.ps1` answers them with one read-only PowerShell script. It signs in as you, reads the tenant, and writes a self-contained HTML report plus CSV and JSON exports. It never changes a setting. The checks map to the numbered items in the assessment framework that ships with the repository: 98 of its 167 items have at least one automated finding (100 with `-UseAdminModules`), and the rest appear as manual checks so nothing is silently skipped.
+`Invoke-PPCSReview.ps1` answers them with one read-only PowerShell script. It signs in as you, reads the tenant, and writes a self-contained HTML report plus CSV and JSON exports. It never changes a setting. The checks map to the numbered items in the assessment framework that ships with the repository: 102 of its 167 items have at least one automated finding (104 with `-UseAdminModules`), and the rest appear as manual checks so nothing is silently skipped.
 
 This post covers what changed most recently, and why.
 

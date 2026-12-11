@@ -17,7 +17,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 - **Bound the work a maker can cause.** A pattern that scans maker-written text (agent topic YAML, flow definitions) must not run quadratically: use `[ \t]*` for the indentation of a line, not `\s*`, which spans every blank line again from every line start. `tools\Test-Security.ps1` times the patterns on floods of blank lines.
 - **Say how far a long loop is.** A step that makes calls for each environment or resource, one after the other, must create `$progress = Get-LoopProgress '<step>' <count> ['<noun>']` before the loop and call `Step-LoopProgress $progress` first in every pass (not at the end: a `continue` would skip it). It prints a line every 15 seconds and nothing for a fast run, and the line never holds a name, an address or a token. `tools\Test-StepProgress.ps1` finds loops over `$targets` and the other per-environment lists in the syntax tree and fails when one has no progress call.
 - **A limit never hides what it cut.** A new limit on how many environments (or flows) a step covers uses `0` for no limit, takes the part to scan in the same order as the others (`Get-EnvironmentScanOrder`: Default, Production, Sandbox, then the rest), and calls `Add-CoverageRecord` with what it scanned out of the total, also when it scanned everything (add `-StepWide` when every finding of the step is affected, otherwise pass `-Coverage (Get-CoverageNote '<key>')` to the findings that are). The records feed the console lines, the Coverage notices in the reports, Getting more coverage and `run-summary.json`; do not write a limitation line on its own, and do not let a limit change an exit code. `tools\Test-EnvironmentCoverage.ps1` covers the pattern.
-- **Keep the per-cell code cheap.** `Export-SafeCsv`, `ConvertTo-CellText` and `Format-HtmlTable` run for every cell of every table and evidence file, which is millions of times for a large tenant, and a PowerShell function call costs far more than the work in it. They send a cell to a helper (`ConvertTo-IsoText`, `Resolve-OwnerLabel`, `ConvertTo-SafeCsvCell`, `Format-Html`) only when the cell can have the shape the helper changes, and decide per column once, not per cell. If you teach a helper a new shape, change the test in front of its call in the same way and extend the corpus in `tools\Test-OutputFastPaths.ps1`, which keeps the original code as a reference and fails when the output differs by a single byte.
+- **Keep the per-cell code cheap.** `Export-SafeCsv`, `ConvertTo-CellText` and `Format-HtmlTable` run for every cell of every table and evidence file, which is millions of times for a large tenant, and a PowerShell function call costs far more than the work in it. They send a cell to a helper (`ConvertTo-IsoText`, `Resolve-OwnerLabel`, `ConvertTo-SafeCsvCell`, `Format-Html`) only when the cell can have the shape the helper changes, and decide per column once, not per cell. `Add-EvidenceOwner` and `Resolve-EvidenceOwnerName` read the owner column of a whole table with one call (`Get-EvidenceOwnerIdColumn`) and name each distinct account once, so do not add a function call per evidence row there either. If you teach a helper a new shape, change the test in front of its call in the same way and extend the corpus in `tools\Test-OutputFastPaths.ps1`, which keeps the original code as a reference and fails when the output differs by a single byte.
 
 ## Script encoding
 
@@ -37,10 +37,10 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 
 ## Checks to run before a pull request
 
-These also run in CI (`.github/workflows/validate.yml`) on every push and pull request.
+These also run in CI (`.github/workflows/validate.yml`) on every push and pull request. The tests need PowerShell 7: run them from a PowerShell 7 prompt, or from any shell with `pwsh -File .\tools\Test-X.ps1` (see "Tests run on PowerShell 7" below).
 
 ```powershell
-# 1. Parse on both PowerShell editions
+# 1. Parse on both PowerShell editions (the script supports both)
 foreach ($exe in 'pwsh', 'powershell') {
     & $exe -NoProfile -Command "`$e = `$null; [void][System.Management.Automation.Language.Parser]::ParseFile('.\Invoke-PPCSReview.ps1', [ref]`$null, [ref]`$e); `$e.Count"
 }
@@ -93,10 +93,10 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 # 17. Finding links still navigate when clipboard copying is unavailable
 .\tools\Test-FindingLinks.ps1
 
-# 18. Retry-After, request IDs and Location headers are read from real HTTP responses on both editions (a server on the loopback address; no tenant)
+# 18. Retry-After, request IDs and Location headers are read from real HTTP responses (a server on the loopback address; no tenant). A Windows PowerShell 5.1 smoke test: it also runs on Windows PowerShell 5.1
 .\tools\Test-ResponseHeaders.ps1
 
-# 19. Evidence CSV files and report tables take the fast path for plain cells and write exactly what the original code wrote (no tenant)
+# 19. Evidence CSV files, report tables and the owner names in evidence tables take the fast path and write exactly what the original code wrote (no tenant)
 .\tools\Test-OutputFastPaths.ps1
 
 # 20. Not verified findings are grouped by cause with one action each, in the console, both appendices and run-summary.json (no tenant)
@@ -110,11 +110,53 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 23. Every environment is scanned by default, a scan limit that bites is reported everywhere and never changes the exit code, and the drift report notes a change in coverage (no tenant)
 .\tools\Test-EnvironmentCoverage.ps1
+
+# 24. The counts the documents state (checks in the table, checklist items and coverage) agree with each other and with the data, and CHANGELOG headings are headings (no tenant)
+.\tools\Test-DocsConsistency.ps1
+
+# 25. The real script runs end to end against a mock tenant (no sign-in, no network; about 2.5 minutes): every file, consistent numbers, -Redact, exit codes. A Windows PowerShell 5.1 smoke test
+.\tools\Test-EndToEnd.ps1
+
+# 26. Checkpoint and resume: values read back as saved, a checkpoint is read as untrusted input, mismatches are refused, every result variable is saved, and a stopped run resumes with the same findings (no tenant; about 1.5 minutes). A Windows PowerShell 5.1 smoke test
+.\tools\Test-Checkpoint.ps1
+
+# 27. The Advisor step prints what it is doing, prints no token or URL, and an expected HTTP 400 is not counted as failed (no tenant)
+.\tools\Test-AdvisorProgress.ps1
+
+# 28. The tests follow the PowerShell 7 policy: #requires -Version 7.0 in every test except the Windows PowerShell 5.1 smoke tests, no Windows PowerShell child process, shell: pwsh in every workflow step except the smoke steps (no tenant)
+.\tools\Test-TestPolicy.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
 
-Run these regression checks on both PowerShell editions. The finding-link check uses the installed Node.js runtime to exercise the generated report JavaScript; Node.js is needed only for this test, never to run a review or write a report.
+Run these checks with PowerShell 7. The finding-link check uses the installed Node.js runtime to exercise the generated report JavaScript; Node.js is needed only for this test, never to run a review or write a report.
+
+## Tests run on PowerShell 7
+
+`Invoke-PPCSReview.ps1` supports PowerShell 7 and Windows PowerShell 5.1, but the tests under `tools\` are written for PowerShell 7 only, and CI runs them there (`shell: pwsh`):
+
+- Every `tools\Test-*.ps1` starts with `#requires -Version 7.0`, placed after the comment-based help block and before `[CmdletBinding()]`. Started in Windows PowerShell 5.1 it stops at once with `cannot be run because it contained a "#requires" statement for Windows PowerShell 7.0`.
+- A test that starts a separate PowerShell process uses the one that runs the test, `(Get-Process -Id $PID).Path`, never the name `powershell` or `powershell.exe`.
+- `tools\Test-TestPolicy.ps1` keeps this true (and runs in CI): it fails, with what to do, when a test has no `#requires` line, a tools script starts Windows PowerShell, a workflow step has no `shell:` or uses `shell: powershell` outside the smoke job, a test is not run by a `shell: pwsh` step, or a smoke test is not also run by a smoke step.
+- The `Export-*.ps1` tools are not tests and run on either edition.
+
+**The Windows PowerShell 5.1 smoke set.** The script still has code that exists only for Windows PowerShell 5.1, so one small CI job, `Windows PowerShell 5.1 smoke`, runs the parse check and three tests there (`shell: powershell`). Each of them also runs on PowerShell 7 in the main job, has no `#requires -Version 7` line, and starts its child processes with the edition that runs it. `tools\EndToEndMock.ps1`, which the first and third load, follows the same rule.
+
+| Test | The Windows PowerShell 5.1 code in `Invoke-PPCSReview.ps1` it covers |
+| --- | --- |
+| `Test-EndToEnd.ps1` | The whole review on 5.1: `Export-Csv -NoTypeInformation` (`Export-SafeCsv` and the evidence files; without it a `#TYPE` line breaks the CSV), `Add-Type` for `System.IO.Compression` (Word and PowerPoint files), `-UseBasicParsing`, a JSON array that 5.1 returns as one object (the drift snapshot of the earlier run), and the exit codes. |
+| `Test-ResponseHeaders.ps1` | `Get-HeaderValue`, `Get-RetryAfterSeconds` and `Get-HttpErrorHint` read headers by their members, because `System.Net.Http` is not loaded in 5.1; only the real `HttpWebResponse` objects of 5.1 exercise this. |
+| `Test-Checkpoint.ps1` | `Read-CheckpointJson` leaves out `-Depth` when `ConvertFrom-Json` has none (a resume on 5.1), and a stopped run is saved and resumed by 5.1 itself. |
+
+To run the smoke set locally on Windows PowerShell 5.1 (`powershell.exe` is 5.1, `pwsh.exe` is 7):
+
+```powershell
+foreach ($test in 'Test-ResponseHeaders', 'Test-EndToEnd', 'Test-Checkpoint') { powershell -NoProfile -File ".\tools\$test.ps1"; if ($LASTEXITCODE -ne 0) { break } }
+```
+
+Add a test to the smoke set only when it is the sole coverage of code that exists for Windows PowerShell 5.1 (a branch on the edition, a type or a switch that 5.1 lacks): add its file name to `$SmokeTests` in `tools\Test-TestPolicy.ps1`, remove its `#requires` line, add a `Windows PowerShell 5.1 smoke:` step with `shell: powershell` to the smoke job, and list it in the table above.
+
+**Adding a test.** Copy a nearby test, put `#requires -Version 7.0` after its help block, add a step with `shell: pwsh` to `.github/workflows/validate.yml`, and describe it in the README ("Repository contents") and in the list above; `tools\Test-DocsConsistency.ps1` and `tools\Test-TestPolicy.ps1` fail until all of that is done. New tests are PowerShell 7 only.
 
 ## Report sections
 
@@ -139,6 +181,10 @@ The Data policies page is the model for a page with its own script. `ConvertTo-P
 
 There is no automated test suite for the checks. The exceptions are `tools\Test-EvidenceOwner.ps1`, which runs the owner-name logic of the evidence tables against made-up Microsoft Graph answers, `tools\Test-ReportPaging.ps1`, which writes reports from made-up findings and checks the page structure of `report.html`, `tools\Test-GovernanceChecks.ps1`, which runs the ten checks added by the governance gap analysis (4.4, 5.1, 6.6, 8.4, 8.5, 8.6, 11.7, 15.1 and 3.9) against made-up answers, `tools\Test-Security.ps1`, which writes reports from hostile made-up data (script tags, event handler attributes, formula-leading cells, next links on other hosts, credentials in URLs) and checks that nothing runs, nothing leaves the machine and nothing leaks, `tools\Test-OfficeReports.ps1`, which writes the Word report and the PowerPoint deck from made-up and hostile data and checks that they are valid, safe, follow `-Format` and `-Redact`, match the HTML report and fit their pages, `tools\Test-DataPolicyPage.ps1`, which checks where each data policy and advanced connector policy applies, that nothing is claimed that was not read, and that the Data policies page, its CSV files and its Word and PowerPoint sections are safe, redacted and consistent, and `tools\Test-ApiFailures.ps1`, which runs the real `Invoke-Api` and `Test-Usage` against made-up refusals (a missing delegated permission, a role failure, an empty body, throttling, secrets in an error body, `-Redact`) and the Copilot Credit usage report flow behind 18.6 (all seven run in CI). Copy the pattern of `Test-GovernanceChecks.ps1` for a new check: shadow `Invoke-WebRequest` with routes that return made-up JSON, so the real `Invoke-Api` parsing runs, and cover a pass, a gap, the Not verified path and the evidence shape. Earlier checks have been run against live tenants (the sample report and several CHANGELOG fixes came from live runs); the Microsoft 365 Copilot checks added in 2.2.0 and the opt-in admin module checks have so far only been exercised against mocked answers. When you change a check, say in the pull request how you tested it (ideally with a real tenant you own) and attach the `api-log.csv` of that run, made with `-Redact` so it holds no tenant details (it still names API paths and error text, so read it before you attach it). To see a report from hostile data in a browser, run `.\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile` and open the files under `run-2`.
 
+**Keeping a result in a new script variable.** `-CheckpointPath` saves what the steps keep in memory, listed in `Invoke-PPCSReview.ps1` as `CheckpointAppend` (lists that only grow: findings, the API log, limitations) and `CheckpointState` (everything else a step gathers); the inventory is saved on its own. When a step stores a result in a new `script:` variable, add the variable to `CheckpointState` (or `CheckpointAppend`), or the resumed run loses it: `tools\Test-Checkpoint.ps1` parses the script and fails for every `script:` variable that a function writes and that is neither saved nor on its list of variables that are not results (sign-in, the checklist, what the report writers keep). A value the checkpoint cannot save (a type other than text, numbers, dates, GUIDs, URIs, lists, sets of text, hashtables, ordered dictionaries and custom objects) is refused when it is written, so keep result values to those types.
+
+**Testing the whole review without a tenant.** `tools\Test-EndToEnd.ps1` starts the real `Invoke-PPCSReview.ps1` in separate PowerShell processes against `tools\EndToEndMock.ps1`, a small made-up tenant ("Fabrikam Test Tenant": four environments, three agents, four apps, three flows, a Power Pages site, an Advisor recommendation that answers HTTP 400, a disabled owner) whose answers do not depend on the date or on random numbers. It is the only test that runs `Invoke-Review` as a whole, so a change to how the steps are wired together (a renamed function, a parameter that one step stopped passing, a writer that needs a value another step used to set) fails there as a "Check failed" finding or as a file that disagrees with `run-summary.json`. The mock shadows `Invoke-RestMethod`, `Invoke-WebRequest`, `Start-Sleep`, `Start-Process` and `Get-Module` (so no administration module on your computer is ever tried), answers an unknown path with an empty list, and answers every call with HTTP 403 when `PPCS_E2E_SCENARIO` is `denied`. To cover a new check end to end, add the data it reads to `Get-E2EResourceRows` or `Get-E2EResponse` (keep ages away from the day thresholds the checks use, such as 30, 60, 90, 180 and 365, so the findings never flip with the date), and keep every name, address and ID that must not survive `-Redact` recognizable (they contain "Fabrikam", "Avery", "Blake" or "Casey", or are GUIDs made by `New-E2EGuid`). `-KeepPath C:\Temp\e2e` keeps the run folders so you can open them.
+
 **Testing without a tenant.** Set `PPCS_DOTSOURCE` and dot-source the script to load its functions without starting a review, replace the two functions that reach the network, and call a check directly:
 
 ```powershell
@@ -156,10 +202,10 @@ Test-M365CopilotSetting
 $script:Findings | Select-Object Id, Title, Status
 ```
 
-To test a failure, throw an exception from the fake `Invoke-WebRequest` that has a `Response.StatusCode` property (a small class made with `Add-Type` works), and replace `Start-Sleep` with an empty function when you test retries. Run the same test on PowerShell 7 and Windows PowerShell 5.1. It only shows how the script reads the answers you made up, so it does not replace a run against a real tenant.
+To test a failure, throw an exception from the fake `Invoke-WebRequest` that has a `Response.StatusCode` property (a small class made with `Add-Type` works), and replace `Start-Sleep` with an empty function when you test retries. Run the test with PowerShell 7 (and add it to the smoke set only if it covers code that exists for Windows PowerShell 5.1, see "Tests run on PowerShell 7"). It only shows how the script reads the answers you made up, so it does not replace a run against a real tenant.
 
 **Testing the drift report and the executive overview.** The drift report reads earlier run folders (`run-summary.json`, `findings.json`, `environment-profile.csv`, `agent-risk-register.csv` and the evidence files of the tables in `$DriftTables`), so the simplest test is to run the review twice into sibling folders. Without a tenant, dot-source the script as above, fill `$script:Findings` (with `Add-Finding`), `$script:Kpi`, `$script:EnvMap` and `$script:AgentView`, and call `Write-Report -Dir <folder> -Started <date>` once per run into folders under one parent folder, changing a few findings, settings and environments between runs. Set `$script:Auth.TenantGuid` so the runs match as one tenant, and test `-Redact` by setting `$script:Redaction.Active` before a run. Check that the new pages contain none of the real names.
 
 ## Contact
 
-Russ Rimmerman, Cloud Solution Architect: [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com). This is not an official Microsoft product.
+Russ Rimmerman, Principal Microsoft Cloud Solution Architect: [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com). This is not an official Microsoft product.

@@ -26,6 +26,7 @@
 .EXAMPLE
     .\tools\Test-DataPolicyPage.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath, [switch]$Full)
 

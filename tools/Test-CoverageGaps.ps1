@@ -9,13 +9,16 @@
       2. other statuses are ignored, and text from a response or a finding never reaches the summary except as a permission name;
       3. the console prints the five groups that add the most, a line for the rest and the pointer to the report, and nothing when nothing is Not verified;
       4. the HTML appendix, the Word appendix and run-summary.json (CoverageGaps) carry the same groups, with and without -Redact, and carry none
-         when every check could be verified.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+         when every check could be verified;
+      5. an answer the service documents (the Advisor HTTP 400 for a recommendation with no resource list) stays in api-log.csv exactly as answered, with the
+         same nine columns, but run-summary.json (Api.Expected), the HTML and Word Data collection health text explain it instead of counting it as failed.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .PARAMETER KeepReportPath
     Folder to write the reports to (and keep) so you can open them. Without it the files are written to a temporary folder and deleted.
 .EXAMPLE
     .\tools\Test-CoverageGaps.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 
@@ -204,6 +207,44 @@ try {
     Assert-That (@($summary.CoverageGaps).Count -eq 0 -and [System.IO.File]::ReadAllText((Join-Path $dir 'run-summary.json')) -match '"CoverageGaps":\s*\[\s*\]') 'run-summary.json should have an empty CoverageGaps list when every check could be verified.'
     Assert-That (-not ([System.IO.File]::ReadAllText($html) -match 'Getting more coverage')) 'The appendix should have no coverage section when every check could be verified.'
     Assert-That (-not ((Read-ZipText (Join-Path $dir 'report.docx') 'word/document.xml') -match 'Getting more coverage')) 'The Word appendix should have no coverage section when every check could be verified.'
+    Assert-That ($summary.Api.Expected -eq 0 -and -not ([System.IO.File]::ReadAllText($html) -match 'the service documents')) 'Without an expected answer the health text and Api.Expected should say so (0, no note).'
+
+    # ---- 5. an answer the service documents (Advisor's HTTP 400 for a recommendation with no resource list) is explained, not counted as failed; api-log.csv still lists it as answered
+    Reset-State
+    Add-AreaFindings
+    Add-ApiLog 'Analytics: resources for A' 'GET' "https://$pp/analytics/advisorRecommendations/A/resources" 400 $false 5 0 'BadRequest: Recommendation A does not support resource listing.'
+    Add-ExpectedApiAnswer 'Analytics: resources for A'
+    Add-ApiLog 'Analytics: advisor recommendations' 'GET' "https://$pp/analytics/advisorRecommendations" 200 $true 5 2 ''
+    Add-ApiLog 'Graph: roles' 'GET' "https://$GraphHost/v1.0/roleManagement/directory/roleAssignments" 403 $false 5 0 'Forbidden'
+    $dir = Join-Path $root 'expected'
+    $html = Write-Report -Dir $dir -Started (Get-Date)
+    $summary = [System.IO.File]::ReadAllText((Join-Path $dir 'run-summary.json')) | ConvertFrom-Json
+    Assert-That ($summary.Api.Total -eq 3 -and $summary.Api.Ok -eq 2 -and $summary.Api.Failed -eq 1 -and $summary.Api.Expected -eq 1) "run-summary.json should show 3 calls, 2 ok, 1 failed and 1 expected answer (got $($summary.Api.Total), $($summary.Api.Ok), $($summary.Api.Failed), $($summary.Api.Expected))."
+    $csv = @([System.IO.File]::ReadAllLines((Join-Path $dir 'api-log.csv')))
+    Assert-That ($csv[0] -ceq '"Name","Method","Endpoint","Status","Ok","Ms","Rows","Error","RequestId"') "api-log.csv should keep its nine columns and no Expected column (got $($csv[0]))."
+    $rows = @(Import-Csv -LiteralPath (Join-Path $dir 'api-log.csv'))
+    $a = @($rows | Where-Object { $_.Name -eq 'Analytics: resources for A' })
+    Assert-That ($rows.Count -eq 3 -and $a.Count -eq 1 -and $a[0].Status -eq '400' -and $a[0].Ok -eq 'False' -and $a[0].Error -match 'does not support resource listing') 'api-log.csv should still list the expected 400 as answered, with the service message.'
+    $page = [System.IO.File]::ReadAllText($html)
+    Assert-That ($page -match '2 of 3 API calls succeeded\. 1 of them is an answer the service documents \(Advisor answers HTTP 400') 'The HTML health text should say 2 of 3 succeeded and explain the expected answer.'
+    Assert-That ($page -match 'Graph: roles') 'The refused Graph call should still be listed in the call log.'
+    $doc = Read-ZipText (Join-Path $dir 'report.docx') 'word/document.xml'
+    Assert-That ($doc -match '2 of 3 API calls succeeded\. 1 of them is an answer the service documents') 'The Word health text should say the same.'
+
+    # ---- 6. an answer that is not in the documented shape is its own group, not "HTTP 200" or "Not available"
+    Reset-State
+    Add-Unavailable '7.1' 'Sharing limits for managed environments' (New-Refusal 200 'The environment response did not include governanceConfiguration settings.') "$pp environments"
+    Add-Finding -Id '1.7' -Title 'Microsoft 365 agent catalog' -Status Unavailable -Detail 'The service answered, but not in the documented shape: the response has no value list.' -Source "$GraphHost /v1.0/copilot/admin/catalog/packages (Microsoft Graph)"
+    Add-Finding -Id '1.8' -Title 'Microsoft 365 agent settings' -Status Unavailable -Detail 'The service answered, but not in the documented shape: the response has no settings.' -Source "$GraphHost /v1.0/copilot/admin/settings (Microsoft Graph)"
+    Add-Unavailable '2.1' 'Admin role members' (New-Refusal 403) $graphSrc
+    Add-AreaFindings
+    $shape = @(Get-CoverageGap)
+    $shapeGaps = @($shape | Where-Object { $_.Cause -ceq 'Answered, but not in the documented shape' })
+    Assert-That ($shape.Count -eq 3 -and $shapeGaps.Count -eq 2) "The two answers in the wrong shape should be separate from the refusal, one group per service (got $(@($shape | ForEach-Object { "$($_.Service) / $($_.Cause)" }) -join ' | '))."
+    Assert-That (@($shape | Where-Object { $_.Cause -match '^HTTP 200$|^Not available' }).Count -eq 0) 'No group should be called "HTTP 200" or "Not available (see each finding)".'
+    $graphShape = @($shapeGaps | Where-Object { $_.Service -ceq 'Microsoft Graph' })
+    Assert-That ($graphShape.Count -eq 1 -and $graphShape[0].Findings -eq 2 -and (($graphShape[0].CheckIds -join ',') -ceq '1.7,1.8')) 'The two Graph answers in the wrong shape should be one group listing both checks.'
+    foreach ($g in $shapeGaps) { Assert-That ($g.WhatToDo -like 'The service answered*' -and $g.WhatToDo -like '*api-log.csv*' -and $g.WhatToDo -notlike '*permission*') "The action for a wrong shape should not blame permissions (got '$($g.WhatToDo)')." }
 }
 finally { if (-not $KeepReportPath -and (Test-Path -LiteralPath $root)) { Remove-Item -LiteralPath $root -Recurse -Force } }
 

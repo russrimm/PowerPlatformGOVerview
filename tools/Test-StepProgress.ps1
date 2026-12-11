@@ -10,10 +10,11 @@
       3. the real steps print their lines (Dataverse, security settings, agent topics, agent access control, flow definitions, access review, teams, business units,
          author roles, application users, service endpoints, Copilot credit controls, environment settings, Managed Environment settings, flow runs, app sharing,
          and the inventory pages), print nothing at the default interval for a fast run, and print no environment name, address or token.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .EXAMPLE
     .\tools\Test-StepProgress.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 

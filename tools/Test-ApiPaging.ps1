@@ -1,12 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Checks paged API response shapes without a tenant on PowerShell 5.1 and 7.
+    Checks paged API response shapes without a tenant on PowerShell 7.
 .DESCRIPTION
     Exercises the real Invoke-Api with mocked HTTP answers, including empty and
     singleton arrays, malformed later pages, continuation links, and catalog findings.
 .PARAMETER ScriptPath
     The review script. Defaults to Invoke-PPCSReview.ps1 above this tools folder.
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 

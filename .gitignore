@@ -4,3 +4,5 @@ PPCS-Review-*/
 # Files the README tells you to create next to the script: accepted risks (owner names, reasons) and the redaction map (the real names behind the pseudonyms).
 /exceptions*.csv
 /redaction-map*.csv
+# A checkpoint (-CheckpointPath) holds the real names from the tenant, even with -Redact, and is deleted when a run finishes.
+/ppcs-checkpoint*/
