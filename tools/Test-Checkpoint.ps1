@@ -101,6 +101,8 @@ $list = New-Object System.Collections.ArrayList
 $ordered = [ordered]@{ Zeta = 1; Alpha = 'two'; Mid = [ordered]@{ Inner = @(1, 2) } }
 $note = [pscustomobject]@{ Name = 'call'; Ok = $false }
 Add-Member -InputObject $note -NotePropertyName Expected -NotePropertyValue $true
+$textSet = New-Object 'System.Collections.Generic.HashSet[string]'; [void]$textSet.Add('aaaa-0001'); [void]$textSet.Add('Mixed-Case'); [void]$textSet.Add('2026-01-02')
+$textSetIgnoringCase = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase); [void]$textSetIgnoringCase.Add('Mixed-Case'); [void]$textSetIgnoringCase.Add('other')
 $corpus = [ordered]@{
     'property names that differ only by case' = @([pscustomobject]@{ Id = 1; Type = 'a' }, [pscustomobject]@{ id = 2; type = 'b' }, [pscustomobject]@{ ID = 3; TYPE = 'c' })
     'null' = $null; 'empty string' = ''; 'plain' = 'Plain text'; 'quotes and backslash' = 'a "quoted" \ back/slash'; 'control' = "tab`there`nnew`r" + [char]1 + [char]31 + 'end'
@@ -112,6 +114,7 @@ $corpus = [ordered]@{
     'guid' = [guid]'3f2b6d1a-0000-4000-8000-0123456789ab'; 'timespan' = [timespan]::FromSeconds(93784.5); 'absolute uri' = [uri]'https://contoso.example/a/b?x=1'; 'relative uri' = [uri]::new('a/b', [UriKind]::Relative)
     'empty array' = @(); 'one item' = @(, 'x'); 'mixed array' = @(1, 'a', $null, $true, 2.5); 'nested array' = @(@(1, 2), @('a')); 'string array' = [string[]]@('a', 'b'); 'array list' = $list; 'empty list' = (New-Object System.Collections.ArrayList)
     'hashtable' = @{ one = 1; 'date key' = 'x'; '2026-01-01' = 'a date as a key'; nested = @{ list = @(1, 2) } }; 'ordered' = $ordered; 'object' = [pscustomobject][ordered]@{ Zeta = 1; Alpha = $null; Beta = @{ a = 1 }; Gamma = @([pscustomobject]@{ X = 'y' }) }; 'note property' = $note
+    'set of text' = $textSet; 'set of text that ignores case' = $textSetIgnoringCase; 'empty set of text' = (New-Object 'System.Collections.Generic.HashSet[string]'); 'set inside an object' = [pscustomobject]@{ Applies = $textSet; Name = 'p' }
 }
 foreach ($name in $corpus.Keys) {
     $original = $corpus[$name]
@@ -124,7 +127,10 @@ $sb = New-Object System.Text.StringBuilder; Add-CheckpointValue $sb $withHeaders
 Assert-That ($sb.ToString() -notmatch 'secret|Retry-After|Set-Cookie') 'A property called Headers should never be written.'
 $headersBack = Convert-RoundTrip $withHeaders
 Assert-That ($null -eq $headersBack.Headers -and $headersBack.Ok -eq $true) 'The Headers property should read back as empty and the rest unchanged.'
-foreach ($bad in @(@('a regular expression', [regex]'a'), @('a script block', { 1 }), @('a generic list', (New-Object 'System.Collections.Generic.List[int]')), @('an int key', @{ 1 = 'a' }), @('a version', [version]'1.2'), @('a byte', [byte]1), @('an object that holds a file', [pscustomobject]@{ F = (Get-Item -LiteralPath $ScriptPath) }))) {
+$setBack = $null; $setIgnoringCaseBack = $null; $setProblem = ''
+try { $setBack = Convert-RoundTrip $textSet; $setIgnoringCaseBack = Convert-RoundTrip $textSetIgnoringCase } catch { $setProblem = "the round trip failed: $($_.Exception.Message)" }
+Assert-That (-not $setProblem -and $setBack.Contains('Mixed-Case') -and -not $setBack.Contains('mixed-case') -and $setIgnoringCaseBack.Contains('MIXED-CASE') -and $setIgnoringCaseBack.Contains('OTHER')) "A set of text should keep how it compares: case-sensitive stays case-sensitive and ignoring case stays ignoring case. $setProblem"
+foreach ($bad in @(@('a regular expression', [regex]'a'), @('a script block', { 1 }), @('a generic list', (New-Object 'System.Collections.Generic.List[int]')), @('an int key', @{ 1 = 'a' }), @('a version', [version]'1.2'), @('a byte', [byte]1), @('an object that holds a file', [pscustomobject]@{ F = (Get-Item -LiteralPath $ScriptPath) }), @('a set of numbers', (New-Object 'System.Collections.Generic.HashSet[int]')), @('a set that compares another way', (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::InvariantCultureIgnoreCase))))) {
     Assert-Throws { $sb = New-Object System.Text.StringBuilder; Add-CheckpointValue $sb $bad[1] 0 'test' } 'cannot be saved' "A value that is $($bad[0]) should be refused, not saved."
 }
 $deep = 1; for ($i = 0; $i -lt 60; $i++) { $deep = , $deep }
@@ -142,6 +148,7 @@ $crafted = [ordered]@{
     'a list that is text' = '["a","text"]'; 'a collection that is a number' = '["p",5]'; 'a pair that is not a pair' = '["p",[["a"]]]'; 'a pair with three items' = '["p",[["a",1,2]]]'; 'a name that is a number' = '["p",[[1,2]]]'; 'an empty name' = '["p",[["",1]]]'
     'a number of a made-up type' = '["n","evil","1"]'; 'a number that is not a number' = '["n","i64","abc"]'; 'a number with a missing text' = '["n","i64"]'; 'a date that is out of range' = '["d","99999999999999999999",0]'; 'a date with a made-up kind' = '["d","5",7]'
     'an ID that is not an ID' = '["g","not a guid"]'; 'a text with the wrong shape' = '["s",5]'; 'an integer that is too large' = '99999999999'; 'a time span that is text' = '["t","soon"]'
+    'a set that is text' = '["hs","text"]'; 'a set that holds a number' = '["hs",[1]]'; 'a set that holds an empty value' = '["hsi",[null]]'; 'a set without items' = '["hs"]'; 'a set that holds a list' = '["hs",[["a",[]]]]'
 }
 foreach ($name in $crafted.Keys) {
     $json = $crafted[$name]
@@ -260,17 +267,42 @@ $StaleDays = $StaleDays - 1
 Assert-That ((Get-CheckpointFingerprint) -eq $fingerprintBefore) 'The fingerprint should be the same for the same parameters.'
 
 # ---- 4. save, restore and remove
+# A small made-up set of data policies, advanced connector policies and environments, turned into the model that the Data policies page is built from (it holds sets of text).
+function New-PolicyFixture {
+    $e1 = 'default-aaaaaaaa-0000-0000-0000-000000000001'; $e2 = 'e0000000-0000-0000-0000-000000000002'; $g1 = '11111111-1111-1111-1111-111111111111'
+    $env = {
+        param($Id, $Name, $Type, $Managed, $GroupId, $Group)
+        [pscustomobject]@{ Id = $Id; Name = $Name; Type = $Type; IsManaged = $Managed; GroupId = $GroupId; Group = $Group; CreatedById = ''; CreatedAt = '2025-01-01'; Url = ''; DataverseId = ''; SecurityGroupId = ''; Apps = 1; Flows = 1; Agents = 1; Sites = 0; Retention = 'P7D'; State = 'Ready'; Geo = 'US'; Location = 'unitedstates' }
+    }
+    $envMap = @{}
+    foreach ($e in @((& $env $e1 'Default env' 'Default' $false '' ''), (& $env $e2 'Prod env' 'Production' $true $g1 'Prod zone'))) { $envMap[$e.Id] = $e }
+    $catalog = @{}
+    foreach ($k in 'shared_sharepointonline', 'shared_gmail') { $catalog[$k] = [pscustomobject]@{ ConnectorId = $k; Publisher = 'Microsoft'; Tier = 'Standard'; Deprecated = $false; Name = $k } }
+    $group = {
+        param($Class, $Ids)
+        [pscustomobject]@{ classification = $Class; connectors = @($Ids | ForEach-Object { [pscustomobject]@{ id = "/providers/Microsoft.PowerApps/apis/$_"; name = $_; type = 'x' } }) }
+    }
+    $policy = {
+        param($Name, $Scope, $EnvIds, $Default, $Groups)
+        [pscustomobject]@{ name = ('pol-' + ($Name -replace '\W', '').ToLower()); properties = [pscustomobject][ordered]@{ displayName = $Name; environmentType = $Scope; defaultConnectorsClassification = $Default; environments = @($EnvIds | ForEach-Object { [pscustomobject]@{ name = $_ } }); connectorGroups = @($Groups) } }
+    }
+    $classic = @(
+        (& $policy 'Baseline' 'ExceptEnvironments' @($e2) 'General' @((& $group 'Confidential' @('shared_sharepointonline')), (& $group 'Blocked' @('shared_gmail'))))
+        (& $policy 'Default only' 'OnlyEnvironments' @('Default-AAAAAAAA-0000-0000-0000-000000000001') 'Blocked' @((& $group 'Confidential' @('shared_gmail'))))
+    )
+    $allowed = [pscustomobject][ordered]@{ AllowedConnector = '/providers/Microsoft.PowerApps/apis/shared_sharepointonline'; AllowedActionsMode = 'AllAllowed'; AllowedConnectionTypesMode = 'AllAllowed' }
+    $acps = @([pscustomobject]@{ id = 'acp-1'; name = 'Zone ACP'; lastModified = '2026-02-02T00:00:00Z'; ruleSets = @([pscustomobject]@{ id = 'ConnectorManagement'; version = '1.0'; inputs = [pscustomobject]@{ AllowedConnectorList = @($allowed) } }) })
+    $assignments = @([pscustomobject]@{ policyId = 'acp-1'; resourceId = $g1; resourceType = 'EnvironmentGroup'; ruleSetCount = 1 })
+    return (ConvertTo-PolicyModel -ClassicRows $classic -AcpRows $acps -AssignmentRows $assignments -EnvMap $envMap -Catalog $catalog -GroupNames @{ $g1 = 'Prod zone' })
+}
 function Reset-ResultState {
     $script:Findings.Clear(); $script:ApiLog.Clear(); $script:Limitations.Clear()
     $script:Kpi = [ordered]@{}; $script:EnvFacts = @{}; $script:EnvMap = @{}; $script:AgentView = @(); $script:DeepAgentRows = @(); $script:AgentAccess = @{}; $script:OrphanedAssets = @(); $script:AgentCredits = @{}
     $script:OwnerNames = @{}; $script:OwnerUpns = @{}; $script:OwnerState = @{}; $script:OwnerCandidates = @(); $script:OwnerLookupFailed = $false; $script:AdvisorData = @{}; $script:Usage = [ordered]@{}
     $script:AdminPrincipalIds = @{}; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}; $script:DvLimitNoted = $false; $script:DvNoUrlNoted = $false; $script:Inventory = $null
+    $script:CoverageRecords.Clear(); $script:DataPolicyResult = $null; $script:PolicyModel = $null
 }
-function Get-ResultDump {
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($n in @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory')) { [void]$sb.Append($n).Append('=').Append((& { $x = New-Object System.Text.StringBuilder; Add-CheckpointValue $x (Get-Variable -Name $n -Scope Script -ValueOnly) 0 $n; $x.ToString() })).Append("`n") }
-    return $sb.ToString()
-}
+function Get-ResultNames { @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory') }
 $cpDir = Join-Path $root 'saved'
 Reset-ResultState
 $CheckpointPath = $cpDir; $ResumeFrom = $null
@@ -292,8 +324,16 @@ Add-ApiLog 'Graph: owners' 'POST' 'https://graph.microsoft.com/v1.0/directoryObj
 Add-ExpectedApiAnswer 'Graph: owners'
 $script:OwnerNames['3f2b6d1a-0000-4000-8000-0123456789ab'] = 'Avery Nguyen'; $script:AgentView = @([pscustomobject]@{ Agent = 'HR Bot'; Id = 'a1' }); $script:OwnerLookupFailed = $true
 $script:Usage['TopAgents'] = [pscustomobject]@{ Title = 'Top'; Rows = @([pscustomobject]@{ Agent = 'HR Bot'; Credits = 12.5 }) }
+$script:DataPolicyResult = [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @([pscustomobject]@{ name = 'pol-baseline'; properties = [pscustomobject]@{ displayName = 'Baseline' } }); Truncated = $false; Headers = @{ Authorization = 'Bearer secret-token' } }
+$script:PolicyModel = New-PolicyFixture
+Add-CoverageRecord -Key 'dataverse' -Step 'The Dataverse checks' -Scanned 10 -Total 40 -Cap 10 -Parameter 'MaxDataverseEnvironments' -Order 'Default first.' -StepWide 6>$null
+Add-CoverageRecord -Key 'settings' -Step 'Environment settings' -Scanned 4 -Total 4 -Cap 0 -Parameter 'MaxEnvironmentSettingsCalls' 6>$null
+Clear-StepCoverage
 Save-Checkpoint 'Copilot Studio agents'
-$expectedDump = (Get-ResultDump).Replace('Bearer secret-token', '')
+# What was saved, as the checkpoint keeps it (a response's headers are never written). The text of a hashtable lists its keys in an order that depends on how it was built, so a restore is
+# compared value by value (a dictionary by its keys, a list or an ordered dictionary in order, and the type of every value) and not as text.
+$expectedValues = @{}
+foreach ($n in Get-ResultNames) { $expectedValues[$n] = Convert-RoundTrip (Get-Variable -Name $n -Scope Script -ValueOnly) }
 Assert-That (-not $script:Checkpoint.Disabled) 'Saving made-up results should work.'
 $names = @(Get-ChildItem -LiteralPath $cpDir -File | ForEach-Object { $_.Name } | Sort-Object)
 Assert-That (($names -join ',') -ceq 'delta-001.json,delta-002.json,delta-003.json,inventory.json,ppcs-checkpoint.json,state-003.json') "The folder should hold the three deltas, the inventory, the manifest and only the latest state file (got $($names -join ', '))."
@@ -311,9 +351,13 @@ Restore-Checkpoint 6>$null
 $resumedLimitation = @($script:Limitations | Where-Object { $_.Area -eq 'Resumed run' })
 Assert-That ($resumedLimitation.Count -eq 1 -and $resumedLimitation[0].Text -match 'checkpoint saved at \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(UTC\)') 'A resumed run should say that the results of the finished steps are from the checkpoint time.'
 $script:Limitations.RemoveAt($script:Limitations.Count - 1)
-$restoredDump = Get-ResultDump
-Assert-That ($restoredDump -ceq $expectedDump) 'A restore should put back exactly what was saved (every result, type and order).'
+$restoredProblems = @(foreach ($n in Get-ResultNames) { $p = Compare-Value $expectedValues[$n] (Get-Variable -Name $n -Scope Script -ValueOnly) $n; if ($p) { $p } })
+Assert-That ($restoredProblems.Count -eq 0) "A restore should put back exactly what was saved (every result, type and order): $($restoredProblems -join '; ')"
 Assert-That ($script:Kpi -is [System.Collections.Specialized.OrderedDictionary] -and $script:Usage -is [System.Collections.Specialized.OrderedDictionary] -and $script:EnvMap -is [hashtable] -and $script:Findings -is [System.Collections.ArrayList] -and $script:Findings[0].Key -ceq 'F001') 'The restored results should keep their types.'
+Assert-That ($script:CoverageRecords -is [System.Collections.ArrayList] -and $script:CoverageRecords.Count -eq 2 -and $script:PolicyModel -is [pscustomobject] -and $script:PolicyModel.Policies.Count -eq 2 -and $script:DataPolicyResult.Ok -eq $true -and $null -eq $script:DataPolicyResult.Headers) 'The scan coverage records (a list), the Data policies page model and the data policy answer (without its headers) should be restored.'
+Add-CoverageRecord -Key 'dataverse' -Step 'The Dataverse checks' -Scanned 40 -Total 40 -Cap 0 -Parameter 'MaxDataverseEnvironments' 6>$null
+Assert-That ($script:CoverageRecords.Count -eq 2 -and -not (@($script:CoverageRecords | Where-Object Key -eq 'dataverse')[0].Truncated)) 'A scan coverage record added after a restore should replace the one with the same key, as in an uninterrupted run.'
+Clear-StepCoverage
 Add-Finding -Id '7.4' -Title 'Added after the restore' -Status Warning
 Assert-That ($script:Findings[$script:Findings.Count - 1].Key -ceq 'F003') 'A finding added after a restore should continue the numbering.'
 Save-Checkpoint 'apps, flows, Power Pages'
@@ -362,6 +406,30 @@ $deltaText = [System.IO.File]::ReadAllText((Join-Path $tamper 'delta-002.json'))
 [System.IO.File]::WriteAllText((Join-Path $tamper 'delta-002.json'), $deltaText.Replace('"Status"', '"Other"'))
 Test-Resume $tamper 'finding in the checkpoint' 'A finding without a status should be refused.'
 
+# a result that starts as nothing may come back as an object (the Data policies page and the answer it is built from), and as nothing else
+$kindDir = Join-Path $root 'kind'
+Reset-ResultState
+$CheckpointPath = $kindDir; $ResumeFrom = $null
+Initialize-CheckpointRun 6>$null
+$script:Inventory = @{}
+$script:PolicyModel = 'text instead of an object'
+Save-Checkpoint '(inventory)'
+Assert-That (-not $script:Checkpoint.Disabled) 'A made-up result of the wrong kind should still be written (it is refused when it is read).'
+Test-Resume $kindDir 'PolicyModel is not a' 'A Data policies page that is text instead of an object should be refused.'
+$CheckpointPath = $null
+
+# ---- 4b. the Data policies page and its files read back exactly
+$policyModel = New-PolicyFixture
+$policyProblem = ''
+$policyBack = $null
+try { $policyBack = Convert-RoundTrip $policyModel; $policyProblem = Compare-Value $policyModel $policyBack } catch { $policyProblem = "the round trip failed: $($_.Exception.Message)" }
+Assert-That (-not $policyProblem) "The model of the Data policies page (it holds sets of text) should read back as the same values: $policyProblem"
+$policyA = Join-Path $root 'policy-a'; $policyB = Join-Path $root 'policy-b'
+[void](New-Item -ItemType Directory -Path $policyA, $policyB)
+$filesA = @(Export-PolicyCsv -Dir $policyA -Model $policyModel); $filesB = @(if ($policyBack) { Export-PolicyCsv -Dir $policyB -Model $policyBack })
+$differs = @(Get-ChildItem -LiteralPath $policyA -File | Where-Object { -not (Test-Path -LiteralPath (Join-Path $policyB $_.Name)) -or [System.IO.File]::ReadAllText($_.FullName) -cne [System.IO.File]::ReadAllText((Join-Path $policyB $_.Name)) })
+Assert-That ($filesA.Count -ge 5 -and $filesA.Count -eq $filesB.Count -and $differs.Count -eq 0) "The Data policies CSV files written from a restored model should equal those from the original (files $($filesA.Count) and $($filesB.Count); different: $($differs.Name -join ', '))."
+
 # removal deletes only what a checkpoint is made of
 $script:Checkpoint = @{ Dir = $cpDir }
 'keep me' | Set-Content (Join-Path $cpDir 'notes.txt')
@@ -377,6 +445,8 @@ $notResults = @{
     ExceptionRows = 'read again from the exceptions file'; ExceptionsLoaded = 'read again from the exceptions file'; StepConfidence = 'reset by every step'; Redaction = 'built when the files are written'
     CoverageGaps = 'built by Write-Report'; DriftModel = 'built by Write-Report'; Executive = 'built by Write-Report'; ExtraReports = 'built by Write-Report'; OfficeFiles = 'built by Write-Report'; RunGate = 'built by Write-Report'
     DocxLinks = 'kept while the Word report is written'; DocxState = 'kept while the Word report is written'; PptxDeck = 'kept while the deck is written'; PptxSlide = 'kept while the deck is written'
+    StepCoverageNotes = 'per-step scratch, cleared by Invoke-Step before and after every step (the notes it held are in the findings)'; StepCoverage = 'per-step scratch, cleared by Invoke-Step before and after every step (the note it held is in the findings)'
+    StepCoverageKeys = 'per-step scratch, cleared by Invoke-Step before and after every step'
 }
 $errorsOut = $null
 $tree = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$errorsOut)
@@ -485,6 +555,21 @@ try {
     # The rows of some evidence tables come out in the order of a hashtable, which differs between any two processes, so the rows are compared as a set.
     $sameEvidence = @($evidencePlain | Where-Object { ((@(Get-Content -LiteralPath (Join-Path $plain.Dir "evidence\$_")) | Sort-Object) -join "`n") -cne ((@(Get-Content -LiteralPath (Join-Path $resumed.Dir "evidence\$_")) | Sort-Object) -join "`n") })
     Assert-That ($sameEvidence.Count -eq 0) "The evidence files of the resumed run should hold the same rows as those of the uninterrupted run (different: $($sameEvidence -join ', '))."
+    # The Data policies page reads two more lists after check 4.1. It is its own checkpoint unit, so the resumed run neither repeats those calls nor loses the page and its files.
+    $pageCalls = { param($Dir) @(Import-Csv -LiteralPath (Join-Path $Dir 'api-log.csv') | Where-Object { $_.Name -like 'Governance: advanced connector polic*' }).Count }
+    Assert-That ((& $pageCalls $plain.Dir) -ge 1 -and (& $pageCalls $resumed.Dir) -eq (& $pageCalls $plain.Dir)) "The calls of the Data policies page should be made once in a resumed run, as in an uninterrupted one ($(& $pageCalls $resumed.Dir) against $(& $pageCalls $plain.Dir))."
+    $filesPlain = @(Get-ChildItem -LiteralPath $plain.Dir -File | ForEach-Object { $_.Name } | Sort-Object)
+    $filesResumed = @(Get-ChildItem -LiteralPath $resumed.Dir -File | ForEach-Object { $_.Name } | Sort-Object)
+    Assert-That (($filesPlain -join '|') -ceq ($filesResumed -join '|')) "The resumed run should write the same files, the Data policies files included (only in one: $((Compare-Object $filesPlain $filesResumed | ForEach-Object { $_.InputObject }) -join ', '))."
+    $policyFiles = @($filesPlain | Where-Object { $_ -like 'data-polic*' -or $_ -like 'environment-effective-policies*' })
+    Assert-That ($policyFiles.Count -ge 1) 'The uninterrupted run on the mock tenant should write the Data policies files.'
+    $samePolicy = @($policyFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $resumed.Dir $_)) -or ((@(Get-Content -LiteralPath (Join-Path $plain.Dir $_)) | Sort-Object) -join "`n") -cne ((@(Get-Content -LiteralPath (Join-Path $resumed.Dir $_)) | Sort-Object) -join "`n") })
+    Assert-That ($samePolicy.Count -eq 0) "The Data policies files of the resumed run should hold the same rows as those of the uninterrupted run (different: $($samePolicy -join ', '))."
+    $pagePlain = [System.IO.File]::ReadAllText((Join-Path $plain.Dir 'report.html')) -match "id='policies'"
+    $pageResumed = [System.IO.File]::ReadAllText((Join-Path $resumed.Dir 'report.html')) -match "id='policies'"
+    Assert-That ($pagePlain -and $pageResumed) "The Data policies page should be in the report of the uninterrupted run and of the resumed run (found $pagePlain and $pageResumed)."
+    $coveragePlain = ($plainSummary.Coverage | ConvertTo-Json -Compress -Depth 5); $coverageResumed = ($resumedSummary.Coverage | ConvertTo-Json -Compress -Depth 5)
+    Assert-That ($coveragePlain -ceq $coverageResumed -and @($plainSummary.Coverage).Count -ge 1) "The scan coverage records of the resumed run should equal those of the uninterrupted run (run-summary.json Coverage)."
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 

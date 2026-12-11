@@ -170,7 +170,7 @@ Qualifying candidates waiting for a slot (at most 10). Re-verify before promotio
 
 | ID | Category | Candidate | Impact | Risk | Effort | Evidence |
 |---|---|---|---:|---|---|---|
-| T10-023 | Usability | Do not blame permissions in the Recommendation of a finding whose call answered HTTP 200 in the wrong shape | 3 | Low | S | `Invoke-PPCSReview.ps1:1248`: Get-ApiFailureAdvice returns "Check permissions or endpoint availability" for every status, so finding 7.1 with a 200 answer in the wrong shape tells the user to check permissions |
+| T10-024 | Usability | Do not blame permissions in the Recommendation of a finding whose call answered HTTP 200 in the wrong shape | 3 | Low | S | `Invoke-PPCSReview.ps1:1248`: Get-ApiFailureAdvice returns "Check permissions or endpoint availability" for every status, so finding 7.1 with a 200 answer in the wrong shape tells the user to check permissions |
 
 ## Needs a decision
 
@@ -179,6 +179,7 @@ High-impact observations that fail only the Risk gate (at most five).
 | ID | Category | Observation | Impact | Why it is not Low | Evidence |
 |---|---|---|---:|---|---|
 | T10-016 | Performance | Per-environment Dataverse reads run one after another | 4 | Evaluated, not implemented: sixteen loops change shared script state (API log, token refresh, caches) and PowerShell 5.1 has no ForEach-Object -Parallel. It needs pure collectors, an in-order merge and a shared limiter that honors Retry-After. Not provable safe this round. | `Invoke-PPCSReview.ps1:2593`: sixteen sequential loops, found by tools\Test-StepProgress.ps1. Learn: 6,000 requests per user per 5 minutes and 52 concurrent calls (https://learn.microsoft.com/en-us/power-apps/developer/data-platform/api-limits) |
+| T10-017 | Reliability | Some checks covered only the first 10 environments (the Dataverse limit defaulted to 10, and the notice was one line among the limitations) | 4 | Implemented on russrimm-cover-all-environments (stacked on PR #44): the default becomes all environments, so a large tenant runs longer (about 34 calls each), and it touches more than 3 files; the owner decides whether to keep that default | `Invoke-PPCSReview.ps1:396` and `Invoke-PPCSReview.ps1:3496`: the four environment limits default to 0 (all) and Get-DataverseTargets records coverage; before, the default was 10 (line 390 at the base commit) |
 
 ## Archive
 
@@ -189,9 +190,9 @@ High-impact observations that fail only the Risk gate (at most five).
 | T10-003 | Reliability | Bound individual API request waits | Done | 2026-12-07 | PR #39, 0138b93 |
 | T10-004 | Reliability | Distinguish missing history evidence from empty tables | Done | 2026-12-07 | PR #41, b66e153 |
 | T10-005 | Usability | Preserve finding links when clipboard copying fails | Done | 2026-12-07 | PR #38, ee2bf2a |
-| T10-017 | Usability | Name an answer in the wrong shape correctly in Getting more coverage | Done | 2026-12-08 | 06d19c1 on russrimm-improvements-round-3 (PR #46) |
-| T10-018 | Documentation | Write the owner title as Principal Microsoft Cloud Solution Architect in the README, CONTRIBUTING, blog post, script header and About card | Done | 2026-12-08 | dc04ea8 on russrimm-improvements-round-3 (PR #46) |
-| T10-019 | Documentation | Remove the stale pull request wording from the security notes | Done | 2026-12-08 | 57dd50a on russrimm-improvements-round-3 (PR #46) |
-| T10-020 | Documentation | List every test script in the README and CONTRIBUTING.md and check it | Done | 2026-12-08 | fb8f97a on russrimm-improvements-round-3 (PR #46) |
-| T10-021 | Documentation | Give -AuthMethod its own help entry and check parameter documentation | Done | 2026-12-08 | 9f3be44 on russrimm-improvements-round-3 (PR #46) |
-| T10-022 | Documentation | Say Start here is 14 checks plus two usage-first rows | Done | 2026-12-08 | beff94b on russrimm-improvements-round-3 (PR #46) |
+| T10-018 | Usability | Name an answer in the wrong shape correctly in Getting more coverage | Done | 2026-12-08 | 06d19c1 on russrimm-improvements-round-3 (PR #46) |
+| T10-019 | Documentation | Write the owner title as Principal Microsoft Cloud Solution Architect in the README, CONTRIBUTING, blog post, script header and About card | Done | 2026-12-08 | dc04ea8 on russrimm-improvements-round-3 (PR #46) |
+| T10-020 | Documentation | Remove the stale pull request wording from the security notes | Done | 2026-12-08 | 57dd50a on russrimm-improvements-round-3 (PR #46) |
+| T10-021 | Documentation | List every test script in the README and CONTRIBUTING.md and check it | Done | 2026-12-08 | fb8f97a on russrimm-improvements-round-3 (PR #46) |
+| T10-022 | Documentation | Give -AuthMethod its own help entry and check parameter documentation | Done | 2026-12-08 | 9f3be44 on russrimm-improvements-round-3 (PR #46) |
+| T10-023 | Documentation | Say Start here is 14 checks plus two usage-first rows | Done | 2026-12-08 | beff94b on russrimm-improvements-round-3 (PR #46) |
