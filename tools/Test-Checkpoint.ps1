@@ -16,7 +16,9 @@
     Part 2 runs the real script against the end-to-end mock (tools\EndToEndMock.ps1) in separate processes: a run that is stopped abruptly part-way through the steps
     leaves a checkpoint, -ResumeFrom skips the steps that were done, makes fewer API calls, writes the same findings as an uninterrupted run and deletes the checkpoint, and a
     checkpoint is refused for another redaction setting, tenant, scope parameter or script version, and when a part is damaged or holds an unknown tag.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It is one of the Windows PowerShell 5.1 smoke tests: it deliberately has no #requires line, runs on PowerShell 7 and
+    on Windows PowerShell 5.1 in CI, and part 2 starts the real script in the same edition as the one that runs the test (the resume path has a Windows PowerShell 5.1
+    branch, because ConvertFrom-Json has no -Depth parameter there).
 .EXAMPLE
     .\tools\Test-Checkpoint.ps1
 #>

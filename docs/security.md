@@ -92,6 +92,8 @@ Review of version 2.2.0, by reading the code and running tests with made-up host
 
 ## Tests
 
+Run these from PowerShell 7 (`pwsh`); the tests do not start in Windows PowerShell 5.1, which the script itself still supports (see CONTRIBUTING.md, "Tests run on PowerShell 7").
+
 ```powershell
 .\tools\Test-Security.ps1          # hostile text, CSV formulas, token hosts, credentials in URLs, regex run time, CSP hashes
 .\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile   # also keep the generated pages so you can open them in a browser
