@@ -49,17 +49,18 @@ function Assert-That {
 
 if (-not ('FakeAdvisorHttpException' -as [type])) {
     Add-Type -TypeDefinition @'
-public class FakeAdvisorResponse { public int StatusCode; public System.Collections.Hashtable Headers; }
 public class FakeAdvisorHttpException : System.Exception {
-    public FakeAdvisorResponse Response;
-    public FakeAdvisorHttpException(int code, string retryAfter) : base("HTTP " + code) {
-        Response = new FakeAdvisorResponse();
-        Response.StatusCode = code;
-        Response.Headers = new System.Collections.Hashtable();
-        if (retryAfter != null) { Response.Headers["Retry-After"] = retryAfter; }
-    }
+    public object Response;
+    public FakeAdvisorHttpException(string message, object response) : base(message) { Response = response; }
 }
 '@
+}
+# The failed answer as PowerShell 7 raises it: an exception whose Response is an HttpResponseMessage.
+function New-FakeAdvisorError {
+    param([int]$Code, [string]$RetryAfter)
+    $response = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], $Code))
+    if ($RetryAfter) { [void]$response.Headers.TryAddWithoutValidation('Retry-After', $RetryAfter) }
+    return (New-Object FakeAdvisorHttpException("HTTP $Code", $response))
 }
 
 # ---- the network: the only two functions that leave the script
@@ -143,10 +144,10 @@ function Invoke-WebRequest {
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
     if ($TimeoutSec -le 0) { throw 'Expected a positive API request timeout.' }
     $u = [uri]$Uri
-    if ($script:Flaky -gt 0) { $script:Flaky--; throw (New-Object FakeAdvisorHttpException(503, $null)) }
+    if ($script:Flaky -gt 0) { $script:Flaky--; throw (New-FakeAdvisorError 503 '') }
     $r = Get-MockResponse $u.AbsolutePath $u.Query
     if ($r.Status -and $r.Status -ne 200) {
-        $ex = New-Object FakeAdvisorHttpException($r.Status, $r.RetryAfter)
+        $ex = New-FakeAdvisorError $r.Status $r.RetryAfter
         if ($r.ErrorBody) {
             # The response body reaches the script as ErrorDetails.Message, as it does from the real cmdlet.
             $er = New-Object System.Management.Automation.ErrorRecord($ex, 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $Uri)

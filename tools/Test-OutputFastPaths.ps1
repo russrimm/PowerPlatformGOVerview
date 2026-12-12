@@ -3,7 +3,7 @@
     Checks that the evidence CSV export and the HTML tables take the fast path for plain cells and write exactly what they wrote before.
 .DESCRIPTION
     Exporting the evidence behind every finding and drawing the report tables converted every cell through several small functions, which dominated the
-    time to write a report for a large tenant (most of all on Windows PowerShell 5.1). Plain text cells now skip those functions. This test checks, without a tenant:
+    time to write a report for a large tenant. Plain text cells now skip those functions. This test checks, without a tenant:
       1. that output is byte for byte what the original code wrote (the original functions are kept below as references) for text, formula-leading cells,
          US-format and ISO dates, account IDs, numbers, booleans, null, arrays, DateTime values, GUIDs and URIs, with and without redaction;
       2. that Save-Evidence writes the same files as before, including cells that hold a list;

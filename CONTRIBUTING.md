@@ -21,7 +21,7 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 
 ## Script encoding
 
-`Invoke-PPCSReview.ps1` must be UTF-8 **with a byte order mark**, **CRLF** line endings and **ASCII-only** text. That is what lets it parse in both PowerShell 7 and Windows PowerShell 5.1. `.gitattributes` stops Git from rewriting it. Use `-` instead of an em dash and straight quotes.
+`Invoke-PPCSReview.ps1` must be UTF-8 **with a byte order mark**, **CRLF** line endings and **ASCII-only** text, and the whole file must parse in Windows PowerShell 5.1 even though the script needs PowerShell 7: only then does a 5.1 user reach the message with the install command (see "The refusal test" below). `.gitattributes` stops Git from rewriting it. Use `-` instead of an em dash and straight quotes.
 
 ## Adding a check
 
@@ -40,10 +40,8 @@ This is a personal project, but changes are welcome as issues or pull requests. 
 These also run in CI (`.github/workflows/validate.yml`) on every push and pull request. The tests need PowerShell 7: run them from a PowerShell 7 prompt, or from any shell with `pwsh -File .\tools\Test-X.ps1` (see "Tests run on PowerShell 7" below).
 
 ```powershell
-# 1. Parse on both PowerShell editions (the script supports both)
-foreach ($exe in 'pwsh', 'powershell') {
-    & $exe -NoProfile -Command "`$e = `$null; [void][System.Management.Automation.Language.Parser]::ParseFile('.\Invoke-PPCSReview.ps1', [ref]`$null, [ref]`$e); `$e.Count"
-}
+# 1. Parse (the script needs PowerShell 7; item 29 also checks that Windows PowerShell 5.1 can parse it, so that it can refuse to run)
+pwsh -NoProfile -Command "`$e = `$null; [void][System.Management.Automation.Language.Parser]::ParseFile('.\Invoke-PPCSReview.ps1', [ref]`$null, [ref]`$e); `$e.Count"
 
 # 2. Lint: 0 errors expected; do not add warnings
 Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
@@ -93,7 +91,7 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 # 17. Finding links still navigate when clipboard copying is unavailable
 .\tools\Test-FindingLinks.ps1
 
-# 18. Retry-After, request IDs and Location headers are read from real HTTP responses (a server on the loopback address; no tenant). A Windows PowerShell 5.1 smoke test: it also runs on Windows PowerShell 5.1
+# 18. Retry-After, request IDs and Location headers are read from real HTTP responses (a server on the loopback address; no tenant)
 .\tools\Test-ResponseHeaders.ps1
 
 # 19. Evidence CSV files, report tables and the owner names in evidence tables take the fast path and write exactly what the original code wrote (no tenant)
@@ -114,17 +112,20 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 # 24. The counts the documents state (checks in the table, checklist items and coverage) agree with each other and with the data, and CHANGELOG headings are headings (no tenant)
 .\tools\Test-DocsConsistency.ps1
 
-# 25. The real script runs end to end against a mock tenant (no sign-in, no network; about 2.5 minutes): every file, consistent numbers, -Redact, exit codes. A Windows PowerShell 5.1 smoke test
+# 25. The real script runs end to end against a mock tenant (no sign-in, no network; about 2.5 minutes): every file, consistent numbers, -Redact, exit codes
 .\tools\Test-EndToEnd.ps1
 
-# 26. Checkpoint and resume: values read back as saved, a checkpoint is read as untrusted input, mismatches are refused, every result variable is saved, and a stopped run resumes with the same findings (no tenant; about 1.5 minutes). A Windows PowerShell 5.1 smoke test
+# 26. Checkpoint and resume: values read back as saved, a checkpoint is read as untrusted input, mismatches are refused, every result variable is saved, and a stopped run resumes with the same findings (no tenant; about 1.5 minutes)
 .\tools\Test-Checkpoint.ps1
 
 # 27. The Advisor step prints what it is doing, prints no token or URL, and an expected HTTP 400 is not counted as failed (no tenant)
 .\tools\Test-AdvisorProgress.ps1
 
-# 28. The tests follow the PowerShell 7 policy: #requires -Version 7.0 in every test except the Windows PowerShell 5.1 smoke tests, no Windows PowerShell child process, shell: pwsh in every workflow step except the smoke steps (no tenant)
+# 28. The tests follow the PowerShell 7 policy: #requires -Version 7.0 in every test, no Windows PowerShell child process except the refusal test, shell: pwsh in every workflow step (no tenant)
 .\tools\Test-TestPolicy.ps1
+
+# 29. Windows PowerShell 5.1 is refused: the script parses there and ends at once with exit code 1 and the message with the install command (no tenant; Windows only; about 30 seconds)
+.\tools\Test-PowerShell7Required.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
@@ -133,28 +134,14 @@ Run these checks with PowerShell 7. The finding-link check uses the installed No
 
 ## Tests run on PowerShell 7
 
-`Invoke-PPCSReview.ps1` supports PowerShell 7 and Windows PowerShell 5.1, but the tests under `tools\` are written for PowerShell 7 only, and CI runs them there (`shell: pwsh`):
+`Invoke-PPCSReview.ps1` needs PowerShell 7 or later, and so do the tests under `tools\`. CI runs every step with `shell: pwsh`:
 
 - Every `tools\Test-*.ps1` starts with `#requires -Version 7.0`, placed after the comment-based help block and before `[CmdletBinding()]`. Started in Windows PowerShell 5.1 it stops at once with `cannot be run because it contained a "#requires" statement for Windows PowerShell 7.0`.
-- A test that starts a separate PowerShell process uses the one that runs the test, `(Get-Process -Id $PID).Path`, never the name `powershell` or `powershell.exe`.
-- `tools\Test-TestPolicy.ps1` keeps this true (and runs in CI): it fails, with what to do, when a test has no `#requires` line, a tools script starts Windows PowerShell, a workflow step has no `shell:` or uses `shell: powershell` outside the smoke job, a test is not run by a `shell: pwsh` step, or a smoke test is not also run by a smoke step.
+- A test that starts a separate PowerShell process uses the one that runs the test, `(Get-Process -Id $PID).Path`, never the name `powershell` or `powershell.exe`. The one exception is `tools\Test-PowerShell7Required.ps1`, which starts Windows PowerShell 5.1 on purpose to prove that the script refuses it.
+- `tools\Test-TestPolicy.ps1` keeps this true (and runs in CI): it fails, with what to do, when a test has no `#requires` line, a tools script other than the refusal test starts Windows PowerShell, a workflow step has no `shell:`, uses any shell but `pwsh` or starts Windows PowerShell, or a test (the refusal test included) is not run by a `shell: pwsh` step.
 - The `Export-*.ps1` tools are not tests and run on either edition.
 
-**The Windows PowerShell 5.1 smoke set.** The script still has code that exists only for Windows PowerShell 5.1, so one small CI job, `Windows PowerShell 5.1 smoke`, runs the parse check and three tests there (`shell: powershell`). Each of them also runs on PowerShell 7 in the main job, has no `#requires -Version 7` line, and starts its child processes with the edition that runs it. `tools\EndToEndMock.ps1`, which the first and third load, follows the same rule.
-
-| Test | The Windows PowerShell 5.1 code in `Invoke-PPCSReview.ps1` it covers |
-| --- | --- |
-| `Test-EndToEnd.ps1` | The whole review on 5.1: `Export-Csv -NoTypeInformation` (`Export-SafeCsv` and the evidence files; without it a `#TYPE` line breaks the CSV), `Add-Type` for `System.IO.Compression` (Word and PowerPoint files), `-UseBasicParsing`, a JSON array that 5.1 returns as one object (the drift snapshot of the earlier run), and the exit codes. |
-| `Test-ResponseHeaders.ps1` | `Get-HeaderValue`, `Get-RetryAfterSeconds` and `Get-HttpErrorHint` read headers by their members, because `System.Net.Http` is not loaded in 5.1; only the real `HttpWebResponse` objects of 5.1 exercise this. |
-| `Test-Checkpoint.ps1` | `Read-CheckpointJson` leaves out `-Depth` when `ConvertFrom-Json` has none (a resume on 5.1), and a stopped run is saved and resumed by 5.1 itself. |
-
-To run the smoke set locally on Windows PowerShell 5.1 (`powershell.exe` is 5.1, `pwsh.exe` is 7):
-
-```powershell
-foreach ($test in 'Test-ResponseHeaders', 'Test-EndToEnd', 'Test-Checkpoint') { powershell -NoProfile -File ".\tools\$test.ps1"; if ($LASTEXITCODE -ne 0) { break } }
-```
-
-Add a test to the smoke set only when it is the sole coverage of code that exists for Windows PowerShell 5.1 (a branch on the edition, a type or a switch that 5.1 lacks): add its file name to `$SmokeTests` in `tools\Test-TestPolicy.ps1`, remove its `#requires` line, add a `Windows PowerShell 5.1 smoke:` step with `shell: powershell` to the smoke job, and list it in the table above.
+**The refusal test.** A user who starts the script in Windows PowerShell 5.1 must get a message with the install command, not a parser error and not the generic `#requires` message (a `#requires -Version 7.0` line stops 5.1 before the first line runs, with no install command). So `Invoke-PPCSReview.ps1` checks `$PSVersionTable.PSVersion.Major` right after its `param` block and ends with exit code 1, which only works if 5.1 can parse the whole file: **do not use syntax that only PowerShell 7 knows in `Invoke-PPCSReview.ps1`** (the ternary `?:`, `??`, `??=`, `?.`, `?[]`, the pipeline chain operators `&&` and `||`). `tools\Test-PowerShell7Required.ps1` starts `powershell.exe` and checks that the file parses there, that the message has the install command and the `pwsh` command, that the exit code is 1 and that nothing else happens (no sign-in, no output folder), and that dot-sourcing in 5.1 leaves the session open. It runs in CI in a `shell: pwsh` step; on a system without Windows PowerShell it passes without checking.
 
 **Adding a test.** Copy a nearby test, put `#requires -Version 7.0` after its help block, add a step with `shell: pwsh` to `.github/workflows/validate.yml`, and describe it in the README ("Repository contents") and in the list above; `tools\Test-DocsConsistency.ps1` and `tools\Test-TestPolicy.ps1` fail until all of that is done. New tests are PowerShell 7 only.
 
@@ -202,7 +189,7 @@ Test-M365CopilotSetting
 $script:Findings | Select-Object Id, Title, Status
 ```
 
-To test a failure, throw an exception from the fake `Invoke-WebRequest` that has a `Response.StatusCode` property (a small class made with `Add-Type` works), and replace `Start-Sleep` with an empty function when you test retries. Run the test with PowerShell 7 (and add it to the smoke set only if it covers code that exists for Windows PowerShell 5.1, see "Tests run on PowerShell 7"). It only shows how the script reads the answers you made up, so it does not replace a run against a real tenant.
+To test a failure, throw an exception from the fake `Invoke-WebRequest` that has a `Response.StatusCode` property (a small class made with `Add-Type` works), and replace `Start-Sleep` with an empty function when you test retries. Run the test with PowerShell 7. It only shows how the script reads the answers you made up, so it does not replace a run against a real tenant.
 
 **Testing the drift report and the executive overview.** The drift report reads earlier run folders (`run-summary.json`, `findings.json`, `environment-profile.csv`, `agent-risk-register.csv` and the evidence files of the tables in `$DriftTables`), so the simplest test is to run the review twice into sibling folders. Without a tenant, dot-source the script as above, fill `$script:Findings` (with `Add-Finding`), `$script:Kpi`, `$script:EnvMap` and `$script:AgentView`, and call `Write-Report -Dir <folder> -Started <date>` once per run into folders under one parent folder, changing a few findings, settings and environments between runs. Set `$script:Auth.TenantGuid` so the runs match as one tenant, and test `-Redact` by setting `$script:Redaction.Active` before a run. Check that the new pages contain none of the real names.
 

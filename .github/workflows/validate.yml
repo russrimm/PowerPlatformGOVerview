@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  # Every check runs on PowerShell 7 (shell: pwsh). The only Windows PowerShell 5.1 steps are in the smoke job below.
-  # tools\Test-TestPolicy.ps1 fails when a step or a test drifts from that rule.
+  # Every check runs on PowerShell 7 (shell: pwsh). Nothing runs in a Windows PowerShell 5.1 step: the one test that needs Windows PowerShell 5.1 starts it as a child process
+  # to prove that the script refuses it. tools\Test-TestPolicy.ps1 fails when a step or a test drifts from that rule.
   validate:
     runs-on: windows-latest
     steps:
@@ -50,9 +50,13 @@ jobs:
         shell: pwsh
         run: .\tools\Test-DocsConsistency.ps1
 
-      - name: Tests run on PowerShell 7 and only the 5.1 smoke set runs on Windows PowerShell 5.1
+      - name: Tests run on PowerShell 7 and only the refusal test starts Windows PowerShell 5.1
         shell: pwsh
         run: .\tools\Test-TestPolicy.ps1
+
+      - name: Windows PowerShell 5.1 is refused with the install command and exit code 1, and the script still parses there
+        shell: pwsh
+        run: .\tools\Test-PowerShell7Required.ps1
 
       - name: Evidence tables show the owner's friendly name
         shell: pwsh
@@ -131,35 +135,3 @@ jobs:
       - name: The Data policies page, its CSV files and its Word and PowerPoint sections behave as expected
         shell: pwsh
         run: .\tools\Test-DataPolicyPage.ps1
-
-  # The one place that runs Windows PowerShell 5.1: the script still supports it, so a small set of tests checks the code that exists only for that edition.
-  # Every smoke test is also run on PowerShell 7 above. The tests in this job must not carry '#requires -Version 7.0' (see tools\Test-TestPolicy.ps1).
-  windows-powershell-5-1-smoke:
-    name: Windows PowerShell 5.1 smoke
-    runs-on: windows-latest
-    steps:
-      # Same pinned commit as above.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-
-      - name: 'Windows PowerShell 5.1 smoke: the script parses'
-        shell: powershell
-        run: |
-          $e = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile('.\Invoke-PPCSReview.ps1', [ref]$null, [ref]$e)
-          if ($e.Count) { $e | ForEach-Object { Write-Error $_.Message -ErrorAction Continue }; exit 1 }
-
-      - name: 'Windows PowerShell 5.1 smoke: Retry-After, request IDs and Location headers are read from real responses'
-        shell: powershell
-        run: .\tools\Test-ResponseHeaders.ps1
-
-      - name: 'Windows PowerShell 5.1 smoke: the whole review runs end to end against a mock tenant'
-        shell: powershell
-        timeout-minutes: 15
-        run: .\tools\Test-EndToEnd.ps1
-
-      - name: 'Windows PowerShell 5.1 smoke: a checkpoint is saved and a stopped run resumes with the same findings'
-        shell: powershell
-        timeout-minutes: 15
-        run: .\tools\Test-Checkpoint.ps1

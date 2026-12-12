@@ -114,7 +114,7 @@ Assert-That ((Get-Gate 'None').ExitCode -eq 0) 'Without -FailOn an unrated tenan
 # ---- 4. the real exit code, in a separate process
 function Invoke-Child {
     param([string]$Command)
-    # Windows PowerShell 5.1 turns a line on the error stream of a native command into an error when the preference is Stop.
+    # A line on the error stream of a native command must not become an error when the preference is Stop.
     $ErrorActionPreference = 'Continue'
     $out = & $hostExe -NoProfile -Command $Command 2>&1 | Out-String
     [pscustomobject]@{ Code = $LASTEXITCODE; Text = $out }

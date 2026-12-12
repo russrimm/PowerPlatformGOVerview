@@ -16,7 +16,7 @@
          -Redact, and run-summary.json records the coverage of every step;
       5. a capped scan changes no exit code (it is a coverage gap, not a gap in the tenant) and the gate says so on the console;
       6. the drift report says when coverage changed between two runs, also for an earlier run summary that has no coverage block, and does not break without one.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .PARAMETER KeepReportPath
     Folder to write the reports to (and keep) so you can open them. Without it the files are written to a temporary folder and deleted.
 .EXAMPLE
