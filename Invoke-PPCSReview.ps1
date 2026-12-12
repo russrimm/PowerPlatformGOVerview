@@ -2376,7 +2376,6 @@ function Test-DataPolicies {
 # already fetched ($script:DataPolicyResult) and from one optional extra read on api.powerplatform.com: the rule-based policies, where an advanced connector policy (ACP)
 # is a policy with a ConnectorManagement rule set (an allowlist of connectors). It adds data and presentation only; no finding or score reads it.
 $script:DataPolicyResult = $null
-$script:PolicyInput = $null
 $script:PolicyModel = $null
 $script:PolicyCap = @{ Text = 300; CsvText = 2000; Rows = 100; Columns = 40; Cards = 250; Connectors = 5000; ProfileRows = 300; Listed = 25; Sets = 60 }
 
@@ -2831,9 +2830,9 @@ function ConvertTo-PolicyModel {
 }
 
 # Reads the advanced connector policies and where they are assigned (an optional extra read on the Power Platform API host and token the review already uses: a failure becomes a
-# note on the page, never a failed run) and returns, with the data policies that check 4.1 read, everything the Data policies page is built from. These are plain values, so a
-# checkpoint can hold them and a resumed run builds the same page without reading again.
-function Read-PolicyInput {
+# note on the page, never a failed run) and builds the model from them and from the data policies that check 4.1 read.
+function Get-PolicyInventory {
+    param($EnvMap, $Catalog)
     $classicState = 'Read'; $classicNote = ''; $classicRows = @()
     if ($SkipLegacyApis) { $classicState = 'Skipped'; $classicNote = 'Data policies were not read because this run used -SkipLegacyApis, so this page cannot show them or say which environments they cover.' }
     elseif ($script:DataPolicyResult -and $script:DataPolicyResult.Ok) { $classicRows = @($script:DataPolicyResult.Data) }
@@ -2867,21 +2866,7 @@ function Read-PolicyInput {
     }
     $groupNames = @{}
     if ($script:Inventory) { foreach ($g in (Get-OkRows $script:Inventory.Groups)) { $gk = ([string]$g.name).ToLowerInvariant(); if ($gk) { $groupNames[$gk] = [string](Get-Prop $g 'properties.displayName' $g.name) } } }
-    return @{
-        ClassicRows = $classicRows; ClassicState = $classicState; ClassicNote = $classicNote; AcpRows = $acpRows; AssignmentRows = $assignRows
-        AcpState = $acpState; AssignState = $assignState; AcpNote = $acpNote; GroupNames = $groupNames
-    }
-}
-
-function ConvertTo-PolicyInventory {
-    param($PolicyInput, $EnvMap, $Catalog)
-    $p = $PolicyInput
-    return (ConvertTo-PolicyModel -ClassicRows @($p.ClassicRows) -ClassicState $p.ClassicState -ClassicNote $p.ClassicNote -AcpRows @($p.AcpRows) -AssignmentRows @($p.AssignmentRows) -AcpState $p.AcpState -AssignState $p.AssignState -AcpNote $p.AcpNote -EnvMap $EnvMap -Catalog $Catalog -GroupNames $p.GroupNames)
-}
-
-function Get-PolicyInventory {
-    param($EnvMap, $Catalog)
-    return (ConvertTo-PolicyInventory -PolicyInput (Read-PolicyInput) -EnvMap $EnvMap -Catalog $Catalog)
+    return (ConvertTo-PolicyModel -ClassicRows $classicRows -ClassicState $classicState -ClassicNote $classicNote -AcpRows $acpRows -AssignmentRows $assignRows -AcpState $acpState -AssignState $assignState -AcpNote $acpNote -EnvMap $EnvMap -Catalog $Catalog -GroupNames $groupNames)
 }
 
 # ------------------------------------------------------------------ Data policies page: CSV files
@@ -14659,7 +14644,9 @@ function Get-BuiltInChecklist {
 # scope parameters. A script-scope variable that a step writes belongs in one of the two lists below; tools\Test-Checkpoint.ps1 fails when one is in neither.
 $script:Checkpoint = $null
 $script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
-$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'PolicyInput')
+$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel')
+# Results that start as nothing and become an object once a step has run (the data policy answer and the page built from it).
+$script:CheckpointOptional = @('DataPolicyResult', 'PolicyModel')
 $script:CheckpointParameters = @('AuthMethod', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
 $script:CheckpointLimits = @{ Manifest = 1MB; Part = 256MB; Nodes = 30000000; Depth = 40; String = 16MB; Steps = 200 }
 $script:CheckpointEscape = [char[]](@(0..31) + @(34, 92))
@@ -14680,7 +14667,8 @@ function Add-CheckpointString {
 
 # Writes one value as JSON. Plain strings, 32-bit integers, booleans and null are written as themselves; every other value is a tagged array so it reads back as the same
 # type: ["n", "i64" | "dbl" | "dec", text], ["d", ticks, kind] (DateTime), ["g", guid], ["u", uri], ["t", ticks] (TimeSpan), ["s", text], ["a", items] (object[]),
-# ["as", items] (string[]), ["l", items] (ArrayList), ["h", pairs] (hashtable), ["o", pairs] (ordered dictionary) and ["p", pairs] (PSCustomObject), where a pair is
+# ["as", items] (string[]), ["l", items] (ArrayList), ["hs", items] and ["hsi", items] (a set of text that compares ordinally, or ignoring case), ["h", pairs] (hashtable),
+# ["o", pairs] (ordered dictionary) and ["p", pairs] (PSCustomObject), where a pair is
 # [name, value]. Any other type is refused, so a checkpoint can never hold a live object. A property called Headers (the response headers of a call) is not saved.
 function Add-CheckpointValue {
     param([System.Text.StringBuilder]$Sb, $Value, [int]$Depth, [string]$Where)
@@ -14713,6 +14701,21 @@ function Add-CheckpointValue {
             if (-not $first) { [void]$Sb.Append(',') }
             $first = $false
             [void]$Sb.Append('['); Add-CheckpointString $Sb $entry.Key; [void]$Sb.Append(','); Add-CheckpointValue $Sb $entry.Value ($Depth + 1) $Where; [void]$Sb.Append(']')
+        }
+        [void]$Sb.Append(']]'); return
+    }
+    if ($Value -is [System.Collections.Generic.HashSet[string]]) {
+        $comparer = $Value.Comparer
+        $tag = if ([StringComparer]::OrdinalIgnoreCase.Equals($comparer)) { 'hsi' }
+        elseif ($comparer -eq [System.Collections.Generic.EqualityComparer[string]]::Default -or [StringComparer]::Ordinal.Equals($comparer)) { 'hs' }
+        else { throw "A set of text that compares in another way than ordinally in $Where cannot be saved in a checkpoint." }
+        [void]$Sb.Append('["').Append($tag).Append('",[')
+        $first = $true
+        foreach ($item in $Value) {
+            if ($null -eq $item) { throw "A set of text in $Where holds an empty value, which cannot be saved in a checkpoint." }
+            if (-not $first) { [void]$Sb.Append(',') }
+            $first = $false
+            Add-CheckpointValue $Sb $item ($Depth + 1) $Where
         }
         [void]$Sb.Append(']]'); return
     }
@@ -14800,6 +14803,16 @@ function ConvertFrom-CheckpointNode {
             foreach ($item in $items) { $values.Add((ConvertFrom-CheckpointNode $item ($Depth + 1))) }
             if ($tag -eq 'as') { return , ([string[]]@($values.ToArray())) }
             return , ($values.ToArray())
+        }
+        { $_ -in @('hs', 'hsi') } {
+            if ($Node.Count -ne 2 -or ($null -ne $payload -and ($payload -isnot [System.Collections.IList] -or $payload -is [string]))) { throw 'The checkpoint holds a set with an unexpected shape.' }
+            $set = if ($tag -eq 'hsi') { New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase) } else { New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal) }
+            foreach ($item in @(if ($null -ne $payload) { $payload })) {
+                $text = ConvertFrom-CheckpointNode $item ($Depth + 1)
+                if ($text -isnot [string]) { throw 'The checkpoint holds a set with a value that is not text.' }
+                [void]$set.Add($text)
+            }
+            return , $set
         }
         { $_ -in @('h', 'o', 'p') } {
             if ($Node.Count -ne 2 -or ($null -ne $payload -and ($payload -isnot [System.Collections.IList] -or $payload -is [string]))) { throw 'The checkpoint holds a collection with an unexpected shape.' }
@@ -14955,8 +14968,10 @@ function Restore-Checkpoint {
     foreach ($n in $script:CheckpointState) {
         if (-not $state.ContainsKey($n)) { throw "The checkpoint does not hold the result $n." }
         $want = & $kindOf (Get-Variable -Name $n -Scope Script -ValueOnly)
-        # A result that starts as nothing (the data policy results) can be any kind once a step has set it.
-        if ($want -ne 'none' -and (& $kindOf $state[$n]) -ne $want) { throw "The checkpoint result $n is not a $want." }
+        $got = & $kindOf $state[$n]
+        $objectKind = 'System.Management.Automation.PSCustomObject'
+        $acceptable = ($got -eq $want) -or ($script:CheckpointOptional -contains $n -and $want -eq 'none' -and $got -eq $objectKind)
+        if (-not $acceptable) { throw "The checkpoint result $n is not a $want." }
     }
     # Everything read and checked: only now does this run's state change.
     $script:Inventory = $inventory['Inventory']
@@ -15136,18 +15151,16 @@ function Invoke-Review {
     Invoke-Step 'Capacity and billing' '15.3' { Test-Capacity }
     Invoke-Step 'Tenant settings' '2.3' { Test-TenantSettings }
     Invoke-Step 'Tenant isolation' '2.5' { Test-TenantIsolation }
-    Invoke-Step 'Data policies' '4.1' {
-        try { Test-DataPolicies -EnvMap $envMap }
-        finally {
-            # The Data policies page reads what check 4.1 read, plus the advanced connector policies. It adds no finding: a problem becomes a limitation and the page is left out.
-            # What it reads is kept in the step, so that a checkpoint holds it and a resumed run builds the same page without reading again.
-            Write-StepNote 'Reading data policy and advanced connector policy inventory (adds no finding)...'
-            try { $script:PolicyInput = Read-PolicyInput }
-            catch { Add-Limitation 'Data policies page' "The Data policies page could not be built, so it was left out: $($_.Exception.Message)" }
-        }
+    Invoke-Step 'Data policies' '4.1' { Test-DataPolicies -EnvMap $envMap }
+    # The Data policies page reads what check 4.1 read, plus the advanced connector policies. It adds no finding: a problem becomes a limitation and the page is left out.
+    # It is its own checkpoint unit, so a resumed run neither repeats its two calls nor loses the page.
+    if ($script:Checkpoint -and $script:Checkpoint.Done.Contains('Data policies page')) { Write-Information 'Skipping: Data policies page (done in the checkpoint)' -InformationAction Continue }
+    else {
+        Write-StepNote 'Reading data policy and advanced connector policy inventory (adds no finding)...'
+        try { $script:PolicyModel = Get-PolicyInventory -EnvMap $envMap -Catalog $catalog }
+        catch { Add-Limitation 'Data policies page' "The Data policies page could not be built, so it was left out: $($_.Exception.Message)" }
+        Save-Checkpoint 'Data policies page'
     }
-    try { if ($script:PolicyInput) { $script:PolicyModel = ConvertTo-PolicyInventory -PolicyInput $script:PolicyInput -EnvMap $envMap -Catalog $catalog } }
-    catch { Add-Limitation 'Data policies page' "The Data policies page could not be built, so it was left out: $($_.Exception.Message)" }
     $agentView = @(Invoke-Step 'Copilot Studio agents' '9.1' { Test-Agents -Inv $inv -EnvMap $envMap })
     # A step that was done in the checkpoint is skipped and returns nothing, so its result comes from the checkpoint.
     if ($resumed -and $script:Checkpoint.Done.Contains('Copilot Studio agents')) { $agentView = @($script:AgentView) }
