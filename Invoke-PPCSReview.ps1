@@ -11944,7 +11944,7 @@ table.data td{border-bottom:1px solid GrayText}
 svg.chart{forced-color-adjust:none}svg.chart .ln{stroke:Highlight}svg.chart .pt{fill:Canvas;stroke:Highlight}svg.chart .pt.now{fill:Highlight}svg.chart .gl{stroke:GrayText}svg.chart text{fill:CanvasText}svg.chart .bu{fill:CanvasText}svg.chart .bh{fill:Highlight}svg.chart .bo{fill:GrayText}
 .ts:before,.stx:before,.chip:before{forced-color-adjust:auto}
 .ticketbox{border:1px solid CanvasText}}
-@page{margin:12mm 12mm 14mm;@bottom-left{content:"GOVerview report - Confidential";font:8pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:8pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}}
+@page{margin:12mm 12mm 14mm;@bottom-left{content:"GOVerview governance review";font:8pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:8pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}}
 @media print{
 :root{--bg:#fff;--card:#fff;--ink:#000;--muted:#333;--line:#b9b9b9;--soft:#fff;--brand:#000;--focus:#000;--hero:#fff;--navh:0px;--fail:#a01a10;--warn:#7a3a00;--pass:#045c37;--na:#333;--na-line:#8a8a8a;--na-bg:#fff;--fail-bg:#fff;--warn-bg:#fff;--pass-bg:#fff;--fail-line:#a01a10;--warn-line:#7a3a00;--pass-line:#045c37;--fail-tint:#fff;--warn-tint:#fff;--high:#7a3a00;--med:#333;--low:#333;--crit:#fff;--crit-ink:#000;--s-3:8px;--s-4:10px;--s-5:12px;--s-6:14px;--s-7:18px;--s-8:24px}
 html{font-size:87.5%;scroll-behavior:auto}
@@ -11979,7 +11979,7 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 details.area>summary:before,details.marea>summary:before,details.fold>summary:before,details.pcard>summary:before{display:none}
 a{color:#000;text-decoration:none}
 .grid{gap:var(--s-3) var(--s-5)}.g2,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
-.vband{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:var(--s-4) var(--s-5);margin:var(--s-3) 0;padding:var(--s-3) 0}
+.vband{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-4) var(--s-5);margin:var(--s-3) 0;padding:var(--s-3) 0}
 .vline{font-size:var(--t-lg)}
 .cols3{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}.cols3>.col+.col{padding:0 0 0 var(--s-4);border-left:1px solid var(--line);border-top:0}
 .road{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-5)}
@@ -11987,8 +11987,9 @@ a{color:#000;text-decoration:none}
 .tiles{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}
 .f-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-1) var(--s-4)}.f-body.one{grid-template-columns:minmax(0,1fr)}
 .lgrow,.fixlist li,.door,.rcol,.acard,.callout,.note,.accnote,.empty,.mini,.tile,.band,.f-top,.dates li,.vband,.stack,.mbar,.legend,.box>h3,.f-body{break-inside:avoid}
-.lgrow{padding:var(--s-2) 0}.fixlist li{padding:var(--s-2) 0}
-.finding{margin:0 0 var(--s-2);padding-bottom:var(--s-1);border:.5pt solid #888;border-radius:0}
+.lgrow{padding:2pt 0}.lgrow .v{font-size:var(--t-md);line-height:1.2}.lgrow dd.def{display:none}.fixlist li{padding:var(--s-2) 0}
+.finding{margin:0 0 3pt;padding:0;border:.5pt solid #888;border-radius:0}
+.finding:not(:has(details.ev)){break-inside:avoid}
 .finding.st-Fail>.f-top,.finding.st-Warning>.f-top{background:none}
 .f-top{padding:var(--s-1) var(--s-2);border-bottom:.5pt solid #ccc;break-after:avoid}
 .finding>:not(.f-top){margin-left:var(--s-2);margin-right:var(--s-2)}
@@ -11999,7 +12000,7 @@ a{color:#000;text-decoration:none}
 .sev-Critical,.r-Critical{border:1.25pt solid #000;color:#000;font-weight:800}
 .callout,.note,.accnote,.related,.disclaimer,.empty{border:.5pt solid #888;border-radius:0;padding:var(--s-1) var(--s-2)}
 .tablewrap{margin-top:var(--s-1);overflow:visible}
-table.data{font-size:var(--t-sm);line-height:1.3}
+table.data{font-size:var(--t-xs);line-height:1.25}
 table.data thead{display:table-header-group}
 table.data thead th{position:static;padding:2pt 4pt;border-bottom:1pt solid #000;background:none}
 table.data td{padding:2pt 4pt;border-bottom:.5pt solid #ccc;overflow-wrap:anywhere}
@@ -12133,7 +12134,7 @@ cards.concat(sets).forEach(function(d){if(d.id!==target){d.open=false;sync(d)}})
 tbls.forEach(function(o){o.refresh()});filterCards();
 onHash(true);
 var was=[];
-window.addEventListener('beforeprint',function(){was=tbls.map(function(o){return o.all});tbls.forEach(function(o){o.all=true;o.refresh()})});
+window.addEventListener('beforeprint',function(){was=tbls.map(function(o){return o.all});if(document.body&&document.body.getAttribute('data-print')==='page')tbls.forEach(function(o){o.all=true;o.refresh()})});
 window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all=was[i];o.refresh()})});
 })();
 '@
@@ -12251,10 +12252,11 @@ if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(c
 if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}else if(changed&&!first)focusOn($('h2',pg))}
 window.addEventListener('hashchange',function(){route(false)});
 try{route(true)}catch(x){if(paged){paged=false;pages.forEach(function(p){p.removeAttribute('hidden')});document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
-// Print: every details element is opened and every limited table is shown in full while the page prints, and the state the reader had is restored afterwards. Print this page and Print everything
-// only set data-print on the body (the stylesheet hides the other pages in one-page mode); the browser's own Print command prints everything, with or without JavaScript.
+// Print: the details that hold a page's content are opened while it prints and the reader's state is restored afterwards (the "What this counts" definitions repeat the Appendix, so they stay shut).
+// Print this page also shows every row of the limited tables; Print everything, and the browser's own Print command, show the rows the page shows. Print this page and Print everything
+// only set data-print on the body (the stylesheet hides the other pages in one-page mode); with or without JavaScript the browser's own Print command prints every page.
 var was=[],tw=[],printing=false;
-window.addEventListener('beforeprint',function(){if(printing)return;printing=true;was=$$('details').map(function(d){return d.open});tw=$$('table[data-limit]').map(function(t){return t.classList.contains('open')});$$('details').forEach(function(d){d.open=true});$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
+window.addEventListener('beforeprint',function(){if(printing)return;printing=true;var full=!!document.body&&document.body.getAttribute('data-print')==='page';was=$$('details').map(function(d){return d.open});tw=$$('table[data-limit]').map(function(t){return t.classList.contains('open')});$$('details').forEach(function(d){if(!d.matches('details.ctl,dd.def>details'))d.open=true});if(full)$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
 function afterPrint(){if(printing){printing=false;$$('details').forEach(function(d,i){if(i<was.length)d.open=was[i]});$$('table[data-limit]').forEach(function(t,i){t.classList.toggle('open',!!tw[i]);applyLimit(t)})}if(document.body)document.body.removeAttribute('data-print')}
 window.addEventListener('afterprint',afterPrint);
 if(window.matchMedia){var pq=window.matchMedia('print'),pOff=function(e){if(!e.matches)afterPrint()};if(pq.addEventListener)pq.addEventListener('change',pOff);else if(pq.addListener)pq.addListener(pOff)}
