@@ -12180,7 +12180,9 @@ function focusOn(el){if(!el)return;if(!el.hasAttribute('tabindex'))el.tabIndex=-
 var sk=$('a.skip');if(sk)sk.addEventListener('click',function(e){var h=paged&&curPage?$('h2',curPage):null;if(h){e.preventDefault();focusOn(h);jump(h,'start',true)}});
 if(pages.length){try{paged=true;try{history.scrollRestoration='manual'}catch(x){}setPad();window.addEventListener('resize',setPad)}catch(x){paged=false;document.documentElement.classList.remove('js')}}
 // Find in page: an inactive page is hidden="until-found", so Ctrl+F finds its text, the browser fires beforematch and the page is shown the way a link shows it (the browser scrolls to the match).
-if(paged)pages.forEach(function(p){p.addEventListener('beforematch',function(){if(p===curPage)return;showPage(p);try{history.replaceState(null,'','#'+p.getAttribute('data-page'))}catch(x){}})});
+// Following a link to something on another page fires beforematch too; the page is shown, and route (on hashchange) then does the scroll and the focus the way it does for any link.
+var pending=null;
+if(paged)pages.forEach(function(p){p.addEventListener('beforematch',function(){if(p===curPage)return;var h=location.hash.slice(1),t=null;try{h=decodeURIComponent(h)}catch(x){}if(h)t=document.getElementById(h);showPage(p);if(t&&p.contains(t)){pending=p;return}try{history.replaceState(null,'','#'+p.getAttribute('data-page'))}catch(x){}})});
 if(!paged){window.addEventListener('scroll',onScroll,{passive:true});onScroll()}
 function regCount(t){var box=t.closest?t.closest('.register'):null,c=box?$('.regcount',box):null;if(!c)return;var rows=$$('tr',t.tBodies[0]),f=t.classList.contains('filtered'),n=0,i,r;for(i=0;i<rows.length;i++){r=rows[i];if(!r.hidden&&(f||!r.classList.contains('xrow')))n++}c.textContent='Showing '+n+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows')}
 function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(lim){var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}regCount(t)}
@@ -12244,7 +12246,7 @@ var el=h?document.getElementById(h):null;
 if(!paged){if(el)reveal(el,'center');return}
 var pg=el&&el.closest('.rpage');
 if(!pg){if(h&&!first)return;pg=pages[0];el=null}
-var changed=showPage(pg);
+var changed=showPage(pg)||pending===pg;pending=null;
 if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
 if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}else if(changed&&!first)focusOn($('h2',pg))}
 window.addEventListener('hashchange',function(){route(false)});
