@@ -8396,6 +8396,8 @@ $KpiInfo = @{
         Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
     'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'
         Definition = 'Cloud flows and agent flows in the inventory, in every environment.' }
+    'Makers' = @{ Group = 'Estate'; Label = 'Makers'; Basis = 'people who own at least one app, flow or agent'; Page = 'estate'
+        Definition = 'The distinct owners of the apps, flows and agents in the inventory. It is a count of people, not of assets, and the Estate page lists each one with what they own.' }
     'Unauthenticated agents' = @{ Group = 'Exposure'; Label = 'Agents that need no sign-in (published or not)'; Basis = 'of {Agents} agents, published or not'; Page = 'agents'
         Definition = 'Agents set to need no sign-in. A draft nobody can reach is not exposed, so the published count is the one to act on.' }
     'Unauthenticated agents (published)' = @{ Group = 'Exposure'; Label = 'Published agents that need no sign-in'; Basis = 'of {Agents (published)} published agents'; Page = 'agents'
