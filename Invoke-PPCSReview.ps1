@@ -11579,6 +11579,7 @@ html:not(.js) .jsonly{display:none}
 .hero .conf.red{background:#fff3c4;border-color:#f5c542;color:#4a3500}
 .hero .pill.cf{display:none}
 @media (max-width:900px){.hero .conf{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;padding:0;border:0}.hero .pill.cf{display:inline}.hero .sub .kd{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
+@media (max-width:600px){.hero{padding:var(--s-2) 0}.hero .meta{gap:0 var(--s-4)}}
 nav.top{position:sticky;top:0;z-index:30;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 10px 16px -14px rgba(20,32,46,.45)}
 html:not(.js) nav.top{position:static}
 .navmenu>summary{display:none;list-style:none;cursor:pointer}
@@ -11602,7 +11603,7 @@ nav.top .links a.on{background:var(--soft);color:var(--brand)}
 nav.top a.pg{display:inline-flex;align-items:center;gap:6px;padding:4px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);font-size:var(--t-xs);font-weight:600;text-decoration:none;color:var(--ink);white-space:nowrap}
 nav.top a.pg:hover{background:var(--soft)}
 nav.top a.pg svg{flex:none;color:var(--muted)}
-nav.top .tools{display:flex;gap:var(--s-2);padding-left:var(--s-4);border-left:1px solid var(--line)}
+nav.top .tools{display:flex;flex-wrap:wrap;gap:var(--s-2);padding-left:var(--s-4);border-left:1px solid var(--line)}
 nav.top .tool{margin:0;padding:4px var(--s-3);white-space:nowrap}
 @media (min-width:721px){
 html.js .navgroups{display:grid;grid-template-columns:repeat(5,max-content) minmax(0,1fr);column-gap:var(--s-5);row-gap:0;align-items:end;padding:0}
@@ -11611,6 +11612,8 @@ html.js nav.top a.gl{grid-row:1;padding-top:var(--s-3);padding-bottom:var(--s-2)
 html.js .navside{grid-row:1;grid-column:6;align-self:center;justify-content:flex-end;padding:var(--s-1) 0}
 html.js .navpages{grid-row:2;grid-column:1/-1;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}
 html.js .navgroup:not(.on)>.navpages,html.js .navgroup.one>.navpages{display:none}}
+@media (min-width:721px) and (max-width:1140px){
+html.js .navside{grid-row:3;grid-column:1/-1;justify-content:flex-start;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}}
 @media (min-width:1280px){.docs .dlab{display:inline}}
 @media (max-width:720px){
 nav.top{position:static}
@@ -11903,7 +11906,8 @@ nav.top .navflat .links{flex:1 1 auto}
 .fixlist+.small{margin-top:var(--s-3)}
 :where(a,button,input,select,textarea,summary,[tabindex]):focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 table.data th:focus-visible{outline-offset:-3px}
-html:not(.js) .tools{display:none}
+.tablewrap{position:relative;scroll-padding:var(--s-2)}
+nav.top .tools[hidden]{display:none}
 .printid{display:none}
 .ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:2px var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
 .ghost:hover{background:var(--soft);border-color:var(--line)}
@@ -11991,25 +11995,38 @@ a{color:#000;text-decoration:none}
 .finding{margin:0 0 3pt;padding:0;border:.5pt solid #888;border-radius:0}
 .finding:not(:has(details.ev)){break-inside:avoid}
 .finding.st-Fail>.f-top,.finding.st-Warning>.f-top{background:none}
-.f-top{padding:var(--s-1) var(--s-2);border-bottom:.5pt solid #ccc;break-after:avoid}
-.finding>:not(.f-top){margin-left:var(--s-2);margin-right:var(--s-2)}
+.f-top{flex-wrap:nowrap;align-items:baseline;gap:0 6pt;padding:2pt 5pt;border-bottom:0;break-after:avoid}
+.f-top .ft{min-width:0;font-size:var(--t-sm);line-height:1.25}
+.finding>:not(.f-top){margin-left:5pt;margin-right:5pt}
 .finding.flash{animation:none}
-.finding details{margin-top:var(--s-1)}
-.f-body p{margin:0 0 2pt}
+.f-body{gap:0 10pt;margin-top:0;font-size:var(--t-sm)}
+.f-body p{margin:0 0 1pt}.f-body p.small{font-size:var(--t-xs)}
+.lbl{margin:0;font-size:var(--t-xs);line-height:1.2}
+.finding.st-Pass .lbl,.finding.st-Info .lbl,.finding.st-Pass .why,.finding.st-Info .why,.finding.st-Pass .route,.finding.st-Info .route,.learn,.finding.st-Pass .f-meta,.finding.st-Info .f-meta{display:none}
+.finding.st-Pass:not(:has(details.ev)),.finding.st-Info:not(:has(details.ev)){display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 10pt;align-items:baseline}
+.finding.st-Pass:not(:has(details.ev))>.f-top,.finding.st-Info:not(:has(details.ev))>.f-top{grid-column:1}
+.finding.st-Pass:not(:has(details.ev))>.f-body,.finding.st-Info:not(:has(details.ev))>.f-body{grid-column:2;margin:0;padding:2pt 5pt 2pt 0}
+.f-meta{margin:1pt 0 2pt;font-size:var(--t-xs);line-height:1.25}
+.finding details{margin-top:2pt}.finding details>summary{font-size:var(--t-xs);font-weight:650}
+details.area>summary{padding:3pt 0}.areabody{gap:0;padding:0 0 3pt}details.area>.why{margin:0 0 3pt}
 .chip{padding:0 4pt;border:.5pt solid #777}
 .sev-Critical,.r-Critical{border:1.25pt solid #000;color:#000;font-weight:800}
 .callout,.note,.accnote,.related,.disclaimer,.empty{border:.5pt solid #888;border-radius:0;padding:var(--s-1) var(--s-2)}
 .tablewrap{margin-top:var(--s-1);overflow:visible}
 table.data{font-size:var(--t-xs);line-height:1.25}
 table.data thead{display:table-header-group}
-table.data thead th{position:static;padding:2pt 4pt;border-bottom:1pt solid #000;background:none}
-table.data td{padding:2pt 4pt;border-bottom:.5pt solid #ccc;overflow-wrap:anywhere}
+table.data thead th{position:static;padding:1pt 2.5pt;border-bottom:1pt solid #000;background:none}
+table.data td{padding:1pt 2.5pt;border-bottom:.5pt solid #ccc;overflow-wrap:break-word}
+table.data td.wide{overflow-wrap:anywhere}
 table.data td:first-child,table.data th:first-child,table.data td.wide,table.data td.barcell{min-width:0;max-width:none}
 table.data tr{break-inside:avoid}
 table.data tr.xrow{display:table-row}
 table.data tbody tr:hover td{background:none}
 html.js table.sortable thead th:after{display:none}
-.finding table.data{font-size:var(--t-xs)}
+.finding .tablewrap{margin:1pt 0 2pt}.finding p.small{margin:1pt 0;font-size:var(--t-xs)}
+button.more{display:block!important;margin:0;padding:0;border:0;background:none;color:#333;font:0/0 serif}
+button.more:after{content:"Showing the first rows only. All " attr(data-more) " " attr(data-label) " are in the report on screen.";font:italic var(--t-xs)/1.3 var(--font-ui)}
+button.more[hidden],.tablewrap:has(table.open)+button.more{display:none!important}
 footer.page{width:auto;max-width:none;margin:var(--s-5) 0 0;padding:var(--s-3) 0 0;border-top:.5pt solid #777;break-inside:avoid}
 .aboutcard{margin:0}.aboutcard .about-body{gap:var(--s-2)}}
 '@
@@ -12266,6 +12283,8 @@ if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal()
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
 ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
 var pp=$('#printPageBtn'),pb=$('#printBtn');
+// The header tools need JavaScript: they are hidden in the markup and shown here.
+$$('.tools[hidden]').forEach(function(t){t.hidden=false});
 if(pp)pp.addEventListener('click',function(){printAs('page')});
 if(pb)pb.addEventListener('click',function(){printAs('all')});
 // A document that is one page (the executive overview, the drift report) has a single Print.
@@ -13876,7 +13895,7 @@ function Get-HtmlNavBar {
         $docLinks = (@($docs | ForEach-Object { "<a class='pg' href='$($_[0])' title='Opens another file in this folder'>$docIcon$(Format-Html $_[1])<span class='sr'> (opens another file)</span></a>" })) -join ''
         $docsHtml = "<div class='docs' role='group' aria-label='Related documents'><span class='dlab'>Related documents</span>$docLinks</div>"
     }
-    $tools = "<div class='tools jsonly'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printPageBtn'>Print this page</button><button type='button' class='tool' id='printBtn'>Print everything</button></div>"
+    $tools = "<div class='tools' hidden><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printPageBtn'>Print this page</button><button type='button' class='tool' id='printBtn'>Print everything</button></div>"
     $grouped = @($topics | Where-Object { @($_).Count -ge 3 -and [string]$_[2] })
     if ($grouped.Count -gt 0) {
         $groups = ''
@@ -15540,7 +15559,7 @@ function Get-HtmlFindings {
     $all = @($script:Findings)
     $c = $M.Overall.Counts
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<section class='panel' id='findings'><h2>All findings</h2><p class='lead'>Every automated result with its evidence, grouped by assessment area and ordered by priority. Select an area to open it, or use Expand all. Filters combine; search also looks inside evidence tables. Select the # next to a title to copy a link to it.</p>$(Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') }))<div class='filters'>")
+    [void]$sb.Append("<section class='panel' id='findings'><h2>All findings</h2><p class='lead'>Every automated result with its evidence, grouped by assessment area and ordered by priority. Select an area to open it, or use Expand all. Filters combine; search also looks inside evidence tables. Copy link copies the address of a finding, and Copy as ticket copies it as plain text for a ticket.</p>$(Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') }))<div class='filters'>")
     [void]$sb.Append("<div><label>Status</label><button type='button' class='chipbtn on' data-k='status' data-v='all'>All <span>$($all.Count)</span></button>")
     foreach ($p in @(@('Fail', 'Fail'), @('Warning', 'Warning'), @('Unavailable', 'Not verified'), @('Accepted', 'Accepted risk'), @('Pass', 'Pass'), @('Info', 'Info'))) { if ($p[0] -eq 'Accepted' -and [int]$c['Accepted'] -eq 0) { continue }; [void]$sb.Append("<button type='button' class='chipbtn' data-k='status' data-v='$($p[0])'>$($p[1]) <span>$($c[$p[0]])</span></button>") }
     [void]$sb.Append("</div><div><label>Severity</label><button type='button' class='chipbtn on' data-k='sev' data-v='all'>All</button>")
