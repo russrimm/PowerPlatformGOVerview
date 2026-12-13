@@ -9124,6 +9124,8 @@ $KpiInfo = @{
         Definition = 'Agents that were published at least once, so people can reach them.' }
     'Agents (not published)' = @{ Group = 'Estate'; Label = 'Agents never published'; Basis = 'of {Agents} agents'; Page = 'agents'
         Definition = 'Agents that were never published (drafts).' }
+    'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents; an agent that does not report one counts as without'; Page = 'agents'
+        Definition = 'Agents that report a Microsoft Entra Agent ID, an identity of their own that Conditional Access and access reviews can see. A preview field: an agent that does not report it may still have one.' }
     'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
         Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
     'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'
