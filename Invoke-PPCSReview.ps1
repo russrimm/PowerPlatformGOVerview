@@ -10151,16 +10151,32 @@ function Get-SpendUnitName {
     return 'units'
 }
 
-# "1,234.5 GB" or "40 units": one capacity amount with its unit.
+# "1,234.5 GB" or "40 units": one capacity amount with its unit; -NoUnit leaves the unit out for a table that has a column of its own for it. A size above zero that rounds to 0.00 GB
+# reads "<0.01", never zero. The page, Word and the deck all use this one function, so one number reads the same in every file.
 function Format-SpendQuantity {
+    param($Value, [string]$Units, [switch]$NoUnit)
+    $n = ConvertTo-SpendNumber $Value
+    if ($null -eq $n) { return 'Not read' }
+    $a = Get-SpendAmount $n $Units
+    if ($Units -eq 'MB' -and $n -gt 0 -and $a -eq 0) { $text = '<0.01' }
+    else {
+        $dec = 0
+        if ($Units -eq 'MB') { $dec = if ($a -ne 0 -and [math]::Abs($a) -lt 10) { 2 } else { 1 } }
+        elseif ($a -ne [math]::Floor($a)) { $dec = 2 }
+        $text = Format-SpendNumber $a $dec
+    }
+    $u = if ($NoUnit) { '' } else { Get-SpendUnitName $Units }
+    return ($text + $(if ($u) { " $u" } else { '' }))
+}
+
+# A capacity amount for a table cell that sorts as a number: the number of Get-SpendAmount (the cell says Not read when it is $null), or the text <0.01 for a size above zero that
+# rounds to nothing, so an amount that exists is never shown as 0.
+function Get-SpendCell {
     param($Value, [string]$Units)
-    $a = Get-SpendAmount $Value $Units
-    if ($null -eq $a) { return 'Not read' }
-    $dec = 0
-    if ($Units -eq 'MB') { $dec = if ($a -ne 0 -and [math]::Abs($a) -lt 10) { 2 } else { 1 } }
-    elseif ($a -ne [math]::Floor($a)) { $dec = 2 }
-    $u = Get-SpendUnitName $Units
-    return ((Format-SpendNumber $a $dec) + $(if ($u) { " $u" } else { '' }))
+    $n = ConvertTo-SpendNumber $Value
+    if ($null -eq $n) { return $null }
+    if ($Units -eq 'MB' -and $n -gt 0 -and (Get-SpendAmount $n $Units) -eq 0) { return '<0.01' }
+    return (Get-SpendAmount $n $Units)
 }
 
 # The plain name of a capacity type. The three Dataverse storage types have a fixed name; any other type is the service's own name split into words.
@@ -10782,6 +10798,16 @@ function Format-SpendYesNo {
     return 'No'
 }
 
+# A size in megabytes as gigabytes for a CSV column: two decimals, or four for a size above zero that two decimals would write as 0. $null for any other unit or a value that was not read.
+function Get-SpendGb {
+    param($Value, [string]$Units)
+    $n = ConvertTo-SpendNumber $Value
+    if ($Units -ne 'MB' -or $null -eq $n) { return $null }
+    $g = [math]::Round($n / 1024.0, 2)
+    if ($g -eq 0 -and $n -gt 0) { return [math]::Round($n / 1024.0, 4) }
+    return $g
+}
+
 # The rows of the CSV files, by file. A number that was not read is an empty cell (never zero); the State and Note columns say why. Credits are exact to two decimals here, while the page
 # shows whole credits.
 function Get-SpendCsvRow {
@@ -10791,16 +10817,15 @@ function Get-SpendCsvRow {
     if ($cap.State -eq 'Read') {
         $rows = New-Object System.Collections.ArrayList
         foreach ($r in $cap.Row) {
-            $gb = { param($v) if ($r.Units -eq 'MB' -and $null -ne $v) { [math]::Round($v / 1024.0, 2) } else { $null } }
             [void]$rows.Add([pscustomobject][ordered]@{
                     Kind = 'Capacity type'; CapacityType = $r.Type; Capacity = $r.Label; Source = ''; Units = $r.Units; Total = $r.Total; Used = $r.Used; PercentUsed = $r.Percent; Over = $r.Over
-                    TotalGB = (& $gb $r.Total); UsedGB = (& $gb $r.Used); OverGB = (& $gb $r.Over); ServiceStatus = $r.ServiceStatus; State = $r.State; NextLifecycle = ''; Note = $r.Note
+                    TotalGB = (Get-SpendGb $r.Total $r.Units); UsedGB = (Get-SpendGb $r.Used $r.Units); OverGB = (Get-SpendGb $r.Over $r.Units); ServiceStatus = $r.ServiceStatus; State = $r.State; NextLifecycle = ''; Note = $r.Note
                 })
         }
         foreach ($x in $cap.Source) {
             [void]$rows.Add([pscustomobject][ordered]@{
                     Kind = 'Entitlement source'; CapacityType = $x.Type; Capacity = $x.Label; Source = $x.Source; Units = $x.Units; Total = $x.Total; Used = $null; PercentUsed = $null; Over = $null
-                    TotalGB = $(if ($x.Units -eq 'MB' -and $null -ne $x.Total) { [math]::Round($x.Total / 1024.0, 2) } else { $null }); UsedGB = $null; OverGB = $null; ServiceStatus = ''; State = ''; NextLifecycle = (Format-SpendDate $x.NextLifecycle)
+                    TotalGB = (Get-SpendGb $x.Total $x.Units); UsedGB = $null; OverGB = $null; ServiceStatus = ''; State = ''; NextLifecycle = (Format-SpendDate $x.NextLifecycle)
                     Note = 'Part of the total of this capacity type; the date is when the latest of the licenses behind it ends or changes state.'
                 })
         }
@@ -14345,8 +14370,8 @@ function Get-HtmlSpendCapacity {
     $view = @($cap.Row | ForEach-Object {
             $word = if ($_.State -eq 'No rule') { 'No entitlement' } else { '' }
             [pscustomobject]@{
-                Capacity = $_.Label; Unit = (Get-SpendUnitName $_.Units); Used = (Get-SpendAmount $_.Used $_.Units); Total = (Get-SpendAmount $_.Total $_.Units); UsedBar = (Format-SpendBar $_.Percent)
-                Over = $(if ($null -ne $_.Over) { Get-SpendAmount $_.Over $_.Units } else { $null }); ServiceStatus = (Get-ColumnLabel $_.ServiceStatus); State = (Format-SpendState $_.State $word)
+                Capacity = $_.Label; Unit = (Get-SpendUnitName $_.Units); Used = (Get-SpendCell $_.Used $_.Units); Total = (Get-SpendCell $_.Total $_.Units); UsedBar = (Format-SpendBar $_.Percent)
+                Over = (Get-SpendCell $_.Over $_.Units); ServiceStatus = (Get-ColumnLabel $_.ServiceStatus); State = (Format-SpendState $_.State $word)
             }
         })
     [void]$sb.Append((Get-HtmlRegister -Id 'spend-capacity-register' -Rows $view -Columns @('Capacity', 'Unit', 'Used', 'Total', 'UsedBar', 'Over', 'ServiceStatus', 'State') -HtmlColumns @('UsedBar', 'State') -Labels @{ UsedBar = 'Used of total'; Over = 'Over by'; ServiceStatus = 'Service status' } `
@@ -14357,7 +14382,7 @@ function Get-HtmlSpendCapacity {
     [void]$notes.Add('Sizes the service reports in megabytes are shown in gigabytes (GB = MB / 1,024). Over by is what a type uses beyond its own total. Capacity is read for the whole tenant: the storage use of single environments is not read by this review.')
     [void]$sb.Append("<p class='small'>$(Format-Html ($notes -join ' '))</p>")
     if (@($cap.Source).Count -gt 0) {
-        $src = @($cap.Source | ForEach-Object { [pscustomobject]@{ Capacity = $_.Label; Source = $_.Source; Unit = (Get-SpendUnitName $_.Units); Amount = (Get-SpendAmount $_.Total $_.Units); NextChange = (Format-SpendDate $_.NextLifecycle) } })
+        $src = @($cap.Source | ForEach-Object { [pscustomobject]@{ Capacity = $_.Label; Source = $_.Source; Unit = (Get-SpendUnitName $_.Units); Amount = (Get-SpendCell $_.Total $_.Units); NextChange = (Format-SpendDate $_.NextLifecycle) } })
         [void]$sb.Append((Get-HtmlSpendDisclosure "Where each total comes from ($(@($src).Count))" "<p class='small'>The parts that add up to a capacity type: the base entitlement, what each license adds and what was bought as an add-on. Next change is when the latest license behind a part ends or changes state, if the service returned it.</p>$(Format-HtmlTable -Rows $src -Columns @('Capacity', 'Source', 'Unit', 'Amount', 'NextChange') -NotRead @{ NextChange = 'The service returned no date for this part.' } -Labels @{ NextChange = 'Next change' })"))
     }
     $ent = $M.Entitlement
@@ -17216,16 +17241,6 @@ function Get-DocxSpendMore {
     return (Get-DocxText "Showing $Shown of $Total rows.$more" -Style 'Small')
 }
 
-# One capacity amount without its unit (the unit has its own column), or Not read.
-function Format-DocxSpendAmount {
-    param($Value, [string]$Units)
-    $a = Get-SpendAmount $Value $Units
-    if ($null -eq $a) { return 'Not read' }
-    $dec = 0
-    if ($Units -eq 'MB') { $dec = 1 } elseif ($a -ne [math]::Floor($a)) { $dec = 2 }
-    return (Format-SpendNumber $a $dec)
-}
-
 function Format-DocxSpendDate {
     param($Value)
     $d = Format-SpendDate $Value
@@ -17244,9 +17259,9 @@ function Get-DocxSpendCapacity {
     $rows = @(foreach ($r in @($cap.Row)) {
             $unit = Get-SpendUnitName $r.Units
             $pct = if ($null -ne $r.Percent) { "$(Format-SpendNumber $r.Percent 1)%" } else { 'Not read' }
-            $over = if ($null -ne $r.Over) { Format-DocxSpendAmount $r.Over $r.Units } else { 'Not read' }
+            $over = if ($null -ne $r.Over) { Format-SpendQuantity $r.Over $r.Units -NoUnit } else { 'Not read' }
             $status = if ($r.ServiceStatus) { Get-ColumnLabel $r.ServiceStatus } else { 'Not read' }
-            , @(@{ Text = $r.Label; Bold = $true; Max = 60 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-DocxSpendAmount $r.Used $r.Units); Align = 'right' }, @{ Text = (Format-DocxSpendAmount $r.Total $r.Units); Align = 'right' }, @{ Text = $pct; Align = 'right' }, @{ Text = $over; Align = 'right' }, $status, (Get-DocxSpendState $r.State $(if ($r.State -eq 'No rule') { 'No entitlement' } else { '' })))
+            , @(@{ Text = $r.Label; Bold = $true; Max = 60 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-SpendQuantity $r.Used $r.Units -NoUnit); Align = 'right' }, @{ Text = (Format-SpendQuantity $r.Total $r.Units -NoUnit); Align = 'right' }, @{ Text = $pct; Align = 'right' }, @{ Text = $over; Align = 'right' }, $status, (Get-DocxSpendState $r.State $(if ($r.State -eq 'No rule') { 'No entitlement' } else { '' })))
         })
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Capacity'; Width = 2400 }, @{ Title = 'Unit'; Width = 650 }, @{ Title = 'Used'; Width = 1050; Align = 'right' }, @{ Title = 'Total'; Width = 1050; Align = 'right' }, @{ Title = 'Used of total'; Width = 1000; Align = 'right' }, @{ Title = 'Over by'; Width = 1000; Align = 'right' }, @{ Title = 'Service status'; Width = 1500 }, @{ Title = 'State'; Width = 1430 }) -Rows $rows -Caption 'Capacity by type' -Description 'Each capacity type with its use, its total, the share used, how far it is over its own total, the status the service reports and the state.'))
     $notes = New-Object System.Collections.ArrayList
@@ -17257,7 +17272,7 @@ function Get-DocxSpendCapacity {
     if (@($cap.Source).Count -gt 0) {
         $srcRows = @(foreach ($x in @($cap.Source | Select-Object -First 30)) {
                 $unit = Get-SpendUnitName $x.Units
-                , @(@{ Text = $x.Label; Max = 60 }, @{ Text = $x.Source; Max = 30 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-DocxSpendAmount $x.Total $x.Units); Align = 'right' }, (Format-DocxSpendDate $x.NextLifecycle))
+                , @(@{ Text = $x.Label; Max = 60 }, @{ Text = $x.Source; Max = 30 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-SpendQuantity $x.Total $x.Units -NoUnit); Align = 'right' }, (Format-DocxSpendDate $x.NextLifecycle))
             })
         [void]$sb.Append((Get-DocxHeading "Where each total comes from ($(@($cap.Source).Count))" 3))
         [void]$sb.Append((Get-DocxText 'The parts that add up to a capacity type: the base entitlement, what each license adds and what was bought as an add-on. Next change is when the latest license behind a part ends or changes state, if the service returned it.' -Style 'Small' -KeepNext))
@@ -18886,7 +18901,7 @@ function Add-PptxSpendSlide {
         $shapes += Get-PptxShape -X 0.55 -Y 3.45 -W 12.23 -H 0.9 -Name 'No capacity types' -Paras (Get-PptxText 'The service returned no capacity types, so nothing is shown instead of a zero.' -Size 14 -Color $oc.Ink) -TextBox -Inset 0
     }
     else {
-        $qty = { param($v, $u) $a = Format-DocxSpendAmount $v $u; $unit = Get-SpendUnitName $u; if ($a -eq 'Not read') { $a } elseif ($unit) { "$a $unit" } else { $a } }
+        $qty = { param($v, $u) Format-SpendQuantity $v $u }
         $caps = @($cap.Row | Select-Object -First 6)
         $shown = $caps.Count
         $rows = @(foreach ($c in $caps) {

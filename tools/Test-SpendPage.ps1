@@ -801,6 +801,50 @@ Assert-That ($sumRows.Count -eq 2 -and $spendRows.Count -eq 1 -and $spendRows[0]
 $wordRow = Get-OfficeRowText (Get-OfficeXml (Join-Path $dirC 'report.docx')) 'Dataverse capacity: highest use'
 Assert-That ($null -ne $wordRow -and $wordRow[-1] -eq 'Watch' -and $wordRow[1] -eq '93%') "report.docx: the key numbers should say Watch for 93 percent (found '$($wordRow -join ' | ')')."
 
+# ---- 10: one number reads the same in the page, the CSV file, the Word report and the deck
+function Get-HtmlRowText {
+    param([string]$Html, [string]$Marker)
+    foreach ($m in [regex]::Matches($Html, '(?s)<tr>(.*?)</tr>')) {
+        $cells = @([regex]::Matches($m.Groups[1].Value, '(?s)<t[dh][^>]*>(.*?)</t[dh]>') | ForEach-Object { [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($_.Groups[1].Value, '<[^>]*>', '')).Trim()) })
+        if ($cells.Count -gt 0 -and $cells[0] -eq $Marker) { return , $cells }
+    }
+    return $null
+}
+# Log: 30 MB used of 22 MB (8 MB over). File: 1,027 MB used of 1,024 MB (3 MB over, less than 0.01 GB). Database: 1,262,000 MB used of 1,126,400 MB.
+Initialize-ReportState -Setup { Set-CapacityRoute @((New-CapacityType Database 1126400 1262000 NotAvailable), (New-CapacityType File 1024 1027 NotAvailable), (New-CapacityType Log 22 30 NotAvailable)) }
+$dirQ = Join-Path $root 'one-number'
+New-Item -ItemType Directory -Force -Path $dirQ | Out-Null
+$htmlQ = [System.IO.File]::ReadAllText((Write-Report -Dir $dirQ -Started (Get-Date)))
+$docxQ = Get-OfficeXml (Join-Path $dirQ 'report.docx')
+$pptxQ = Get-OfficeXml (Join-Path $dirQ 'report.pptx')
+$csvQ = @((Read-CsvCells (Join-Path $dirQ 'capacity.csv')).Rows | Where-Object { $_.Kind -eq 'Capacity type' })
+$logCsv = @($csvQ | Where-Object CapacityType -eq 'Log')[0]
+$fileCsv = @($csvQ | Where-Object CapacityType -eq 'File')[0]
+$dbCsv = @($csvQ | Where-Object CapacityType -eq 'Database')[0]
+$logHtml = Get-HtmlRowText $htmlQ 'Dataverse log'
+$logDocx = Get-OfficeRowText $docxQ 'Dataverse log'
+$logPptx = Get-OfficeRowText $pptxQ 'Dataverse log'
+Assert-That ($null -ne $logHtml -and $null -ne $logDocx -and $null -ne $logPptx -and $null -ne $logCsv) 'The Log row should be in the page, the Word report, the deck and capacity.csv.'
+# 30 MB used, 22 MB total, 8 MB over: 0.03, 0.02 and 0.01 GB everywhere, never 0.0
+Assert-That ($logHtml[2] -eq '0.03' -and [double]$logCsv.UsedGB -eq 0.03 -and $logDocx[2] -eq '0.03' -and $logPptx[1] -eq '0.03 GB') "30 MB used should read 0.03 GB in the page, the CSV, Word and the deck (found $($logHtml[2]), $($logCsv.UsedGB), $($logDocx[2]), $($logPptx[1]))."
+Assert-That ($logHtml[3] -eq '0.02' -and [double]$logCsv.TotalGB -eq 0.02 -and $logDocx[3] -eq '0.02' -and $logPptx[2] -eq '0.02 GB') "22 MB total should read 0.02 GB everywhere (found $($logHtml[3]), $($logCsv.TotalGB), $($logDocx[3]), $($logPptx[2]))."
+Assert-That ($logHtml[5] -eq '0.01' -and [double]$logCsv.OverGB -eq 0.01 -and $logDocx[5] -eq '0.01' -and $logPptx[4] -eq '0.01 GB') "An 8 MB overage should read 0.01 GB everywhere, never 0.0 next to Needs action (found $($logHtml[5]), $($logCsv.OverGB), $($logDocx[5]), $($logPptx[4]))."
+$ledgerWord = Get-OfficeRowText $docxQ 'Highest Dataverse storage use (log)'
+$ledgerHtml = @(Get-LedgerRowText $htmlQ 'Highest Dataverse storage use (log)')
+Assert-That ($ledgerHtml.Count -eq 1 -and $ledgerHtml[0].Basis -like '0.03 GB of 0.02 GB used; 0.01 GB over.*' -and $null -ne $ledgerWord -and $ledgerWord[2] -like '0.03 GB of 0.02 GB used; 0.01 GB over.*') "The headline should give the same sizes in the page and in Word (found '$($ledgerHtml[0].Basis)' and '$($ledgerWord[2])')."
+# 3 MB over is less than 0.01 GB: it is never printed as zero
+$fileHtml = Get-HtmlRowText $htmlQ 'Dataverse file'
+$fileDocx = Get-OfficeRowText $docxQ 'Dataverse file'
+$filePptx = Get-OfficeRowText $pptxQ 'Dataverse file'
+Assert-That ($fileHtml[5] -eq '<0.01' -and $fileDocx[5] -eq '<0.01' -and $filePptx[4] -eq '<0.01 GB') "A 3 MB overage should read less than 0.01 GB in the page, Word and the deck, never 0 (found $($fileHtml[5]), $($fileDocx[5]), $($filePptx[4]))."
+Assert-That ([double]$fileCsv.Over -eq 3 -and [double]$fileCsv.OverGB -gt 0 -and [double]$fileCsv.OverGB -lt 0.01) "capacity.csv should keep a 3 MB overage above zero in the GB column (found '$($fileCsv.OverGB)')."
+# a size of 10 GB or more has one decimal in Word and the deck, the same as the headline; the page and the CSV keep two
+$dbHtml = Get-HtmlRowText $htmlQ 'Dataverse database'
+$dbDocx = Get-OfficeRowText $docxQ 'Dataverse database'
+$dbPptx = Get-OfficeRowText $pptxQ 'Dataverse database'
+Assert-That ($dbDocx[2] -eq '1,232.4' -and $dbPptx[1] -eq '1,232.4 GB' -and [math]::Round([double]$dbHtml[2], 1) -eq 1232.4 -and [math]::Round([double]$dbCsv.UsedGB, 1) -eq 1232.4) "1,262,000 MB should be 1,232.4 GB in every file (found $($dbHtml[2]), $($dbCsv.UsedGB), $($dbDocx[2]), $($dbPptx[1]))."
+Assert-That ($dbDocx[5] -eq '132.4' -and $dbPptx[4] -eq '132.4 GB') "135,600 MB over should be 132.4 GB in Word and the deck (found $($dbDocx[5]), $($dbPptx[4]))."
+
 # ---- 13: a large tenant: thousands of environments with entitlement rows, and a credit usage report of tens of thousands of rows
 $envCount = if ($Full) { 5000 } else { 2000 }
 $reportRows = if ($Full) { 200000 } else { 40000 }
