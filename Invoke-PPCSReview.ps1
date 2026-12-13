@@ -10984,13 +10984,35 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .stack{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line)}
 .stack i{display:block}
 .sechead{display:flex;align-items:baseline;gap:var(--s-3);margin:var(--s-7) 0 var(--s-3)}.sechead h3{margin:0}.sechead span{color:var(--muted);font-size:var(--t-xs)}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(22rem,100%),1fr));gap:var(--s-4)}
-.acard{display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-4);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card)}
-.acard .h{display:flex;gap:var(--s-2);align-items:flex-start;justify-content:space-between}.acard .h b{font-size:var(--t-base)}
-.acard .num{display:inline-block;min-width:1.5rem;margin-right:var(--s-1);color:var(--muted);font-weight:650}
-.acard .counts{font-size:var(--t-xs);color:var(--muted)}.acard p{margin:0;font-size:var(--t-xs);color:var(--muted)}
-.acard .state{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);margin-top:auto;font-size:var(--t-xs)}
-.acard a.go{font-size:var(--t-xs);font-weight:600;text-decoration:none}
+.sc-tally{margin:0 0 var(--s-1);font-size:var(--t-sm);color:var(--muted)}.sc-tally b{color:var(--ink)}
+.sc-key{margin:0;max-width:68ch;font-size:var(--t-xs);color:var(--muted)}
+.sc-tools{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-2) var(--s-5);margin:var(--s-6) 0 var(--s-3)}.sc-tools .sc-h{margin:0}
+.sc-sort{display:none;flex-wrap:wrap;align-items:center}@media screen{.sc-sort{display:flex}}.sc-sort .k{margin-right:var(--s-1);font-size:var(--t-xs);font-weight:650;color:var(--muted)}
+.scledger{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(5,4.25rem)}.scledger.sc-acc{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(6,4.25rem)}
+.sc-head{display:none}
+.sc-list{margin:0;padding:0;list-style:none}
+.sc-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2) var(--s-4);padding:var(--s-4) 0;border-top:1px solid var(--line);break-inside:avoid}.sc-row:last-child{border-bottom:1px solid var(--line)}
+.sc-row p{margin:0}
+.sc-area{grid-column:1;grid-row:1;min-width:0}
+.sc-name{font-size:var(--t-base);font-weight:650;line-height:1.3}.sc-num{display:inline-block;min-width:1.75rem;color:var(--muted)}
+.sc-row .sc-sub{margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted)}
+.sc-score{grid-column:2;grid-row:1;display:flex;flex-direction:column;align-items:flex-end;text-align:right}
+.sc-score b{font-size:var(--t-md);font-weight:700;line-height:1.2}.sc-score b small{font-size:var(--t-sm);font-weight:650}
+.sc-score .bandtxt{font-size:var(--t-xs);font-weight:650}.sc-held{font-size:var(--t-xs);color:var(--muted)}
+.sc-meter{grid-column:1/-1;max-width:22rem}
+.sc-counts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4)}
+.sc-n{font-size:var(--t-sm)}.sc-n b{font-weight:700}.sc-n.z{color:var(--muted)}.sc-n.z b{font-weight:500}
+.sc-gap,.sc-owner{grid-column:1/-1;max-width:80ch;font-size:var(--t-sm)}.sc-gap a{font-weight:600}
+.sc-owner{font-size:var(--t-xs);color:var(--muted)}.sc-k{font-weight:650;color:var(--ink)}
+@media (min-width:1101px){
+.sc-w{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sc-head{display:grid;grid-template-columns:var(--sc-cols);column-gap:var(--s-3);align-items:end;padding:var(--s-2) 0;border-bottom:2px solid var(--ink);font-size:var(--t-xs);font-weight:650;color:var(--muted)}
+.sc-hscale{position:relative;display:block;padding-bottom:var(--s-4)}.sc-ticks i{position:absolute;bottom:0;transform:translateX(-50%);font-style:normal;font-weight:500}
+.sc-row{grid-template-columns:var(--sc-cols);column-gap:var(--s-3);align-items:center}
+.sc-meter{grid-column:2;grid-row:1}
+.sc-score{grid-column:3;grid-row:1;align-items:flex-start;text-align:left}
+.sc-counts{display:contents}.sc-n{grid-row:1}
+.sc-gap{grid-column:1/4;grid-row:2}.sc-owner{grid-column:4/-1;grid-row:2}}
 .road{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s-5)}
 @media (max-width:1100px){.road{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:720px){.road{grid-template-columns:minmax(0,1fr)}}
 .rcol{padding-top:var(--s-3);border-top:1px solid var(--line)}
@@ -11363,6 +11385,10 @@ var num=/^-?\d+(\.\d+)?$/;var key=function(r){var c=r.cells[i];if(!c)return '';v
 rows.sort(function(a,b){var x=key(a),y=key(b),r;if(num.test(x)&&num.test(y))r=parseFloat(x)-parseFloat(y);else r=x.localeCompare(y,undefined,{numeric:true,sensitivity:'base'});return dir==='ascending'?r:-r});
 rows.forEach(function(r){tb.appendChild(r)});applyLimit(t)}
 $$('table.sortable').forEach(function(t){$$('th',t).forEach(function(th,i){th.tabIndex=0;th.addEventListener('click',function(){sortTable(t,i,th)});th.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();sortTable(t,i,th)}})})});
+var scl=$('#sc-list');if(scl){var scb=$$('button[data-sc-sort]'),scs=$('#sc-status'),scw={score:'score, lowest first',order:'area order',name:'name'},
+scBy={score:function(a,b){return a.getAttribute('data-rank')-b.getAttribute('data-rank')},order:function(a,b){return a.getAttribute('data-area')-b.getAttribute('data-area')},name:function(a,b){return a.getAttribute('data-name').localeCompare(b.getAttribute('data-name'),undefined,{sensitivity:'base'})}};
+function scSort(k){var by=scBy[k];if(!by)return;$$('li.sc-row',scl).sort(by).forEach(function(r){scl.appendChild(r)});scb.forEach(function(b){var on=b.getAttribute('data-sc-sort')===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',on?'true':'false')});if(scs)scs.textContent='Areas sorted by '+scw[k]}
+scb.forEach(function(b){b.addEventListener('click',function(){scSort(b.getAttribute('data-sc-sort'))})})}
 $$('button.more').forEach(function(b){b.addEventListener('click',function(){var t=b.previousElementSibling&&b.previousElementSibling.querySelector('table');if(!t)return;var open=t.classList.toggle('open');applyLimit(t);b.textContent=open?'Show fewer':'Show all '+b.getAttribute('data-more')+' '+(b.getAttribute('data-label')||'rows')})});
 var state={status:'all',sev:'all',area:'all',owner:'all',q:''};
 function applyFilters(){var filtered=state.status!=='all'||state.sev!=='all'||state.area!=='all'||state.owner!=='all'||state.q!=='';
@@ -11564,6 +11590,7 @@ function Get-HtmlBand {
     param($Score, [switch]$Compact, [switch]$Brief, [string]$Label = 'Maturity')
     $cls = if ($Compact) { 'band compact' } else { 'band' }
     $levels = 'At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above'
+    $keyText = if ($Brief) { '' } else { " Bands: $levels." }
     if ($null -eq $Score -or "$Score" -eq '') {
         return "<div class='$cls none' role='img' aria-label='$(Format-Html $Label): not scored, no automated check returned a result.$keyText'><div class='bnone'>Not scored</div></div>"
     }
@@ -11590,7 +11617,6 @@ function Format-DonutSvg {
     $offset = 0.0
     foreach ($s in $map.Keys) {
         $n = [int]$Counts[$s]
-    $keyText = if ($Brief) { '' } else { " Bands: $levels." }
         if ($n -le 0 -or $Total -le 0) { continue }
         $len = [math]::Round($circ * $n / $Total, 2)
         $gap = [math]::Round($circ - $len, 2)
@@ -13435,36 +13461,85 @@ function Get-HtmlAcceptedRisk {
     return $sb.ToString()
 }
 
+# The Scorecard is one ranked ledger of the assessment areas, lowest score first and an area with no score last. Each row says where the area sits on the shared 0 to 100 scale, its score, how many
+# checks fail, are partly met, pass or could not be verified, the biggest open gap and the role best placed to fix it. The rows read in this order without JavaScript; the script only adds the sort
+# control, which reorders the rows by the numbers written here (data-rank, data-area, data-name). Everything the old cards showed is still here: the count of every status, the link to the findings of
+# the area, the manual checks of an area with no score, the Data policies link, and the score of each section.
 function Get-HtmlScorecard {
     param($M)
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<section class='panel' id='scorecard'><h2>Scorecard by assessment area</h2><p class='lead'>Each area is scored from its automated checks and placed in a maturity band. Areas with a Critical gap are held at Developing. Select an area to see its findings.</p>")
-    foreach ($sec in $SectionOrder) {
-        $as = @($M.Areas | Where-Object { $_.Section -eq $sec })
-        if ($as.Count -eq 0) { continue }
-        $topics = @($as | ForEach-Object { $_.Topic })
-        $secF = @($script:Findings | Where-Object { $topics -contains $_.Topic })
-        $secScore = Get-MaturityScore $secF
-        $secBand = Get-MaturityBand $secScore @($secF | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'Critical' }).Count
-        $secTxt = if ($null -ne $secScore) { "$($secBand.Name), $secScore%" } else { 'no scored checks' }
-        [void]$sb.Append("<div class='sechead'><h3>$(Format-Html $sec)</h3><span>$(Format-Html $secTxt)</span></div><div class='cards'>")
-        foreach ($a in $as) {
-            $scored = ($null -ne $a.Score)
-            $chip = if ($scored) { "<span class='chip bd'>$(Format-Html $a.Band) $($a.Score)%</span>" } else { "<span class='chip s-Manual'>Not scored</span>" }
-            $counts = "$($a.Fail) fail &middot; $($a.Warning) warning &middot; $($a.Pass) pass &middot; $($a.Info) info &middot; $($a.Unavailable) not verified$(if ([int]$a.Accepted -gt 0) { " &middot; $($a.Accepted) accepted" })"
-            $link = if ($a.Total -gt 0) { "<a class='go' href='#area-$($a.Topic)'>View $(Get-PluralText $a.Total 'finding')</a>" } else { "<span class='small'>No automated checks.</span>" }
-            # An area with no score has nothing to rate: its bar is hatched and the way forward is its manual checks, never a full bar of Info findings.
-            if (-not $scored) {
-                $open = @($M.Manual | Where-Object { [int]$_.Topic -eq [int]$a.Topic }).Count
-                if ($open -gt 0) { $link += " <a class='go' href='#manual'>$(Get-PluralText $open 'manual check') open</a>" }
-            }
-            if ($a.Topic -eq 4 -and $script:PolicyModel) { $link += " <a class='go' href='#policies'>Open the Data policies page</a>" }
-            [void]$sb.Append("<div class='acard b-$($a.BandKey)'><div class='h'><b><span class='num'>$($a.Topic)</span>$(Format-Html $a.Name)</b>$chip</div>$(Get-HtmlBand -Score $a.Score -Compact)<div class='counts'>$counts</div><p>$(Format-Html $a.Why)</p><div class='state'>$link</div></div>")
-        }
-        [void]$sb.Append('</div>')
+    $areas = @($M.Areas)
+    $acc = (@($areas | Where-Object { [int]$_.Accepted -gt 0 }).Count -gt 0)
+    $ranked = @($areas | Sort-Object @{ Expression = { if ($null -eq $_.Score) { 1 } else { 0 } } }, @{ Expression = { $_.Score } }, @{ Expression = { [int]$_.CriticalGaps }; Descending = $true }, @{ Expression = { [int]$_.Fail }; Descending = $true }, @{ Expression = { [int]$_.Warning }; Descending = $true }, Topic)
+    $tally = [ordered]@{ 'At risk' = 0; 'Developing' = 0; 'Established' = 0; 'Leading' = 0; 'Not scored' = 0 }
+    $statusWord = @{ Fail = 'Fail'; Warning = 'Warning'; Pass = 'Pass'; Unavailable = 'Not verified'; Info = 'Info'; Accepted = 'Accepted' }
+    $cell = {
+        param([string]$St, $N)
+        $z = if ([int]$N -eq 0) { ' z' } else { '' }
+        "<span class='sc-n stx s-$St$z'><b>$([int]$N)</b><span class='sc-w'> $($statusWord[$St])</span></span>"
     }
-    [void]$sb.Append('</section>')
-    return $sb.ToString()
+    $rows = New-Object System.Text.StringBuilder
+    $rank = 0
+    foreach ($a in $ranked) {
+        $rank++
+        $scored = ($null -ne $a.Score)
+        $bandName = if ($scored) { [string]$a.Band } else { 'Not scored' }
+        if ($tally.Contains($bandName)) { $tally[$bandName] = 1 + [int]$tally[$bandName] }
+        $fs = @($script:Findings | Where-Object { $_.Topic -eq $a.Topic })
+        $open = @($fs | Where-Object { $_.Status -in @('Fail', 'Warning') } | Sort-Object @{ Expression = { Get-PriorityRank $_ } }, @{ Expression = { [version]($_.Id + '.0') } }, Key)
+        $manual = @($M.Manual | Where-Object { [int]$_.Topic -eq [int]$a.Topic }).Count
+        $nv = [int]$a.Unavailable
+        # The biggest gap is the open finding that ranks first in Fix these first (Critical before High, a failing control before a partly met one); with no open gap the row says why.
+        $gap = ''
+        $route = $null
+        if ($open.Count -gt 0) {
+            $g = $open[0]
+            $route = Get-OwnerRoute $g
+            $more = if ($open.Count -gt 1) { " and $(Get-PluralText ($open.Count - 1) 'more open gap')" } else { '' }
+            $gap = "<a href='#f-$($g.Key)'>$(Format-Html $g.Title)</a> ($(Format-StatusText ([string]$g.Status)), $(Format-Html $g.Severity) severity)$more."
+        }
+        elseif ($scored -and $nv -gt 0) { $gap = "none found; $(Get-PluralText $nv 'check') could not be verified, so treat $(if ($nv -eq 1) { 'it' } else { 'them' }) as unknown." }
+        elseif ($scored -and [int]$a.Accepted -gt 0) { $gap = "none open; $(Get-PluralText ([int]$a.Accepted) 'accepted risk') $(if ([int]$a.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score." }
+        elseif ($scored) { $gap = 'none: every scored check passes.' }
+        elseif ($a.Total -eq 0) { $gap = 'not scored: no automated check covers this area.' }
+        elseif ($nv -gt 0) { $gap = "not scored: $(Get-PluralText $nv 'check') could not be verified and the rest are context only." }
+        else { $gap = 'not scored: the automated checks here are context only.' }
+        if (-not $scored -and $manual -gt 0) { $gap += " <a href='#manual'>$(Get-PluralText $manual 'manual check') open</a>." }
+        $role = if ($route) { $route.Role } elseif ($OwnerTopicDefault.ContainsKey([int]$a.Topic)) { $OwnerTopicDefault[[int]$a.Topic] } else { 'Power Platform admin' }
+        $owner = Format-Html $role
+        if ($route -and $route.Effort) { $owner += " &middot; $(Format-Html $route.Effort)" }
+        $nameHtml = Format-Html $a.Name
+        $title = if ($a.Total -gt 0) { "<a href='#area-$($a.Topic)'>$nameHtml</a>" } else { $nameHtml }
+        $sub = New-Object System.Collections.ArrayList
+        [void]$sub.Add((Format-Html $a.Section))
+        [void]$sub.Add($(if ($a.Total -gt 0) { Get-PluralText $a.Total 'finding' } else { 'no automated checks' }))
+        if ($a.Topic -eq 4 -and $script:PolicyModel) { [void]$sub.Add("<a href='#policies'>Open the Data policies page</a>") }
+        $meter = Get-HtmlBand -Score $a.Score -Compact -Brief
+        if ($scored -and $a.Capped) {
+            $onScale = if ($a.Score -lt 40) { 'At risk' } elseif ($a.Score -lt 70) { 'Developing' } elseif ($a.Score -lt 90) { 'Established' } else { 'Leading' }
+            $meter = $meter.Replace("percent, $onScale.", "percent, $($a.Band) (held at Developing while a Critical gap is open).")
+        }
+        $scoreHtml = if ($scored) { "<b>$($a.Score)<small>%</small></b><span class='bandtxt'>$(Format-Html $a.Band)</span>$(if ($a.Capped) { "<span class='sc-held'>held by a Critical gap</span>" })" } else { "<b>&ndash;</b><span class='bandtxt'>Not scored</span>" }
+        $counts = (& $cell 'Fail' $a.Fail) + (& $cell 'Warning' $a.Warning) + (& $cell 'Pass' $a.Pass) + (& $cell 'Unavailable' $a.Unavailable) + (& $cell 'Info' $a.Info) + $(if ($acc) { & $cell 'Accepted' $a.Accepted })
+        [void]$rows.Append("<li class='sc-row b-$($a.BandKey)' data-rank='$rank' data-area='$($a.Topic)' data-name='$(Format-Html $a.Name)'><div class='sc-area'><p class='sc-name'><span class='sc-num'>$($a.Topic)</span>$title</p><p class='sc-sub'>$($sub -join ' &middot; ')</p></div><div class='sc-meter'>$meter</div><div class='sc-score'>$scoreHtml</div><div class='sc-counts'>$counts</div><p class='sc-gap'><span class='sc-k'>Biggest gap:</span> $gap</p><p class='sc-owner'><span class='sc-k'>Suggested owner:</span> $owner</p></li>")
+    }
+    $tallyText = (@($tally.Keys | Where-Object { $tally[$_] -gt 0 } | ForEach-Object { "$_ $($tally[$_])" })) -join ' &middot; '
+    $head = "<div class='sc-head' aria-hidden='true'><span>Area</span><span class='sc-hscale'>Maturity<span class='sc-ticks'><i style='left:40%'>40</i><i style='left:70%'>70</i><i style='left:90%'>90</i></span></span><span>Score</span><span class='stx s-Fail'>Fail</span><span class='stx s-Warning'>Warning</span><span class='stx s-Pass'>Pass</span><span class='stx s-Unavailable'>Not verified</span><span class='stx s-Info'>Info</span>$(if ($acc) { "<span class='stx s-Accepted'>Accepted</span>" })</div>"
+    $sort = "<div class='sc-sort jsonly' role='group' aria-label='Sort the areas'><span class='k'>Sort by</span><button type='button' class='chipbtn on' aria-pressed='true' data-sc-sort='score'>Score, lowest first</button><button type='button' class='chipbtn' aria-pressed='false' data-sc-sort='name'>Name</button><button type='button' class='chipbtn' aria-pressed='false' data-sc-sort='order'>Area order</button></div>"
+    $secRows = @(foreach ($sec in $SectionOrder) {
+            $as = @($areas | Where-Object { $_.Section -eq $sec })
+            if ($as.Count -eq 0) { continue }
+            $topics = @($as | ForEach-Object { $_.Topic })
+            $secF = @($script:Findings | Where-Object { $topics -contains $_.Topic })
+            $secScore = Get-MaturityScore $secF
+            $secBand = Get-MaturityBand $secScore @($secF | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'Critical' }).Count
+            $span = if ($as.Count -gt 1) { "areas $(($topics | Measure-Object -Minimum).Minimum) to $(($topics | Measure-Object -Maximum).Maximum)" } else { "area $($topics[0])" }
+            @{ Label = $sec; Value = $(if ($null -ne $secScore) { "$secScore%" } else { 'No score' }); Basis = "$(if ($null -ne $secScore) { "$($secBand.Name); " })$(Get-PluralText $as.Count 'area') ($span)" }
+        })
+    $key = "<p class='sc-key'>Maturity is the share of tested controls that are fully met, with a partly met control counting half. Bands: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above.</p>"
+    $html = "<section class='panel' id='scorecard'><h2>Scorecard by assessment area</h2><p class='lead'>Each area is scored from its automated checks and placed in a maturity band, lowest score first. Areas with a Critical gap are held at Developing. Select an area to see its findings.</p><p class='sc-tally'><b>$(Get-PluralText $areas.Count 'area'):</b> $tallyText</p>$key"
+    $html += "<div class='sc-tools'><h3 class='sc-h'>Areas, lowest score first</h3>$sort</div><span class='sr' id='sc-status' role='status' aria-live='polite'></span><div class='scledger$(if ($acc) { ' sc-acc' })'>$head<ol class='sc-list' id='sc-list'>$($rows.ToString())</ol></div>"
+    $html += "<h3 class='sc-h'>By section</h3><p class='small'>The score of all the checks in a section, not an average of its areas.</p>" + (Get-HtmlLedger -Groups @(@{ Title = ''; Rows = $secRows }))
+    return $html + '</section>'
 }
 
 function Get-HtmlUsage {
