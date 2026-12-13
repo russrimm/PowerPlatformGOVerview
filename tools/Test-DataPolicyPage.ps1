@@ -195,6 +195,11 @@ $custom = @($prodSet.Connectors | Where-Object { $_.ConnectorId -eq 'shared_cust
 Assert-That ($custom -and $custom.Detail -notmatch 'does not allow') 'A connector that is not in the catalog (custom) should not be blocked by ACP default-deny.'
 $gc = @($m.Connectors | Where-Object { $_.Key -eq 'shared_gmail' })[0]
 Assert-That ($gc.Differs -eq 'Blocked vs allowed' -and $gc.ConflictEnvs -ge 1) 'The connector view should flag connectors that policies classify differently and count the environments where they apply together.'
+# "Treated differently" has one definition. The summary count (the page tile), the connector view (its column, its data-d flag and its filter) and the Word report all read the same Differs value.
+$differing = @($m.Connectors | Where-Object { $_.Differs })
+Assert-That ($differing.Count -ge 1 -and $s.Conflicts -eq $differing.Count) "The summary count of connectors that policies treat differently ($($s.Conflicts)) should be the number of connectors the connector view flags ($($differing.Count))."
+Assert-That (@($differing | Where-Object { $_.ConflictEnvs -lt 1 }).Count -eq 0) 'A connector is treated differently only where the policies apply to the same environments, so every flagged connector has at least one such environment.'
+Assert-That (@($m.Sets | ForEach-Object { @($_.Connectors) } | Where-Object { $_.Conflict } | Select-Object -ExpandProperty ConnectorId -Unique).Count -eq $differing.Count) 'The connectors with a conflict in a policy set should be exactly the connectors flagged as treated differently.'
 Assert-That (@($m.Sets | Measure-Object -Property Count -Sum).Sum -eq 6) 'Every environment should be in exactly one policy set.'
 
 # ---- 2: nothing is claimed that was not read
@@ -397,9 +402,12 @@ Assert-That (@($rules.Rows | Where-Object { $_.RuleType -eq 'Custom connector UR
 Assert-That (@(Import-Csv -LiteralPath (Join-Path $dir 'data-policy-assignments.csv') | Where-Object { $_.AssignedTo -eq 'Environment group' }).Count -eq 1) 'The assignments file should hold the ACP environment group assignment.'
 # 7: the numbers agree
 $sum = $mdl.Summary
-foreach ($pair in @(@($sum.DataPolicies, 'data policies'), @($sum.Acps, 'advanced connector policies'), @($sum.Covered, 'environments covered by a policy'), @($sum.NoPolicy, 'environments with no policy'))) {
-    Assert-That ($pageHtml -match ("<div class='tile[^']*'><b>$($pair[0])</b><span>$([regex]::Escape($pair[1]))</span>")) "The page tile '$($pair[1])' should show $($pair[0])."
+foreach ($pair in @(@($sum.DataPolicies, 'data policy', 'data policies'), @($sum.Acps, 'advanced connector policy', 'advanced connector policies'), @($sum.Covered, 'environment covered by a policy', 'environments covered by a policy'), @($sum.NoPolicy, 'environment with no policy', 'environments with no policy'), @($sum.Conflicts, 'connector that policies treat differently', 'connectors that policies treat differently'))) {
+    # The tile label follows the count ("1 data policy", "3 data policies").
+    $word = if ([int]$pair[0] -eq 1) { $pair[1] } else { $pair[2] }
+    Assert-That ($pageHtml -match ("<div class='tile[^']*'><b>$($pair[0])</b><span>$([regex]::Escape($word))</span>")) "The page tile '$word' should show $($pair[0])."
 }
+Assert-That (([regex]::Matches($pageHtml, "<tr[^>]* data-d='1'")).Count -eq $sum.Conflicts) 'The connector rows that carry the treated-differently flag (the column and the filter) should be the same connectors the tile counts.'
 $docxXml = Get-OfficeXml (Join-Path $dir 'report.docx')
 $pptxXml = Get-OfficeXml (Join-Path $dir 'report.pptx')
 Assert-That ($docxXml -match "All policies \($($pc.Rows.Count)\)") 'The Word report should count the same policies as the CSV.'
