@@ -19,7 +19,7 @@
       7. -Redact leaves no real name or ID in any file and the post-write redaction check passes;
       8. the numbers agree across the page, the CSV files, the Word report, the PowerPoint deck and run-summary.json, and -Format is honored;
       9. the Summary and the Spend page rate the highest capacity use with one rule (the state of every case agrees in the key numbers, the Word key numbers and the page), and a use that
-         was not read is not 0 percent: the KPI is absent and the Summary says Not read with the reason;
+         was not read is not 0 percent: the KPI is absent and the Summary says Not read with the reason; a capacity type with markup in its name that needs action is named as text;
      10. one number reads the same in the page, capacity.csv, the Word report and the deck (30 MB is 0.03 GB everywhere, and a size above zero is never printed as zero);
      11. every table of the Spend functions that shows part of its rows says Showing N of M and names the CSV file with the rest, in the page, Word and the deck (a wide tenant),
          and the syntax tree lists every Select-Object -First of those functions, so a new cut needs a note;
@@ -806,6 +806,19 @@ $spendRows = @(Get-LedgerRowText $htmlC 'Highest Dataverse storage use (database
 Assert-That ($sumRows.Count -eq 2 -and $spendRows.Count -eq 1 -and $spendRows[0].State -eq 'Watch' -and @($sumRows | Where-Object { $_.State -ne 'Watch' -or $_.Value -ne '93%' }).Count -eq 0) "report.html: at 93 percent the Summary (key numbers and all numbers) and the Spend page should both say Watch (found $(($sumRows | ForEach-Object { $_.State }) -join ', ') and $(($spendRows | ForEach-Object { $_.State }) -join ', '))."
 $wordRow = Get-OfficeRowText (Get-OfficeXml (Join-Path $dirC 'report.docx')) 'Dataverse capacity: highest use'
 Assert-That ($null -ne $wordRow -and $wordRow[-1] -eq 'Watch' -and $wordRow[1] -eq '93%') "report.docx: the key numbers should say Watch for 93 percent (found '$($wordRow -join ' | ')')."
+# a capacity type named with markup, above its entitlement and not covered: the Summary names it in its basis as text and nothing is written raw
+$hostileType = "SecretCapType $payload"
+Initialize-ReportState -Setup { Set-CapacityRoute @((New-CapacityType Database 102400 61440), (New-CapacityType $hostileType 1024 2048 NotAvailable)) }
+$dirH = Join-Path $root 'capacity-hostile'
+New-Item -ItemType Directory -Force -Path $dirH | Out-Null
+$htmlH = [System.IO.File]::ReadAllText((Write-Report -Dir $dirH -Started (Get-Date)))
+$docxH = Get-OfficeXml (Join-Path $dirH 'report.docx')
+$officeH = $docxH + (Get-OfficeXml (Join-Path $dirH 'report.pptx'))
+foreach ($k in $evil.Keys) { Assert-That (-not $htmlH.Contains($evil[$k]) -and -not $officeH.Contains($evil[$k])) "A hostile capacity type ($k): the raw payload should not appear in report.html, report.docx or report.pptx." }
+$sumH = @(Get-LedgerRowText (Get-SummaryHtml $htmlH) 'Dataverse capacity: highest use')
+Assert-That ($sumH.Count -eq 2 -and @($sumH | Where-Object { $_.State -ne 'Needs action' -or -not $_.Basis.Contains("; also needs action: $hostileType") }).Count -eq 0) "report.html: the Summary should say Needs action and name the type that needs action as text (found '$(($sumH | ForEach-Object { $_.State + ' / ' + $_.Basis }) -join ' | ')')."
+$wordH = Get-OfficeRowText $docxH 'Dataverse capacity: highest use'
+Assert-That ($null -ne $wordH -and $wordH[-1] -eq 'Needs action' -and ($wordH -join ' ').Contains('; also needs action: SecretCapType </script>')) "report.docx: the key numbers should say Needs action and name the type as text, cut as long text is (found '$($wordH -join ' | ')')."
 
 # ---- 10: one number reads the same in the page, the CSV file, the Word report and the deck
 function Get-HtmlRowText {
