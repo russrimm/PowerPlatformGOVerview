@@ -265,6 +265,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Fixed
 
+- **`-Redact` now also hides the names of custom connectors on the Estate page when the connector catalog could not be read.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-Redact` and an unread connector catalog.** The ID of a custom connector holds the name its maker chose (for example `shared_contoso-5fhr-5fpayroll-...`). The Estate page registered a connector for `-Redact` only when it was not in the connector catalog, so when the catalog read failed or returned nothing, no connector was registered and the IDs of custom connectors were written as they are in `connector-usage.csv`, the Estate page, `report.docx` and `report.pptx`, while the check after writing still said it passed. The run now registers every connector ID on an asset when the catalog is unread, and the text the page shows for it (without control characters), so every connector shows as a pseudonym and the Connector catalog line says why. With the catalog read nothing changes. `tools/Test-EstatePage.ps1` covers a failed and an empty catalog, every file of the run, and that the check after writing can find a connector ID.
+
+  </details>
 - **A rejected token and a missing role get different advice, and the console no longer shows HTTP 200 as a cause or writes `finding(s)`.**
 
   <details>

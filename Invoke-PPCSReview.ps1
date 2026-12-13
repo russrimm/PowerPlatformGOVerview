@@ -8146,11 +8146,14 @@ function Get-EstateFileRow {
 }
 
 # Names the Estate files hold that the rest of the run does not register for -Redact (the pattern of Register-PolicyRedaction): the accounts that created or last changed an
-# asset, and a connector that is not in the connector catalog, because its name is chosen by a maker. Owners, assets and environments are registered from the inventory.
+# asset, and a connector that is not in the connector catalog, because its name is chosen by a maker (the ID of a custom connector holds that name). Owners, assets and environments
+# are registered from the inventory. With the catalog unread nothing tells a Microsoft connector from a custom one, and the page lists every connector by its ID, so then every
+# connector ID on an asset is registered: a Microsoft connector shows as a pseudonym too, which is the price of the unread catalog and is better than a custom name in the clear.
 function Register-EstateRedaction {
     $inv = $script:Inventory
     if (-not $inv) { return }
     $catalog = Get-EstateCatalog (Get-Prop $inv 'Connectors')
+    $catalogRead = ($catalog.PSBase.Count -gt 0)
     $ctl = $script:PolicyCtlRegex
     # The page and the files show a name without its control characters, which is not the text the rest of the run registered, so that text is registered too, with the same pseudonym.
     $clean = {
@@ -8163,27 +8166,32 @@ function Register-EstateRedaction {
     }
     $people = New-Object 'System.Collections.Generic.HashSet[string]'
     $custom = New-Object 'System.Collections.Generic.HashSet[string]'
+    $seenId = @{}
     foreach ($spec in @(@('Apps', 'App'), @('Flows', 'Flow'), @('Agents', 'Agent'), @('Sites', 'Site'))) {
         foreach ($r in @(Get-OkRows (Get-Prop $inv $spec[0]))) {
             $p = $r.properties
             if ($null -eq $p) { continue }
             & $clean ([string]$p.displayName) $spec[1]
             foreach ($who in @($p.createdBy, $p.lastModifiedBy)) { $s = [string]$who; if ($s) { [void]$people.Add($s) } }
-            if ($catalog.PSBase.Count -eq 0 -or $null -eq $p.powerPlatformConnectors) { continue }
+            if ($null -eq $p.powerPlatformConnectors) { continue }
             foreach ($c in $p.powerPlatformConnectors) {
-                $id = ([string]$c.connectorId).Trim()
+                # An ID is looked at once (an index lookup is much cheaper than the method calls below, and the same few IDs repeat on every asset).
+                $id = [string]$c.connectorId
+                if ($id.Length -eq 0 -or $seenId[$id]) { continue }
+                $seenId[$id] = $true
+                $id = $id.Trim()
                 if (-not $id) { continue }
                 $k = $id.ToLowerInvariant()
                 $slash = $k.LastIndexOf('/')
                 if ($slash -ge 0) { $k = $k.Substring($slash + 1) }
-                if (-not $catalog.ContainsKey($k)) { [void]$custom.Add($id); [void]$custom.Add($k) }
+                if (-not $catalogRead -or -not $catalog.ContainsKey($k)) { [void]$custom.Add($id); [void]$custom.Add($k) }
             }
         }
     }
     foreach ($e in @($script:EnvMap.Values)) { & $clean ([string]$e.Name) 'Environment' }
     foreach ($n in @($script:OwnerNames.Values)) { & $clean ([string]$n) 'User' }
     foreach ($s in @($people | Sort-Object)) { [void](Add-RedactionValue $s 'User') }
-    foreach ($s in @($custom | Sort-Object)) { [void](Add-RedactionValue $s 'Item') }
+    foreach ($s in @($custom | Sort-Object)) { [void](Add-RedactionValue $s 'Item'); & $clean $s 'Item' }
 }
 
 # What the Estate page is built from: the inventory this run already downloaded (apps, flows, agents, Power Pages sites and the connector catalog), the owner lookup and
@@ -8690,7 +8698,7 @@ function ConvertTo-EstateModel {
     elseif ($statusCount['Unknown'] -eq 0 -and $statusCount['Not read'] -eq 0) { "Microsoft Graph owner lookup: every maker has a status ($statusText). The check for disabled accounts reads at most 500 user accounts." }
     else { "Microsoft Graph owner lookup: $(Format-EstateNumber ($makerRows.Count - $statusCount['Unknown'] - $statusCount['Not read'])) of $(Get-PluralText $makerRows.Count 'maker') have a known status ($statusText). The check for disabled accounts reads at most 500 user accounts and only asks about the owners of apps, flows and agents, so $(Get-PluralText ($statusCount['Unknown'] + $statusCount['Not read']) 'maker') show$(if (($statusCount['Unknown'] + $statusCount['Not read']) -eq 1) { 's' }) Unknown." }
     [void]$sources.Add([pscustomobject]@{ Name = 'Owners'; State = $lookupState; Text = $ownerText })
-    [void]$sources.Add([pscustomobject]@{ Name = 'Connector catalog'; State = $(if ($catalogRead) { 'Read' } else { 'Not read' }); Text = $(if ($catalogRead) { "$(Format-EstateNumber $catalog.PSBase.Count) connectors in the catalog (tier, publisher, release stage and deprecation)." } else { 'The connector catalog returned nothing, so tier, publisher, deprecation and preview are not shown and no connector is called custom.' }) })
+    [void]$sources.Add([pscustomobject]@{ Name = 'Connector catalog'; State = $(if ($catalogRead) { 'Read' } else { 'Not read' }); Text = $(if ($catalogRead) { "$(Format-EstateNumber $catalog.PSBase.Count) connectors in the catalog (tier, publisher, release stage and deprecation)." } else { 'The connector catalog returned nothing, so tier, publisher, deprecation and preview are not shown and no connector is called custom.' + $(if ($script:Redaction.Active) { ' With -Redact every connector is shown by a pseudonym, because without the catalog a custom connector cannot be told from a Microsoft one.' } else { '' }) }) })
     $dpState = if (-not $PolicyModel) { 'Not read' } elseif ($policyIx.Classic) { 'Read' } else { 'Not read' }
     [void]$sources.Add([pscustomobject]@{ Name = 'Data policies'; State = $dpState; Text = $(if ($dpState -eq 'Read') { "Data policy class comes from the data policies the Data policies page read ($(Get-PluralText (@($PolicyModel.Policies).Count) 'policy' 'policies'), $(Get-PluralText (@($PolicyModel.Acps).Count) 'advanced connector policy' 'advanced connector policies'))." } else { 'The data policies were not read, so the data policy class of every connector is Not read.' }) })
     $usageBits = New-Object System.Collections.ArrayList

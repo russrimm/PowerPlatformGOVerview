@@ -561,6 +561,123 @@ try {
 finally { $script:Redaction.Active = $false }
 Assert-That ($script:RedactionUserColumns -contains 'Maker' -and $script:RedactionUserColumns -contains 'LastModifiedBy' -and $script:RedactionUserColumns -contains 'CreatedBy') 'The maker and modifier columns should be registered as people for -Redact.'
 
+# ---- 7b: -Redact when the connector catalog was not read
+# The ID of a custom connector holds the name its maker chose (shared_contoso-5fhr-5fpayroll-5f1a2b3c4d5e). A connector that is not in the catalog is registered for -Redact as a custom connector,
+# but with the catalog unread the page lists every connector by its ID and none can be told from a custom one, so every connector ID on an asset has to be registered. Otherwise the name of a custom
+# connector is written in the clear in connector-usage.csv, the page, the Word report and the deck, and the check after writing still says it passed.
+$ccId = [ordered]@{
+    Plain = 'shared_contoso-5fhr-5fpayroll-5f1a2b3c4d5e'
+    Path = '/providers/Microsoft.PowerApps/apis/shared_fabrikam-5forders-5f9d8e7f6a1b'
+}
+$ccControl = "shared_northwind-5fdesk$([char]1)name-5f7e6d5c4b3a"
+$ccNeedle = @('contoso-5fhr-5fpayroll', 'fabrikam-5forders', '5f1a2b3c4d5e', '5f9d8e7f6a1b')
+$ccControlNeedle = @('northwind-5fdesk', '5f7e6d5c4b3a')
+function New-ConnectorTenant {
+    param([ValidateSet('Read', 'Failed')][string]$Catalog = 'Read')
+    $envs = @{}
+    foreach ($e in @((New-Env $cE1 'Plant Operations' 'Production' $true), (New-Env $cE2 'Field Services' 'Sandbox'))) { $envs[$e.Id] = $e }
+    $apps = @(
+        (New-Asset 'cc-app-1' 'microsoft.powerapps/canvasapps' @{ displayName = 'Shift planner'; environmentId = $cE1; ownerId = $cU1; lastModifiedAt = '2026-11-01T10:00:00Z'; powerPlatformConnectors = (New-Conn @($ccId.Plain, 'shared_sharepointonline')) })
+        (New-Asset 'cc-app-2' 'microsoft.powerapps/canvasapps' @{ displayName = 'Order desk'; environmentId = $cE2; ownerId = $cU2; lastModifiedAt = '2026-11-02T10:00:00Z'; powerPlatformConnectors = (New-Conn @($ccControl, $ccId.Plain)) })
+    )
+    $flows = @((New-Asset 'cc-flow-1' 'microsoft.powerautomate/cloudflows' @{ displayName = 'Sync orders'; environmentId = $cE1; ownerId = $cU1; powerPlatformConnectors = (New-Conn @($ccId.Path, 'shared_sql')) }))
+    $agents = @((New-Asset 'cc-ag-1' 'microsoft.copilotstudio/agents' @{ displayName = 'Desk helper'; environmentId = $cE2; ownerId = $cU2; harness = 'Standard'; powerPlatformConnectors = (New-Conn @($ccId.Path)) }))
+    $policyCatalog = @{}
+    $catalogResult = New-Result @() $false 403
+    if ($Catalog -eq 'Read') {
+        $catalogResult = New-Catalog @(
+            , @('shared_sharepointonline', 'SharePoint', 'Microsoft', 'Standard', $false, 'Production')
+            , @('shared_sql', 'SQL Server', 'Microsoft', 'Premium', $false, 'Production'))
+        $policyCatalog['shared_sharepointonline'] = [pscustomobject]@{ ConnectorId = 'shared_sharepointonline'; Publisher = 'Microsoft'; Tier = 'Standard'; Deprecated = $false; Name = 'SharePoint' }
+        $policyCatalog['shared_sql'] = [pscustomobject]@{ ConnectorId = 'shared_sql'; Publisher = 'Microsoft'; Tier = 'Premium'; Deprecated = $false; Name = 'SQL Server' }
+    }
+    $owners = New-Owners -Ran $true -Names @{ $cU1 = 'Priya Shah'; $cU2 = 'Omar Haddad' } -Upns @{ $cU1 = 'priya.shah@tenantcorp.test'; $cU2 = 'omar.haddad@tenantcorp.test' } -Checked @{ $cU1 = $true; $cU2 = $true }
+    [pscustomobject]@{
+        Envs = $envs; Owners = $owners; Policy = (ConvertTo-PolicyModel -ClassicRows @() -AcpRows @() -AssignmentRows @() -EnvMap $envs -Catalog $policyCatalog)
+        Inv = @{ Apps = (New-Result $apps); Flows = (New-Result $flows); Agents = (New-Result $agents); Sites = (New-Result @()); Connectors = $catalogResult }
+    }
+}
+function Read-OutputText {
+    param([string]$Dir)
+    $texts = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Recurse -File)) {
+        if ($f.Extension -in @('.docx', '.pptx')) { $texts[$f.Name] = (Get-OfficeScanText -Path $f.FullName) }
+        elseif ($f.Extension -eq '.html') { $texts[$f.Name] = (Convert-HtmlText -Html ([System.IO.File]::ReadAllText($f.FullName)) -Scan) }
+        elseif ($f.Extension -in @('.csv', '.json')) { $texts[$f.Name] = [System.IO.File]::ReadAllText($f.FullName) }
+    }
+    return $texts
+}
+# the registry itself: with the catalog unread (the read failed, or it returned nothing) every connector ID on an asset is registered, with its last path segment and the text the page shows
+foreach ($case in 'Failed', 'Empty') {
+    $t = New-ConnectorTenant 'Failed'
+    if ($case -eq 'Empty') { $t.Inv.Connectors = New-Result @() }
+    Initialize-ReportState $t
+    $script:Redaction.Active = $true
+    try {
+        Initialize-Redaction
+        $shown = @($ccId.Plain, $ccId.Path, (ConvertTo-PolicyText $ccControl 0), $ccControl, 'shared_fabrikam-5forders-5f9d8e7f6a1b', 'shared_sharepointonline', 'shared_sql')
+        $open = @($shown | Where-Object { (Protect-Text $_) -notmatch '^Item \d{3}$' })
+        Assert-That ($open.Count -eq 0) "Catalog $case, -Redact: every connector ID on an asset should be registered, the text the page shows too (not registered: $($open -join ', '))."
+    }
+    finally { $script:Redaction.Active = $false }
+}
+# the catalog read: only a connector that is not in it is registered, so a Microsoft connector keeps its name (this is how it always worked)
+Initialize-ReportState (New-ConnectorTenant 'Read')
+$script:Redaction.Active = $true
+try {
+    Initialize-Redaction
+    Assert-That ((Protect-Text 'shared_sharepointonline') -eq 'shared_sharepointonline' -and (Protect-Text 'shared_sql') -eq 'shared_sql') 'Catalog read, -Redact: a connector that is in the catalog keeps its ID.'
+    $open = @(@($ccId.Plain, $ccId.Path) | Where-Object { (Protect-Text $_) -notmatch '^Item \d{3}$' })
+    Assert-That ($open.Count -eq 0) "Catalog read, -Redact: a connector that is not in the catalog is replaced (not replaced: $($open -join ', '))."
+    Assert-That ((Protect-Text (ConvertTo-PolicyText $ccControl 0)) -match '^Item \d{3}$') 'Catalog read, -Redact: a custom connector ID is replaced also as the page shows it, without its control character.'
+}
+finally { $script:Redaction.Active = $false }
+# the files, from the whole run
+foreach ($mode in 'Failed', 'Read') {
+    Initialize-ReportState (New-ConnectorTenant $mode)
+    $script:Redaction.Active = $true
+    try {
+        $dirC = Join-Path $root "redacted-catalog-$($mode.ToLowerInvariant())"
+        New-Item -ItemType Directory -Force -Path $dirC | Out-Null
+        [void](Write-Report -Dir $dirC -Started (Get-Date))
+        $texts = Read-OutputText $dirC
+        foreach ($n in $csvNames) { Assert-That ($texts.ContainsKey($n)) "Catalog $mode, redacted: $n should be written." }
+        Assert-That ($texts.ContainsKey('report.html') -and $texts.ContainsKey('report.docx') -and $texts.ContainsKey('report.pptx')) "Catalog $mode, redacted: the report, the Word report and the deck should be written."
+        foreach ($name in @($texts.Keys | Sort-Object)) {
+            $found = @($ccNeedle | Where-Object { $texts[$name].IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 })
+            Assert-That ($found.Count -eq 0) "Catalog $mode, redacted $name`: no custom connector name or ID may appear (found $($found -join ', '))."
+            $found = @($ccControlNeedle | Where-Object { $texts[$name].IndexOf($_, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 })
+            Assert-That ($found.Count -eq 0) "Catalog $mode, redacted $name`: no custom connector ID with a control character may appear (found $($found -join ', '))."
+        }
+        $cuRows = @(Import-Csv -LiteralPath (Join-Path $dirC 'connector-usage.csv'))
+        Assert-That ($cuRows.Count -eq 5) "Catalog $mode, redacted connector-usage.csv: 5 connectors expected (found $($cuRows.Count))."
+        $ar = @(Import-Csv -LiteralPath (Join-Path $dirC 'asset-register.csv'))
+        Assert-That ($ar.Count -eq 4 -and @($ar | Where-Object { $_.Connectors -notmatch '^\d+$' }).Count -eq 0) "Catalog $mode, redacted asset-register.csv: every asset should give its number of connectors."
+        $check = Test-RedactionOutput -Dir $dirC
+        Assert-That ($check.Count -eq 0) "Catalog $mode, redacted: the check after writing should find nothing (found $($check.Count) in $(@($check.Survivors | ForEach-Object { $_.File }) -join ', '))."
+        # the check after writing only knows what was registered: a custom connector ID written into a file must be found
+        $plantedC = Join-Path $dirC 'planted.csv'
+        [System.IO.File]::WriteAllText($plantedC, "`"x`",`"$($ccId.Plain)`"`r`n", (New-Object System.Text.UTF8Encoding($true)))
+        $check2 = Test-RedactionOutput -Dir $dirC
+        Assert-That ($check2.Count -gt 0 -and (@($check2.Survivors | ForEach-Object { $_.File }) -contains 'planted.csv')) "Catalog $mode, redacted: the check after writing should know a custom connector ID, so it finds one in a file."
+        Remove-Item -LiteralPath $plantedC -Force
+        if ($mode -eq 'Failed') {
+            Assert-That (@($cuRows | Where-Object { $_.Connector -notmatch '^Item \d{3}$' -or $_.ConnectorId -notmatch '^Item \d{3}$' }).Count -eq 0) 'Catalog failed, redacted connector-usage.csv: every connector is shown by a pseudonym, because without the catalog none can be told from a custom one.'
+            Assert-That (@($cuRows | Where-Object { $_.Tier -ne 'Not read' }).Count -eq 0) 'Catalog failed, redacted connector-usage.csv: the tier of every connector is Not read.'
+            Assert-That ($texts['report.html'] -match 'every connector is shown by a pseudonym' -and $texts['report.docx'] -match 'every connector is shown by a pseudonym') 'Catalog failed, redacted: the page and the Word report say why every connector is a pseudonym.'
+        }
+        else {
+            $sp = @($cuRows | Where-Object { $_.ConnectorId -eq 'shared_sharepointonline' })
+            Assert-That ($sp.Count -eq 1 -and $sp[0].Connector -eq 'SharePoint' -and $sp[0].Tier -eq 'Standard' -and $sp[0].Publisher -eq 'Microsoft') 'Catalog read, redacted connector-usage.csv: a connector in the catalog keeps its name, tier and publisher.'
+            Assert-That (@($cuRows | Where-Object { $_.Tier -eq 'Custom' }).Count -eq 3 -and @($cuRows | Where-Object { $_.Tier -eq 'Custom' -and $_.Connector -match '^Item \d{3}$' -and $_.ConnectorId -match '^Item \d{3}$' }).Count -ge 2) 'Catalog read, redacted connector-usage.csv: the connectors that are not in the catalog are counted as custom and are pseudonyms.'
+            Assert-That (@($cuRows | Where-Object { $_.Tier -eq 'Custom' -and $_.Connector -match '^Item \d{3}$' -and $_.ConnectorId -match '^Item \d{3}$' }).Count -eq 3) 'Catalog read, redacted connector-usage.csv: all 3 custom connectors, also the one with a control character in its ID, are pseudonyms.'
+            Assert-That ($texts['report.html'] -notmatch 'every connector is shown by a pseudonym' -and $texts['report.html'] -match 'connectors in the catalog') 'Catalog read, redacted: the page does not say that every connector is a pseudonym.'
+            Assert-That ($texts['report.html'] -match 'SharePoint' -and $texts['report.docx'] -match 'SharePoint' -and $texts['report.pptx'] -match 'SharePoint') 'Catalog read, redacted: the page, the Word report and the deck still show a Microsoft connector by name.'
+        }
+    }
+    finally { $script:Redaction.Active = $false }
+}
+
 # ---- 9: a large tenant
 $rand = New-Object System.Random(11)
 $assetCount = if ($Full) { 100000 } else { 5000 }
