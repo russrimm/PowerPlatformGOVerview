@@ -7708,9 +7708,60 @@ function Register-PeopleRedaction {
     }
 }
 
-function Export-PeopleFile { param([string]$Dir, $Model) return @() }
-function Get-PeopleSummary { param($Model) return $null }
-function Get-PeopleFileRow { return @() }
+# privileged-access.csv: every row of the register, one for each principal, place, role and way. The file is written like the data policy files (line by line, formula safe, -Redact applied).
+function Export-PeopleFile {
+    param([string]$Dir, $Model)
+    if (-not $Model -or @($Model.Rows).Count -eq 0) { return @() }
+    $csv = foreach ($r in $Model.Rows) {
+        [pscustomobject][ordered]@{
+            Principal = $r.Principal; Kind = $r.Kind; Where = $r.Place; Role = $r.Role; How = $r.How; Team = $r.Team; Members = $r.Members; SourceCheck = $r.Source
+            Account = $r.Account; PrincipalId = $r.PrincipalId; EnvironmentType = $r.EnvType; EnvironmentId = $r.EnvId
+        }
+    }
+    Write-PolicyCsv -Rows @($csv) -Path (Join-Path $Dir 'privileged-access.csv')
+    return @('privileged-access.csv')
+}
+
+# The block of run-summary.json: the numbers (null when no source for them was read), what each source read and the file.
+function Get-PeopleSummary {
+    param($Model)
+    if (-not $Model) { return $null }
+    $n = $Model.Numbers; $k = $Model.Known
+    $val = { param($key) if ($k.$key) { $n.$key } else { $null } }
+    $sources = [ordered]@{}
+    foreach ($s in @($Model.Sources)) { $sources[[string]$s.Label] = [string]$s.State }
+    return [ordered]@{
+        PrivilegedPeople = (& $val 'People'); TenantWidePeople = (& $val 'TenantWide'); EnvironmentLevelPeople = (& $val 'EnvLevel'); PeopleInBoth = (& $val 'Both'); PrivilegedGuests = (& $val 'Guests')
+        ApplicationUsers = (& $val 'AppUsers'); TeamsAndGroups = (& $val 'TeamGroup'); StandingEntraAssignments = (& $val 'Standing'); EligibleEntraAccounts = (& $val 'Eligible')
+        EnvironmentsOverFiveSystemAdministrators = (& $val 'Over5'); EnvironmentsOverTenSystemAdministrators = $(if ($k.Over5) { $n.Over10 } else { $null })
+        Rows = @($Model.Rows).Count; Sources = $sources; Files = @($(if (@($Model.Rows).Count -gt 0) { 'privileged-access.csv' }))
+    }
+}
+
+function Get-PeopleFileRow {
+    $m = $script:PeopleModel
+    if (-not $m -or @($m.Rows).Count -eq 0) { return @() }
+    return @(, @('privileged-access.csv', 'Who can administer or change production: every holder of an Entra admin role (standing or PIM eligible) or of a Dataverse administrator, build or transcript role, directly or through a team, with the place, the role, how it is held and the check that read it. The data behind the People and access page.'))
+}
+
+# How a row reads in the register on the page and in the Word report: a team or group with its member count, and the team a person holds a role through. The CSV keeps both in columns of their own.
+function Get-PeopleWhoText {
+    param($Row)
+    $who = [string]$Row.Principal
+    $members = [string]$Row.Members
+    if (($Row.Kind -eq 'Team' -or $Row.Kind -eq 'Group') -and $members) {
+        if ($members -eq 'Not read') { return "$who (members not read)" }
+        if ($members -eq '1') { return "$who (1 member)" }
+        return "$who ($members members)"
+    }
+    return $who
+}
+
+function Get-PeopleHowText {
+    param($Row)
+    if ($Row.How -eq 'Via team' -and $Row.Team) { return "Via team: $($Row.Team)" }
+    return [string]$Row.How
+}
 
 function Get-EnvironmentProfile {
     $envs = @($script:EnvMap.Values)
