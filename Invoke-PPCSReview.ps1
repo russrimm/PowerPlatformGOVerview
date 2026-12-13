@@ -11640,7 +11640,7 @@ main.wrap{padding-top:var(--s-6);padding-bottom:var(--s-8)}
 section.panel{margin:0 0 var(--s-7)}
 html:not(.js) .rpage+.rpage>section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
 section.panel>h2{margin:0 0 var(--s-2);font-size:var(--t-lg);font-weight:700;letter-spacing:-.01em}
-.lead{margin:0 0 var(--s-5);max-width:68ch;color:var(--muted)}
+.lead{margin:0 0 var(--s-5);max-width:68ch;color:var(--muted);overflow-wrap:anywhere}
 h3{margin:var(--s-7) 0 var(--s-3);font-size:var(--t-md);font-weight:650}
 .small{color:var(--muted);font-size:var(--t-xs)}
 .grid{display:grid;gap:var(--s-5) var(--s-6)}
@@ -19931,7 +19931,7 @@ $script:RedactionPattern = @(
     '(?<![\p{L}\p{N}@.-])(?:https?://)?[a-z0-9][a-z0-9-]*\.onmicrosoft\.com'
     '(?<![\p{L}\p{N}@.-])(?:https?://)?[a-z0-9][a-z0-9-]*\.(?:powerappsportals|microsoftcrmportals|powerpagesites)\.(?:com|us|cn)'
     '(?<![\p{L}\p{N}@.-])(?:https?://)?[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:environment|tenant)\.api\.powerplatform\.(?:com|us)'
-    '(?<![\p{L}\p{N}._%+''-])[\p{L}\p{N}._%+''-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+'
+    '(?<![\p{L}\p{N}._%+#''-])[\p{L}\p{N}._%+#''-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+'
     '(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])'
 ) -join '|'
 

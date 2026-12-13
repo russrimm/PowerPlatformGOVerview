@@ -401,6 +401,11 @@ try {
     # An ExternalHosts column is a name column for redaction.
     Assert-That (@($script:RedactionColumns | Where-Object { $_.Name -eq 'ExternalHosts' }).Count -eq 1) '-Redact should treat the ExternalHosts evidence column as host names.'
 
+    # A guest sign-in name (name_domain#EXT#@tenant) is one email address for the catch-all pattern: the # must not leave the name and the domain of the guest in the text.
+    $guestUpn = 'alex_fabrikam.com#EXT#@contoso.onmicrosoft.com'
+    $guestHit = [regex]::Match("left the role: $guestUpn today", $script:RedactionPattern, 'IgnoreCase')
+    Assert-That ($guestHit.Success -and $guestHit.Value -eq $guestUpn) "The catch-all redaction pattern should match a whole guest sign-in name, but it matched '$($guestHit.Value)'."
+
     # The API log never holds a query string, and a token is never written anywhere.
     $apiLog = [System.IO.File]::ReadAllText((Join-Path $full 'api-log.csv'))
     Assert-That (-not $apiLog.Contains('SECRETQUERY')) 'The API log should not hold query strings.'

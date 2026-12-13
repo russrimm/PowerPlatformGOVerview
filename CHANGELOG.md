@@ -291,6 +291,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Fixed
 
+- **`-Redact` now also replaces a guest sign-in name such as `alex_fabrikam.com#EXT#@contoso.onmicrosoft.com` that no check registered (for example an administrator who left between two runs in the drift report), and a long unbroken path or name in a page lead no longer makes the report scroll sideways on a phone.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Guest sign-in names in `-Redact` runs.** The catch-all pattern for email addresses did not allow the `#` of `#EXT#`, so a guest sign-in name that was not registered from a live read (the administrators who left between two runs in `drift-changes.csv` and `drift-report.html`) kept the guest's name and domain in front of the redacted tenant name. The pattern now matches the whole name, and `tools/Test-Security.ps1` checks it. The lead sentence of a page wraps a long unbroken text (a file path in the checklist-not-found note) instead of widening the page.
+
+  </details>
 - **A rejected token and a missing role get different advice, and the console no longer shows HTTP 200 as a cause or writes `finding(s)`.**
 
   <details>
