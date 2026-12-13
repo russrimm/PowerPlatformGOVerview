@@ -10844,16 +10844,20 @@ h1,h2,h3,h4{margin:0;font-family:var(--font-display);line-height:1.25}
 html:not(.js) .jsonly{display:none}
 .skip{position:absolute;left:var(--s-3);top:-5rem;z-index:100;padding:var(--s-2) var(--s-4);border:2px solid var(--brand);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font-weight:650;text-decoration:none}
 .skip:focus{top:var(--s-3)}
-.hero{background:var(--hero);color:#e8f0fa;padding:var(--s-5) 0 var(--s-4)}
-.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,20rem);align-items:end;gap:var(--s-3) var(--s-6)}
+.hero{background:var(--hero);color:#e8f0fa;padding:var(--s-3) 0}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,28rem);align-items:center;gap:var(--s-2) var(--s-6)}
 @media (max-width:900px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
-.hero .sub{margin:0;font-size:var(--t-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#bcd2ea}
+.hero .sub{margin:0;font-size:var(--t-xs);line-height:1.3;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#bcd2ea}
 .hero .sub b{margin-right:var(--s-2);letter-spacing:.16em;color:#fff}
-.hero h1{margin:var(--s-1) 0 var(--s-2);font-size:var(--t-xl);font-weight:650;letter-spacing:-.01em;color:#fff}
-.hero .meta{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);font-size:var(--t-xs);color:#cfe0f3}
+.hero h1{margin:2px 0;font-size:var(--t-lg);font-weight:650;line-height:1.2;letter-spacing:-.01em;color:#fff}
+.hero .meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s-5);margin:0;font-size:var(--t-xs);line-height:1.3;color:#cfe0f3}
 .hero .meta b{margin-right:var(--s-1);font-weight:600;color:#fff}
-.hero .conf{padding:var(--s-2) var(--s-3);border:1px solid rgba(255,255,255,.3);border-radius:var(--r-ctl);font-size:var(--t-xs);line-height:1.45;color:#e8f0fa}
+.hero .tidx{display:none}
+.hero .pill{padding:0 var(--s-2);border:1px solid rgba(255,255,255,.45);border-radius:999px;font-weight:600;color:#fff}.hero .pill.red{border-color:#f5c542;background:#fff3c4;color:#4a3500}
+.hero .conf{padding:var(--s-2) var(--s-3);border:1px solid rgba(255,255,255,.3);border-radius:var(--r-ctl);font-size:var(--t-xs);line-height:1.4;color:#e8f0fa}
 .hero .conf.red{background:#fff3c4;border-color:#f5c542;color:#4a3500}
+.hero .pill.cf{display:none}
+@media (max-width:900px){.hero .conf{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;padding:0;border:0}.hero .pill.cf{display:inline}.hero .sub .kd{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
 nav.top{position:sticky;top:0;z-index:30;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 10px 16px -14px rgba(20,32,46,.45)}
 html:not(.js) nav.top{position:static}
 .navmenu>summary{display:none;list-style:none;cursor:pointer}
@@ -12922,13 +12926,41 @@ function Get-FindingLink {
 function Get-HtmlHero {
     param($M)
     $title = if ($CustomerName) { Format-Html $CustomerName } else { 'Power Platform and Copilot Studio review' }
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
     $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this report names users, environments and agents from the tenant. Share it only with people who need it.</div>" }
     return @"
-<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> Power Platform and Copilot Studio governance review</p><h1>$title</h1>
-<div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span></div></div>
+<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> <span class='kd'>Power Platform and Copilot Studio governance review</span></p><h1>$title</h1>
+$(Get-HtmlHeroMeta $M)</div>
 $conf</div></header>
 "@
+}
+
+# The tenant ID as the hero and the printed pages show it: the first group of a GUID, with the rest in a span that only print shows and the whole ID in the tooltip. In a redacted run the
+# pseudonym is cut, never the real ID, so no part of the real ID is written. A label that is not a GUID (a domain name) is shown whole.
+function Get-HtmlTenantId {
+    param([string]$Label, [switch]$Short)
+    $text = if ($script:Redaction.Active) { Protect-Text $Label } else { $Label }
+    if ($text -match '^([0-9A-Za-z]{8})(-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{12})$') {
+        if ($Short) { return "<span title='$(Format-Html $text)'>$(Format-Html $Matches[1])</span>" }
+        return "<span class='tid' title='$(Format-Html $text)'>$(Format-Html $Matches[1])<span class='tidx'>$(Format-Html $Matches[2])</span></span>"
+    }
+    return (Format-Html $text)
+}
+
+# The one meta line of the hero: the run date, who prepared the report, the script version, the short tenant ID and a badge (Redacted for a redacted run; Confidential on a narrow screen,
+# where the notice itself is read by a screen reader but not drawn). -Lead is extra markup a page adds after the tenant.
+function Get-HtmlHeroMeta {
+    param($M, [string]$Lead = '')
+    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $badge = if ($script:Redaction.Active) { "<span class='pill red'>Redacted</span>" } else { "<span class='pill cf' aria-hidden='true'>Confidential</span>" }
+    return "<div class='meta'><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Script</b>v$ScriptVersion</span><span><b>Tenant</b>$(Get-HtmlTenantId ([string]$M.TenantLabel))</span>$Lead$badge</div>"
+}
+
+# The line that starts every printed topic: the customer, the short tenant ID, the run date and the script version, so a loose sheet can be traced. It is hidden on screen.
+function Get-HtmlPrintId {
+    param($M)
+    $customer = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; " } else { '' }
+    $mark = if ($script:Redaction.Active) { 'Redacted for sharing' } else { 'Confidential' }
+    return "<p class='printid'><b>GOVerview</b> &middot; $customer<span>Tenant $(Get-HtmlTenantId ([string]$M.TenantLabel) -Short)</span> &middot; <span>Run $($M.Started.ToString('yyyy-MM-dd HH:mm'))</span> &middot; <span>v$ScriptVersion</span> &middot; <span>$mark</span></p>"
 }
 
 $script:NavigatorUrl = 'https://akadrno.github.io/agent-governance-navigator-site/'
@@ -14689,9 +14721,8 @@ function Format-FixChartSvg {
 function Get-HtmlPageHero {
     param([string]$Title, $M, [string]$Lead = '')
     $customer = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; " } else { '' }
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
     $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page summarizes findings about the tenant and can name users, environments and agents. Share it only with people who need it.</div>" }
-    return "<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> $($customer)Power Platform and Copilot Studio governance review</p><h1>$(Format-Html $Title)</h1><div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span>$Lead</div></div>$conf</div></header>"
+    return "<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> <span class='kd'>$($customer)Power Platform and Copilot Studio governance review</span></p><h1>$(Format-Html $Title)</h1>$(Get-HtmlHeroMeta $M $Lead)</div>$conf</div></header>"
 }
 
 function Get-HtmlPage {
@@ -18967,7 +18998,7 @@ function Export-RedactionMap {
 function Get-RedactionBanner {
     param([ValidateSet('Cover', 'Footer')][string]$Place)
     if ($Place -eq 'Cover') {
-        return "<div class='conf red'><b>Redacted for sharing.</b> Names, accounts, IDs and URLs from the tenant were replaced with consistent pseudonyms (for example Environment 001 and User 001). Counts, ratings and scores are unchanged. Redaction is best effort, so review the files before you share them.</div>"
+        return "<div class='conf red'><b>Redacted for sharing.</b> Names, accounts, IDs and URLs are pseudonyms (Environment 001, User 001); counts and scores are unchanged. Best effort: review before you share.</div>"
     }
     return "<p class='small'><b>Redacted output.</b> Tenant names, accounts, IDs and URLs were replaced with pseudonyms. Do not use a redacted run as the baseline (-BaselinePath) for an unredacted run.</p>"
 }
