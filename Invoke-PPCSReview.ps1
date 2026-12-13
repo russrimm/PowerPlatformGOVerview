@@ -8005,7 +8005,7 @@ h3{margin:var(--s-7) 0 var(--s-3);font-size:var(--t-md);font-weight:650}
 .g2{grid-template-columns:1fr 1fr}
 .g4{grid-template-columns:repeat(4,1fr)}
 @media (max-width:1100px){.g3,.g4{grid-template-columns:1fr 1fr}}
-@media (max-width:720px){.g2,.g3,.g4{grid-template-columns:1fr}.wrap{padding:0 var(--s-4)}.verdict{gap:var(--s-4)}.verdict .big{font-size:var(--t-lg)}.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}}
+@media (max-width:720px){.g2,.g3,.g4{grid-template-columns:1fr}.wrap{padding:0 var(--s-4)}.verdict{gap:var(--s-4)}.verdict .big{font-size:var(--t-lg)}}
 .box{padding:0}
 .grid>.box{padding-top:var(--s-4);border-top:1px solid var(--line)}
 .box>h3{margin:0 0 var(--s-3);font-family:var(--font-ui);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
@@ -8029,6 +8029,7 @@ table.matrix td{text-align:center;padding:var(--s-2);border-top:1px solid var(--
 table.matrix td:first-child,table.matrix th:first-child{text-align:left}
 table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}table.matrix td.h2{background:var(--warn-bg);color:var(--warn);font-weight:700}table.matrix td.h3{background:var(--na-bg);color:var(--na);font-weight:700}table.matrix td.h0{color:var(--muted)}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(12.5rem,1fr));gap:var(--s-5);margin-top:var(--s-5)}
+@media (max-width:720px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}}
 .tile{display:flex;flex-direction:column;padding-top:var(--s-3);border-top:1px solid var(--line)}
 .tile b{order:1;font-size:var(--t-lg);line-height:1.15;font-weight:650}
 .tile>b+span{order:2;margin-top:var(--s-2);font-size:var(--t-sm);color:var(--muted)}
