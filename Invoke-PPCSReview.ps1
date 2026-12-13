@@ -4100,10 +4100,13 @@ function Test-Capacity {
         $st = if ($worst -gt 100) { 'Fail' } elseif ($worst -gt 85) { 'Warning' } else { 'Pass' }
         Add-Finding -Id '15.3' -Title 'Dataverse capacity (database, file, log)' -Status $st -Source $src -Value "Highest consumption of database/file/log capacity: $worst%" -Evidence $ev.ToArray() `
             -Recommendation $(if ($st -ne 'Pass') { 'Reclaim storage (transcripts, audit, attachments) or purchase capacity; over-capacity can block backups and environment operations.' } else { '' })
-        $script:Kpi['Highest Dataverse capacity use %'] = $worst
+        # The KPI exists only when a use was worked out (a Database, File or Log type with a total above zero and a use): a number that was not returned is not 0 percent. The Spend and
+        # capacity page works the figure out from the same answer with the same function, so the Summary and the page cannot disagree.
+        $headline = Get-SpendCapacityHeadline (Get-SpendCapacityModel $r)
+        if ($headline.Read) { $script:Kpi['Highest Dataverse capacity use %'] = $headline.Value }
         # The capacity type behind that percentage with its size, so a number above 100 says which capacity is over and by how much (the unit is the one the service returns).
         $topCap = @($ev | Where-Object { $_.CapacityType -in @('Database', 'File', 'Log') -and $null -ne $_.PercentUsed } | Sort-Object PercentUsed -Descending | Select-Object -First 1)
-        if ($topCap.Count -gt 0) {
+        if ($headline.Read -and $topCap.Count -gt 0) {
             $script:Kpi['Highest capacity use: type'] = $topCap[0].CapacityType
             $script:Kpi['Highest capacity use: used'] = $topCap[0].Consumed
             $script:Kpi['Highest capacity use: total'] = $topCap[0].Total
@@ -9052,12 +9055,13 @@ function Get-BaselineDiff {
 # Good / bad direction for each governance KPI, used to color the tiles and the drift trend. A rule has a direction (Dir):
 #   zero / zerowarn  any value above zero is Needs action / Watch; high and low  thresholds (Good, Warn) in percent;
 #   rate  judged against the size of the group it is counted in (Of: the KPIs whose sum is the group; Bad: the share, in percent, from which it needs action),
-#         so 1 of 5,000 and 8 of 50 do not look the same; info  context only. Info = $true keeps a direction for the drift trend but shows no state
+#         so 1 of 5,000 and 8 of 50 do not look the same; capacity  the state the Spend and capacity page gives the number (Get-SpendCapacityHeadline), so the two cannot disagree;
+#         info  context only. Info = $true keeps a direction for the drift trend but shows no state
 #         (optional features are never gaps).
 $KpiRules = @{
     'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40; Info = $true }
     'Managed environments %' = @{ Dir = 'info' }
-    'Highest Dataverse capacity use %' = @{ Dir = 'low'; Good = 70; Warn = 85 }
+    'Highest Dataverse capacity use %' = @{ Dir = 'capacity' }
     'Unauthenticated agents' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 5 }
     'Unauthenticated agents (published)' = @{ Dir = 'rate'; Of = @('Agents (published)'); Bad = 5 }
     'Agents shared with entire tenant' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 10 }
@@ -9086,6 +9090,7 @@ function Get-KpiClass {
         'zerowarn' { if ($v -eq 0) { return 'good' } else { return 'warn' } }
         'high' { if ($v -ge $r.Good) { return 'good' } elseif ($v -ge $r.Warn) { return 'warn' } else { return 'bad' } }
         'low' { if ($v -le $r.Good) { return 'good' } elseif ($v -le $r.Warn) { return 'warn' } else { return 'bad' } }
+        'capacity' { return (Get-KpiCapacityClass $v) }
         'rate' {
             if ($v -le 0) { return 'good' }
             $size = 0.0
@@ -9230,6 +9235,9 @@ function Get-KpiToken {
             $unit = if ($k.Contains('Highest capacity use: unit') -and [string]$k['Highest capacity use: unit']) { ' ' + [string]$k['Highest capacity use: unit'] } else { '' }
             $text = "$($k['Highest capacity use: type']): $(Format-KpiNumber $k['Highest capacity use: used']) of $(Format-KpiNumber $k['Highest capacity use: total'])$unit used"
             if ($k.Contains('Highest capacity use: over entitlement') -and [double]$k['Highest capacity use: over entitlement'] -gt 0) { $text += "; $(Format-KpiNumber $k['Highest capacity use: over entitlement'])$unit over the entitlement" }
+            # The state looks at every capacity type, so another type that needs action is named here as it is on the Spend and capacity page.
+            $head = Get-SpendCapacityHeadline (Get-SpendCapacityModel $script:Spend.Capacity)
+            if ($head.Read -and $head.OtherCount -gt 0 -and [string]$head.Worst.Type -eq [string]$k['Highest capacity use: type']) { $text += "; also needs action: $($head.Other)" }
             return $text
         }
         default { if ($k.Contains($Key)) { return (Format-KpiNumber $k[$Key]) } else { return $null } }
@@ -9273,6 +9281,7 @@ function Get-KpiRuleText {
         'zerowarn' { return 'Watch when above zero.' }
         'high' { return "OK from $($r.Good) percent, Watch from $($r.Warn) percent, Needs action below." }
         'low' { return "OK up to $($r.Good) percent, Watch up to $($r.Warn) percent, Needs action above." }
+        'capacity' { return 'The state of the Spend and capacity page: Needs action when a capacity type is over its entitlement and the service does not report it as covered, Watch when it is covered or at 85 percent or more of its entitlement, OK below that.' }
         'rate' { return "Watch when above zero; Needs action from $($r.Bad) percent of the group it is out of." }
     }
     return 'Context only; it carries no state word.'
@@ -10197,6 +10206,17 @@ function Get-SpendNotRead {
     return [pscustomobject]@{ State = 'Not read'; Reason = $Reason; Next = $(if ($null -ne $Status) { Get-SpendNextStep $Status } else { '' }) }
 }
 
+# The one rule that rates the use of a capacity type, for the Spend and capacity page and for the Summary alike. Over means the use is above the total of the type; Covered means the
+# service reports the type as available (Microsoft Learn: unused capacity of another type can cover it). Over and not covered needs action; over and covered, or at 85 percent or more of the
+# total, is watch; below that is OK.
+function Get-SpendCapacityState {
+    param([double]$Percent, [bool]$Over, [bool]$Covered)
+    if ($Over -and $Covered) { return [pscustomobject]@{ State = 'Watch'; Note = 'Above its own entitlement; the service reports capacity as available (unused capacity of another type can cover it).' } }
+    if ($Over) { return [pscustomobject]@{ State = 'Needs action'; Note = 'Above its entitlement and not reported as covered.' } }
+    if ($Percent -ge 85) { return [pscustomobject]@{ State = 'Watch'; Note = 'At 85 percent or more of its entitlement.' } }
+    return [pscustomobject]@{ State = 'OK'; Note = 'Below 85 percent of its entitlement.' }
+}
+
 # Capacity by type from GET licensing/tenantCapacity (Microsoft Learn, Tenant Capacity Details - Get Tenant Capacity Details; tutorial: Create a daily capacity report): a
 # tenantCapacities list with capacityType, capacityUnits (MB, Unit or None), totalCapacity, consumption.actual, status (Available, AvailableByOverflow, NotAvailable or None) and
 # capacityEntitlements (where the total comes from, with maxNextLifecycleDate). Microsoft Learn (Dataverse capacity-based storage details): a tenant is over capacity only after file has
@@ -10223,12 +10243,7 @@ function Get-SpendCapacityModel {
         $state = ''
         $note = 'Not read: the total or the use was not returned.'
         if ($null -ne $total -and $null -ne $used -and $null -eq $pct) { $state = 'No rule'; $note = 'No entitlement was returned for this type, so no percentage can be worked out.' }
-        elseif ($null -ne $pct) {
-            if ($over -gt 0 -and $covered) { $state = 'Watch'; $note = 'Above its own entitlement; the service reports capacity as available (unused capacity of another type can cover it).' }
-            elseif ($over -gt 0) { $state = 'Needs action'; $note = 'Above its entitlement and not reported as covered.' }
-            elseif ($pct -ge 85) { $state = 'Watch'; $note = 'At 85 percent or more of its entitlement.' }
-            else { $state = 'OK'; $note = 'Below 85 percent of its entitlement.' }
-        }
+        elseif ($null -ne $pct) { $rated = Get-SpendCapacityState -Percent $pct -Over ($over -gt 0) -Covered $covered; $state = $rated.State; $note = $rated.Note }
         [void]$rows.Add([pscustomobject]@{
                 Type = $type; Label = (Get-SpendTypeLabel $type); Units = $units; Total = $total; Used = $used; Percent = $pct; Over = $over; ServiceStatus = $svc; State = $state; Note = $note
                 Core = ($type -eq 'Database' -or $type -eq 'File' -or $type -eq 'Log')
@@ -10261,6 +10276,36 @@ function Get-SpendCapacityModel {
         $res.Temporary = if ($until) { "A temporary license is in use until $($until.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture))." } else { 'A temporary license is in use (its end date was not returned).' }
     }
     return $res
+}
+
+# The headline of the capacity section, worked out once for the Spend and capacity page and for the Summary: the highest use among the Database, File and Log types, with the state of all
+# capacity types together (the worst one, so a type that needs action is never hidden behind a fine one). Read is $false, with the Reason, when no use can be worked out; Answered says
+# whether the service answered at all. Other names the types that need action besides the one shown (two at most, then how many more).
+function Get-SpendCapacityHeadline {
+    param($Cap)
+    $res = [pscustomobject]@{ Read = $false; Answered = $false; Value = $null; State = ''; Worst = $null; Reason = ''; Other = ''; OtherCount = 0 }
+    if ($Cap.State -ne 'Read') { $res.Reason = $Cap.Reason; return $res }
+    $res.Answered = $true
+    if ($null -eq $Cap.Worst) { $res.Reason = 'No Database, File or Log type returned both a total above zero and a use, so the highest use cannot be worked out.'; return $res }
+    $res.Read = $true
+    $res.Worst = $Cap.Worst
+    $res.Value = $Cap.Worst.Percent
+    $rank = -1
+    foreach ($r in $Cap.Row) { $k = Get-SpendStateRank $r.State; if ($k -gt $rank) { $rank = $k; $res.State = $r.State } }
+    $others = @($Cap.Row | Where-Object { $_.State -eq 'Needs action' -and $_.Type -ne $Cap.Worst.Type })
+    $res.OtherCount = $others.Count
+    $res.Other = (@($others | Select-Object -First 2 | ForEach-Object { "$($_.Label) ($(Format-SpendQuantity $_.Over $_.Units) over)" }) -join '; ') + $(if ($others.Count -gt 2) { " and $($others.Count - 2) more" } else { '' })
+    return $res
+}
+
+# The class (good, warn or bad) of the capacity number on the Summary: the state the Spend and capacity page gives the same number. A number that was set without a capacity answer (a
+# test, a sample report) is rated by the same rule from the percentage alone, with the service status unknown, so a use above 100 percent is not taken as covered.
+function Get-KpiCapacityClass {
+    param([double]$Value)
+    $head = Get-SpendCapacityHeadline (Get-SpendCapacityModel $script:Spend.Capacity)
+    $state = if ($head.Read -and $head.Value -eq $Value) { $head.State } else { (Get-SpendCapacityState -Percent $Value -Over ($Value -gt 100) -Covered $false).State }
+    switch ($state) { 'Needs action' { return 'bad' } 'Watch' { return 'warn' } 'OK' { return 'good' } }
+    return 'neutral'
 }
 
 # Per-environment entitlement rows from GET licensing/environments/{id}/entitlements, kept by Test-CreditControls. The Copilot credit rows (entitlementId MCSMessages, first row of each
@@ -10578,22 +10623,18 @@ function Get-SpendLedger {
 
     # ---- storage
     $defCap = 'The highest share of its entitlement used by Dataverse database, file or log storage, the same figure as finding 15.3. The state looks at every capacity type: over its entitlement and not reported as covered needs action; covered, or at 85 percent or more, is watch.'
-    if ($Cap.State -ne 'Read') { $capRow = & $row 'Highest Dataverse storage use' 'Not read' $Cap.Reason '' '#spend-capacity' $defCap }
-    elseif ($null -eq $Cap.Worst) { $capRow = & $row 'Highest Dataverse storage use' 'Not read' 'No total capacity was returned for database, file or log, so no use can be worked out.' '' '#spend-capacity' $defCap }
+    $head = Get-SpendCapacityHeadline $Cap
+    if (-not $head.Read) { $capRow = & $row 'Highest Dataverse storage use' 'Not read' $head.Reason '' '#spend-capacity' $defCap }
     else {
-        $w = $Cap.Worst
+        $w = $head.Worst
         $basis = "$(Format-SpendQuantity $w.Used $w.Units) of $(Format-SpendQuantity $w.Total $w.Units) used"
         if ($w.Over -gt 0) { $basis += "; $(Format-SpendQuantity $w.Over $w.Units) over" }
         $basis += ". $($Cap.Over) of $($Cap.Row.Count) capacity $(Get-PluralText $Cap.Row.Count 'type' -NoCount) $(if ($Cap.Over -eq 1) { 'is above its' } else { 'are above their' }) own entitlement"
         if ($Cap.Covered -gt 0) { $basis += " ($($Cap.Covered) reported as covered by the service)" }
         $basis += '.'
         # A type that is over and not covered is named when it is not the one shown, so the headline never hides the one that needs action.
-        $needs = @($Cap.Row | Where-Object { $_.State -eq 'Needs action' -and $_.Type -ne $w.Type } | Select-Object -First 2)
-        if ($needs.Count -gt 0) { $basis += " Needs action: $((@($needs | ForEach-Object { "$($_.Label) ($(Format-SpendQuantity $_.Over $_.Units) over)" })) -join '; ')." }
-        $rank = -1
-        $state = ''
-        foreach ($r in $Cap.Row) { $k = Get-SpendStateRank $r.State; if ($k -gt $rank) { $rank = $k; $state = $r.State } }
-        $capRow = & $row "Highest Dataverse storage use ($($w.Type.ToLower()))" "$($w.Percent)%" $basis $state '#spend-capacity' $defCap
+        if ($head.OtherCount -gt 0) { $basis += " Needs action: $($head.Other)." }
+        $capRow = & $row "Highest Dataverse storage use ($($w.Type.ToLower()))" "$($w.Percent)%" $basis $head.State '#spend-capacity' $defCap
     }
 
     # ---- credits
@@ -13953,7 +13994,13 @@ function Get-HtmlBriefNumber {
     }
     $estate = @((& $pick @('Environments') 'The environment inventory was not read.'), (& $pick @('Agents') 'The agent inventory was not read.'))
     $exposure = @((& $pick @('Unauthenticated agents (published)', 'Unauthenticated agents') 'The agent inventory was not read.'), (& $pick @('Orphaned assets') 'The owner lookup in Microsoft Graph did not run or was refused.'))
-    $capacity = @((& $pick @('Highest Dataverse capacity use %') 'Tenant capacity was not read (api.powerplatform.com licensing).'), (& $pick @('Unused apps (distinct, Advisor 60d)', 'Unused apps (Advisor, 60d)') 'Advisor returned no unused-app scenario, or usage was skipped. It covers managed environments with usage analytics only.'))
+    # A capacity number that is not there says why: the status of the refused call, or that no Database, File or Log type returned both a total and a use.
+    $capReason = 'Tenant capacity was not read (api.powerplatform.com licensing).'
+    if ($null -ne $script:Spend.Capacity) {
+        $capHead = Get-SpendCapacityHeadline (Get-SpendCapacityModel $script:Spend.Capacity)
+        if ($capHead.Reason) { $capReason = $(if ($capHead.Answered) { $capHead.Reason } else { "Tenant capacity was not read: $($capHead.Reason)" }) }
+    }
+    $capacity = @((& $pick @('Highest Dataverse capacity use %') $capReason), (& $pick @('Unused apps (distinct, Advisor 60d)', 'Unused apps (Advisor, 60d)') 'Advisor returned no unused-app scenario, or usage was skipped. It covers managed environments with usage analytics only.'))
     $headline = Get-HtmlLedger -Groups @(@{ Title = 'Estate'; Rows = $estate }, @{ Title = 'Exposure'; Rows = $exposure }, @{ Title = 'Capacity and usage'; Rows = $capacity })
     $all = Get-HtmlLedger -Groups (Get-KpiLedgerGroup -Pages $Pages)
     return $head + $headline + "<details class='fold'><summary>All numbers</summary>$all</details>"

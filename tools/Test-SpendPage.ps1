@@ -542,8 +542,9 @@ $hostile = @{
     Product = "Product $payload"; Feature = '=SUM(1+1)'; Feature2 = "@feature $([char]1)ctrl"; Feature3 = "-2+3 $payload"; Channel = "+cmd $payload"; Model = "Model $emoji"; ReportEnv = 'Secret Orphan Env'
 }
 function Initialize-ReportState {
-    param([hashtable]$Name = @{}, [string]$Credits = 'report')
+    param([hashtable]$Name = @{}, [string]$Credits = 'report', [scriptblock]$Setup)
     Initialize-Scenario -Name $Name -Credits $Credits
+    if ($Setup) { & $Setup }
     foreach ($t in 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18) { Add-Finding -Id "$t.1" -Title "Area $t check" -Status Pass }
     $script:Inventory = $null; $script:PolicyModel = $null; $script:AgentView = @()
     Invoke-Collect
@@ -707,7 +708,100 @@ try {
 }
 finally { $script:Redaction.Active = $false }
 
-# ---- 9: a large tenant: thousands of environments with entitlement rows, and a credit usage report of tens of thousands of rows
+# ---- 9: the Summary and the Spend page rate the highest capacity use with one rule, and a use that was not read is not 0 percent
+# (Variable names are not case-sensitive: $spend and $kpi would overwrite the script's own $script:Spend and $script:Kpi, so the rows below are $spendRow and $kpiRow.)
+function New-CapacityType {
+    param([string]$Type, [double]$Total, $Used, [string]$Status = 'Available', [string]$Units = 'MB')
+    return @{ capacityType = $Type; capacityUnits = $Units; totalCapacity = $Total; status = $Status; consumption = $(if ($null -ne $Used) { @{ actual = $Used } } else { @{} }) }
+}
+function Set-CapacityRoute {
+    param([object[]]$Row)
+    Set-Route 'licensing/tenantCapacity' @(@{ Body = @{ tenantCapacities = @($Row) } })
+}
+# The capacity step as the script runs it, and one more number so that the Summary has a ledger to draw.
+function Invoke-CapacityStep {
+    param([object[]]$Row)
+    Initialize-Scenario
+    Set-CapacityRoute $Row
+    $null = Test-Capacity 6>$null
+    $script:Kpi['Environments'] = 6
+}
+# The value, the basis and the state word of every ledger row with this label.
+function Get-LedgerRowText {
+    param([string]$Html, [string]$Label)
+    $pat = "<dt>(?:<a [^>]*>)?$([regex]::Escape($Label))(?:</a>)?</dt><dd class='v'>([^<]*)</dd><dd class='basis'>([^<]*)</dd><dd class='state'>(?:<i class='ts [a-z]+'>([^<]*)</i>)?"
+    return @([regex]::Matches($Html, $pat) | ForEach-Object { [pscustomobject]@{ Value = [System.Net.WebUtility]::HtmlDecode($_.Groups[1].Value); Basis = [System.Net.WebUtility]::HtmlDecode($_.Groups[2].Value); State = $_.Groups[3].Value } })
+}
+# The texts of the first row of a Word or PowerPoint table whose first cell is Marker.
+function Get-OfficeRowText {
+    param([string]$Xml, [string]$Marker)
+    foreach ($m in [regex]::Matches($Xml, '(?s)<(?:w:tr|a:tr)[ >].*?</(?:w:tr|a:tr)>')) {
+        $t = @([regex]::Matches($m.Value, '<(?:w:t|a:t)(?: [^>]*)?>([^<]*)</(?:w:t|a:t)>') | ForEach-Object { [System.Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
+        if ($t.Count -gt 0 -and $t[0] -eq $Marker) { return , $t }
+    }
+    return $null
+}
+function Get-SummaryHtml {
+    param([string]$Html)
+    $i = $Html.IndexOf("<section class='panel' id='summary'>")
+    if ($i -lt 0) { return '' }
+    $j = $Html.IndexOf("<section class='panel'", $i + 10)
+    if ($j -lt 0) { $j = $Html.Length }
+    return $Html.Substring($i, $j - $i)
+}
+$rate = @(
+    @{ Name = '93 percent'; Row = @((New-CapacityType Database 102400 95232)); Expect = 'Watch' }
+    @{ Name = '80 percent'; Row = @((New-CapacityType Database 102400 81920)); Expect = 'OK' }
+    @{ Name = 'exactly 100 percent'; Row = @((New-CapacityType Database 102400 102400)); Expect = 'Watch' }
+    @{ Name = '110 percent and not covered'; Row = @((New-CapacityType Database 102400 112640 NotAvailable)); Expect = 'Needs action' }
+    @{ Name = '120 percent but covered by the service'; Row = @((New-CapacityType Database 102400 51200), (New-CapacityType Log 51200 61440 AvailableByOverflow)); Expect = 'Watch' }
+    @{ Name = '60 percent while another type needs action'; Row = @((New-CapacityType Database 102400 61440), (New-CapacityType FinOpsDatabase 1024 2048 NotAvailable)); Expect = 'Needs action'; Basis = 'Finance and operations database' }
+    @{ Name = '60 percent'; Row = @((New-CapacityType Database 102400 61440)); Expect = 'OK' }
+)
+foreach ($case in $rate) {
+    Invoke-CapacityStep $case.Row
+    $m = Get-SpendModel
+    $spendRow = @($m.Ledger[0].Rows)[0]
+    $kpiRow = Get-KpiRow -Name 'Highest Dataverse capacity use %'
+    Assert-That ($spendRow.State -eq $case.Expect) "Capacity ($($case.Name)): the Spend page should say '$($case.Expect)' (it says '$($spendRow.State)')."
+    Assert-That ($kpiRow.State -eq $spendRow.State) "Capacity ($($case.Name)): the Summary says '$($kpiRow.State)' and the Spend page says '$($spendRow.State)'; they should be one rule."
+    if ($case.Basis) { Assert-That ($kpiRow.Basis -match $case.Basis) "Capacity ($($case.Name)): the Summary should name the type that needs action (its basis is '$($kpiRow.Basis)')." }
+}
+$unread = @(
+    @{ Name = 'only an add-on type'; Row = @((New-CapacityType FinOpsDatabase 1024 512)) }
+    @{ Name = 'a total of zero'; Row = @((New-CapacityType Database 0 512)) }
+    @{ Name = 'a total and no use'; Row = @((New-CapacityType Database 102400 $null)) }
+)
+foreach ($case in $unread) {
+    Invoke-CapacityStep $case.Row
+    $m = Get-SpendModel
+    Assert-That (-not $script:Kpi.Contains('Highest Dataverse capacity use %')) "Capacity ($($case.Name)): no use can be worked out, so the KPI should be absent (found $($script:Kpi['Highest Dataverse capacity use %']))."
+    Assert-That (@($script:Kpi.Keys | Where-Object { $_ -like 'Highest capacity use:*' }).Count -eq 0) "Capacity ($($case.Name)): the numbers that complete the KPI should be absent as well."
+    Assert-That (@($m.Ledger[0].Rows)[0].Value -eq 'Not read') "Capacity ($($case.Name)): the Spend page should say Not read."
+    $sum = @(Get-LedgerRowText (Get-HtmlBriefNumber @{ Diff = $null } @{}) 'Dataverse capacity: highest use')
+    Assert-That ($sum.Count -ge 1 -and $sum[0].Value -eq 'Not read' -and $sum[0].State -eq '' -and $sum[0].Basis -match 'both a total above zero and a use') "Capacity ($($case.Name)): the Summary should say Not read and why (found '$($sum[0].Value)' / '$($sum[0].State)' / '$($sum[0].Basis)')."
+}
+Initialize-Scenario
+Set-Route 'licensing/tenantCapacity' @(@{ Status = 403; Reason = 'Forbidden'; ErrorDetails = '{"error":{"code":"Nope","message":"Not for you."}}' })
+$null = Test-Capacity 6>$null
+$script:Kpi['Environments'] = 6
+$sum = @(Get-LedgerRowText (Get-HtmlBriefNumber @{ Diff = $null } @{}) 'Dataverse capacity: highest use')
+Assert-That (-not $script:Kpi.Contains('Highest Dataverse capacity use %') -and $sum.Count -ge 1 -and $sum[0].Value -eq 'Not read' -and $sum[0].Basis -match 'HTTP 403') "A refused capacity call: the Summary should say Not read with the status (found '$($sum[0].Basis)')."
+Invoke-CapacityStep @((New-CapacityType Database 102400 95232))
+$f153 = Get-FindingBy '15.3' 'Dataverse capacity*'
+Assert-That ($script:Kpi['Highest Dataverse capacity use %'] -eq 93 -and $script:Kpi['Highest capacity use: type'] -eq 'Database' -and $script:Kpi['Highest capacity use: used'] -eq 95232 -and $script:Kpi['Highest capacity use: total'] -eq 102400 -and $f153.Value -match 'capacity: 93%') 'A use that was worked out keeps its KPI value and the numbers that complete it, the same as finding 15.3.'
+# the same state in report.html (the Summary and the Spend page) and in report.docx
+Initialize-ReportState -Setup { Set-CapacityRoute @((New-CapacityType Database 102400 95232)) }
+$dirC = Join-Path $root 'capacity-rule'
+New-Item -ItemType Directory -Force -Path $dirC | Out-Null
+$htmlC = [System.IO.File]::ReadAllText((Write-Report -Dir $dirC -Started (Get-Date)))
+$sumRows = @(Get-LedgerRowText (Get-SummaryHtml $htmlC) 'Dataverse capacity: highest use')
+$spendRows = @(Get-LedgerRowText $htmlC 'Highest Dataverse storage use (database)')
+Assert-That ($sumRows.Count -eq 2 -and $spendRows.Count -eq 1 -and $spendRows[0].State -eq 'Watch' -and @($sumRows | Where-Object { $_.State -ne 'Watch' -or $_.Value -ne '93%' }).Count -eq 0) "report.html: at 93 percent the Summary (key numbers and all numbers) and the Spend page should both say Watch (found $(($sumRows | ForEach-Object { $_.State }) -join ', ') and $(($spendRows | ForEach-Object { $_.State }) -join ', '))."
+$wordRow = Get-OfficeRowText (Get-OfficeXml (Join-Path $dirC 'report.docx')) 'Dataverse capacity: highest use'
+Assert-That ($null -ne $wordRow -and $wordRow[-1] -eq 'Watch' -and $wordRow[1] -eq '93%') "report.docx: the key numbers should say Watch for 93 percent (found '$($wordRow -join ' | ')')."
+
+# ---- 13: a large tenant: thousands of environments with entitlement rows, and a credit usage report of tens of thousands of rows
 $envCount = if ($Full) { 5000 } else { 2000 }
 $reportRows = if ($Full) { 200000 } else { 40000 }
 $types = @('MCSMessages', 'AI', 'ApiCalls', 'PortalViews', 'PortalLogins', 'PowerPlatformRequests', 'DataverseDatabase', 'DataverseFile', 'DataverseLog', 'FlowRuns', 'AIBuilder', 'Dynamics365', 'ChatbotSessions', 'CopilotMessages', 'FormsPro', 'Governance', 'Insights', 'MailboxSize', 'OnPremGateway', 'PowerBIEmbedded', 'PowerFx', 'ProcessMining', 'Robots', 'Triggers', 'Webhooks')
