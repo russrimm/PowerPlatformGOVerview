@@ -127,6 +127,7 @@ function Format-HtmlTableReference {
             elseif ($why[$k] -and [string]::IsNullOrWhiteSpace($txt)) { [void]$sb.Append("<td class='nr' title='$(Format-Html $why[$k])'>Not read</td>") }
             elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$(Format-Html $txt)</td>") }
             elseif ($right[$k]) { [void]$sb.Append("<td class='num'>$(Format-Html $txt)</td>") }
+            elseif ($txt.Length -ge 14 -and $txt -match '\S{14}') { [void]$sb.Append("<td class='brk'>$(Format-Html $txt)</td>") }
             else { [void]$sb.Append("<td>$(Format-Html $txt)</td>") }
         }
         [void]$sb.Append('</tr>')

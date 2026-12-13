@@ -27,7 +27,7 @@ try {
         [void](New-Item -ItemType Directory -Force -Path $KeepReportPath)
         $html = @"
 <!doctype html><html><head><meta charset="utf-8">$(Get-CspMeta)<title>Finding links</title>
-<style>html.js .rpage{display:none}html.js .rpage.on{display:block}</style>
+<style>html.js .rpage:not(.on):not([hidden]){display:none}html.js .rpage.on{display:block}</style>
 <script>$script:JsMarker</script></head><body>
 <nav class="top"><a href="#summary">Summary</a> <a href="#findings">All findings</a> <a href="#manual">Manual</a></nav>
 <main><div id="pageStatus" role="status" aria-live="polite"></div>
@@ -44,8 +44,8 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 let checks = 0;
 function eq(actual, expected, message) { assert.equal(actual, expected, message); checks++; }
-async function test(mode, initialHash = '', paged = true) {
-    const handlers = {}, timers = [], copies = [];
+async function test(mode, initialHash = '', paged = true, scenario = '') {
+    const handlers = {}, timers = [], copies = [], replaced = [];
     function element(attrs = {}, parent = null) {
         const classes = new Set((attrs.class || '').split(' '));
         return {
@@ -59,6 +59,7 @@ async function test(mode, initialHash = '', paged = true) {
             setAttribute(k, v) { attrs[k] = v; }, removeAttribute(k) { delete attrs[k]; },
             hasAttribute(k) { return attrs[k] !== undefined; },
             addEventListener(k, fn) { this[k] = fn; },
+            contains(o) { for (let p = o; p; p = p.parentElement) if (p === this) return true; return false; },
             closest(s) {
                 if ((s === '.rpage' && classes.has('rpage')) || (s === 'details' && attrs.details) ||
                     (s === 'nav.top' && attrs.nav) || (s === 'a[href^="#"]' && attrs.href)) return this;
@@ -100,11 +101,36 @@ async function test(mode, initialHash = '', paged = true) {
         }
     };
     const context = {
-        document, location, navigator, history: {}, Date, getComputedStyle: () => ({position: 'static'}),
-        setTimeout: fn => timers.push(fn),
+        document, location, navigator, history: {replaceState: (a, b, u) => replaced.push(u)}, Date, getComputedStyle: () => ({position: 'static'}),
+        setTimeout: fn => timers.push(fn), clearTimeout: () => {},
         window: {scrollY: 0, addEventListener(k, fn) { handlers[k] = fn; }}
     };
     vm.runInNewContext(reportJs, context);
+    if (scenario === 'find') {
+        // Find in page: every page but the first is hidden until found; a match on one of them (beforematch) shows it, hides the others and writes its address.
+        eq(pages[0].getAttribute('hidden'), null, 'find: the first page is shown');
+        eq(pages[1].getAttribute('hidden'), 'until-found', 'find: an inactive page is hidden until found');
+        eq(pages[2].getAttribute('hidden'), 'until-found', 'find: every inactive page is hidden until found');
+        pages[2].beforematch();
+        eq(pages[2].classList.contains('on') && pages[2].getAttribute('hidden') === null, true, 'find: the page with the match is shown');
+        eq(pages[0].getAttribute('hidden'), 'until-found', 'find: the page that was shown is hidden again');
+        eq(live.textContent, 'manual, topic 3 of 3', 'find: the page is announced');
+        eq(replaced.join(), '#manual', 'find: the address follows the page');
+        pages[2].beforematch();
+        eq(replaced.length, 1, 'find: a match on the page that is shown changes nothing');
+        return;
+    }
+    if (scenario === 'link') {
+        // A link to something on a hidden page fires beforematch too, with the address already changed: the page is shown, and the route (on hashchange) scrolls to it.
+        location.hash = '#finding-1';
+        pages[1].beforematch();
+        eq(pages[1].classList.contains('on') && pages[1].getAttribute('hidden') === null, true, 'link: the page is shown');
+        eq(replaced.length, 0, 'link: the address is left to the link');
+        queued = false; handlers.hashchange();
+        eq(finding.scrolled, true, 'link: the finding is scrolled to');
+        eq(details.open, true, 'link: its area is opened');
+        return;
+    }
     // The capture listener runs before the permalink handler, as in a browser.
     handlers['document-click']({target: anchor});
     let prevented = false;
@@ -116,9 +142,12 @@ async function test(mode, initialHash = '', paged = true) {
     eq(prevented, !native, mode + ': native default');
     eq(copies.length, native ? 0 : 1, mode + ': clipboard calls');
     eq(hash, success ? initialHash : '#finding-1', mode + ': fragment');
-    eq(anchor.textContent, success ? '\u2713' : '#', mode + ': feedback');
+    // The control says what happened for a moment (the text it had is restored), and the status region announces it.
+    eq(anchor.textContent, success ? 'Copied' : (native ? '#' : 'Copy failed'), mode + ': feedback');
+    if (!native) eq(timers.length > 0, true, mode + ': the feedback is timed');
     if (success) {
         eq(copies[0], 'https://example.test/report.html#finding-1', 'copied absolute permalink');
+        eq(live.textContent.includes('copied to the clipboard'), true, 'success is announced');
         timers.forEach(fn => fn());
         eq(anchor.textContent, '#', 'success feedback resets');
     } else {
@@ -127,6 +156,7 @@ async function test(mode, initialHash = '', paged = true) {
         if (paged) eq(pages[1].classList.contains('on'), true, mode + ': finding page active');
         if (!native) eq(live.textContent.includes('Link copy unavailable.'), true, mode + ': readable failure after hashchange');
         else eq(live.textContent.includes('unavailable'), false, mode + ': native routing unchanged');
+        if (!native) { timers.forEach(fn => fn()); eq(anchor.textContent, '#', mode + ': failure feedback resets'); }
     }
     location.hash = '#manual'; handlers.hashchange();
     if (paged) {
@@ -139,6 +169,8 @@ async function test(mode, initialHash = '', paged = true) {
     await test('denied', '#finding-1');
     await test('throw', '#finding-1');
     await test('denied', '', false);
+    await test('success', '', true, 'find');
+    await test('success', '', true, 'link');
     console.log(`Finding links: ${checks} assertions passed.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 '@

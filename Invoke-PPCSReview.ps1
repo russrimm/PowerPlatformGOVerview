@@ -11575,16 +11575,21 @@ h1,h2,h3,h4{margin:0;font-family:var(--font-display);line-height:1.25}
 html:not(.js) .jsonly{display:none}
 .skip{position:absolute;left:var(--s-3);top:-5rem;z-index:100;padding:var(--s-2) var(--s-4);border:2px solid var(--brand);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font-weight:650;text-decoration:none}
 .skip:focus{top:var(--s-3)}
-.hero{background:var(--hero);color:#e8f0fa;padding:var(--s-5) 0 var(--s-4)}
-.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,20rem);align-items:end;gap:var(--s-3) var(--s-6)}
+.hero{background:var(--hero);color:#e8f0fa;padding:var(--s-3) 0}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,28rem);align-items:center;gap:var(--s-2) var(--s-6)}
 @media (max-width:900px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
-.hero .sub{margin:0;font-size:var(--t-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#bcd2ea}
+.hero .sub{margin:0;font-size:var(--t-xs);line-height:1.3;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#bcd2ea}
 .hero .sub b{margin-right:var(--s-2);letter-spacing:.16em;color:#fff}
-.hero h1{margin:var(--s-1) 0 var(--s-2);font-size:var(--t-xl);font-weight:650;letter-spacing:-.01em;color:#fff}
-.hero .meta{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);font-size:var(--t-xs);color:#cfe0f3}
+.hero h1{margin:2px 0;font-size:var(--t-lg);font-weight:650;line-height:1.2;letter-spacing:-.01em;color:#fff}
+.hero .meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s-5);margin:0;font-size:var(--t-xs);line-height:1.3;color:#cfe0f3}
 .hero .meta b{margin-right:var(--s-1);font-weight:600;color:#fff}
-.hero .conf{padding:var(--s-2) var(--s-3);border:1px solid rgba(255,255,255,.3);border-radius:var(--r-ctl);font-size:var(--t-xs);line-height:1.45;color:#e8f0fa}
+.hero .tidx{display:none}
+.hero .pill{padding:0 var(--s-2);border:1px solid rgba(255,255,255,.45);border-radius:999px;font-weight:600;color:#fff}.hero .pill.red{border-color:#f5c542;background:#fff3c4;color:#4a3500}
+.hero .conf{padding:var(--s-2) var(--s-3);border:1px solid rgba(255,255,255,.3);border-radius:var(--r-ctl);font-size:var(--t-xs);line-height:1.4;color:#e8f0fa}
 .hero .conf.red{background:#fff3c4;border-color:#f5c542;color:#4a3500}
+.hero .pill.cf{display:none}
+@media (max-width:900px){.hero .conf{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;padding:0;border:0}.hero .pill.cf{display:inline}.hero .sub .kd{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
+@media (max-width:600px){.hero{padding:var(--s-2) 0}.hero .meta{gap:0 var(--s-4)}}
 nav.top{position:sticky;top:0;z-index:30;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 10px 16px -14px rgba(20,32,46,.45)}
 html:not(.js) nav.top{position:static}
 .navmenu>summary{display:none;list-style:none;cursor:pointer}
@@ -11602,14 +11607,13 @@ nav.top .links{display:flex;flex-wrap:wrap;gap:2px var(--s-1);padding:var(--s-2)
 nav.top .links a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
 nav.top .links a:hover{background:var(--soft);color:var(--ink)}
 nav.top .links a.on{background:var(--soft);color:var(--brand)}
-nav.top a:focus-visible,nav.top button:focus-visible,.navmenu>summary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 .navside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-left:auto}
 .docs{display:flex;align-items:center;gap:var(--s-2)}
 .docs .dlab{display:none;font-size:var(--t-xs);color:var(--muted)}
 nav.top a.pg{display:inline-flex;align-items:center;gap:6px;padding:4px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);font-size:var(--t-xs);font-weight:600;text-decoration:none;color:var(--ink);white-space:nowrap}
 nav.top a.pg:hover{background:var(--soft)}
 nav.top a.pg svg{flex:none;color:var(--muted)}
-nav.top .tools{display:flex;gap:var(--s-2);padding-left:var(--s-4);border-left:1px solid var(--line)}
+nav.top .tools{display:flex;flex-wrap:wrap;gap:var(--s-2);padding-left:var(--s-4);border-left:1px solid var(--line)}
 nav.top .tool{margin:0;padding:4px var(--s-3);white-space:nowrap}
 @media (min-width:721px){
 html.js .navgroups{display:grid;grid-template-columns:repeat(5,max-content) minmax(0,1fr);column-gap:var(--s-5);row-gap:0;align-items:end;padding:0}
@@ -11618,6 +11622,8 @@ html.js nav.top a.gl{grid-row:1;padding-top:var(--s-3);padding-bottom:var(--s-2)
 html.js .navside{grid-row:1;grid-column:6;align-self:center;justify-content:flex-end;padding:var(--s-1) 0}
 html.js .navpages{grid-row:2;grid-column:1/-1;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}
 html.js .navgroup:not(.on)>.navpages,html.js .navgroup.one>.navpages{display:none}}
+@media (min-width:721px) and (max-width:1140px){
+html.js .navside{grid-row:3;grid-column:1/-1;justify-content:flex-start;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}}
 @media (min-width:1280px){.docs .dlab{display:inline}}
 @media (max-width:720px){
 nav.top{position:static}
@@ -11774,7 +11780,6 @@ details.area>.why{margin:0 0 var(--s-3)}
 .f-top .ft{flex:1;min-width:12rem;margin:0;font-size:var(--t-base);font-weight:650}
 .fid{padding:3px var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
 .ctag{padding:1px var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs)}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
-a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:none}a.perma:hover{color:var(--brand)}
 .f-body{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:minmax(0,1fr)}
 @media (max-width:900px){.f-body{grid-template-columns:minmax(0,1fr)}}
 .lbl{margin-bottom:2px;font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
@@ -11819,7 +11824,7 @@ footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) a
 dialog.about{width:min(560px,calc(100% - 28px));padding:var(--s-5);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card);color:var(--ink)}
 dialog.about::backdrop{background:rgba(0,20,40,.55)}
 .about-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--s-4)}.about-head h2{font-size:var(--t-md)}
-html.js .rpage{display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
+html.js .rpage:not(.on):not([hidden]){display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
 nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s-3);margin:var(--s-5) 0 var(--s-6)}
 html:not(.js) nav.pager{display:none}
 nav.pager a{display:flex;flex-direction:column;gap:2px;max-width:100%;padding:var(--s-2) var(--s-4);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--ink);text-decoration:none}
@@ -11829,7 +11834,6 @@ nav.pager .t{font-size:var(--t-base);font-weight:650}
 nav.pager a.pager-next{margin-left:auto;align-items:flex-end;text-align:right;background:var(--brand);border-color:var(--brand);color:#fff}
 nav.pager a.pager-next:hover{background:var(--ink);border-color:var(--ink)}
 nav.pager a.pager-next .k{color:inherit;opacity:.85}
-nav.pager a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 @media (prefers-color-scheme:dark){nav.pager a.pager-next,nav.pager a.pager-next:hover{color:#06182b}}
 @media (max-width:720px){nav.pager a{padding:var(--s-2) var(--s-3)}}
 .legend-line{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);margin:0 0 var(--s-5);padding:0;list-style:none;font-size:var(--t-xs);color:var(--muted)}.legend-line li{display:inline-flex;align-items:baseline;gap:.4em}
@@ -11910,15 +11914,133 @@ main:focus{outline:none}
 nav.top .navflat{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4)}
 nav.top .navflat .links{flex:1 1 auto}
 .fixlist+.small{margin-top:var(--s-3)}
+:where(a,button,input,select,textarea,summary,[tabindex]):focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+table.data th:focus-visible{outline-offset:-3px}
+.tablewrap{position:relative;scroll-padding:var(--s-2)}
+nav.top .tools[hidden]{display:none}
+.printid{display:none}
+.ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:2px var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
+.ghost:hover{background:var(--soft);border-color:var(--line)}
+.acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
+.fixlist .acts{margin-top:var(--s-2)}
+.ticketbox{display:block;width:100%;margin:var(--s-2) 0;padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-xs)/1.45 var(--font-mono)}
+.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:6px;font-weight:700}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
+@media (prefers-contrast:more){
+:root{--line:#6f7d8f;--muted:#27384a;--na-line:#566376;--fail-line:#b42318;--warn-line:#8f4300;--pass-line:#05683f}
+a{text-decoration-thickness:2px}
+.chip,.ctag,.ghost{border-width:2px}
+.finding,.callout,.note,.accnote,.related,.disclaimer,.empty,.filters input,.filters select,.regbar input{border-width:2px}
+table.data td{border-bottom-color:var(--muted)}
+.band .bseg{opacity:.8}}
+@media (prefers-contrast:more) and (prefers-color-scheme:dark){:root{--line:#8da2bb;--muted:#d6e2f0;--na-line:#a8b8cc;--fail-line:#ff9a90;--warn-line:#ffbc66;--pass-line:#6fdca0}}
+@media (forced-colors:active){
+:root{--focus:Highlight}
+.chip,.ctag,.fid,.pill{border:1px solid CanvasText}
+.chip.s-Accepted,.chip.partial{border-style:dashed}
+.chip.sev-Critical,.chip.r-Critical{border-width:3px;font-weight:800}
+.navgroup.on>a.gl{border-bottom:3px solid Highlight}
+.navpages a.on,nav.top .links a.on{border:2px solid Highlight;font-weight:700}
+.chipbtn,.tool,.ghost,button.more,button.pbtn{border:1px solid ButtonText}
+.chipbtn[aria-pressed=true],#policies button.pbtn[aria-pressed=true]{border:2px solid Highlight;font-weight:800;forced-color-adjust:none;background:Highlight;color:HighlightText}
+nav.pager a.pager-next{border:2px solid ButtonText;font-weight:700}
+.finding,.acard,.callout,.note,.accnote,.related,.disclaimer,.empty{border:1px solid CanvasText}
+.f-top{border-bottom:1px solid CanvasText}
+table.data thead th{border-bottom:2px solid CanvasText}
+table.data td{border-bottom:1px solid GrayText}
+.mbar,.stack,.barcell .bar,.band .bhatch{border:1px solid CanvasText}
+.mbar i,.barcell .bar i{forced-color-adjust:none;background:Highlight}
+.mbar.nr,.band .bhatch{border-style:dashed}
+.stack i{forced-color-adjust:none}.stack .u{background:CanvasText}.stack .h{background:Highlight}.stack .m{background:GrayText}.stack .l{background:ButtonFace;box-shadow:inset 0 0 0 1px CanvasText}
+.legend i{forced-color-adjust:none;border:1px solid CanvasText}.i-fail{background:CanvasText}.i-warn{background:Highlight}.i-mod,.i-na,.i-acc{background:GrayText}.i-pass{background:LinkText}.i-info{background:ButtonFace}
+.ring{forced-color-adjust:none;border:2px solid CanvasText;background:conic-gradient(Highlight calc(var(--p)*1%),Canvas 0)}.ring:before{background:Canvas}.ring span{color:CanvasText}
+.band svg{forced-color-adjust:none}.band .bs1{fill:CanvasText}.band .bs2{fill:GrayText}.band .bs3,.band .bs4{fill:Highlight}.band .bseg{opacity:1}.band .bmark{fill:Canvas;stroke:CanvasText;stroke-width:1.5}
+svg.chart{forced-color-adjust:none}svg.chart .ln{stroke:Highlight}svg.chart .pt{fill:Canvas;stroke:Highlight}svg.chart .pt.now{fill:Highlight}svg.chart .gl{stroke:GrayText}svg.chart text{fill:CanvasText}svg.chart .bu{fill:CanvasText}svg.chart .bh{fill:Highlight}svg.chart .bo{fill:GrayText}
+.ts:before,.stx:before,.chip:before{forced-color-adjust:auto}
+.ticketbox{border:1px solid CanvasText}}
+@page{margin:12mm 12mm 14mm;@bottom-left{content:"GOVerview governance review";font:8.5pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:8.5pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}}
 @media print{
-html.js .rpage{display:block!important}nav.pager{display:none!important}
-nav.top,.skip,.filters,.regbar,button.more,.tool,a.perma{display:none!important}
-html{font-size:87.5%}
-body{background:#fff;color:#000;font-size:10.5pt}.hero{background:#0b2a4a!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-section.panel{break-inside:auto}.acard,.rcol{break-inside:avoid}.finding{break-inside:auto}.f-top{break-after:avoid}
-table.data tr.xrow{display:table-row}table.data thead th{position:static}.tablewrap{overflow:visible}details.area>summary:before{display:none}
-*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+:root{--bg:#fff;--card:#fff;--ink:#000;--muted:#333;--line:#b9b9b9;--soft:#fff;--brand:#000;--focus:#000;--hero:#fff;--navh:0px;--fail:#a01a10;--warn:#7a3a00;--pass:#045c37;--na:#333;--na-line:#8a8a8a;--na-bg:#fff;--fail-bg:#fff;--warn-bg:#fff;--pass-bg:#fff;--fail-line:#a01a10;--warn-line:#7a3a00;--pass-line:#045c37;--fail-tint:#fff;--warn-tint:#fff;--high:#7a3a00;--med:#333;--low:#333;--crit:#fff;--crit-ink:#000;--s-3:8px;--s-4:10px;--s-5:12px;--s-6:14px;--s-7:18px;--s-8:24px}
+html{font-size:87.5%;scroll-behavior:auto}
+body{background:#fff;color:#000;font-size:var(--t-base);line-height:1.4}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.wrap,main.wrap{max-width:none;padding:0}
+.skip,nav.pager,.jsonly,.tools,.regq,button,dialog,.filters,.acts,.ticketbox,.jump,.hero .pill.cf,.avatar,.sr{display:none!important}
+nav.top{position:static;border:0;box-shadow:none;background:none}
+nav.top .navgroup,nav.top .links,.navmenu>summary{display:none!important}
+.navgroups{display:block;padding:0}.navside{margin:0;padding:0;border:0}.docs{display:block;font-size:var(--t-xs)}.docs .dlab{display:inline;margin-right:var(--s-2)}
+nav.top a.pg{display:inline;margin-right:var(--s-3);padding:0;border:0;font-weight:600;color:#000}nav.top a.pg:after{content:" (" attr(href) ")";font-weight:400}nav.top a.pg svg{display:none}
+body[data-print=page] nav.top,body[data-print=page] .hero{display:none!important}
+.hero{padding:0 0 var(--s-2);border-bottom:1.5pt solid #000;margin:0 0 var(--s-4);background:none;color:#000}
+.hero .wrap{display:block}
+.hero .sub,.hero .sub b,.hero .meta,.hero .meta b{color:#000}.hero .sub .kd{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal}
+.hero h1{margin:2pt 0;font-size:20pt;color:#000}
+.hero .tidx{display:inline}
+.hero .pill,.hero .pill.red{border:.5pt solid #000;background:none;color:#000}
+.hero .conf,.hero .conf.red{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal;margin:var(--s-2) 0 0;padding:3pt 6pt;border:.75pt solid #555;background:none;color:#000}
+.printid{display:block;margin:0 0 var(--s-3);padding:0 0 3pt;border-bottom:.75pt solid #777;font-size:var(--t-xs);color:#333}
+#pageStatus+.rpage .printid{display:none}
+body[data-print=page] #pageStatus+.rpage .printid{display:block}
+html.js .rpage,.rpage[hidden]{display:block!important;content-visibility:visible!important;break-before:page}
+#pageStatus+.rpage{break-before:auto}
+body[data-print=page] .rpage:not(.on){display:none!important}
+section.panel{margin:0 0 var(--s-4)}
+section.panel>h2{margin:0 0 var(--s-1);font-size:var(--t-lg)}
+.lead{max-width:none;margin:0 0 var(--s-3)}
+h3,.sechead{margin:var(--s-5) 0 var(--s-2)}
+h2,h3,h4,.lg-title,.sechead,.vkey,details>summary{break-after:avoid}
+summary{list-style:none}summary::-webkit-details-marker{display:none}
+details.area>summary:before,details.marea>summary:before,details.fold>summary:before,details.pcard>summary:before{display:none}
+a{color:#000;text-decoration:none}
+.grid{gap:var(--s-3) var(--s-5)}.g2,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.vband{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-4) var(--s-5);margin:var(--s-3) 0;padding:var(--s-3) 0}
+.vline{font-size:var(--t-lg)}
+.cols3{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}.cols3>.col+.col{padding:0 0 0 var(--s-4);border-left:1px solid var(--line);border-top:0}
+.cols3>.col:nth-child(1){grid-column:1;grid-row:1}.cols3>.col:nth-child(3){grid-column:2;grid-row:1}
+.cols3>.col:nth-child(2){grid-column:1/-1;grid-row:2;padding:var(--s-3) 0 0;border-left:0;border-top:1px solid var(--line)}
+.road{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-5)}
+.folds{grid-template-columns:repeat(2,minmax(0,1fr))}.two{columns:2}
+.tiles{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}
+.f-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-1) var(--s-4)}.f-body.one{grid-template-columns:minmax(0,1fr)}
+.lgrow,.fixlist li,.door,.rcol,.acard,.callout,.note,.accnote,.empty,.mini,.tile,.band,.f-top,.dates li,.vband,.stack,.mbar,.legend,.box>h3,.f-body{break-inside:avoid}
+.lgrow{padding:2pt 0}.lgrow .v{font-size:var(--t-md);line-height:1.2}.lgrow dd.def{display:none}.fixlist li{padding:var(--s-2) 0}
+.finding{margin:0 0 3pt;padding:0;border:.5pt solid #888;border-radius:0}
+.finding:not(:has(details.ev)){break-inside:avoid}
+.finding.st-Fail>.f-top,.finding.st-Warning>.f-top{background:none}
+.f-top{flex-wrap:nowrap;align-items:baseline;gap:0 6pt;padding:2pt 5pt;border-bottom:0;break-after:avoid}
+.f-top .ft{min-width:0;font-size:var(--t-sm);line-height:1.25}
+.finding>:not(.f-top){margin-left:5pt;margin-right:5pt}
+.finding.flash{animation:none}
+.f-body{gap:0 10pt;margin-top:0;font-size:var(--t-sm)}
+.f-body p{margin:0 0 1pt}.f-body p.small{font-size:var(--t-xs)}
+.lbl{margin:0;font-size:var(--t-xs);line-height:1.2}
+.finding.st-Pass .lbl,.finding.st-Info .lbl,.finding.st-Pass .why,.finding.st-Info .why,.finding.st-Pass .route,.finding.st-Info .route,.learn,.finding.st-Pass .f-meta,.finding.st-Info .f-meta{display:none}
+.finding.st-Pass:not(:has(details.ev)),.finding.st-Info:not(:has(details.ev)){display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 10pt;align-items:baseline}
+.finding.st-Pass:not(:has(details.ev))>.f-top,.finding.st-Info:not(:has(details.ev))>.f-top{grid-column:1}
+.finding.st-Pass:not(:has(details.ev))>.f-body,.finding.st-Info:not(:has(details.ev))>.f-body{grid-column:2;margin:0;padding:2pt 5pt 2pt 0}
+.f-meta{margin:1pt 0 2pt;font-size:var(--t-xs);line-height:1.25}
+.finding details{margin-top:2pt}.finding details>summary{font-size:var(--t-xs);font-weight:650}
+details.area>summary{padding:3pt 0}.areabody{gap:0;padding:0 0 3pt}details.area>.why{margin:0 0 3pt}
+.chip{padding:0 4pt;border:.5pt solid #777}
+.sev-Critical,.r-Critical{border:1.25pt solid #000;color:#000;font-weight:800}
+.callout,.note,.accnote,.related,.disclaimer,.empty{border:.5pt solid #888;border-radius:0;padding:var(--s-1) var(--s-2)}
+.tablewrap{margin-top:var(--s-1);overflow:visible}
+table.data{font-size:var(--t-xs);line-height:1.25}
+table.data thead{display:table-header-group}
+table.data thead th{position:static;padding:1pt 2pt;border-bottom:1pt solid #000;background:none}
+table.data td{padding:1pt 2pt;border-bottom:.5pt solid #ccc;overflow-wrap:break-word}
+table.data td.wide,table.data td.brk{overflow-wrap:anywhere}
+table.data td:first-child,table.data th:first-child,table.data td.wide,table.data td.barcell{min-width:0;max-width:none}
+table.data tr{break-inside:avoid}
+table.data tr.xrow{display:table-row}
+table.data tbody tr:hover td{background:none}
+html.js table.sortable thead th:after{display:none}
+.finding .tablewrap{margin:1pt 0 2pt}.finding p.small{margin:1pt 0;font-size:var(--t-xs)}
+button.more{display:block!important;margin:0;padding:0;border:0;background:none;color:#333;font:0/0 serif}
+button.more:after{content:"Showing the first rows only. All " attr(data-more) " " attr(data-label) " are in the report on screen.";font:italic var(--t-xs)/1.3 var(--font-ui)}
+button.more[hidden],.tablewrap:has(table.open)+button.more{display:none!important}
+footer.page{width:auto;max-width:none;margin:var(--s-5) 0 0;padding:var(--s-3) 0 0;border-top:.5pt solid #777;break-inside:avoid}
+.aboutcard{margin:0}.aboutcard .about-body{gap:var(--s-2)}}
 '@
 }
 
@@ -12023,10 +12145,12 @@ out.push(cols.map(function(i){return cc(ct(hr.cells[i]))}).join(','));
 for(k=0;k<rows.length;k++){var r=rows[k];if(r.hidden&&!r.classList.contains('plim'))continue;
 out.push(cols.map(function(i){var c=r.cells[i],v=c?ct(c):'';if(c&&/^(c|m)[a-z0-9]$/.test(c.className.replace(/\s*off\s*/,'')))v=v.replace(/^[^A-Za-z0-9]+/,'');return cc(v)}).join(','))}
 return out.join('\r\n')}
-function fallback(text){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);say(ok?'CSV copied to the clipboard':'Copy was not possible. Use Download CSV.')}
-function copyText(text){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){say('CSV copied to the clipboard')},function(){fallback(text)})}else fallback(text)}
-function download(name,text){try{var b=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),u=URL.createObjectURL(b),a=document.createElement('a');a.setAttribute('href',u);a.setAttribute('download',name);a.hidden=true;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(u)},3000);say('Downloaded '+name)}catch(x){say('Download is not possible here. Use Copy CSV.')}}
-qa('button[data-csv]').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.getAttribute('data-csv'));if(!t||!t.tHead)return;var text=csvOf(t);if(b.getAttribute('data-act')==='download')download(b.getAttribute('data-file')||'table.csv',text);else copyText(text)})});
+/* the button says what happened for 1.6 seconds (its width is kept, so nothing shifts), and the status line announces it */
+function flash(b,t){if(!b)return;if(b._r){clearTimeout(b._r)}else{b._o=b.textContent;var w=b.getBoundingClientRect().width;if(w)b.style.minWidth=w+'px'}b.textContent=t;b._r=setTimeout(function(){b.textContent=b._o;b.style.minWidth='';b._r=0},1600)}
+function fallback(text,b){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);say(ok?'CSV copied to the clipboard':'Copy was not possible. Use Download CSV.');flash(b,ok?'Copied':'Copy failed - use Download CSV')}
+function copyText(text,b){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){say('CSV copied to the clipboard');flash(b,'Copied')},function(){fallback(text,b)})}else fallback(text,b)}
+function download(name,text,b){try{var bl=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),u=URL.createObjectURL(bl),a=document.createElement('a');a.setAttribute('href',u);a.setAttribute('download',name);a.hidden=true;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(u)},3000);say('Downloaded '+name);flash(b,'Downloaded')}catch(x){say('Download is not possible here. Use Copy CSV.');flash(b,'Download failed - use Copy CSV')}}
+qa('button[data-csv]').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.getAttribute('data-csv'));if(!t||!t.tHead)return;var text=csvOf(t);if(b.getAttribute('data-act')==='download')download(b.getAttribute('data-file')||'table.csv',text,b);else copyText(text,b)})});
 /* deep links: #polenv-N, #pol-N, #acp-N and #pset-N, matched against the numbers this page wrote, never used as a selector */
 function onHash(first){var h=location.hash.slice(1),m=/^polenv-(\d+)$/.exec(h);
 if(m){selectEnv(m[1],true);var r=document.getElementById(h);if(r)setTimeout(function(){r.scrollIntoView({block:'center'})},0);return}
@@ -12039,7 +12163,7 @@ cards.concat(sets).forEach(function(d){if(d.id!==target){d.open=false;sync(d)}})
 tbls.forEach(function(o){o.refresh()});filterCards();
 onHash(true);
 var was=[];
-window.addEventListener('beforeprint',function(){was=tbls.map(function(o){return o.all});tbls.forEach(function(o){o.all=true;o.refresh()})});
+window.addEventListener('beforeprint',function(){was=tbls.map(function(o){return o.all});if(document.body&&document.body.getAttribute('data-print')==='page')tbls.forEach(function(o){o.all=true;o.refresh()})});
 window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all=was[i];o.refresh()})});
 })();
 '@
@@ -12071,7 +12195,7 @@ function scrollLabel(w){var c=$('caption',w),f=w.closest?w.closest('.finding'):n
 function markScrollers(){$$('.tablewrap').forEach(function(w){if(w.hasAttribute('tabindex')||w.scrollWidth<=w.clientWidth+1)return;w.setAttribute('tabindex','0');w.setAttribute('role','region');if(!w.hasAttribute('aria-label'))w.setAttribute('aria-label',scrollLabel(w))})}
 function showPage(pg){if(pg===curPage)return false;
 var key=pg.getAttribute('data-page'),label=key;
-pages.forEach(function(p){p.classList.toggle('on',p===pg)});curPage=pg;
+pages.forEach(function(p){var on=p===pg;p.classList.toggle('on',on);if(on)p.removeAttribute('hidden');else p.setAttribute('hidden','until-found')});curPage=pg;
 links.forEach(function(a){var on=a.getAttribute('href')==='#'+key;a.classList.toggle('on',on);if(on){a.setAttribute('aria-current','page');label=a.textContent.trim()}else a.removeAttribute('aria-current')});
 $$('.navgroup').forEach(function(g){var on=!!$('.navpages a.on',g),gl=$('a.gl',g);g.classList.toggle('on',on);if(gl){gl.classList.toggle('on',on);if(on)gl.setAttribute('aria-current','true');else gl.removeAttribute('aria-current')}});
 var mc=$('.navmenu .cur');if(mc)mc.textContent=label;
@@ -12085,6 +12209,10 @@ document.addEventListener('click',function(e){src=e.target.closest?e.target.clos
 function focusOn(el){if(!el)return;if(!el.hasAttribute('tabindex'))el.tabIndex=-1;el.focus({preventScroll:true})}
 var sk=$('a.skip');if(sk)sk.addEventListener('click',function(e){var h=paged&&curPage?$('h2',curPage):null;if(h){e.preventDefault();focusOn(h);jump(h,'start',true)}});
 if(pages.length){try{paged=true;try{history.scrollRestoration='manual'}catch(x){}setPad();window.addEventListener('resize',setPad)}catch(x){paged=false;document.documentElement.classList.remove('js')}}
+// Find in page: an inactive page is hidden="until-found", so Ctrl+F finds its text, the browser fires beforematch and the page is shown the way a link shows it (the browser scrolls to the match).
+// Following a link to something on another page fires beforematch too; the page is shown, and route (on hashchange) then does the scroll and the focus the way it does for any link.
+var pending=null;
+if(paged)pages.forEach(function(p){p.addEventListener('beforematch',function(){if(p===curPage)return;var h=location.hash.slice(1),t=null;try{h=decodeURIComponent(h)}catch(x){}if(h)t=document.getElementById(h);showPage(p);if(t&&p.contains(t)){pending=p;return}try{history.replaceState(null,'','#'+p.getAttribute('data-page'))}catch(x){}})});
 if(!paged){window.addEventListener('scroll',onScroll,{passive:true});onScroll()}
 function regCount(t){var box=t.closest?t.closest('.register'):null,c=box?$('.regcount',box):null;if(!c)return;var rows=$$('tr',t.tBodies[0]),f=t.classList.contains('filtered'),n=0,i,r;for(i=0;i<rows.length;i++){r=rows[i];if(!r.hidden&&(f||!r.classList.contains('xrow')))n++}c.textContent='Showing '+n+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows')}
 function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(lim){var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}regCount(t)}
@@ -12096,21 +12224,50 @@ rows.forEach(function(r){tb.appendChild(r)});applyLimit(t)}
 $$('table.sortable').forEach(function(t){$$('th',t).forEach(function(th,i){th.tabIndex=0;th.addEventListener('click',function(){sortTable(t,i,th)});th.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();sortTable(t,i,th)}})})});
 $$('button.more').forEach(function(b){b.addEventListener('click',function(){var t=b.previousElementSibling&&b.previousElementSibling.querySelector('table');if(!t)return;var open=t.classList.toggle('open');applyLimit(t);b.textContent=open?'Show fewer':'Show all '+b.getAttribute('data-more')+' '+(b.getAttribute('data-label')||'rows')})});
 var state={status:'all',sev:'all',area:'all',owner:'all',q:''};
+// The text a search looks in: the card without its own actions (Copy link, Copy as ticket), read once.
+function ftext(f){if(f._t===undefined){var a=$('.acts',f),t=f.textContent;if(a)t=t.replace(a.textContent,'');f._t=t.toLowerCase()}return f._t}
 function applyFilters(){var filtered=state.status!=='all'||state.sev!=='all'||state.area!=='all'||state.owner!=='all'||state.q!=='';
-$$('.finding').forEach(function(f){var ok=(state.status==='all'||f.getAttribute('data-status')===state.status)&&(state.sev==='all'||f.getAttribute('data-sev')===state.sev)&&(state.area==='all'||f.getAttribute('data-area')===state.area)&&(state.owner==='all'||f.getAttribute('data-owner')===state.owner)&&(!state.q||f.textContent.toLowerCase().indexOf(state.q)>=0);f.hidden=!ok});
+$$('.finding').forEach(function(f){var ok=(state.status==='all'||f.getAttribute('data-status')===state.status)&&(state.sev==='all'||f.getAttribute('data-sev')===state.sev)&&(state.area==='all'||f.getAttribute('data-area')===state.area)&&(state.owner==='all'||f.getAttribute('data-owner')===state.owner)&&(!state.q||ftext(f).indexOf(state.q)>=0);f.hidden=!ok});
 $$('details.area').forEach(function(d){var n=$$('.finding:not([hidden])',d).length;d.hidden=n===0;var c=$('.vis',d);if(c)c.textContent=n;if(filtered&&n>0)d.open=true});
 var el=$('#visCount');if(el)el.textContent=$$('.finding:not([hidden])').length+' of '+$$('.finding').length+' findings shown'}
-$$('.chipbtn[data-k]').forEach(function(b){b.addEventListener('click',function(){var k=b.getAttribute('data-k');state[k]=b.getAttribute('data-v');$$('.chipbtn[data-k="'+k+'"]').forEach(function(x){x.classList.toggle('on',x===b)});applyFilters()})});
+// The filter chips are toggle buttons: one is pressed in each group, and the group is named for a screen reader.
+function pressed(x,on){x.classList.toggle('on',on);x.setAttribute('aria-pressed',on?'true':'false')}
+$$('.chipbtn[data-k]').forEach(function(b){pressed(b,b.classList.contains('on'));b.addEventListener('click',function(){var k=b.getAttribute('data-k');state[k]=b.getAttribute('data-v');$$('.chipbtn[data-k="'+k+'"]').forEach(function(x){pressed(x,x===b)});applyFilters()})});
+$$('.filters>div').forEach(function(g){var l=$('label',g);if(l&&$('.chipbtn',g)){g.setAttribute('role','group');g.setAttribute('aria-label',l.textContent.trim())}});
+$$('.pcount,#visCount').forEach(function(c){c.setAttribute('role','status')});
 var q=$('#q');if(q)q.addEventListener('input',function(){state.q=q.value.toLowerCase().trim();applyFilters()});
 var af=$('#areaFilter');if(af)af.addEventListener('change',function(){state.area=af.value;applyFilters()});
 var ex=$('#expandAll');if(ex)ex.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=true})});
 var co=$('#collapseAll');if(co)co.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=false})});
-var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){x.classList.toggle('on',x.getAttribute('data-v')==='all')});applyFilters()});
+var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){pressed(x,x.getAttribute('data-v')==='all')});applyFilters()});
+// Copy feedback: the button text changes for 1.6 seconds (its width is kept, so nothing shifts) and the status region announces the result.
+var announceN=0;
+function say(t){if(live)live.textContent=t+((announceN++&1)?'\u00a0':'')}
+function flash(b,t){if(b._r){clearTimeout(b._r)}else{b._o=b.textContent;var w=b.getBoundingClientRect?b.getBoundingClientRect().width:0;if(w)b.style.minWidth=w+'px'}
+b.textContent=t;b._r=setTimeout(function(){b.textContent=b._o;b.style.minWidth='';b._r=0},1600)}
+function legacyCopy(text){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);return ok}
+function copyText(text,done,fail){var legacy=function(){var ok=false;try{ok=legacyCopy(text)}catch(x){}if(ok)done();else fail()};
+if(navigator.clipboard&&navigator.clipboard.writeText){try{navigator.clipboard.writeText(text).then(done,legacy)}catch(x){legacy()}}else legacy()}
 $$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var href=a.getAttribute('href'),url=location.href.split('#')[0]+href;if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();
 function unavailable(){location.hash=href;
 // Route before announcing; the queued hashchange sees the same page and will not replace this message.
-route(false);if(live)live.textContent='Link copy unavailable. Navigated to the finding; copy the link from the address bar.'}
-try{navigator.clipboard.writeText(url).then(function(){a.textContent='\u2713';setTimeout(function(){a.textContent='#'},1200)},unavailable)}catch(x){unavailable()}}})});
+route(false);flash(a,'Copy failed');say('Link copy unavailable. Navigated to the finding; copy the link from the address bar.')}
+try{navigator.clipboard.writeText(url).then(function(){flash(a,'Copied');say('Link to the finding copied to the clipboard.')},unavailable)}catch(x){unavailable()}}})});
+// Copy as ticket: plain text read from the text of the finding card (textContent and data attributes the page already holds, never markup), copied to the clipboard. No network, no HTML.
+function txt(e){return e?e.textContent.replace(/\s+/g,' ').trim():''}
+function ticketOf(card){var area=card.closest?card.closest('details.area'):null,why=txt($('.why',card)).replace(/^Why:\s*/,''),rec=txt($('.rec',card)),
+a=area?(txt($('.anum',area))+'. '+txt($('.aname',area))):'',sentence=(why.match(/^.*?[.!?](?=\s|$)/)||[why])[0],
+l=['PPCS '+txt($('.fid',card))+': '+txt($('.ft',card)),'Severity: '+(card.getAttribute('data-sev')||'')+' | Status: '+txt($('.stx',card))];
+if(a)l.push('Area: '+a);if(sentence)l.push('Why it matters: '+sentence);if(rec)l.push('Action: '+rec);
+l.push('Suggested owner: '+(card.getAttribute('data-owner')||'')+' | Effort: '+(card.getAttribute('data-effort')||''));
+l.push('Report: '+location.href.split('#')[0]+'#'+(card.id||''));return l.join('\n')}
+// When copying is refused the text is shown selected, so it can still be copied by hand.
+function showText(b,text){var old=$('textarea.ticketbox');if(old&&old.parentNode)old.parentNode.removeChild(old);
+var ta=document.createElement('textarea'),at=(b.closest&&(b.closest('.f-top')||b.closest('.acts')))||b;ta.className='ticketbox';ta.value=text;ta.readOnly=true;ta.rows=Math.min(10,text.split('\n').length+1);
+ta.setAttribute('aria-label','Ticket text. Press Control and C to copy it.');at.parentNode.insertBefore(ta,at.nextSibling);ta.focus();ta.select();
+ta.addEventListener('blur',function(){if(ta.parentNode)ta.parentNode.removeChild(ta)})}
+$$('button.ticket').forEach(function(b){b.addEventListener('click',function(){var card=document.getElementById(b.getAttribute('data-ticket')||'');if(!card)return;var text=ticketOf(card);
+copyText(text,function(){flash(b,'Copied');say('Ticket text copied to the clipboard.')},function(){flash(b,'Copy failed - select the text');showText(b,text);say('Copy failed. The ticket text is selected: press Control and C to copy it.')})})});
 function reveal(el,block,instant){var d=el.closest('details');while(d){d.open=true;d=d.parentElement?d.parentElement.closest('details'):null}
 if(el.hidden){el.hidden=false}jump(el,block,instant);if(el.classList.contains('finding')){el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
 function route(first){var h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch(x){}
@@ -12119,19 +12276,37 @@ var el=h?document.getElementById(h):null;
 if(!paged){if(el)reveal(el,'center');return}
 var pg=el&&el.closest('.rpage');
 if(!pg){if(h&&!first)return;pg=pages[0];el=null}
-var changed=showPage(pg);
+var changed=showPage(pg)||pending===pg;pending=null;
 if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
-if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}}
+if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}else if(changed&&!first)focusOn($('h2',pg))}
 window.addEventListener('hashchange',function(){route(false)});
-try{route(true)}catch(x){if(paged){paged=false;document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
-var was=[];window.addEventListener('beforeprint',function(){was=$$('details').map(function(d){return d.open});$$('details').forEach(function(d){d.open=true});$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
-window.addEventListener('afterprint',function(){$$('details').forEach(function(d,i){d.open=was[i]});$$('table[data-limit]').forEach(function(t){t.classList.remove('open');applyLimit(t)})});
+try{route(true)}catch(x){if(paged){paged=false;pages.forEach(function(p){p.removeAttribute('hidden')});document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
+// Print: the details that hold a page's content are opened while it prints and the reader's state is restored afterwards (the "What this counts" definitions repeat the Appendix, so they stay shut).
+// Print this page also shows every row of the limited tables; Print everything, and the browser's own Print command, show the rows the page shows. Print this page and Print everything
+// only set data-print on the body (the stylesheet hides the other pages in one-page mode); with or without JavaScript the browser's own Print command prints every page.
+var was=[],tw=[],printing=false;
+window.addEventListener('beforeprint',function(){if(printing)return;printing=true;var full=!!document.body&&document.body.getAttribute('data-print')==='page';was=$$('details').map(function(d){return d.open});tw=$$('table[data-limit]').map(function(t){return t.classList.contains('open')});$$('details').forEach(function(d){if(!d.matches('details.ctl,dd.def>details'))d.open=true});if(full)$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
+function afterPrint(){if(printing){printing=false;$$('details').forEach(function(d,i){if(i<was.length)d.open=was[i]});$$('table[data-limit]').forEach(function(t,i){t.classList.toggle('open',!!tw[i]);applyLimit(t)})}if(document.body)document.body.removeAttribute('data-print')}
+window.addEventListener('afterprint',afterPrint);
+if(window.matchMedia){var pq=window.matchMedia('print'),pOff=function(e){if(!e.matches)afterPrint()};if(pq.addEventListener)pq.addEventListener('change',pOff);else if(pq.addListener)pq.addListener(pOff)}
+function printAs(mode){if(document.body)document.body.setAttribute('data-print',mode);window.print()}
 var ad=$('#aboutDlg'),ab=$('#aboutBtn'),ac=$('#aboutClose');
 if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal();else ad.setAttribute('open','')});
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
 ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
-var pb=$('#printBtn');if(pb)pb.addEventListener('click',function(){window.print()});
-function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t);var c=$('.regcount',box);if(live&&c)live.textContent=c.textContent});regCount(t)}
+var pp=$('#printPageBtn'),pb=$('#printBtn');
+// The header tools need JavaScript: they are hidden in the markup and shown here.
+$$('.tools[hidden]').forEach(function(t){t.hidden=false});
+if(pp)pp.addEventListener('click',function(){printAs('page')});
+if(pb)pb.addEventListener('click',function(){printAs('all')});
+// A document that is one page (the executive overview, the drift report) has a single Print.
+if(!pages.length){if(pp)pp.hidden=true;if(pb)pb.textContent='Print'}
+function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
+// Keyboard: / goes to the search box of the page you are on (unless you are typing) and Escape clears a search box. Nothing else.
+function visibleSearch(){var all=$$('input[type=search]',curPage||document),i,s;for(i=0;i<all.length;i++){s=all[i];if(s.offsetParent!==null||(s.getClientRects&&s.getClientRects().length))return s}return null}
+document.addEventListener('keydown',function(e){var t=e.target,tag=t&&t.tagName,typing=!!t&&(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||t.isContentEditable);
+if(e.key==='/'&&!typing&&!e.ctrlKey&&!e.metaKey&&!e.altKey){var s=visibleSearch();if(s){e.preventDefault();s.focus();if(s.select)s.select()}return}
+if(e.key==='Escape'&&tag==='INPUT'&&t.type==='search'&&t.value){e.preventDefault();t.value='';t.dispatchEvent(new Event('input',{bubbles:true}))}});
 var nm=$('details.navmenu');
 if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
 $$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();markScrollers();window.addEventListener('resize',markScrollers);
@@ -12447,6 +12622,7 @@ function Format-HtmlTable {
             elseif ($reason[$k] -and [string]::IsNullOrWhiteSpace($txt)) { [void]$sb.Append("<td class='nr' title='$([System.Net.WebUtility]::HtmlEncode($reason[$k]))'>Not read</td>") }
             elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
             elseif ($right[$k]) { [void]$sb.Append("<td class='num'>$enc</td>") }
+            elseif ($txt.Length -ge 14 -and $txt -match '\S{14}') { [void]$sb.Append("<td class='brk'>$enc</td>") }
             else { [void]$sb.Append("<td>$enc</td>") }
         }
         [void]$sb.Append('</tr>')
@@ -12466,7 +12642,7 @@ function Get-HtmlRegister {
     $table = Format-HtmlTable -Rows $items -Columns $Columns -Class $Class -Limit $Limit -BarColumn $BarColumn -ChipColumns $ChipColumns -WideColumns $WideColumns -MoreLabel $Noun -HtmlColumns $HtmlColumns -Labels $Labels -NotRead $NotRead -SortedBy $SortedBy
     $key = $Id -replace '[^A-Za-z0-9_-]', ''
     $search = if ($items.Count -gt 15) { "<input type='search' class='regq jsonly' id='$key-q' placeholder='$(Format-Html $SearchLabel)' aria-label='$(Format-Html $SearchLabel)' autocomplete='off'>" } else { '' }
-    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
+    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n' role='status'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
 }
 
 # ------------------------------------------------------------------ Why it is recommended
@@ -13289,12 +13465,13 @@ function Format-FindingCard {
         default { '' }
     }
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<article class='finding st-$($F.Status)' id='f-$($F.Key)' data-status='$($F.Status)' data-sev='$($F.Severity)' data-area='$($F.Topic)' data-owner='$(Format-Html $route.Role)'><header class='f-top'>")
+    [void]$sb.Append("<article class='finding st-$($F.Status)' id='f-$($F.Key)' data-status='$($F.Status)' data-sev='$($F.Severity)' data-area='$($F.Topic)' data-owner='$(Format-Html $route.Role)' data-effort='$(Format-Html $route.Effort)'><header class='f-top'>")
     [void]$sb.Append((Format-StatusText $F.Status))
     if ($actionable) { [void]$sb.Append((Format-SeverityChip $F.Severity)) }
     # Confidence is shown only when it is the exception: a result read directly from configuration is the default and needs no tag.
     $confTag = if ($F.Confidence -and $F.Confidence -ne 'Configuration' -and $confLabel) { "<span class='ctag c-$($F.Confidence)' title='$(Format-Html $confTitle)'>$(Format-Html $confLabel)</span>" } else { '' }
-    [void]$sb.Append("<span class='fid'>$(Format-Html $F.Id)</span><h3 class='ft'>$(Format-Html $F.Title)</h3>$confTag<a class='perma' href='#f-$($F.Key)' title='Copy link to this finding' aria-label='Copy link to this finding'>#</a></header>")
+    # The two actions need JavaScript. The ticket text is built in the page from the text of this card (never from markup), so nothing but the card's own encoded text can reach it.
+    [void]$sb.Append("<span class='fid'>$(Format-Html $F.Id)</span><h3 class='ft'>$(Format-Html $F.Title)</h3>$confTag<span class='acts jsonly'><a class='perma ghost' href='#f-$($F.Key)' title='Copy a link to this finding' aria-label='Copy link to finding $(Format-Html $F.Id)'>Copy link</a><button type='button' class='ghost ticket' data-ticket='f-$($F.Key)' title='Copy this finding as plain text for a ticket' aria-label='Copy as ticket: finding $(Format-Html $F.Id)'>Copy as ticket</button></span></header>")
     if ($F.Status -eq 'Accepted' -and $F.Acceptance) {
         $ac = $F.Acceptance
         $parts = New-Object System.Collections.ArrayList
@@ -13316,7 +13493,7 @@ function Format-FindingCard {
     if ($hasRec) {
         $whyCard = Get-WhyText $F
         $whyHtml = if ($whyCard) { "<p class='why'><b>Why:</b> $(Format-Html $whyCard)</p>" } else { '' }
-        [void]$sb.Append("<div><div class='lbl'>Recommended action</div><p>$(Format-Html $F.Recommendation)</p>$whyHtml<p class='route'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</p></div>")
+        [void]$sb.Append("<div><div class='lbl'>Recommended action</div><p class='rec'>$(Format-Html $F.Recommendation)</p>$whyHtml<p class='route'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</p></div>")
     }
     [void]$sb.Append('</div>')
     if ($F.EvidenceCount -gt 0) {
@@ -13595,7 +13772,7 @@ function Write-Report {
         $sections = @($sections | Where-Object { $_.Html })
         [void]$sb.Append((Get-HtmlNav $m $sections))
         [void]$sb.Append("<main class='wrap' id='main' tabindex='-1'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
-        [void]$sb.Append((Get-HtmlPagedBody $sections))
+        [void]$sb.Append((Get-HtmlPagedBody $sections (Get-HtmlPrintId $m)))
         [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by GOVerview (Invoke-PPCSReview) v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
 
         $html = Join-Path $Dir 'report.html'
@@ -13655,13 +13832,41 @@ function Get-FindingLink {
 function Get-HtmlHero {
     param($M)
     $title = if ($CustomerName) { Format-Html $CustomerName } else { 'Power Platform and Copilot Studio review' }
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
     $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this report names users, environments and agents from the tenant. Share it only with people who need it.</div>" }
     return @"
-<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> Power Platform and Copilot Studio governance review</p><h1>$title</h1>
-<div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span></div></div>
+<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> <span class='kd'>Power Platform and Copilot Studio governance review</span></p><h1>$title</h1>
+$(Get-HtmlHeroMeta $M)</div>
 $conf</div></header>
 "@
+}
+
+# The tenant ID as the hero and the printed pages show it: the first group of a GUID, with the rest in a span that only print shows and the whole ID in the tooltip. In a redacted run the
+# pseudonym is cut, never the real ID, so no part of the real ID is written. A label that is not a GUID (a domain name) is shown whole.
+function Get-HtmlTenantId {
+    param([string]$Label, [switch]$Short)
+    $text = if ($script:Redaction.Active) { Protect-Text $Label } else { $Label }
+    if ($text -match '^([0-9A-Za-z]{8})(-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{12})$') {
+        if ($Short) { return "<span title='$(Format-Html $text)'>$(Format-Html $Matches[1])</span>" }
+        return "<span class='tid' title='$(Format-Html $text)'>$(Format-Html $Matches[1])<span class='tidx'>$(Format-Html $Matches[2])</span></span>"
+    }
+    return (Format-Html $text)
+}
+
+# The one meta line of the hero: the run date, who prepared the report, the script version, the short tenant ID and a badge (Redacted for a redacted run; Confidential on a narrow screen,
+# where the notice itself is read by a screen reader but not drawn). -Lead is extra markup a page adds after the tenant.
+function Get-HtmlHeroMeta {
+    param($M, [string]$Lead = '')
+    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $badge = if ($script:Redaction.Active) { "<span class='pill red'>Redacted</span>" } else { "<span class='pill cf' aria-hidden='true'>Confidential</span>" }
+    return "<div class='meta'><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Script</b>v$ScriptVersion</span><span><b>Tenant</b>$(Get-HtmlTenantId ([string]$M.TenantLabel))</span>$Lead$badge</div>"
+}
+
+# The line that starts every printed topic: the customer, the short tenant ID, the run date and the script version, so a loose sheet can be traced. It is hidden on screen.
+function Get-HtmlPrintId {
+    param($M)
+    $customer = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; " } else { '' }
+    $mark = if ($script:Redaction.Active) { 'Redacted for sharing' } else { 'Confidential' }
+    return "<p class='printid'><b>GOVerview</b> &middot; $customer<span>Tenant $(Get-HtmlTenantId ([string]$M.TenantLabel) -Short)</span> &middot; <span>Run $($M.Started.ToString('yyyy-MM-dd HH:mm'))</span> &middot; <span>v$ScriptVersion</span> &middot; <span>$mark</span></p>"
 }
 
 $script:NavigatorUrl = 'https://akadrno.github.io/agent-governance-navigator-site/'
@@ -13703,7 +13908,7 @@ function Get-HtmlNavBar {
         $docLinks = (@($docs | ForEach-Object { "<a class='pg' href='$($_[0])' title='Opens another file in this folder'>$docIcon$(Format-Html $_[1])<span class='sr'> (opens another file)</span></a>" })) -join ''
         $docsHtml = "<div class='docs' role='group' aria-label='Related documents'><span class='dlab'>Related documents</span>$docLinks</div>"
     }
-    $tools = "<div class='tools'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printBtn'>Print</button></div>"
+    $tools = "<div class='tools' hidden><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printPageBtn'>Print this page</button><button type='button' class='tool' id='printBtn'>Print everything</button></div>"
     $grouped = @($topics | Where-Object { @($_).Count -ge 3 -and [string]$_[2] })
     if ($grouped.Count -gt 0) {
         $groups = ''
@@ -13732,9 +13937,9 @@ function Get-HtmlNav {
     return (Get-HtmlNavBar $items)
 }
 
-# Wraps each section in its own page with Previous and Next links in the order of the navigation bar. The last page has no Next link.
+# Wraps each section in its own page with Previous and Next links in the order of the navigation bar. The last page has no Next link. -PrintId is the line that starts each page when it is printed.
 function Get-HtmlPagedBody {
-    param($Sections)
+    param($Sections, [string]$PrintId = '')
     $list = @($Sections)
     $sb = New-Object System.Text.StringBuilder
     for ($i = 0; $i -lt $list.Count; $i++) {
@@ -13742,7 +13947,7 @@ function Get-HtmlPagedBody {
         if ($i -gt 0) { $links += "<a class='pager-prev' rel='prev' href='#$($list[$i - 1].Id)'><span class='k'>Previous topic</span><span class='t'><span aria-hidden='true'>&larr; </span>$(Format-Html $list[$i - 1].Label)</span></a>" }
         if ($i -lt $list.Count - 1) { $links += "<a class='pager-next' rel='next' href='#$($list[$i + 1].Id)'><span class='k'>Next topic</span><span class='t'>$(Format-Html $list[$i + 1].Label)<span aria-hidden='true'> &rarr;</span></span></a>" }
         $pager = if ($links) { "<nav class='pager' aria-label='Previous and next topic'>$links</nav>" } else { '' }
-        [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$($list[$i].Html)$pager</div>")
+        [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$PrintId$($list[$i].Html)$pager</div>")
     }
     return $sb.ToString()
 }
@@ -13835,7 +14040,7 @@ function Get-HtmlBriefColumn {
         $act = Get-FirstSentence $f.Recommendation 160
         $actHtml = if ($act) { "<div class='a'>$(Format-Html $act)</div>" } else { '' }
         $route = Get-OwnerRoute $f
-        $items += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></div>$actHtml<div class='rt'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</div></div></li>"
+        $items += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></div>$actHtml<div class='rt'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</div><div class='acts jsonly'><button type='button' class='ghost ticket' data-ticket='f-$($f.Key)' title='Copy this fix as plain text for a ticket' aria-label='Copy as ticket: finding $(Format-Html $f.Id)'>Copy as ticket</button></div></div></li>"
     }
     $actionCount = @($M.Actions).Count
     if ($items) { $fixHtml = "<ol class='fixlist'>$items</ol><p class='small'>$(Get-PluralText $actionCount 'item') $(if ($actionCount -eq 1) { 'needs' } else { 'need' }) action or verification. The <a href='#roadmap'>roadmap</a> groups all of them.</p>" }
@@ -15011,7 +15216,6 @@ details.pcard .pname{font-weight:650;font-size:var(--t-base);overflow-wrap:anywh
 details.pcard .pbody{padding:2px var(--s-4) var(--s-4)}
 #policies .pplain{margin:var(--s-1) 0 var(--s-3);max-width:72ch}
 #policies dl.pset{display:grid;grid-template-columns:minmax(9.5rem,14rem) 1fr;gap:var(--s-1) var(--s-4);margin:var(--s-2) 0;font-size:var(--t-sm)}#policies dl.pset dt{color:var(--muted);font-weight:600}#policies dl.pset dd{margin:0;overflow-wrap:anywhere}
-#policies .tablewrap[role=region]:focus{outline:2px solid var(--brand);outline-offset:1px}
 #policies td.num,#policies th.num{text-align:right}
 #policies .plegend{margin:var(--s-2) 0 var(--s-3);font-size:var(--t-xs)}#policies .plegend a{font-weight:600;text-decoration:none}
 #policies .pcallouts{display:grid;gap:var(--s-2);margin:var(--s-4) 0 var(--s-1)}#policies .pcallouts .note{margin:0}
@@ -15368,7 +15572,7 @@ function Get-HtmlFindings {
     $all = @($script:Findings)
     $c = $M.Overall.Counts
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<section class='panel' id='findings'><h2>All findings</h2><p class='lead'>Every automated result with its evidence, grouped by assessment area and ordered by priority. Select an area to open it, or use Expand all. Filters combine; search also looks inside evidence tables. Select the # next to a title to copy a link to it.</p>$(Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') }))<div class='filters'>")
+    [void]$sb.Append("<section class='panel' id='findings'><h2>All findings</h2><p class='lead'>Every automated result with its evidence, grouped by assessment area and ordered by priority. Select an area to open it, or use Expand all. Filters combine; search also looks inside evidence tables. Copy link copies the address of a finding, and Copy as ticket copies it as plain text for a ticket.</p>$(Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') }))<div class='filters'>")
     [void]$sb.Append("<div><label>Status</label><button type='button' class='chipbtn on' data-k='status' data-v='all'>All <span>$($all.Count)</span></button>")
     foreach ($p in @(@('Fail', 'Fail'), @('Warning', 'Warning'), @('Unavailable', 'Not verified'), @('Accepted', 'Accepted risk'), @('Pass', 'Pass'), @('Info', 'Info'))) { if ($p[0] -eq 'Accepted' -and [int]$c['Accepted'] -eq 0) { continue }; [void]$sb.Append("<button type='button' class='chipbtn' data-k='status' data-v='$($p[0])'>$($p[1]) <span>$($c[$p[0]])</span></button>") }
     [void]$sb.Append("</div><div><label>Severity</label><button type='button' class='chipbtn on' data-k='sev' data-v='all'>All</button>")
@@ -15676,9 +15880,8 @@ function Format-FixChartSvg {
 function Get-HtmlPageHero {
     param([string]$Title, $M, [string]$Lead = '')
     $customer = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; " } else { '' }
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
-    $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page summarizes findings about the tenant and can name users, environments and agents. Share it only with people who need it.</div>" }
-    return "<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> $($customer)Power Platform and Copilot Studio governance review</p><h1>$(Format-Html $Title)</h1><div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span>$Lead</div></div>$conf</div></header>"
+    $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page names users, environments and agents from the tenant. Share it only with people who need it.</div>" }
+    return "<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> <span class='kd'>$($customer)Power Platform and Copilot Studio governance review</span></p><h1>$(Format-Html $Title)</h1>$(Get-HtmlHeroMeta $M $Lead)</div>$conf</div></header>"
 }
 
 function Get-HtmlPage {
@@ -20053,7 +20256,7 @@ function Export-RedactionMap {
 function Get-RedactionBanner {
     param([ValidateSet('Cover', 'Footer')][string]$Place)
     if ($Place -eq 'Cover') {
-        return "<div class='conf red'><b>Redacted for sharing.</b> Names, accounts, IDs and URLs from the tenant were replaced with consistent pseudonyms (for example Environment 001 and User 001). Counts, ratings and scores are unchanged. Redaction is best effort, so review the files before you share them.</div>"
+        return "<div class='conf red'><b>Redacted for sharing.</b> Names, accounts, IDs and URLs are pseudonyms (Environment 001, User 001); counts and scores are unchanged. Best effort: review before you share.</div>"
     }
     return "<p class='small'><b>Redacted output.</b> Tenant names, accounts, IDs and URLs were replaced with pseudonyms. Do not use a redacted run as the baseline (-BaselinePath) for an unredacted run.</p>"
 }

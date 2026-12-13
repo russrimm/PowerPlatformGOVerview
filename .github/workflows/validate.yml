@@ -191,6 +191,10 @@ jobs:
         shell: powershell
         run: .\tools\Test-DataPolicyPage.ps1
 
+      - name: Print, find in page, accessibility, copying and the hero behave as expected, and the executive overview and the drift report share them (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ReportPolish.ps1
+
       - name: The Estate page, its CSV files and its Word and PowerPoint sections behave as expected (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-EstatePage.ps1

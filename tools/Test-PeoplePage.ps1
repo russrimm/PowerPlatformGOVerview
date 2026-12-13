@@ -377,7 +377,7 @@ if ($node) {
 # 4: it reads without JavaScript
 Assert-That ($pageHtml -match "<table class='data sortable ' *>|<table class='data sortable '>" -and $pageHtml -match "id='people-register'") 'The register is a real table, so the page reads without JavaScript.'
 Assert-That ($pageHtml -match "<div class='filters jsonly'" -and $html -match 'html:not\(\.js\) \.jsonly\{display:none\}') 'The filter buttons need JavaScript and are hidden without it.'
-Assert-That ($html -match 'nav\.top,\.skip,\.filters,\.regbar') 'Printing should hide the filter bar.'
+Assert-That ($html -match '\.skip,nav\.pager,\.jsonly,\.tools,[^{]*\.filters[^{]*\{display:none!important\}') 'Printing should hide the filter bar.'
 $regRows = @([regex]::Matches($pageHtml, "<tr data-kind='[^']*' data-where='[^']*' data-how='[^']*'>"))
 Assert-That ($regRows.Count -eq [Math]::Min(@($mdl.ViewRows).Count, $script:PeopleHtmlRows)) "Every register row should carry the three data attributes the filters read ($($regRows.Count) of $(@($mdl.ViewRows).Count))."
 Assert-That ($pageHtml -notmatch "data-(kind|where|how)='[^']*[<>&\s][^']*'" -or @([regex]::Matches($pageHtml, "data-(kind|where|how)='([^']*)'") | Where-Object { $_.Groups[2].Value -notin @('User', 'Guest', 'Application', 'Team', 'Group', 'Not read', 'Other', 'tenant', 'prod', 'other', 'Direct', 'Via team', 'PIM eligible') }).Count -eq 0) 'The data attributes should hold fixed words only, never text from the tenant.'

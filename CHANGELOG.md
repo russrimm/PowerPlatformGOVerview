@@ -16,6 +16,15 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
 
+- **The report prints in black on white, Ctrl+F finds text on every page, each finding copies as a link or as a plain-text ticket, and the keyboard, screen reader, forced-colors and high-contrast behavior is the same on every page.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Print, find in page, Copy as ticket, accessibility and a compact hero.** `report.html`, `executive-overview.html` and `drift-report.html` print in black on white with page margins, the page number in the margin, an identity line on every page (customer, short tenant ID, run, script version, Confidential), repeating table headers, and rows, cards and ledger lines that do not split. With JavaScript the header offers **Print this page** (the visible page with every row of its tables) and **Print everything** (every page in navigation order, each on its own sheet, the hero as the cover, the rows each page shows on screen and a note under a table that continues on screen); without JavaScript the browser's own Print prints everything. No table is wider than the sheet any more, so the browser no longer shrinks the whole report to fit one: the demo tenant (122 findings, 462 assets) prints 91 Letter or 87 A4 pages with text of 8.5 pt or larger, where it printed 105 and 96 pages in type of about 6 pt. Inactive pages are hidden with `hidden="until-found"`, so Ctrl+F in Edge and Chrome searches every page and shows the page that holds a match (other browsers show one page at a time, as before). Every finding has **Copy link** and **Copy as ticket**, and the top fixes on the Summary have **Copy as ticket**: plain text with the ID, title, severity, status, area, why it matters, the action, owner, effort and a link, built in the browser from text already on the page and never sent anywhere. Every copy button says Copied (or Copy failed, with the text selected to copy by hand) and announces it. One 3 px focus ring serves everything focusable, filter chips are toggle buttons (`aria-pressed`), "Showing N of M" and a page change are announced, the current page is marked, the heading of a new page takes focus, `/` goes to the search box of the page and Esc clears it, and forced-colors and `prefers-contrast` are supported. The hero is a kicker, the customer name and one meta line, with the short tenant ID (the full ID is in its tooltip and in print). Nothing changes in the findings, scores, CSV columns or exit codes; `tools/Test-ReportPolish.ps1` tests it (PowerShell 7 and Node.js, in CI).
+
+  </details>
+
 - **A People and access page shows who can administer or change production, and the Agents and Environments pages show more: `privileged-access.csv`, new `agent-risk-register.csv` and `environment-profile.csv` columns at the end, and a `People` block in `run-summary.json`.**
 
   <details>
