@@ -23,12 +23,12 @@ Then open the **Summary**. When the run is not OK, a note under the verdict repe
 2. Under **Start with your question** open the door for your role (CIO and leadership, Security, Platform admin and CoE, Compliance and audit, Cost and licensing; Service desk and Architect are under More). Each door lists the pages that answer that question; [the reading guide](reading-guide.md) says what each page and file holds.
 3. Read **Dates that matter**: dated Microsoft changes (for example the suspension of unmanaged developer environments) with how many of your own environments each one hits, a Microsoft Learn link and the day the date was checked, plus the expiry dates of your accepted risks. Microsoft dates can move, so confirm a date on the linked page before you plan around it. `important-dates.csv` holds every date.
 4. Read **Decisions for you**: optional choices the review already evaluates, with where your tenant stands (the first six are shown; `decisions.csv` holds them all). A decision is information, never a gap, and it changes no score.
-5. Give leaders `executive-overview.html` or the first slides of `report.pptx`: the overall risk level, how many fixes are urgent (Critical) or high risk (High), who has to act and how much work it is.
+5. Give leaders `executive-overview.html` or the first slides of `report.pptx`: the verdict and the overall risk level, how many fixes are urgent (Critical) or high risk (High), who has to act and how much work it is, the first dates and the decisions that are still open. The overview is a short document: use **Print** in its header for about one or two pages, where the whole report runs to dozens of pages.
 6. **Start here** shows the 16 highest-value checks. **Roadmap** puts the same open items in four phases: Contain (days 0-30), Standardize (31-60), Automate and measure, and Optimize.
 
 ## 3. Hand the fixes to their owners
 
-1. On the **Summary**, **What do I do** ranks the open gaps and **Who does it** groups them by owner role. Each fix names a suggested owner role and an effort level (Quick win, Policy or process change, Project): a starting point, so adjust it for your organization.
+1. On the **Summary**, **What do I do** ranks the open gaps and **Who does it** groups them by owner role. Each fix names a suggested owner role and an effort level (Quick win, Policy or process change, Project): a starting point, so adjust it for your organization. To hand over one fix, press **Copy as ticket** on it (under **What do I do**, or on its card in **All findings**) and paste the plain text into a work item, an email or a chat: the ID and title, severity and status, area, why it matters, the action, the suggested owner and effort, and a link back to the finding. The text is built in your browser and sent nowhere.
 2. Import the open Fail and Warning findings into your tracker: `workitems-azure-devops.csv` (up to 1,000 work items per file) or `workitems-jira.csv`. One work item per finding, in priority order, with the value, the recommended action, why, the owner role, the effort and Microsoft Learn links.
 3. Tell the people who own the at-risk assets: `owner-outreach.csv` has one row per owner with their assets (agents, apps, flows), the reasons and a recommended action. Assets whose owner is unknown or deleted are in one `No owner` row, and owners of disabled accounts come with a reassign step first.
 4. To see who owns what, use the **Estate** page (`makers.csv` lists every maker with their assets, `asset-register.csv` every asset with its owner, flags and connectors). To see who can administer or change production, use **People and access** (`privileged-access.csv`: the person or application, where, which role and how it is held).
@@ -50,6 +50,7 @@ Run the review again each month and keep the `PPCS-Review-*` folders side by sid
 
 - Run again with `-Redact` (and `-RedactionMapPath` with a file **outside** the output folder, if you want to un-redact later). Names, accounts, IDs and URLs are replaced by consistent pseudonyms in every file. Read the files before you send them: redaction is best effort.
 - Give leaders the executive overview or the deck. Keep the unredacted folder private.
+- To share on paper or as a PDF, print from the redacted `report.html`: **Print this page** prints the page you are on, **Print everything** prints every page (each topic on its own sheet, starting with a line that says Redacted for sharing), and `executive-overview.html` is the short copy. The printout is black on white and leaves out the buttons.
 - The console and PowerShell transcripts are not redacted.
 
 See [Sharing a report safely](../README.md#sharing-a-report-safely).
@@ -71,3 +72,4 @@ See [Sharing a report safely](../README.md#sharing-a-report-safely).
 | **Accepted risk** | A gap the customer accepted. | Check its owner and expiry in **Accepted risks**. |
 | **Manual** | The script cannot test it. | Review it by hand: **Manual checks** says what to check and how. |
 | **Info** with a "Recommended" action | An optional feature each customer decides on. It is never a gap. | Decide; see **Decisions for you** on the Summary. |
+| **Copy failed** on **Copy as ticket** or **Copy link** | The browser refused to write to the clipboard. | For a ticket the text is shown selected under the button: press Ctrl+C. For a link the report opens the finding: copy its address from the address bar. |
