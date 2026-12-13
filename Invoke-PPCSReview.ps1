@@ -11759,6 +11759,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .rcol details summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600;margin-top:var(--s-3)}
 .tablewrap{position:relative;margin-top:var(--s-3);overflow-x:auto}
 @media (min-width:1101px){.tablewrap{overflow:visible}}
+@media screen{.tablewrap.xs{overflow-x:auto}}
 table.data{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--t-xs);line-height:1.45}
 table.data thead th{position:sticky;top:var(--navh);z-index:2;padding:var(--s-2) var(--s-3);border-bottom:2px solid var(--ink);background:var(--soft);color:var(--ink);font-weight:650;text-align:left;vertical-align:bottom}
 table.data td{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
@@ -12217,7 +12218,7 @@ function jump(el,block,instant){var r=document.documentElement,p=r.style.scrollB
 function setPad(){var n=$('nav.top'),h=n&&getComputedStyle(n).position==='sticky'?n.offsetHeight:0,s=document.documentElement.style;s.scrollPaddingTop=(h?h+8:8)+'px';if(s.setProperty)s.setProperty('--navh',h+'px')}
 var seenLabel={};
 function scrollLabel(w){var c=$('caption',w),f=w.closest?w.closest('.finding'):null,b=w.closest?w.closest('.box,details,section'):null,h=f?$('.ft',f):(b?$('h2,h3,h4,summary',b):null),t=(c?c.textContent:(h?h.textContent:'Table')).replace(/\s+/g,' ').trim().slice(0,80),n=(seenLabel[t]=(seenLabel[t]||0)+1);return t+(n>1?' ('+n+')':'')+', scrolls sideways'}
-function markScrollers(){$$('.tablewrap').forEach(function(w){if(w.hasAttribute('tabindex')||w.scrollWidth<=w.clientWidth+1)return;w.setAttribute('tabindex','0');w.setAttribute('role','region');if(!w.hasAttribute('aria-label'))w.setAttribute('aria-label',scrollLabel(w))})}
+function markScrollers(){$$('.tablewrap').forEach(function(w){var over=w.scrollWidth>w.clientWidth+1;w.classList.toggle('xs',over);if(w.hasAttribute('tabindex')||!over)return;w.setAttribute('tabindex','0');w.setAttribute('role','region');if(!w.hasAttribute('aria-label'))w.setAttribute('aria-label',scrollLabel(w))})}
 function showPage(pg){if(pg===curPage)return false;
 var key=pg.getAttribute('data-page'),label=key;
 pages.forEach(function(p){var on=p===pg;p.classList.toggle('on',on);if(on)p.removeAttribute('hidden');else p.setAttribute('hidden','until-found')});curPage=pg;
