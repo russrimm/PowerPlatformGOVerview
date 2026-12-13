@@ -2578,7 +2578,7 @@ function Get-PolicyScopeSentence {
     switch ($Policy.ScopeKind) {
         'All' { 'Applies to every environment in the tenant, including environments created later.' }
         'Except' { "Applies to every environment except the $n it lists, so environments created later are covered automatically." }
-        'Only' { "Applies only to the $n environment(s) it lists. Environments created later are not covered." }
+        'Only' { "Applies only to the $(Get-PluralText $n 'environment') it lists. Environments created later are not covered." }
         'Single' { 'An environment-level policy: it applies to one environment.' }
         default { "The scope value ('$($Policy.ScopeCode)') is not one this script recognizes, so it cannot say which environments the policy covers." }
     }
@@ -2729,17 +2729,9 @@ function ConvertTo-PolicyModel {
     }
     foreach ($p in $policies) { foreach ($c in $p.Connectors) { $r = & $touch $c.Key $c.Name; $r.Cells[$p.Label] = $c.Class } }
     foreach ($a in $acps) { foreach ($c in $a.Allowed) { $r = & $touch $c.Key $c.Name; $r.Cells[$a.Label] = $(if ($c.Some) { 'Some actions' } else { 'Allowed' }) } }
-    $isAllow = { param($v) $v -in @('Business', 'Non-business', 'Allowed', 'Some actions') }
-    $cmpText = {
-        param($vals)
-        $v = @($vals | Select-Object -Unique)
-        $blocked = $v -contains 'Blocked'
-        $allow = @($v | Where-Object { & $isAllow $_ })
-        if ($blocked -and $allow.Count -gt 0) { return 'Blocked vs allowed' }
-        if (($v -contains 'Business') -and ($v -contains 'Non-business')) { return 'Business vs Non-business' }
-        return ''
-    }
-    foreach ($r in $conn.Values) { $r.Differs = & $cmpText @($r.Cells.Values) }
+    # "Treated differently" has one definition, set below while the policy sets are built: the policies that apply to the same environments disagree about a connector (a block against an
+    # allow, or Business against Non-business). The summary count, the Policies differ column, its filter and the Word report all read it, so they cannot disagree.
+    $conflictKind = { param($blockedAndAllowed) if ($blockedAndAllowed) { 'Blocked vs allowed' } else { 'Business vs Non-business' } }
 
     # ---- the effective connector view of each policy set (documented rule: Blocked in any applicable policy blocks the connector; an allow never overrides a block)
     foreach ($s in $sets) {
@@ -2778,7 +2770,11 @@ function ConvertTo-PolicyModel {
             $conflict = (($fBlocked -and $fAllow) -or ($fBusiness -and $fNon))
             $detail = if ($blocked) { $reasonText + $(if ($useText) { '. Elsewhere: ' + $useText } else { '' }) } else { $useText }
             [void]$rows.Add([pscustomobject]@{ Set = $s.N; Connector = $r.Name; ConnectorId = $r.Key; Effective = $(if ($blocked) { 'Blocked' } else { 'Allowed' }); Detail = $detail; Conflict = $conflict })
-            if ($conflict) { $r.ConflictEnvs += $s.Count }
+            if ($conflict) {
+                $r.ConflictEnvs += $s.Count
+                $kind = & $conflictKind ($fBlocked -and $fAllow)
+                if (-not $r.Differs -or $kind -eq 'Blocked vs allowed') { $r.Differs = $kind }
+            }
         }
         $s.Connectors = @($rows | Sort-Object -Property @{ Expression = { if ($_.Effective -eq 'Blocked') { 0 } else { 1 } } }, @{ Expression = { $_.Connector } })
     }
@@ -2792,7 +2788,7 @@ function ConvertTo-PolicyModel {
         NotDetermined = @($envs | Where-Object { $_.StatusKind -eq 'unknown' }).Count; WithAcp = @($envs | Where-Object { $_.Acp }).Count; Sets = $sets.Count
         ConnectorsListed = $conn.Count; BlockedSomewhere = @($conn.Values | Where-Object { @($_.Cells.Values) -contains 'Blocked' }).Count
         BusinessSomewhere = @($conn.Values | Where-Object { @($_.Cells.Values) -contains 'Business' }).Count; NonBusinessSomewhere = @($conn.Values | Where-Object { @($_.Cells.Values) -contains 'Non-business' }).Count
-        Conflicts = @($conn.Values | Where-Object { $_.ConflictEnvs -gt 0 }).Count; OtherRuleBasedPolicies = $otherRuleBased
+        Conflicts = @($conn.Values | Where-Object { $_.Differs }).Count; OtherRuleBasedPolicies = $otherRuleBased
     }
     $callouts = New-Object System.Collections.ArrayList
     $say = { param($tone, $text, $href) [void]$callouts.Add([pscustomobject]@{ Tone = $tone; Text = $text; Href = $href }) }
@@ -2800,14 +2796,14 @@ function ConvertTo-PolicyModel {
     if ($AcpState -ne 'Read') { & $say 'Warning' $(if ($AcpNote) { $AcpNote } else { 'Advanced connector policies were not read, so this page cannot show them.' }) 'policies-list' }
     elseif ($AssignState -ne 'Read') { & $say 'Warning' 'Advanced connector policy assignments were not read, so this page cannot say which environments they cover.' 'policies-list' }
     if ($classicKnown -and $policies.Count -eq 0) { & $say 'Warning' 'No data policy was returned. Without one, nothing classifies or blocks connectors in any environment.' 'policies-list' }
-    if ($none.Count -gt 0) { & $say 'Warning' "$($none.Count) of $($envs.Count) environment(s) have no data policy or ACP: $(@($none | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')$(if ($none.Count -gt 3) { ' and more' })." 'policies-environments' }
+    if ($none.Count -gt 0) { & $say 'Warning' "$($none.Count) of $($envs.Count) environments $(if ($none.Count -eq 1) { 'has' } else { 'have' }) no data policy or ACP: $(@($none | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')$(if ($none.Count -gt 3) { ' and more' })." 'policies-environments' }
     foreach ($p in @($policies | Where-Object { $_.ScopeKind -eq 'Except' } | Select-Object -First 5)) { & $say 'Info' "$($p.Label) $($p.Name) applies to all environments except $($p.EnvKeys.Count) it lists$(if ($p.EnvKeys.Count -gt 0 -and $p.EnvKeys.Count -le 3) { ': ' + (@($envs | Where-Object { $p.EnvKeys.Contains($_.Key) } | ForEach-Object { $_.Name }) -join ', ') })." $p.Anchor }
     foreach ($p in @($policies | Where-Object { $_.ScopeKind -in @('All', 'Except') -and $_.Default -and $_.Default -ne 'Blocked' } | Select-Object -First 5)) { & $say 'Info' "$($p.Label) $($p.Name): connectors it does not list go to the $($p.Default) group by default." $p.Anchor }
     foreach ($p in @($policies | Where-Object { $_.ScopeKind -ne 'Unknown' -and $_.AppliesCount -eq 0 } | Select-Object -First 5)) { & $say 'Info' "$($p.Label) $($p.Name) does not apply to any environment in this inventory." $p.Anchor }
     foreach ($a in @($acps | Where-Object { $_.Assignments.Count -eq 0 } | Select-Object -First 5)) { if ($acpKnown) { & $say 'Info' "$($a.Label) $($a.Name) is not assigned to any environment or environment group." $a.Anchor } }
-    if ($sum.WithAcp -gt 0) { & $say 'Info' "$($sum.WithAcp) environment(s) are covered by an ACP. ACP-only mode ('Advanced connector policies only') would make data policies stop applying there; this script cannot read that setting, so confirm it in the Power Platform admin center." 'policies-environments' }
-    if ($sum.Conflicts -gt 0) { & $say 'Info' "$($sum.Conflicts) connector(s) are classified differently by policies that apply to the same environments. Blocked in any applicable policy blocks the connector." 'policies-connectors' }
-    if ($unclear -gt 0) { & $say 'Warning' "$unclear data policy/policies have a scope this script cannot interpret, so environments without a recognized policy are reported as not determined." 'policies-list' }
+    if ($sum.WithAcp -gt 0) { & $say 'Info' "$(Get-PluralText $sum.WithAcp 'environment') $(if ($sum.WithAcp -eq 1) { 'is' } else { 'are' }) covered by an ACP. ACP-only mode ('Advanced connector policies only') would make data policies stop applying there; this script cannot read that setting, so confirm it in the Power Platform admin center." 'policies-environments' }
+    if ($sum.Conflicts -gt 0) { & $say 'Info' "$(Get-PluralText $sum.Conflicts 'connector') $(if ($sum.Conflicts -eq 1) { 'is' } else { 'are' }) classified differently by policies that apply to the same environments. Blocked in any applicable policy blocks the connector." 'policies-connectors' }
+    if ($unclear -gt 0) { & $say 'Warning' "$(Get-PluralText $unclear 'data policy' 'data policies') $(if ($unclear -eq 1) { 'has a scope' } else { 'have a scope' }) this script cannot interpret, so environments without a recognized policy are reported as not determined." 'policies-list' }
 
     return [pscustomobject]@{
         ClassicState = $ClassicState; ClassicNote = $ClassicNote; AcpState = $AcpState; AssignState = $AssignState; AcpNote = $AcpNote
@@ -6868,6 +6864,12 @@ function Get-EnvironmentProfile {
     return @($rows | Sort-Object @{ Expression = 'RiskScore'; Descending = $true }, Environment)
 }
 
+# The models of the pages that later stages add (Estate, People and access, Spend and capacity). Each returns $null until the page has data, and a page whose model is $null is
+# left out of the HTML report (no navigation entry), the Word report and the PowerPoint deck.
+function Get-EstateModel { return $null }
+function Get-PeopleModel { return $null }
+function Get-SpendModel { return $null }
+
 # ------------------------------------------------------------------ report model: data collection health, baseline comparison
 function Get-FailureCause {
     param($Status)
@@ -7914,202 +7916,317 @@ function Get-DriftModel {
 # ------------------------------------------------------------------ report: HTML building blocks
 function Get-ReportCss {
     return @'
-:root{--bg:#f3f6fa;--card:#fff;--ink:#14202e;--muted:#52606f;--line:#dbe3ec;--soft:#eaf1f9;--brand:#0f5fa8;--brand2:#0f6cbd;
---fail:#b42318;--fail-bg:#fde8e6;--warn:#8f4300;--warn-bg:#fdeed3;--pass:#05683f;--pass-bg:#d9f3e4;--info:#0b6a74;--info-bg:#d7f0f2;--na:#475467;--na-bg:#e8ebf0;--man:#6a35a8;--man-bg:#ece3f7;--acc:#2f3f8f;--acc-bg:#e3e8fa;
---c-fail:#d92d20;--c-warn:#f79009;--c-pass:#12b76a;--c-info:#1b9aaa;--c-na:#98a2b3;--c-acc:#6b7fd7;--high:#8f4300;--med:#44506b;--low:#667085;
---shadow:0 1px 2px rgba(20,32,46,.06),0 6px 18px rgba(20,32,46,.05)}
-@media (prefers-color-scheme:dark){:root{--bg:#0b1522;--card:#111f31;--ink:#e6eef8;--muted:#9fb1c5;--line:#25384f;--soft:#182a41;--brand:#6cb6ff;--brand2:#4da3ff;
---fail:#ff9a90;--fail-bg:#3d1714;--warn:#ffbc66;--warn-bg:#3a2a10;--pass:#6fdca0;--pass-bg:#10301f;--info:#5fd3de;--info-bg:#0e3238;--na:#b3bccb;--na-bg:#262b36;--man:#c9aef5;--man-bg:#2a2147;--acc:#b4c0ff;--acc-bg:#1f2547;
---high:#ffbc66;--med:#b3bccb;--low:#9aa3b2;--shadow:none}}
+:root{--font-ui:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;--font-display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;--font-mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+--t-xs:.8125rem;--t-sm:.875rem;--t-base:.9375rem;--t-md:1.1875rem;--t-lg:1.5rem;--t-xl:1.875rem;--t-2xl:2.375rem;
+--s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:24px;--s-6:32px;--s-7:48px;--s-8:64px;--r-ctl:6px;--r-panel:10px;
+--bg:#f6f8fb;--card:#fbfcfe;--ink:#14202e;--muted:#4a586a;--line:#d9e1ea;--soft:#edf2f8;--brand:#0f5fa8;--brand2:#0f5fa8;--hero:#0b2a4a;--focus:#0f5fa8;--navh:0px;
+--fail:#b42318;--fail-bg:#fdecea;--fail-line:#f0b8b2;--warn:#8f4300;--warn-bg:#fdf0d8;--warn-line:#e9c98f;--pass:#05683f;--pass-bg:#dbf3e5;--pass-line:#a4d8bc;--na:#475467;--na-bg:#e9edf3;--na-line:#c4ccd8;
+--info:var(--na);--info-bg:var(--na-bg);--man:var(--na);--man-bg:var(--na-bg);--acc:var(--na);--acc-bg:var(--na-bg);
+--c-fail:#d92d20;--c-warn:#f79009;--c-pass:#12b76a;--c-info:#a3afbf;--c-na:#6b788c;--c-acc:#8d99ab;--c-mod:#6b788c;--mod:var(--na);--mod-bg:var(--na-bg);
+--high:#8f4300;--med:#475467;--low:#5b6779;--crit:#b42318;--crit-ink:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1522;--card:#111d2e;--ink:#e6eef8;--muted:#9fb1c5;--line:#263a52;--soft:#172a40;--brand:#6cb6ff;--brand2:#6cb6ff;--hero:#10263f;--focus:#6cb6ff;
+--fail:#ff9a90;--fail-bg:#3a1714;--fail-line:#6e2a25;--warn:#ffbc66;--warn-bg:#36280f;--warn-line:#6b4d1c;--pass:#6fdca0;--pass-bg:#0f2f1f;--pass-line:#235b3d;--na:#b3bccb;--na-bg:#212a38;--na-line:#3a475a;
+--c-fail:#f0594d;--c-pass:#2fcf86;--c-info:#5d6b7f;--c-na:#8a97aa;--c-acc:#71809a;--c-mod:#8a97aa;--high:#ffbc66;--med:#b3bccb;--low:#9aa7ba;--crit:#ff9a90;--crit-ink:#2a0b08}}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:64px}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif}
-a{color:var(--brand2)}
-.wrap{max-width:1360px;margin:0 auto;padding:0 28px}
-.hero{background:linear-gradient(120deg,#00264d,#0067b8);color:#fff;padding:26px 0 22px}
-.hero h1{margin:2px 0 4px;font-size:28px;font-weight:650}
-.hero .sub{margin:0;color:#cfe4fa;font-size:13px;letter-spacing:.3px;text-transform:uppercase}
-.hero .meta{display:flex;flex-wrap:wrap;gap:6px 24px;margin-top:12px;font-size:12.5px;color:#e3eefb}
-.hero .meta b{color:#fff;font-weight:600;margin-right:4px}
-.hero .conf{margin-top:12px;display:inline-block;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);border-radius:8px;padding:5px 11px;font-size:12px}
+html{scroll-behavior:smooth;scroll-padding-top:var(--s-4)}
+body{margin:0;background:var(--bg);color:var(--ink);font:var(--t-base)/1.55 var(--font-ui);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+a{color:var(--brand);text-underline-offset:.18em}
+h1,h2,h3,h4{margin:0;font-family:var(--font-display);line-height:1.25}
+.wrap{max-width:1360px;margin:0 auto;padding:0 var(--s-6)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+html:not(.js) .jsonly{display:none}
+.skip{position:absolute;left:var(--s-3);top:-5rem;z-index:100;padding:var(--s-2) var(--s-4);border:2px solid var(--brand);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font-weight:650;text-decoration:none}
+.skip:focus{top:var(--s-3)}
+.hero{background:var(--hero);color:#e8f0fa;padding:var(--s-5) 0 var(--s-4)}
+.hero .wrap{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-3) var(--s-6)}
+.hero .sub{margin:0;font-size:var(--t-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#bcd2ea}
+.hero .sub b{margin-right:var(--s-2);letter-spacing:.16em;color:#fff}
+.hero h1{margin:var(--s-1) 0 var(--s-2);font-size:var(--t-xl);font-weight:650;letter-spacing:-.01em;color:#fff}
+.hero .meta{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);font-size:var(--t-xs);color:#cfe0f3}
+.hero .meta b{margin-right:var(--s-1);font-weight:600;color:#fff}
+.hero .conf{max-width:30rem;padding:var(--s-2) var(--s-3);border:1px solid rgba(255,255,255,.3);border-radius:var(--r-ctl);font-size:var(--t-xs);line-height:1.45;color:#e8f0fa}
 .hero .conf.red{background:#fff3c4;border-color:#f5c542;color:#4a3500}
-nav.top{position:sticky;top:0;z-index:30;background:var(--card);border-bottom:1px solid var(--line);box-shadow:var(--shadow)}
-nav.top .wrap{display:flex;gap:12px;padding-top:6px;padding-bottom:6px;align-items:center}
-nav.top .links{display:flex;flex:1 1 auto;flex-wrap:wrap;justify-content:center;gap:4px 2px;min-width:0}
-nav.top a{text-align:center;white-space:nowrap;text-decoration:none;color:var(--muted);padding:6px 9px;border-radius:18px;font-weight:600;font-size:13px}
-nav.top a:hover{background:var(--soft);color:var(--ink)}
-nav.top a.on{background:var(--brand);color:#fff}
-nav.top .tools{display:flex;flex:none;gap:4px;padding-left:12px;border-left:1px solid var(--line)}
-nav.top .tool{margin:0;padding:6px 12px;font-size:13px;white-space:nowrap}
-main{padding:22px 0 60px}
-section.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:22px 24px;margin:0 0 20px}
-section.panel>h2{margin:0 0 2px;font-size:20px}
-section.panel>.lead{margin:0 0 16px;color:var(--muted);max-width:980px}
-h3{margin:22px 0 8px;font-size:15px}
-.small{color:var(--muted);font-size:12px}
-.grid{display:grid;gap:16px}
+nav.top{position:sticky;top:0;z-index:30;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 10px 16px -14px rgba(20,32,46,.45)}
+html:not(.js) nav.top{position:static}
+.navmenu>summary{display:none;list-style:none;cursor:pointer}
+.navmenu>summary::-webkit-details-marker{display:none}
+.navgroups{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-6);padding:var(--s-2) 0}
+.navgroup{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-3)}
+nav.top a.gl{padding:var(--s-2) var(--s-1) 6px;border-bottom:2px solid transparent;font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;text-decoration:none;color:var(--muted);white-space:nowrap}
+nav.top a.gl:hover,.navgroup.on>a.gl{color:var(--ink)}
+.navgroup.on>a.gl{border-bottom-color:var(--brand)}
+.navpages{display:flex;flex-wrap:wrap;gap:2px var(--s-1)}
+.navpages a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
+.navpages a:hover{background:var(--soft);color:var(--ink)}
+.navpages a.on{background:var(--soft);color:var(--brand)}
+nav.top .links{display:flex;flex-wrap:wrap;gap:2px var(--s-1);padding:var(--s-2) 0}
+nav.top .links a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
+nav.top .links a:hover{background:var(--soft);color:var(--ink)}
+nav.top .links a.on{background:var(--soft);color:var(--brand)}
+nav.top a:focus-visible,nav.top button:focus-visible,.navmenu>summary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.navside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-left:auto}
+.docs{display:flex;align-items:center;gap:var(--s-2)}
+.docs .dlab{display:none;font-size:var(--t-xs);color:var(--muted)}
+nav.top a.pg{display:inline-flex;align-items:center;gap:6px;padding:4px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);font-size:var(--t-xs);font-weight:600;text-decoration:none;color:var(--ink);white-space:nowrap}
+nav.top a.pg:hover{background:var(--soft)}
+nav.top a.pg svg{flex:none;color:var(--muted)}
+nav.top .tools{display:flex;gap:var(--s-2);padding-left:var(--s-4);border-left:1px solid var(--line)}
+nav.top .tool{margin:0;padding:4px var(--s-3);white-space:nowrap}
+@media (min-width:721px){
+html.js .navgroups{display:grid;grid-template-columns:repeat(5,max-content) minmax(0,1fr);column-gap:var(--s-5);row-gap:0;align-items:end;padding:0}
+html.js .navgroup{display:contents}
+html.js nav.top a.gl{grid-row:1;padding-top:var(--s-3);padding-bottom:var(--s-2)}
+html.js .navside{grid-row:1;grid-column:6;align-self:center;justify-content:flex-end;padding:var(--s-1) 0}
+html.js .navpages{grid-row:2;grid-column:1/-1;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}
+html.js .navgroup:not(.on)>.navpages,html.js .navgroup.one>.navpages{display:none}}
+@media (min-width:1280px){.docs .dlab{display:inline}}
+@media (max-width:720px){
+nav.top{position:static}
+.navmenu>summary{display:flex;justify-content:space-between;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;font-weight:650}
+.navmenu>summary:after{content:"\25BE"}.navmenu[open]>summary:after{transform:rotate(180deg)}
+.navmenu>summary .cur{margin-left:auto;color:var(--muted);font-weight:500}
+.navgroups{display:block;padding:0 0 var(--s-3)}
+.navgroup{display:block;padding:var(--s-2) 0;border-top:1px solid var(--line)}
+html.js .navgroup:not(.on)>.navpages{display:flex}
+.navside{margin:var(--s-2) 0 0;padding-top:var(--s-3);border-top:1px solid var(--line)}
+.docs{flex-wrap:wrap}
+nav.top .tools{padding-left:0;border-left:0}}
+main.wrap{padding-top:var(--s-6);padding-bottom:var(--s-8)}
+section.panel{margin:0 0 var(--s-7)}
+html:not(.js) .rpage+.rpage>section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
+section.panel>h2{margin:0 0 var(--s-2);font-size:var(--t-lg);font-weight:700;letter-spacing:-.01em}
+.lead{margin:0 0 var(--s-5);max-width:68ch;color:var(--muted)}
+h3{margin:var(--s-7) 0 var(--s-3);font-size:var(--t-md);font-weight:650}
+.small{color:var(--muted);font-size:var(--t-xs)}
+.grid{display:grid;gap:var(--s-5) var(--s-6)}
 .grid>*{min-width:0}
 .g3{grid-template-columns:1.25fr 1fr 1.15fr}
 .g2{grid-template-columns:1fr 1fr}
 .g4{grid-template-columns:repeat(4,1fr)}
 @media (max-width:1100px){.g3,.g4{grid-template-columns:1fr 1fr}}
-@media (max-width:720px){.g2,.g3,.g4{grid-template-columns:1fr}.wrap{padding:0 14px}.verdict{gap:14px}.verdict .big{font-size:26px}nav.top{position:static}nav.top .wrap{flex-direction:column;align-items:stretch;gap:6px}nav.top .tools{justify-content:center;padding-left:0;border-left:0}}
-.box{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--card)}
-.box h3{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
-.verdict{display:flex;gap:18px;align-items:center}
-.verdict .big{font-size:30px;font-weight:700;line-height:1.1}
-.verdict .cap{margin-top:6px;font-size:12px;color:var(--muted)}
-.b-atrisk{--bc:var(--c-fail);--bt:var(--fail)}.b-developing{--bc:var(--c-warn);--bt:#b54708}.b-established{--bc:var(--c-info);--bt:var(--info)}.b-leading{--bc:var(--c-pass);--bt:var(--pass)}.b-none{--bc:var(--c-na);--bt:var(--na)}
+@media (max-width:720px){.g2,.g3,.g4{grid-template-columns:1fr}.wrap{padding:0 var(--s-4)}.verdict{gap:var(--s-4)}.verdict .big{font-size:var(--t-lg)}}
+.box{padding:0}
+.grid>.box{padding-top:var(--s-4);border-top:1px solid var(--line)}
+.box>h3{margin:0 0 var(--s-3);font-family:var(--font-ui);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.verdict{display:flex;gap:var(--s-5);align-items:center}
+.verdict .big{font-size:var(--t-xl);font-weight:700;line-height:1.1}
+.verdict .cap{margin-top:var(--s-2);font-size:var(--t-xs);color:var(--muted)}
+.b-atrisk{--bc:var(--c-fail);--bt:var(--fail);--bb:var(--fail-bg);--bl:var(--fail-line)}.b-developing{--bc:var(--c-warn);--bt:var(--warn);--bb:var(--warn-bg);--bl:var(--warn-line)}.b-established,.b-leading{--bc:var(--c-pass);--bt:var(--pass);--bb:var(--pass-bg);--bl:var(--pass-line)}.b-none{--bc:var(--c-na);--bt:var(--na);--bb:var(--na-bg);--bl:var(--na-line)}
 .ring{--p:0;width:112px;height:112px;flex:none;border-radius:50%;background:conic-gradient(var(--bc,var(--c-na)) calc(var(--p)*1%),var(--line) 0);display:grid;place-items:center;position:relative}
-.ring:before{content:"";position:absolute;inset:11px;border-radius:50%;background:var(--card)}
-.ring span{position:relative;font-size:25px;font-weight:700}
+.ring:before{content:"";position:absolute;inset:11px;border-radius:50%;background:var(--bg)}
+.ring span{position:relative;font-size:var(--t-lg);font-weight:700}
 .bandtxt{color:var(--bt,var(--bc))}
-.headline{margin:12px 0 0;font-size:14px}
-.donutbox{display:flex;gap:16px;align-items:center}
-.donut{width:136px;height:136px;flex:none}.donut-n{font-size:26px;font-weight:700;fill:var(--ink)}.donut-l{font-size:11px;fill:var(--muted)}
-.legend{list-style:none;margin:0;padding:0;font-size:13px}.legend li{display:flex;align-items:center;gap:8px;margin:3px 0}
+.headline{margin:var(--s-3) 0 0;max-width:68ch}
+.donutbox{display:flex;gap:var(--s-4);align-items:center}
+.donut{width:140px;height:140px;flex:none}.donut-n{font-size:var(--t-xl);font-weight:700;fill:var(--ink)}.donut-l{font-size:var(--t-xs);fill:var(--muted)}
+.legend{list-style:none;margin:0;padding:0;font-size:var(--t-xs)}.legend li{display:flex;align-items:center;gap:var(--s-2);margin:var(--s-1) 0}
 .legend i{width:11px;height:11px;border-radius:3px;display:inline-block}.legend b{min-width:28px;display:inline-block;text-align:right}
-.i-fail{background:var(--c-fail)}.i-warn{background:var(--c-warn)}.i-pass{background:var(--c-pass)}.i-info{background:var(--c-info)}.i-na{background:var(--c-na)}.i-acc{background:var(--c-acc)}
-table.matrix{border-collapse:collapse;width:100%;font-size:13px}
-table.matrix th{font-weight:600;color:var(--muted);text-align:center;padding:4px 6px;font-size:12px}
-table.matrix td{text-align:center;padding:7px 6px;border-top:1px solid var(--line)}
+.i-fail{background:var(--c-fail)}.i-warn{background:var(--c-warn)}.i-pass{background:var(--c-pass)}.i-info{background:var(--c-info)}.i-na{background:var(--c-na)}.i-acc{background:var(--c-acc)}.i-mod{background:var(--c-mod)}
+table.matrix{border-collapse:collapse;width:100%;font-size:var(--t-xs)}
+table.matrix th{font-weight:600;color:var(--muted);text-align:center;padding:var(--s-1) var(--s-2)}
+table.matrix td{text-align:center;padding:var(--s-2);border-top:1px solid var(--line)}
 table.matrix td:first-child,table.matrix th:first-child{text-align:left}
 table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}table.matrix td.h2{background:var(--warn-bg);color:var(--warn);font-weight:700}table.matrix td.h3{background:var(--na-bg);color:var(--na);font-weight:700}table.matrix td.h0{color:var(--muted)}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin-top:16px}
-.tile{border:1px solid var(--line);border-left:5px solid var(--c-na);border-radius:10px;padding:11px 14px;background:var(--card)}
-.tile b{display:block;font-size:24px;line-height:1.15}.tile span{font-size:12px;color:var(--muted)}
-.tile.good{border-left-color:var(--c-pass)}.tile.warn{border-left-color:var(--c-warn)}.tile.bad{border-left-color:var(--c-fail)}
-.tile .delta{font-size:11.5px;font-weight:600;margin-left:6px}.delta.up{color:var(--pass)}.delta.down{color:var(--fail)}
-.fixlist{display:grid;gap:10px;margin:0;padding:0;list-style:none;counter-reset:fx}
-.fixlist li{display:grid;grid-template-columns:34px 1fr;gap:12px;border:1px solid var(--line);border-radius:10px;padding:11px 14px;background:var(--card)}
-.fixlist .n{width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px}
-.fixlist .t{font-weight:650}.fixlist .v{color:var(--muted);font-size:13px;margin-top:2px}.fixlist .a{margin-top:4px;font-size:13px}
-.fixlist .a:before{content:"Do: ";font-weight:650;color:var(--brand2)}
-.fixlist .w{margin-top:2px;font-size:13px;color:var(--muted)}.fixlist .w:before{content:"Why: ";font-weight:650;color:var(--brand2)}
-.why{margin-top:-4px;font-size:12.5px;color:var(--muted)}.why b{color:var(--brand2)}
-.route{font-size:12.5px;color:var(--muted)}.route b{color:var(--brand2)}
-.fixlist .rt{margin-top:2px;font-size:13px;color:var(--muted)}.fixlist .rt b{font-weight:650;color:var(--brand2)}
-.chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:650;line-height:1.5;white-space:nowrap}
-.s-Fail{background:var(--fail-bg);color:var(--fail)}.s-Warning{background:var(--warn-bg);color:var(--warn)}.s-Pass{background:var(--pass-bg);color:var(--pass)}
-.s-Info{background:var(--info-bg);color:var(--info)}.s-Unavailable{background:var(--na-bg);color:var(--na)}.s-Manual{background:var(--man-bg);color:var(--man)}.s-Accepted{background:var(--acc-bg);color:var(--acc)}
-.sev-Critical,.r-Critical{background:#b42318;color:#fff}
-.sev-High,.r-High{background:var(--warn-bg);color:var(--high);box-shadow:inset 0 0 0 1px var(--high)}
-.sev-Medium,.r-Medium{background:var(--soft);color:var(--med);box-shadow:inset 0 0 0 1px var(--line)}
-.sev-Low,.r-Low{background:transparent;color:var(--low);box-shadow:inset 0 0 0 1px var(--line)}
-.r-None{background:var(--pass-bg);color:var(--pass)}
-.bd{background:var(--bc,var(--c-na));color:#fff}.b-developing .bd{color:#2d1a00}.b-established .bd,.b-leading .bd,.b-none .bd{color:#0b1b33}
-.stack{display:flex;height:9px;border-radius:6px;overflow:hidden;background:var(--line)}
-.stack i{display:block}.stack .fail{background:var(--c-fail)}.stack .warn{background:var(--c-warn)}.stack .pass{background:var(--c-pass)}.stack .info{background:var(--c-info)}.stack .na{background:var(--c-na)}.stack .acc{background:var(--c-acc)}
-.sechead{display:flex;align-items:baseline;gap:10px;margin:22px 0 10px}.sechead h3{margin:0}.sechead span{color:var(--muted);font-size:12px}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
-.acard{border:1px solid var(--line);border-top:4px solid var(--bc,var(--c-na));border-radius:10px;padding:12px 14px;background:var(--card);display:flex;flex-direction:column;gap:7px}
-.acard .h{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}.acard .h b{font-size:14px}
-.acard .num{display:inline-grid;place-items:center;min-width:24px;height:24px;border-radius:7px;background:var(--soft);color:var(--brand);font-weight:700;font-size:12px;margin-right:6px}
-.acard .counts{font-size:12px;color:var(--muted)}.acard p{margin:0;font-size:12px;color:var(--muted)}
-.acard a.go{font-size:12px;font-weight:600;text-decoration:none;margin-top:auto}
-.road{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(12.5rem,1fr));gap:var(--s-5);margin-top:var(--s-5)}
+.tile{display:flex;flex-direction:column;padding-top:var(--s-3);border-top:1px solid var(--line)}
+.tile b{order:1;font-size:var(--t-lg);line-height:1.15;font-weight:650}
+.tile>b+span{order:2;margin-top:var(--s-1);font-size:var(--t-sm);color:var(--muted)}
+.tile .delta,.tile .dl{order:3;margin-top:var(--s-1)}
+.tile .ts{order:4;margin-top:auto;padding-top:var(--s-2)}
+.ts,.stx{display:inline-flex;align-items:center;gap:.4em;font-size:var(--t-xs);font-style:normal;font-weight:650}
+.ts:before,.stx:before,.chip:before{font-weight:700;line-height:1}
+.ts.bad{color:var(--fail)}.ts.bad:before{content:"\2715";content:"\2715" / ""}
+.ts.warn{color:var(--warn)}.ts.warn:before{content:"\25B2";content:"\25B2" / ""}
+.ts.good{color:var(--pass)}.ts.good:before{content:"\2713";content:"\2713" / ""}
+.ts.none{color:var(--muted)}.ts.none:before{content:"\25CB";content:"\25CB" / ""}
+.delta{font-size:var(--t-xs);font-weight:600}.delta.up{color:var(--pass)}.delta.down{color:var(--fail)}
+.fixlist{display:grid;margin:0;padding:0;list-style:none}
+.fixlist li{display:grid;grid-template-columns:2rem 1fr;gap:var(--s-3);padding:var(--s-4) 0;border-top:1px solid var(--line)}
+.fixlist li:last-child{border-bottom:1px solid var(--line)}
+.fixlist .n{display:grid;place-items:center;width:2rem;height:2rem;border:1px solid var(--na-line);border-radius:50%;font-size:var(--t-xs);font-weight:650;color:var(--muted)}
+.fixlist .t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);font-weight:650}.fixlist .t .stx{min-width:4.6rem}
+.fixlist .v,.fixlist .a,.fixlist .w,.fixlist .rt{max-width:72ch}
+.fixlist .v{margin-top:2px;font-size:var(--t-sm);color:var(--muted)}.fixlist .a{margin-top:var(--s-1);font-size:var(--t-sm)}
+.fixlist .a:before{content:"Do: ";font-weight:650}
+.fixlist .w{margin-top:2px;font-size:var(--t-sm);color:var(--muted)}.fixlist .w:before{content:"Why: ";font-weight:650}
+.why{margin:0 0 var(--s-2);max-width:72ch;font-size:var(--t-sm);color:var(--muted)}.why b{color:var(--ink)}
+.route{font-size:var(--t-xs);color:var(--muted)}.route b{color:var(--ink)}
+.fixlist .rt{margin-top:2px;font-size:var(--t-xs);color:var(--muted)}.fixlist .rt b{font-weight:650;color:var(--ink)}
+.chip{display:inline-flex;align-items:center;gap:.4em;padding:1px var(--s-2);border:1px solid var(--line);border-radius:999px;font-size:var(--t-xs);font-weight:650;line-height:1.5;white-space:nowrap;color:var(--ink)}
+.chip.s-Fail,.stx.s-Fail{color:var(--fail)}.chip.s-Warning,.stx.s-Warning{color:var(--warn)}.chip.s-Pass,.stx.s-Pass{color:var(--pass)}
+.chip.s-Info,.chip.s-Unavailable,.chip.s-Manual,.chip.s-Accepted,.stx.s-Info,.stx.s-Unavailable,.stx.s-Manual,.stx.s-Accepted{color:var(--na)}
+.chip.s-Fail{background:var(--fail-bg);border-color:var(--fail-line)}.chip.s-Warning{background:var(--warn-bg);border-color:var(--warn-line)}.chip.s-Pass{background:var(--pass-bg);border-color:var(--pass-line)}
+.chip.s-Info,.chip.s-Unavailable{background:var(--na-bg);border-color:var(--na-line)}.chip.s-Manual{border-color:var(--na-line)}.chip.s-Accepted{border-style:dashed;border-color:var(--na)}
+.chip.partial{background:transparent;border-style:dashed}
+.chip.s-Fail:before,.stx.s-Fail:before{content:"\2715";content:"\2715" / ""}
+.chip.s-Warning:before,.stx.s-Warning:before{content:"\25B2";content:"\25B2" / ""}
+.chip.s-Pass:before,.stx.s-Pass:before{content:"\2713";content:"\2713" / ""}
+.chip.s-Info:before,.stx.s-Info:before{content:"\2022";content:"\2022" / ""}
+.chip.s-Unavailable:before,.stx.s-Unavailable:before{content:"?";content:"?" / ""}
+.chip.s-Manual:before,.stx.s-Manual:before{content:"\25C7";content:"\25C7" / ""}
+.chip.s-Accepted:before,.stx.s-Accepted:before{content:"\25C6";content:"\25C6" / ""}
+.sev-Critical,.r-Critical{background:var(--crit);border-color:var(--crit);color:var(--crit-ink)}
+.sev-High,.r-High{background:var(--warn-bg);border-color:var(--warn-line);color:var(--high)}
+.sev-Medium,.r-Medium,.r-Moderate{background:var(--na-bg);border-color:var(--na-line);color:var(--med)}
+.sev-Low,.r-Low{background:transparent;color:var(--low)}
+.r-None{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}
+.r-Unrated{background:transparent;color:var(--na)}
+.bd{background:var(--bb,var(--na-bg));border-color:var(--bl,var(--na-line));color:var(--bt,var(--na))}
+.stack{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line)}
+.stack i{display:block}
+.sechead{display:flex;align-items:baseline;gap:var(--s-3);margin:var(--s-7) 0 var(--s-3)}.sechead h3{margin:0}.sechead span{color:var(--muted);font-size:var(--t-xs)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(22rem,1fr));gap:var(--s-4)}
+.acard{display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-4);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card)}
+.acard .h{display:flex;gap:var(--s-2);align-items:flex-start;justify-content:space-between}.acard .h b{font-size:var(--t-base)}
+.acard .num{display:inline-block;min-width:1.5rem;margin-right:var(--s-1);color:var(--muted);font-weight:650}
+.acard .counts{font-size:var(--t-xs);color:var(--muted)}.acard p{margin:0;font-size:var(--t-xs);color:var(--muted)}
+.acard .state{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);margin-top:auto;font-size:var(--t-xs)}
+.acard a.go{font-size:var(--t-xs);font-weight:600;text-decoration:none}
+.road{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--s-5)}
 @media (max-width:1100px){.road{grid-template-columns:1fr 1fr}}@media (max-width:720px){.road{grid-template-columns:1fr}}
-.rcol{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--card)}
-.rcol h3{margin:0;font-size:14px}.rcol .when{color:var(--muted);font-size:12px;margin-bottom:8px}
-.rcol ul{list-style:none;margin:0;padding:0;display:grid;gap:7px}.rcol li{font-size:13px;line-height:1.35;display:grid;grid-template-columns:minmax(0,1fr) 5.5rem;gap:8px;align-items:start}
-.rcol li .chip{text-align:center;font-size:11.5px;line-height:1.4;padding:2px 6px}
-.rcol li a{text-decoration:none;color:var(--ink);font-weight:600}.rcol li .id{color:var(--muted);font-size:12px;margin-right:4px}.rcol li .rt{color:var(--muted);font-size:11.5px;margin-top:1px}
-.rcol details summary{cursor:pointer;color:var(--brand2);font-size:12.5px;margin-top:8px}
-.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
-table.data{border-collapse:collapse;width:100%;font-size:12.5px;background:var(--card)}
-table.data th{background:var(--brand);color:#fff;text-align:left;padding:7px 10px;position:sticky;top:0;white-space:nowrap}
-@media (prefers-color-scheme:dark){table.data th{color:#06182b}}
-table.data.sortable th{cursor:pointer}table.data th[aria-sort=ascending]:after{content:" \25B2";font-size:10px}table.data th[aria-sort=descending]:after{content:" \25BC";font-size:10px}
-table.data td{padding:7px 10px;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
-table.data td.wide{min-width:260px}
+.rcol{padding-top:var(--s-3);border-top:1px solid var(--line)}
+.rcol h3{margin:0;font-size:var(--t-base);font-weight:650}.rcol .when{margin-bottom:var(--s-3);color:var(--muted);font-size:var(--t-xs)}
+.rcol ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-3)}.rcol li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:start;font-size:var(--t-sm);line-height:1.4}
+.rcol li a{text-decoration:none;color:var(--ink);font-weight:600}.rcol li a:hover{text-decoration:underline}.rcol li .id{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs)}.rcol li .rt{margin-top:2px;color:var(--muted);font-size:var(--t-xs)}
+.rcol details summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600;margin-top:var(--s-3)}
+.tablewrap{margin-top:var(--s-3);overflow-x:auto}
+@media (min-width:1101px){.tablewrap{overflow:visible}}
+table.data{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--t-xs);line-height:1.45}
+table.data thead th{position:sticky;top:var(--navh);z-index:2;padding:var(--s-2) var(--s-3);border-bottom:2px solid var(--ink);background:var(--soft);color:var(--ink);font-weight:650;text-align:left;vertical-align:bottom}
+table.data td{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
+table.data td:first-child,table.data th:first-child{min-width:8.5rem}
+table.data th.num,table.data td.num{text-align:right}
+html.js table.sortable thead th{cursor:pointer}
+html.js table.sortable thead th:after{content:"\2195";margin-left:var(--s-1);font-size:.85em;opacity:.45}
+html.js table.sortable thead th[aria-sort=ascending]:after{content:"\2191";opacity:1}html.js table.sortable thead th[aria-sort=descending]:after{content:"\2193";opacity:1}
+table.data td.wide{min-width:16rem;max-width:38rem;overflow-wrap:anywhere}
 table.data.narrow{max-width:760px}
 table.data.st td:first-child{white-space:nowrap}
-.found a.go{font-size:12px;margin-left:6px;white-space:nowrap}
-table.data tr:hover td{background:var(--soft)}
-table.data tr.xrow{display:none}
-table.data td.barcell{min-width:150px}.barcell .bar{display:inline-block;width:70px;height:8px;border-radius:5px;background:var(--line);vertical-align:middle;margin-right:8px}.barcell .bar i{display:block;height:8px;border-radius:5px;background:var(--brand2)}
-.ev table.data th{position:static}
-button.more{margin:8px 0 0;border:1px solid var(--line);background:var(--card);color:var(--brand2);border-radius:8px;padding:4px 12px;font-size:12px;cursor:pointer}
-.chipbtn,.tool{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:18px;padding:5px 13px;margin:2px;cursor:pointer;font-size:12.5px;font-weight:600}
+td.nr{color:var(--muted);font-style:italic;white-space:nowrap}
+.found a.go{margin-left:var(--s-2);font-size:var(--t-xs);white-space:nowrap}
+table.data tbody tr:hover td{background:var(--soft)}
+html.js table.data tr.xrow{display:none}html.js table.data.filtered tr.xrow{display:table-row}table.data tr[hidden]{display:none!important}
+table.data td.barcell{min-width:9.5rem}.barcell .bar{display:inline-block;width:70px;height:8px;margin-right:var(--s-2);border-radius:4px;background:var(--line);vertical-align:middle}.barcell .bar i{display:block;height:8px;border-radius:4px;background:var(--c-na)}
+button.more{margin:var(--s-2) 0 0;padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
+html:not(.js) button.more{display:none}
+.chipbtn,.tool{margin:2px;padding:5px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--ink);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
+.chipbtn:hover,.tool:hover,button.more:hover{background:var(--soft)}
 .chipbtn.on{background:var(--brand);color:#fff;border-color:var(--brand)}
-@media (prefers-color-scheme:dark){.chipbtn.on,nav.top a.on,.fixlist .n,.anum,.verdict .n{color:#06182b}.sev-Critical,.r-Critical{background:#ff9a90;color:#2a0b08}.bd{color:#06182b}.b-atrisk .bd{color:#fff}.b-developing{--bt:var(--warn)}}
-.chipbtn span{opacity:.75;font-weight:500;margin-left:3px}.chipbtn.on span{opacity:1}
-.filters{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:6px 0 14px;padding:12px 14px;background:var(--soft);border-radius:12px}
-.filters label{font-size:12px;color:var(--muted);font-weight:600;margin-right:4px}
-.filters input,.filters select{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:13px}.filters input[type=search]{min-width:230px}
-details.area,details.marea{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;background:var(--card)}
-details.area>summary,details.marea>summary{display:flex;gap:12px;align-items:center;flex-wrap:wrap;cursor:pointer;padding:12px 16px;list-style:none;border-radius:12px}
+@media (prefers-color-scheme:dark){.chipbtn.on{color:#06182b}}
+.chipbtn span{margin-left:var(--s-1);font-weight:500;opacity:.75}.chipbtn.on span{opacity:1}
+.filters{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-5);align-items:center;margin:0 0 var(--s-4);padding:var(--s-3) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.filters label{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs);font-weight:600}
+.filters input,.filters select,.regbar input{padding:6px var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}.filters input[type=search]{min-width:14rem}
+details.area,details.marea{margin:0;border-top:1px solid var(--line)}
+details.area>summary,details.marea>summary{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap;cursor:pointer;padding:var(--s-3) 0;list-style:none}
 details.area>summary::-webkit-details-marker,details.marea>summary::-webkit-details-marker{display:none}
 details.area>summary:before,details.marea>summary:before{content:"\25B8";color:var(--muted);transition:transform .15s}details.area[open]>summary:before,details.marea[open]>summary:before{transform:rotate(90deg)}
-details.area>summary:hover,details.marea>summary:hover{background:var(--soft)}
-.anum{display:inline-grid;place-items:center;min-width:26px;height:26px;border-radius:8px;background:var(--brand);color:#fff;font-weight:700;font-size:12.5px}
-@media (prefers-color-scheme:dark){.anum{color:#06182b}}
-.aname{font-weight:650;font-size:15px}.asum{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
-.why{margin:0 16px 10px;color:var(--muted);font-size:13px;max-width:1000px}
-.areabody{padding:0 16px 14px;display:grid;gap:10px}
-.finding{border:1px solid var(--line);border-left:5px solid var(--c-na);border-radius:10px;padding:11px 14px;background:var(--card)}
-.finding.st-Fail{border-left-color:var(--c-fail)}.finding.st-Warning{border-left-color:var(--c-warn)}.finding.st-Pass{border-left-color:var(--c-pass)}.finding.st-Info{border-left-color:var(--c-info)}.finding.st-Accepted{border-left-color:var(--c-acc)}
+details.area>summary:hover .aname,details.marea>summary:hover .aname{text-decoration:underline}
+.anum{display:inline-block;min-width:1.5rem;color:var(--muted);font-weight:650}
+.aname{font-size:var(--t-base);font-weight:650}.asum{display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center;margin-left:auto}
+details.area>.why{margin:0 0 var(--s-3)}
+.areabody{display:grid;gap:var(--s-3);padding:0 0 var(--s-4)}
+.finding{border:1px solid var(--line);border-radius:var(--r-panel);padding-bottom:var(--s-3);background:var(--card)}
+.finding>:not(.f-top){margin-left:var(--s-4);margin-right:var(--s-4)}
 .finding[hidden]{display:none}.finding.flash{animation:fl 1.6s ease}@keyframes fl{0%{box-shadow:0 0 0 4px var(--c-warn)}100%{box-shadow:none}}
-.f-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.f-top .ft{flex:1;min-width:200px;margin:0;font-size:14.5px}
-.fid{font:600 12px/1 ui-monospace,Consolas,monospace;color:var(--muted);background:var(--soft);padding:4px 7px;border-radius:6px}
-.ctag{font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}.ctag.c-Heuristic{border-color:var(--c-warn);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--c-na)}
-a.perma{text-decoration:none;color:var(--muted);font-weight:700;padding:0 4px}a.perma:hover{color:var(--brand2)}
-.f-body{display:grid;grid-template-columns:1.1fr 1fr;gap:6px 24px;margin-top:8px}.f-body.one{grid-template-columns:1fr}
+.f-top{display:flex;gap:var(--s-2) var(--s-3);align-items:center;flex-wrap:wrap;padding:var(--s-3) var(--s-4);border-radius:calc(var(--r-panel) - 1px) calc(var(--r-panel) - 1px) 0 0}
+.finding.st-Fail>.f-top{background:var(--fail-bg)}.finding.st-Warning>.f-top{background:var(--warn-bg)}
+.f-top .ft{flex:1;min-width:12rem;margin:0;font-size:var(--t-base);font-weight:650}
+.fid{padding:3px var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
+.ctag{padding:1px var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs)}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
+a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:none}a.perma:hover{color:var(--brand)}
+.f-body{display:grid;grid-template-columns:1.1fr 1fr;gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:1fr}
 @media (max-width:900px){.f-body{grid-template-columns:1fr}}
-.lbl{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);font-weight:700;margin-bottom:2px}
-.f-body p{margin:0 0 4px}
-.f-meta{margin-top:8px;font-size:11.5px;color:var(--muted)}
-.finding details{margin-top:8px}.finding summary{cursor:pointer;color:var(--brand2);font-size:12.5px;font-weight:600}
-.ctl dl{margin:6px 0 0;display:grid;grid-template-columns:150px 1fr;gap:4px 14px;font-size:12.5px}.ctl dt{color:var(--muted);font-weight:600}.ctl dd{margin:0}
-.note{background:var(--warn-bg);border-left:5px solid var(--c-warn);border-radius:8px;padding:10px 14px;margin:0 0 14px;font-size:13px}
-.note.info{background:var(--info-bg);border-left-color:var(--c-info)}
-.accnote{background:var(--acc-bg);border-left:4px solid var(--c-acc);border-radius:8px;padding:8px 12px;margin:8px 0 0;font-size:12.5px}.accnote b{color:var(--acc)}
-.scope ul{margin:0;padding-left:18px;font-size:13px}.scope li{margin:3px 0}
-.meter{display:grid;gap:9px}.meter .row{display:grid;grid-template-columns:170px 1fr 70px;gap:10px;align-items:center;font-size:12.5px}.meter .row b{text-align:right}
-.mbar{height:10px;border-radius:6px;background:var(--line);overflow:hidden}.mbar i{display:block;height:100%;background:var(--brand2)}
-.two{columns:2;column-gap:28px}@media (max-width:900px){.two{columns:1}}
-.legendtbl{width:100%;border-collapse:collapse;font-size:13px}.legendtbl td,.legendtbl th{border-top:1px solid var(--line);padding:7px 8px;vertical-align:top;text-align:left}
-.diffgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:12px}
-.mini{border:1px solid var(--line);border-radius:10px;padding:10px 14px}.mini b{font-size:24px;display:block}.mini span{font-size:12px;color:var(--muted)}
-footer.page{color:var(--muted);font-size:12px;text-align:center;padding:10px 0 30px}
-.about-body{display:grid;gap:14px}
-.learn{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-top:10px;font-size:12.5px}
-.learn .lbl{margin:0}.learn ul{display:flex;flex-wrap:wrap;gap:4px 14px;list-style:none;margin:0;padding:0}
-.learn a{color:var(--brand2);font-weight:600;text-decoration:none}.learn a:hover{text-decoration:underline}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-.about-id{display:flex;gap:16px;align-items:center}
-.avatar{width:64px;height:64px;flex:none;border-radius:50%;background:linear-gradient(135deg,#00264d,#0f6cbd);color:#fff;display:grid;place-items:center;font-weight:700;font-size:22px;letter-spacing:1px}
-.about-name{font-size:18px;font-weight:700;color:var(--ink)}
-.about-role{color:var(--muted);font-size:13px;margin-bottom:6px}
-.about-links{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px}
-.related{background:var(--soft);border-left:4px solid var(--brand2);border-radius:8px;padding:11px 14px;font-size:12.5px;line-height:1.5;color:var(--ink);text-align:left}.related a{color:var(--brand2);font-weight:600;text-decoration:none}.related a:hover{text-decoration:underline}
-.panel p.small a{color:var(--brand2);font-weight:600;text-decoration:none}.panel p.small a:hover{text-decoration:underline}
-.alink{display:inline-flex;align-items:center;gap:6px;color:var(--brand2);text-decoration:none;font-weight:600}.alink:hover{text-decoration:underline}
-.disclaimer{background:var(--soft);border-left:4px solid var(--brand2);border-radius:8px;padding:11px 14px;font-size:12.5px;line-height:1.5;color:var(--ink);text-align:left}
-.aboutcard{max-width:760px;margin:6px auto 16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;text-align:left;box-shadow:var(--shadow)}
-dialog.about{border:0;border-radius:16px;padding:20px 22px;width:min(560px,calc(100% - 28px));background:var(--card);color:var(--ink);box-shadow:0 20px 60px rgba(0,20,40,.35)}
+.lbl{margin-bottom:2px;font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.f-body p{margin:0 0 var(--s-1);max-width:72ch}
+.f-meta{margin-top:var(--s-3);font-size:var(--t-xs);color:var(--muted)}
+.finding details{margin-top:var(--s-3)}.finding summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600}
+.ctl dl{margin:var(--s-2) 0 0;display:grid;grid-template-columns:9.5rem 1fr;gap:var(--s-1) var(--s-4);font-size:var(--t-xs)}.ctl dt{color:var(--muted);font-weight:600}.ctl dd{margin:0}
+.callout,.note,.accnote,.related,.disclaimer{padding:var(--s-3) var(--s-4);border:1px solid var(--na-line);border-radius:var(--r-panel);background:var(--soft);color:var(--ink);font-size:var(--t-sm);line-height:1.5;text-align:left}
+.callout .ct{margin-right:var(--s-2);font-weight:650;color:var(--muted)}
+.callout.k-warn,.note{background:var(--warn-bg);border-color:var(--warn-line)}.callout.k-warn .ct,.note>b:first-child{color:var(--warn)}
+.callout.k-info,.note.info{background:var(--soft);border-color:var(--na-line)}.note.info>b:first-child{color:var(--muted)}
+.note{margin:0 0 var(--s-4)}.accnote{margin:var(--s-2) 0 0;font-size:var(--t-xs)}.accnote b{color:var(--ink)}
+.related a,.disclaimer a{font-weight:600;text-decoration:none}.related a:hover,.disclaimer a:hover{text-decoration:underline}
+.scope ul{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.scope li{margin:var(--s-1) 0}
+.meter{display:grid;gap:var(--s-3)}.meter .row{display:grid;grid-template-columns:minmax(0,11rem) 1fr 4.5rem;gap:var(--s-3);align-items:center;font-size:var(--t-xs)}.meter .row b{text-align:right}
+.mbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.mbar i{display:block;height:100%;background:var(--muted)}
+.mbar.nr{border:1px dashed var(--na-line);background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}
+.two{columns:2;column-gap:var(--s-6)}@media (max-width:900px){.two{columns:1}}
+.legendtbl{width:100%;border-collapse:collapse;font-size:var(--t-sm)}.legendtbl td,.legendtbl th{padding:var(--s-2) var(--s-3);border-top:1px solid var(--line);vertical-align:top;text-align:left}
+.diffgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:var(--s-5);margin-bottom:var(--s-4)}
+.mini{padding-top:var(--s-3);border-top:1px solid var(--line)}.mini b{display:block;font-size:var(--t-lg);line-height:1.15;font-weight:650}.mini span{font-size:var(--t-xs);color:var(--muted)}
+footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) auto 0;padding:var(--s-6) 0 var(--s-7);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-xs)}
+@media (max-width:720px){footer.page{width:calc(100% - 2*var(--s-4))}}
+.about-body{display:grid;gap:var(--s-4)}
+.learn{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-1) var(--s-3);margin-top:var(--s-3);font-size:var(--t-xs)}
+.learn .lbl{margin:0}.learn ul{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);list-style:none;margin:0;padding:0}
+.learn a{color:var(--brand);font-weight:600;text-decoration:none}.learn a:hover{text-decoration:underline}
+.about-id{display:flex;gap:var(--s-4);align-items:center}
+.avatar{display:grid;place-items:center;flex:none;width:64px;height:64px;border-radius:50%;background:var(--hero);color:#fff;font-size:var(--t-md);font-weight:700;letter-spacing:.06em}
+.about-name{font-size:var(--t-md);font-weight:700;color:var(--ink)}
+.about-role{margin-bottom:var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+.about-links{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-4);font-size:var(--t-sm)}
+.panel p.small a{font-weight:600;text-decoration:none}.panel p.small a:hover{text-decoration:underline}
+.alink{display:inline-flex;align-items:center;gap:6px;color:var(--brand);text-decoration:none;font-weight:600}.alink:hover{text-decoration:underline}
+.aboutcard{margin:0 0 var(--s-5);text-align:left}
+.aboutcard .about-body{grid-template-columns:minmax(15rem,22rem) minmax(0,1fr);gap:var(--s-3) var(--s-7);align-items:start}
+.aboutcard .about-id{grid-row:1/span 2}
+.aboutcard .avatar{width:48px;height:48px;font-size:var(--t-base)}
+.aboutcard .disclaimer,.aboutcard .related{grid-column:2;max-width:80ch;padding:0;border:0;background:transparent;font-size:var(--t-xs);color:var(--muted)}
+.aboutcard .disclaimer b,.aboutcard .related b{color:var(--ink)}
+@media (max-width:900px){.aboutcard .about-body{grid-template-columns:1fr}.aboutcard .about-id{grid-row:auto}.aboutcard .disclaimer,.aboutcard .related{grid-column:1}}
+dialog.about{width:min(560px,calc(100% - 28px));padding:var(--s-5);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card);color:var(--ink)}
 dialog.about::backdrop{background:rgba(0,20,40,.55)}
-.about-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.about-head h2{margin:0;font-size:17px}
+.about-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--s-4)}.about-head h2{font-size:var(--t-md)}
 html.js .rpage{display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
-nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;margin:2px 0 30px}
+nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s-3);margin:var(--s-5) 0 var(--s-6)}
 html:not(.js) nav.pager{display:none}
-nav.pager a{display:flex;flex-direction:column;gap:2px;max-width:100%;padding:9px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);text-decoration:none;box-shadow:var(--shadow)}
+nav.pager a{display:flex;flex-direction:column;gap:2px;max-width:100%;padding:var(--s-2) var(--s-4);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--ink);text-decoration:none}
 nav.pager a:hover{background:var(--soft)}
-nav.pager .k{font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
-nav.pager .t{font-size:14.5px;font-weight:650}
+nav.pager .k{font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+nav.pager .t{font-size:var(--t-base);font-weight:650}
 nav.pager a.pager-next{margin-left:auto;align-items:flex-end;text-align:right;background:var(--brand);border-color:var(--brand);color:#fff}
-nav.pager a.pager-next:hover{background:var(--brand2);border-color:var(--brand2)}
+nav.pager a.pager-next:hover{background:var(--ink);border-color:var(--ink)}
 nav.pager a.pager-next .k{color:inherit;opacity:.85}
-nav.pager a:focus-visible,nav.top a:focus-visible{outline:3px solid var(--c-warn);outline-offset:2px}
+nav.pager a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 @media (prefers-color-scheme:dark){nav.pager a.pager-next,nav.pager a.pager-next:hover{color:#06182b}}
-@media (max-width:720px){nav.pager a{padding:8px 14px}}
+@media (max-width:720px){nav.pager a{padding:var(--s-2) var(--s-3)}}
+.legend-line{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);margin:0 0 var(--s-5);padding:0;list-style:none;font-size:var(--t-xs);color:var(--muted)}.legend-line li{display:inline-flex;align-items:baseline;gap:.4em}
+.ledger{margin:var(--s-5) 0}
+.ledger .lg-title{margin:var(--s-6) 0 0;padding-bottom:var(--s-2);border-bottom:2px solid var(--ink);font-family:var(--font-ui);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+dl.lg{margin:0}
+.lgrow{display:grid;grid-template-columns:minmax(0,1fr) 7rem minmax(0,1.2fr) 9rem;gap:var(--s-1) var(--s-4);align-items:baseline;padding:var(--s-3) 0;border-bottom:1px solid var(--line)}
+.lgrow dt{font-weight:600}.lgrow dd{margin:0}
+.lgrow .v{font-size:var(--t-lg);font-weight:650;line-height:1.1;text-align:right}
+.lgrow .basis{font-size:var(--t-sm);color:var(--muted)}
+.lgrow .def{grid-column:1/-1;max-width:72ch;font-size:var(--t-xs);color:var(--muted)}.lgrow .def summary{cursor:pointer;color:var(--brand);font-weight:600}
+@media (max-width:720px){.lgrow{grid-template-columns:1fr auto}.lgrow .basis,.lgrow .state{grid-column:1/-1}}
+.regbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-top:var(--s-3)}.regbar input{width:30rem;max-width:100%;text-overflow:ellipsis}
+.regcount,.hidcols{font-size:var(--t-xs);color:var(--muted)}.hidcols{margin:var(--s-2) 0 0}
+.empty{max-width:68ch;margin:var(--s-3) 0;padding:var(--s-3) var(--s-4);border:1px dashed var(--na-line);border-radius:var(--r-panel);color:var(--muted);font-size:var(--t-sm)}.empty b{display:block;color:var(--ink);font-weight:600}.empty .next{margin:var(--s-1) 0 0}
+.band{max-width:40rem}.band svg{display:block;width:100%;height:14px}.band.compact svg{height:10px}
+.band .bnames{display:grid;grid-template-columns:40fr 30fr 20fr 10fr;margin-bottom:var(--s-1);font-size:var(--t-xs);color:var(--muted)}.band .bnames span:last-child{text-align:right}
+.band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
+.band .bs1{fill:var(--c-fail)}.band .bs2{fill:var(--c-warn)}.band .bs3,.band .bs4{fill:var(--c-pass)}.band .bseg{opacity:.35}.band .bmark{fill:var(--ink)}.band .bgap{stroke:var(--bg);stroke-width:.8}
+.band .bhatch{height:14px;border:1px dashed var(--na-line);border-radius:3px;background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}.band.compact .bhatch{height:10px}
+.usagelist{display:grid;gap:var(--s-6)}
+.box>h3.lt{margin:0 0 var(--s-1);font-family:var(--font-display);font-size:var(--t-base);font-weight:650;letter-spacing:0;text-transform:none;color:var(--ink)}
+.docnote{margin:calc(var(--s-3)*-1) 0 var(--s-5)}
+.heroid{min-width:0}
+main:focus{outline:none}
+.verdict .small{margin-top:var(--s-2)}
+.ring small{font-size:var(--t-sm);font-weight:600}
+nav.top .navflat{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4)}
+nav.top .navflat .links{flex:1 1 auto}
+.fixlist+.small{margin-top:var(--s-3)}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
 @media print{
 html.js .rpage{display:block!important}nav.pager{display:none!important}
-nav.top,.filters,button.more,.tool,a.perma{display:none!important}
-body{background:#fff;color:#000;font-size:11px}.hero{background:#00264d!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-section.panel{box-shadow:none;break-inside:auto}.finding,.acard,.rcol,.box{break-inside:avoid}
-table.data tr.xrow{display:table-row}details.area>summary:before{display:none}
+nav.top,.skip,.filters,.regbar,button.more,.tool,a.perma{display:none!important}
+body{background:#fff;color:#000;font-size:10.5pt}.hero{background:#0b2a4a!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+section.panel{break-inside:auto}.finding,.acard,.rcol{break-inside:avoid}
+table.data tr.xrow{display:table-row}table.data thead th{position:static}.tablewrap{overflow:visible}details.area>summary:before{display:none}
 *{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 '@
 }
@@ -8250,25 +8367,30 @@ function Get-ReportJsBase {
 'use strict';
 var $=function(s,r){return (r||document).querySelector(s)};
 var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
-var links=$$('nav.top a[href^="#"]');
+var links=$$('nav.top a[href^="#"]').filter(function(a){return !a.classList.contains('gl')});
 var secs=links.map(function(a){return document.getElementById(a.getAttribute('href').slice(1))}).filter(Boolean);
 function onScroll(){var y=window.scrollY+110,cur=secs[0];secs.forEach(function(s){if(s.offsetTop<=y)cur=s});links.forEach(function(a){a.classList.toggle('on',!!cur&&a.getAttribute('href')==='#'+cur.id)})}
 var pages=$$('.rpage'),paged=false,curPage=null,baseTitle=document.title,live=$('#pageStatus');
 function jump(el,block,instant){var r=document.documentElement,p=r.style.scrollBehavior;if(instant)r.style.scrollBehavior='auto';el.scrollIntoView({block:block});r.style.scrollBehavior=p}
-function setPad(){var n=$('nav.top');document.documentElement.style.scrollPaddingTop=(n&&getComputedStyle(n).position==='sticky'?n.offsetHeight+8:8)+'px'}
+function setPad(){var n=$('nav.top'),h=n&&getComputedStyle(n).position==='sticky'?n.offsetHeight:0,s=document.documentElement.style;s.scrollPaddingTop=(h?h+8:8)+'px';if(s.setProperty)s.setProperty('--navh',h+'px')}
 function showPage(pg){if(pg===curPage)return false;
 var key=pg.getAttribute('data-page'),label=key;
 pages.forEach(function(p){p.classList.toggle('on',p===pg)});curPage=pg;
 links.forEach(function(a){var on=a.getAttribute('href')==='#'+key;a.classList.toggle('on',on);if(on){a.setAttribute('aria-current','page');label=a.textContent.trim()}else a.removeAttribute('aria-current')});
+$$('.navgroup').forEach(function(g){var on=!!$('.navpages a.on',g),gl=$('a.gl',g);g.classList.toggle('on',on);if(gl){gl.classList.toggle('on',on);if(on)gl.setAttribute('aria-current','true');else gl.removeAttribute('aria-current')}});
+var mc=$('.navmenu .cur');if(mc)mc.textContent=label;
+if(paged)setPad();
 document.title=label+' - '+baseTitle;
 if(live)live.textContent=label+', topic '+(pages.indexOf(pg)+1)+' of '+pages.length;
 return true}
 var src=null,srcAt=0;
 document.addEventListener('click',function(e){src=e.target.closest?e.target.closest('a[href^="#"]'):null;srcAt=Date.now()},true);
 function focusOn(el){if(!el)return;if(!el.hasAttribute('tabindex'))el.tabIndex=-1;el.focus({preventScroll:true})}
+var sk=$('a.skip');if(sk)sk.addEventListener('click',function(e){var h=paged&&curPage?$('h2',curPage):null;if(h){e.preventDefault();focusOn(h);jump(h,'start',true)}});
 if(pages.length){try{paged=true;try{history.scrollRestoration='manual'}catch(x){}setPad();window.addEventListener('resize',setPad)}catch(x){paged=false;document.documentElement.classList.remove('js')}}
 if(!paged){window.addEventListener('scroll',onScroll,{passive:true});onScroll()}
-function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(!lim)return;var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}
+function regCount(t){var box=t.closest?t.closest('.register'):null,c=box?$('.regcount',box):null;if(!c)return;var rows=$$('tr',t.tBodies[0]),f=t.classList.contains('filtered'),n=0,i,r;for(i=0;i<rows.length;i++){r=rows[i];if(!r.hidden&&(f||!r.classList.contains('xrow')))n++}c.textContent='Showing '+n+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows')}
+function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(lim){var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}regCount(t)}
 function sortTable(t,i,th){var tb=t.tBodies[0],rows=$$('tr',tb),dir=th.getAttribute('aria-sort')==='ascending'?'descending':'ascending';
 $$('th',t).forEach(function(x){x.removeAttribute('aria-sort')});th.setAttribute('aria-sort',dir);
 var num=/^-?\d+(\.\d+)?$/;var key=function(r){var c=r.cells[i];if(!c)return '';var v=c.getAttribute('data-v');return v===null?c.textContent.trim():v};
@@ -8302,7 +8424,7 @@ var pg=el&&el.closest('.rpage');
 if(!pg){if(h&&!first)return;pg=pages[0];el=null}
 var changed=showPage(pg);
 if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
-if(from){if(from.closest('nav.top'))from.focus({preventScroll:true});else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}}
+if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}}
 window.addEventListener('hashchange',function(){route(false)});
 try{route(true)}catch(x){if(paged){paged=false;document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
 var was=[];window.addEventListener('beforeprint',function(){was=$$('details').map(function(d){return d.open});$$('details').forEach(function(d){d.open=true});$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
@@ -8312,7 +8434,10 @@ if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal()
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
 ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
 var pb=$('#printBtn');if(pb)pb.addEventListener('click',function(){window.print()});
-$$('table[data-limit]').forEach(applyLimit);applyFilters();
+function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase();r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
+var nm=$('details.navmenu');
+if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
+$$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();
 })();
 '@
 }
@@ -8366,10 +8491,24 @@ function ConvertTo-CellText {
     return (Resolve-OwnerLabel $s)
 }
 
-function Format-StatusChip {
+function Get-StatusLabel {
     param([string]$Status)
-    $label = switch ($Status) { 'Unavailable' { 'Not verified' } 'Accepted' { 'Accepted risk' } default { $Status } }
-    return "<span class='chip s-$(Format-Html $Status)'>$(Format-Html $label)</span>"
+    switch ($Status) { 'Unavailable' { return 'Not verified' } 'Accepted' { return 'Accepted risk' } default { return $Status } }
+}
+
+# A status as a light chip. The glyph in front of the word comes from the stylesheet, so a status is never shown by color alone. -Label replaces the word and -Partial draws the
+# chip hollow (a Pass that left part of the data unread).
+function Format-StatusChip {
+    param([string]$Status, [string]$Label = '', [switch]$Partial)
+    if (-not $Label) { $Label = Get-StatusLabel $Status }
+    $extra = if ($Partial) { ' partial' } else { '' }
+    return "<span class='chip s-$(Format-Html $Status)$extra'>$(Format-Html $Label)</span>"
+}
+
+# The same status as plain text with its glyph, for a header that also shows a priority chip, so one row never carries two filled chips.
+function Format-StatusText {
+    param([string]$Status)
+    return "<span class='stx s-$(Format-Html $Status)'>$(Format-Html (Get-StatusLabel $Status))</span>"
 }
 
 function Format-SeverityChip {
@@ -8377,12 +8516,101 @@ function Format-SeverityChip {
     return "<span class='chip sev-$(Format-Html $Severity)' title='Severity if this is a gap'>$(Format-Html $Severity)</span>"
 }
 
-function Format-StackedBar {
-    param($Fail, $Warning, $Pass, $Info, $Unavailable, $Accepted = 0)
-    $total = [int]$Fail + [int]$Warning + [int]$Pass + [int]$Info + [int]$Unavailable + [int]$Accepted
-    if ($total -eq 0) { return "<div class='stack'></div>" }
-    $seg = { param($n, $cls, $label) if ([int]$n -gt 0) { "<i class='$cls' style='flex:$([int]$n)' title='$($label): $([int]$n)'></i>" } else { '' } }
-    return "<div class='stack' role='img' aria-label='Fail $Fail, warning $Warning, pass $Pass, info $Info, not verified $Unavailable, accepted $Accepted'>$(& $seg $Fail 'fail' 'Fail')$(& $seg $Warning 'warn' 'Warning')$(& $seg $Pass 'pass' 'Pass')$(& $seg $Info 'info' 'Info')$(& $seg $Unavailable 'na' 'Not verified')$(& $seg $Accepted 'acc' 'Accepted risk')</div>"
+# "1 gap", "3 gaps": the count with the right form of the word. The plural defaults to the singular plus s; -NoCount returns only the word, for text that prints the count itself.
+function Get-PluralText {
+    param([int]$Count, [string]$Singular, [string]$Plural = '', [switch]$NoCount)
+    $word = if ($Count -eq 1) { $Singular } elseif ($Plural) { $Plural } else { $Singular + 's' }
+    if ($NoCount) { return $word }
+    return "$Count $word"
+}
+
+# What a KPI class (good, warn or bad) says in words. A number that no rule judges says nothing.
+function Get-StateWord {
+    param([string]$Class)
+    switch ($Class) { 'bad' { return 'Needs action' } 'warn' { return 'Watch' } 'good' { return 'OK' } default { return '' } }
+}
+
+# One number with its label and, when a rule judged it, the state as a glyph and a word, so the state does not rest on color. The value and label stay first in the markup.
+function Format-Tile {
+    param([string]$ValueHtml, [string]$LabelHtml, [string]$Class = '', [string]$ExtraHtml = '')
+    $word = Get-StateWord $Class
+    $state = if ($word) { "<i class='ts $Class'>$word</i>" } else { '' }
+    $cls = if ($Class) { "tile $Class" } else { 'tile' }
+    return "<div class='$cls'><b>$ValueHtml</b><span>$LabelHtml</span>$state$ExtraHtml</div>"
+}
+
+# A bordered note with a tinted background and an optional leading label. Kind is info, warn or note. Html is markup the caller has already encoded; Title is plain text.
+function Get-HtmlCallout {
+    param([ValidateSet('info', 'warn', 'note')][string]$Kind = 'note', [string]$Title = '', [string]$Html = '')
+    $label = if ($Title) { "<b class='ct'>$(Format-Html $Title)</b> " } else { '' }
+    return "<div class='callout k-$Kind' role='note'>$label$Html</div>"
+}
+
+# An empty state: why nothing is shown and what to do next. Both are plain text.
+function Get-HtmlEmpty {
+    param([string]$Reason, [string]$Next = '')
+    $nextHtml = if ($Next) { "<p class='next'>$(Format-Html $Next)</p>" } else { '' }
+    return "<div class='empty'><b>$(Format-Html $Reason)</b>$nextHtml</div>"
+}
+
+# The one-line key to the status words: glyph, word and what it means. -Status picks the statuses to explain (default: all six).
+function Get-HtmlStatusLine {
+    param([string[]]$Status = @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted'))
+    $meaning = @{
+        Fail = 'control absent or ineffective'; Warning = 'partly met'; Pass = 'the automated test passed'; Info = 'context, not scored'
+        Unavailable = 'could not be read: treat as unknown'; Accepted = 'accepted by the customer, not scored'
+    }
+    $items = @(foreach ($s in $Status) { if ($meaning.ContainsKey($s)) { "<li>$(Format-StatusText $s) $(Format-Html $meaning[$s])</li>" } })
+    return "<ul class='legend-line' aria-label='What the status words mean'>$($items -join '')</ul>"
+}
+
+# A KPI ledger: groups of rows with a label, a value, the basis the value is measured against, a state word and optionally a definition. It replaces a grid of identical tiles.
+# Groups is a list of @{ Title = ''; Rows = @(@{ Label = ''; Value = ''; Basis = ''; State = 'Needs action' (or Watch, OK, No rule); Definition = ''; Href = '#anchor' }) }.
+# Every text is encoded here; a link is written only for an in-page anchor made of letters, digits, dash and underscore.
+function Get-HtmlLedger {
+    param($Groups)
+    $stateClass = @{ 'Needs action' = 'bad'; 'Watch' = 'warn'; 'OK' = 'good'; 'No rule' = 'none' }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='ledger'>")
+    foreach ($g in @($Groups)) {
+        if (-not $g) { continue }
+        if ($g.Title) { [void]$sb.Append("<h3 class='lg-title'>$(Format-Html $g.Title)</h3>") }
+        [void]$sb.Append("<dl class='lg'>")
+        foreach ($r in @($g.Rows)) {
+            if (-not $r) { continue }
+            $label = Format-Html $r.Label
+            if ($r.Href -and [string]$r.Href -match '^#[A-Za-z0-9_-]+$') { $label = "<a href='$($r.Href)'>$label</a>" }
+            $st = [string]$r.State
+            $stateHtml = if ($stateClass.ContainsKey($st)) { "<i class='ts $($stateClass[$st])'>$(Format-Html $st)</i>" } else { '' }
+            $def = if ($r.Definition) { "<dd class='def'><details><summary>What this counts</summary>$(Format-Html $r.Definition)</details></dd>" } else { '' }
+            [void]$sb.Append("<div class='lgrow'><dt>$label</dt><dd class='v'>$(Format-Html $r.Value)</dd><dd class='basis'>$(Format-Html $r.Basis)</dd><dd class='state'>$stateHtml</dd>$def</div>")
+        }
+        [void]$sb.Append('</dl>')
+    }
+    [void]$sb.Append('</section>')
+    return $sb.ToString()
+}
+
+# The banded maturity scale: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above, with ticks at 40, 70 and 90 and a marker at the score. It is an inline SVG
+# with an accessible name; the band names and tick numbers are text, so the meaning never rests on color. A null score draws a hatched bar that says it is not scored.
+function Get-HtmlBand {
+    param($Score, [switch]$Compact, [string]$Label = 'Maturity')
+    $cls = if ($Compact) { 'band compact' } else { 'band' }
+    $levels = 'At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above'
+    if ($null -eq $Score -or "$Score" -eq '') {
+        return "<div class='$cls none' role='img' aria-label='$(Format-Html $Label): not scored, no automated check returned a result. Bands: $levels.'><div class='bhatch'></div></div>"
+    }
+    $s = [math]::Max(0, [math]::Min(100, [int]$Score))
+    $name = if ($s -lt 40) { 'At risk' } elseif ($s -lt 70) { 'Developing' } elseif ($s -lt 90) { 'Established' } else { 'Leading' }
+    $mx = ([math]::Max(0, [math]::Min(98.8, $s - 0.6))).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    $svg = "<svg viewBox='0 0 100 14' preserveAspectRatio='none' aria-hidden='true' focusable='false'><rect class='bseg bs1' x='0' y='0' width='40' height='14'/><rect class='bseg bs2' x='40' y='0' width='30' height='14'/><rect class='bseg bs3' x='70' y='0' width='20' height='14'/><rect class='bseg bs4' x='90' y='0' width='10' height='14'/><line class='bgap' x1='40' y1='0' x2='40' y2='14'/><line class='bgap' x1='70' y1='0' x2='70' y2='14'/><line class='bgap' x1='90' y1='0' x2='90' y2='14'/><rect class='bmark' x='$mx' y='0' width='1.2' height='14'/></svg>"
+    $names = ''
+    if (-not $Compact) {
+        $names = "<div class='bnames' aria-hidden='true'><span>At risk</span><span>Developing</span><span>Established</span><span>Leading</span></div>"
+        $ticks = "<div class='bticks' aria-hidden='true'><span style='left:40%'>40</span><span style='left:70%'>70</span><span style='left:90%'>90</span></div>"
+    }
+    else { $ticks = '' }
+    return "<div class='$cls' role='img' aria-label='$(Format-Html $Label) $s percent, $name. Bands: $levels.'>$names$svg$ticks</div>"
 }
 
 function Format-DonutSvg {
@@ -8407,10 +8635,42 @@ function Format-DonutSvg {
     return $sb.ToString()
 }
 
+# Header text for a column. One map holds the wording that a plain rewrite of the property name cannot give (units, "Shared with users"); any other camel-case name is split into
+# words (OpenRecommendations becomes Open recommendations), so no table shows a raw property name. A name that is not a plain identifier is returned as it is (the caller encodes it).
+$ColumnLabels = @{
+    ActionStatus = 'Action status'; AllUsers = 'All users'; AppliesTo = 'Applies to'; CapacityType = 'Capacity type'; CreatedIn = 'Created in'; Credits30d = 'Credits (30 d)'
+    CustomConnectors = 'Custom connectors'; DefaultGroup = 'Default group'; DisplayName = 'Display name'; EditorGroups = 'Editor groups'; EditorUsers = 'Editor users'
+    EntireTenant = 'Entire tenant'; FilterType = 'Filter type'; LastAccessed = 'Last accessed'; LastModified = 'Last modified'; LastPublished = 'Last published'
+    NonBusiness = 'Non-business'; OpenRecommendations = 'Open recommendations'; PercentUsed = 'Percent used'; PremiumConnectors = 'Premium connectors'; RiskScore = 'Risk score'
+    RuleSetId = 'Rule set ID'; SecurityGroup = 'Security group'; SharedGroups = 'Shared with groups'; SharedUsers = 'Shared with users'; SolutionChecker = 'Solution checker'
+    SubType = 'Subtype'; tenantId = 'Tenant ID'; ToolOperations = 'Tool operations'; UsedAs = 'Used as'; Users30d = 'Users (30 d)'; ViewerGroups = 'Viewer groups'; ViewerUsers = 'Viewer users'
+}
+$ColumnWordCase = @{ id = 'ID'; url = 'URL'; upn = 'UPN'; ip = 'IP'; api = 'API'; acp = 'ACP'; guid = 'GUID'; csv = 'CSV'; sql = 'SQL'; http = 'HTTP'; dlp = 'DLP' }
+
+function Get-ColumnLabel {
+    param([string]$Name)
+    if ($ColumnLabels.ContainsKey($Name)) { return [string]$ColumnLabels[$Name] }
+    if ($Name -cnotmatch '^[A-Za-z][A-Za-z0-9]*$' -or $Name -cnotmatch '[a-z0-9][A-Z]|[A-Z]{2}[a-z]|^[a-z]') { return $Name }
+    $words = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches($Name, '[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+[a-z]*')) {
+        $w = $m.Value
+        $lw = $w.ToLowerInvariant()
+        if ($w.Length -gt 1 -and $w -cmatch '^[A-Z]+$') { [void]$words.Add($w) }
+        elseif ($ColumnWordCase.ContainsKey($lw)) { [void]$words.Add([string]$ColumnWordCase[$lw]) }
+        else { [void]$words.Add($lw) }
+    }
+    if ($words.Count -eq 0) { return $Name }
+    $text = $words -join ' '
+    return $text.Substring(0, 1).ToUpperInvariant() + $text.Substring(1)
+}
+
 # Generic sortable table. Rows are objects; Columns picks and orders properties. BarColumn draws an in-cell bar; ChipColumn renders rating chips.
 # HtmlColumns holds markup the caller has already escaped (a chip or an arrow), so it is written as is.
+# Headers come from Labels (this call) and $ColumnLabels. A column that holds only numbers is right-aligned. A column that is blank in at least 90 percent of the rows of a table of five
+# or more rows is left out and named under the table (-KeepEmptyColumns keeps it). A blank cell in a NotRead column (column name = why) says Not read instead of nothing.
+# SortedBy marks a column the rows already come in, highest first, so the sort glyph shows the starting order.
 function Format-HtmlTable {
-    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @())
+    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @(), [hashtable]$Labels = @{}, [hashtable]$NotRead = @{}, [string]$SortedBy = '', [switch]$KeepEmptyColumns)
     $items = @($Rows | Where-Object { $null -ne $_ })
     if ($items.Count -eq 0) { return '' }
     if (-not $Columns -or $Columns.Count -eq 0) { $Columns = @($items[0].PSObject.Properties.Name) }
@@ -8418,44 +8678,98 @@ function Format-HtmlTable {
     if ($BarColumn) {
         foreach ($r in $items) { $v = 0.0; if ([double]::TryParse([string]$r.$BarColumn, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt $max) { $max = $v } }
     }
-    $limited = ($Limit -gt 0 -and $items.Count -gt $Limit)
+    $count = $items.Count
+    $limited = ($Limit -gt 0 -and $count -gt $Limit)
     $lim = if ($limited) { " data-limit='$Limit'" } else { '' }
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<div class='tablewrap'><table class='data sortable $Class'$lim><thead><tr>")
-    foreach ($c in $Columns) { [void]$sb.Append("<th scope='col'>$(Format-Html $c)</th>") }
-    [void]$sb.Append('</tr></thead><tbody>')
     # What each column is, decided once instead of for every cell; cell text is encoded directly because a table can hold thousands of cells.
+    $width = $Columns.Count
     $isHtml = @($Columns | ForEach-Object { [bool]($HtmlColumns -contains $_) })
     $isBar = @($Columns | ForEach-Object { [bool]($BarColumn -and $_ -eq $BarColumn -and $max -gt 0) })
     $isChip = @($Columns | ForEach-Object { [bool]($ChipColumns -contains $_) })
     $isWide = @($Columns | ForEach-Object { [bool]($WideColumns -contains $_) })
-    $width = $Columns.Count
+    $reason = @($Columns | ForEach-Object { if ($NotRead.ContainsKey($_)) { [string]$NotRead[$_] } else { '' } })
+    # The text of every cell is worked out once. The same pass counts the blank cells of each column and finds the columns that hold only numbers.
+    $cells = New-Object 'string[]' ($count * $width)
+    $barV = New-Object 'double[]' $count
+    $blanks = New-Object 'int[]' $width
+    $numeric = New-Object 'bool[]' $width
+    for ($k = 0; $k -lt $width; $k++) { $numeric[$k] = -not ($isHtml[$k] -or $isBar[$k] -or $isChip[$k] -or $isWide[$k]) }
     $i = 0
     foreach ($r in $items) {
-        $i++
-        $x = if ($limited -and $i -gt $Limit) { " class='xrow'" } else { '' }
-        [void]$sb.Append("<tr$x>")
+        $off = $i * $width
         for ($k = 0; $k -lt $width; $k++) {
             $raw = $r.($Columns[$k])
-            if ($isHtml[$k]) { [void]$sb.Append("<td>$raw</td>"); continue }
-            $txt = ConvertTo-CellText $raw
+            if ($isHtml[$k]) { $txt = [string]$raw } else { $txt = ConvertTo-CellText $raw }
+            $cells[$off + $k] = $txt
+            if ([string]::IsNullOrWhiteSpace($txt)) { $blanks[$k]++ }
+            elseif ($numeric[$k] -and $txt -notmatch '^-?\d+(\.\d+)?%?$') { $numeric[$k] = $false }
+            if ($isBar[$k]) { $v = 0.0; [void][double]::TryParse([string]$raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v); $barV[$i] = $v }
+        }
+        $i++
+    }
+    $labelText = @($Columns | ForEach-Object { if ($Labels.ContainsKey($_)) { [string]$Labels[$_] } else { Get-ColumnLabel $_ } })
+    $right = New-Object 'bool[]' $width
+    for ($k = 0; $k -lt $width; $k++) { $right[$k] = ($numeric[$k] -and $blanks[$k] -lt $count) }
+    $hide = New-Object 'bool[]' $width
+    $notes = New-Object System.Collections.ArrayList
+    if (-not $KeepEmptyColumns -and $count -ge 5) {
+        for ($k = 0; $k -lt $width; $k++) {
+            if ($blanks[$k] * 10 -ge $count * 9) {
+                $hide[$k] = $true
+                $why = if ($reason[$k]) { ' (not read)' } else { '' }
+                [void]$notes.Add("$($labelText[$k]) - empty for $($blanks[$k]) of $count rows$why")
+            }
+        }
+        if ($notes.Count -eq $width) { $hide = New-Object 'bool[]' $width; $notes.Clear() }
+    }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<div class='tablewrap'><table class='data sortable $Class'$lim><thead><tr>")
+    for ($k = 0; $k -lt $width; $k++) {
+        if ($hide[$k]) { continue }
+        $c = if ($right[$k]) { " class='num'" } else { '' }
+        $sort = if ($SortedBy -and $Columns[$k] -eq $SortedBy) { " aria-sort='descending'" } else { '' }
+        [void]$sb.Append("<th scope='col'$c$sort>$([System.Net.WebUtility]::HtmlEncode($labelText[$k]))</th>")
+    }
+    [void]$sb.Append('</tr></thead><tbody>')
+    for ($i = 0; $i -lt $count; $i++) {
+        $x = if ($limited -and $i -ge $Limit) { " class='xrow'" } else { '' }
+        $off = $i * $width
+        [void]$sb.Append("<tr$x>")
+        for ($k = 0; $k -lt $width; $k++) {
+            if ($hide[$k]) { continue }
+            $txt = $cells[$off + $k]
+            if ($isHtml[$k]) { [void]$sb.Append("<td>$txt</td>"); continue }
             $enc = [System.Net.WebUtility]::HtmlEncode($txt)
             if ($isBar[$k]) {
-                $v = 0.0
-                [void][double]::TryParse([string]$raw, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)
+                $v = $barV[$i]
                 $pct = [int][math]::Round(100 * $v / $max, 0)
                 if ($v -gt 0 -and $pct -lt 3) { $pct = 3 }
                 [void]$sb.Append("<td class='barcell' data-v='$v'><span class='bar'><i style='width:$pct%'></i></span><b>$enc</b></td>")
             }
             elseif ($isChip[$k] -and $txt) { [void]$sb.Append("<td><span class='chip r-$enc'>$enc</span></td>") }
+            elseif ($reason[$k] -and [string]::IsNullOrWhiteSpace($txt)) { [void]$sb.Append("<td class='nr' title='$([System.Net.WebUtility]::HtmlEncode($reason[$k]))'>Not read</td>") }
             elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
+            elseif ($right[$k]) { [void]$sb.Append("<td class='num'>$enc</td>") }
             else { [void]$sb.Append("<td>$enc</td>") }
         }
         [void]$sb.Append('</tr>')
     }
     [void]$sb.Append('</tbody></table></div>')
-    if ($limited) { [void]$sb.Append("<button type='button' class='more' data-more='$($items.Count)' data-label='$MoreLabel'>Show all $($items.Count) $MoreLabel</button>") }
+    if ($limited) { [void]$sb.Append("<button type='button' class='more' data-more='$count' data-label='$MoreLabel'>Show all $count $MoreLabel</button>") }
+    if ($notes.Count -gt 0) { [void]$sb.Append("<p class='small hidcols'>Hidden: $([System.Net.WebUtility]::HtmlEncode(($notes -join '; '))).</p>") }
     return $sb.ToString()
+}
+
+# A register: a table of one kind of thing (agents, environments, a usage list) with a toolbar above it. The search box (it needs JavaScript) appears for more than 15 rows,
+# and "Showing N of M" says how many rows are visible. The table itself is Format-HtmlTable, so headers, number alignment, hidden empty columns and Not read cells are the same.
+function Get-HtmlRegister {
+    param([string]$Id, $Rows, [string[]]$Columns, [hashtable]$Labels = @{}, [string]$SearchLabel = 'Search', [string]$Noun = 'rows', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string[]]$HtmlColumns = @(), [hashtable]$NotRead = @{}, [string]$SortedBy = '', [string]$Class = '')
+    $items = @($Rows | Where-Object { $null -ne $_ })
+    if ($items.Count -eq 0) { return '' }
+    $table = Format-HtmlTable -Rows $items -Columns $Columns -Class $Class -Limit $Limit -BarColumn $BarColumn -ChipColumns $ChipColumns -WideColumns $WideColumns -MoreLabel $Noun -HtmlColumns $HtmlColumns -Labels $Labels -NotRead $NotRead -SortedBy $SortedBy
+    $key = $Id -replace '[^A-Za-z0-9_-]', ''
+    $search = if ($items.Count -gt 15) { "<input type='search' class='regq jsonly' id='$key-q' placeholder='$(Format-Html $SearchLabel)' aria-label='$(Format-Html $SearchLabel)' autocomplete='off'>" } else { '' }
+    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n' role='status'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
 }
 
 # ------------------------------------------------------------------ Why it is recommended
@@ -9268,19 +9582,21 @@ function Format-FindingCard {
     $actionable = $F.Status -in @('Fail', 'Warning', 'Unavailable', 'Accepted')
     $route = Get-OwnerRoute $F
     $cl = $script:Checklist[$F.Id]
-    $confLabel = switch ($F.Confidence) { 'Configuration' { 'Configuration' } 'Sample' { 'Sample' } 'Heuristic' { 'Heuristic' } 'NotVerified' { 'Not verified' } default { [string]$F.Confidence } }
+    $confLabel = switch ($F.Confidence) { 'Configuration' { 'Configuration' } 'Sample' { 'Sample' } 'Heuristic' { 'Pattern match' } 'NotVerified' { 'Not verified' } default { [string]$F.Confidence } }
     $confTitle = switch ($F.Confidence) {
         'Configuration' { 'Confirmed by configuration: read directly from the service.' }
         'Sample' { 'Confirmed by sample: covers only part of the tenant (see Scope and confidence).' }
-        'Heuristic' { 'Heuristic: pattern-based detection, verify before reporting.' }
+        'Heuristic' { 'Pattern match (called Heuristic in the CSV and JSON files): detected from a pattern, verify before reporting.' }
         'NotVerified' { 'Not verified: the data could not be read.' }
         default { '' }
     }
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<article class='finding st-$($F.Status)' id='f-$($F.Key)' data-status='$($F.Status)' data-sev='$($F.Severity)' data-area='$($F.Topic)' data-owner='$(Format-Html $route.Role)'><header class='f-top'>")
-    [void]$sb.Append((Format-StatusChip $F.Status))
+    [void]$sb.Append((Format-StatusText $F.Status))
     if ($actionable) { [void]$sb.Append((Format-SeverityChip $F.Severity)) }
-    [void]$sb.Append("<span class='fid'>$(Format-Html $F.Id)</span><h3 class='ft'>$(Format-Html $F.Title)</h3><span class='ctag c-$($F.Confidence)' title='$(Format-Html $confTitle)'>$(Format-Html $confLabel)</span><a class='perma' href='#f-$($F.Key)' title='Copy link to this finding' aria-label='Copy link to this finding'>#</a></header>")
+    # Confidence is shown only when it is the exception: a result read directly from configuration is the default and needs no tag.
+    $confTag = if ($F.Confidence -and $F.Confidence -ne 'Configuration' -and $confLabel) { "<span class='ctag c-$($F.Confidence)' title='$(Format-Html $confTitle)'>$(Format-Html $confLabel)</span>" } else { '' }
+    [void]$sb.Append("<span class='fid'>$(Format-Html $F.Id)</span><h3 class='ft'>$(Format-Html $F.Title)</h3>$confTag<a class='perma' href='#f-$($F.Key)' title='Copy link to this finding' aria-label='Copy link to this finding'>#</a></header>")
     if ($F.Status -eq 'Accepted' -and $F.Acceptance) {
         $ac = $F.Acceptance
         $parts = New-Object System.Collections.ArrayList
@@ -9312,7 +9628,7 @@ function Format-FindingCard {
         if ($F.EvidenceFile) { $file = " <a href='$(Format-Html $F.EvidenceFile)'>Open full list (CSV)</a>" }
         $trunc = if ($F.EvidenceCount -gt $shown.Count) { " Showing the first $($shown.Count) of $($F.EvidenceCount)." } else { '' }
         $covEv = if ($F.Coverage) { "<b>$(Format-Html $F.Coverage)</b>" } else { '' }
-        [void]$sb.Append("<details class='ev'><summary>Evidence: $($F.EvidenceCount) row(s)</summary>$(Format-HtmlTable -Rows $shown -Columns $cols -Limit 12 -MoreLabel 'rows')<p class='small'>$covEv$trunc$file</p></details>")
+        [void]$sb.Append("<details class='ev'><summary>Evidence: $(Get-PluralText $F.EvidenceCount 'row')</summary>$(Format-HtmlTable -Rows $shown -Columns $cols -Limit 12 -MoreLabel 'rows')<p class='small'>$covEv$trunc$file</p></details>")
     }
     if ($actionable -and $cl) {
         $extra = ''
@@ -9442,7 +9758,9 @@ function Write-Report {
     $m = @{
         Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
-        Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel    }
+        Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel
+        Estate = (Get-EstateModel); People = (Get-PeopleModel); Spend = (Get-SpendModel)
+    }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
     $exSummary = $null
@@ -9530,29 +9848,34 @@ function Write-Report {
         # The extra pages are built before the report so a problem building one is listed under Limitations.
         $pageHtml = Get-InsightPage $m
         $sb = New-Object System.Text.StringBuilder
-        [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)$(if ($script:PolicyModel) { Get-PolicyCss })</style><script>$($script:JsMarker)</script></head><body>")
+        [void]$sb.Append("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>Power Platform and Copilot Studio review</title><style>$(Get-ReportCss)$(if ($script:PolicyModel) { Get-PolicyCss })</style><script>$($script:JsMarker)</script></head><body><a class='skip' href='#main'>Skip to report content</a>")
         [void]$sb.Append((Get-HtmlHero $m))
-        # Each section is its own page. Without JavaScript the pages stay stacked, as before.
+        # Each section is its own page and belongs to one of the five navigation groups (Brief, Plan, Explore, Evidence, Method). The order here is the order of the navigation bar and of the
+        # Next and Previous links. Estate, People and access, and Spend and capacity are empty until their models exist, and an empty section is left out of the bar and the pages.
+        # Without JavaScript the pages stay stacked, as before.
         $sections = @(
-            @{ Id = 'summary'; Label = 'Summary'; Html = (Get-HtmlSummary $m) }
-            if ($diff) { @{ Id = 'changes'; Label = 'Since last run'; Html = (Get-HtmlChanges $m) } }
-            @{ Id = 'starthere'; Label = 'Start here'; Html = (Get-HtmlStartHere $m) }
-            @{ Id = 'roadmap'; Label = 'Roadmap'; Html = (Get-HtmlRoadmap $m) }
-            if ($script:ExceptionsLoaded) { @{ Id = 'accepted'; Label = 'Accepted risks'; Html = (Get-HtmlAcceptedRisk) } }
-            @{ Id = 'scorecard'; Label = 'Scorecard'; Html = (Get-HtmlScorecard $m) }
-            @{ Id = 'usage'; Label = 'Usage'; Html = (Get-HtmlUsage) }
-            @{ Id = 'agents'; Label = 'Agents'; Html = (Get-HtmlAgents $m) }
-            @{ Id = 'environments'; Label = 'Environments'; Html = (Get-HtmlEnvironments $m) }
-            @{ Id = 'policies'; Label = 'Data policies'; Html = (Get-HtmlPolicyPage $m) }
-            @{ Id = 'findings'; Label = 'All findings'; Html = (Get-HtmlFindings $m) }
-            @{ Id = 'manual'; Label = 'Manual checks'; Html = (Get-HtmlManual $m) }
-            @{ Id = 'appendix'; Label = 'Appendix'; Html = (Get-HtmlAppendix $m) }
+            @{ Id = 'summary'; Label = 'Summary'; Group = 'brief'; Html = (Get-HtmlSummary $m) }
+            if ($diff) { @{ Id = 'changes'; Label = 'Since last run'; Group = 'brief'; Html = (Get-HtmlChanges $m) } }
+            @{ Id = 'starthere'; Label = 'Start here'; Group = 'plan'; Html = (Get-HtmlStartHere $m) }
+            @{ Id = 'roadmap'; Label = 'Roadmap'; Group = 'plan'; Html = (Get-HtmlRoadmap $m) }
+            if ($script:ExceptionsLoaded) { @{ Id = 'accepted'; Label = 'Accepted risks'; Group = 'plan'; Html = (Get-HtmlAcceptedRisk) } }
+            @{ Id = 'scorecard'; Label = 'Scorecard'; Group = 'explore'; Html = (Get-HtmlScorecard $m) }
+            @{ Id = 'estate'; Label = 'Estate'; Group = 'explore'; Html = (Get-HtmlEstate $m) }
+            @{ Id = 'environments'; Label = 'Environments'; Group = 'explore'; Html = (Get-HtmlEnvironments $m) }
+            @{ Id = 'agents'; Label = 'Agents'; Group = 'explore'; Html = (Get-HtmlAgents $m) }
+            @{ Id = 'policies'; Label = 'Data policies'; Group = 'explore'; Html = (Get-HtmlPolicyPage $m) }
+            @{ Id = 'people'; Label = 'People and access'; Group = 'explore'; Html = (Get-HtmlPeople $m) }
+            @{ Id = 'spend'; Label = 'Spend and capacity'; Group = 'explore'; Html = (Get-HtmlSpend $m) }
+            @{ Id = 'usage'; Label = 'Usage'; Group = 'explore'; Html = (Get-HtmlUsage) }
+            @{ Id = 'findings'; Label = 'All findings'; Group = 'evidence'; Html = (Get-HtmlFindings $m) }
+            @{ Id = 'manual'; Label = 'Manual checks'; Group = 'evidence'; Html = (Get-HtmlManual $m) }
+            @{ Id = 'appendix'; Label = 'Appendix'; Group = 'method'; Html = (Get-HtmlAppendix $m) }
         )
         $sections = @($sections | Where-Object { $_.Html })
         [void]$sb.Append((Get-HtmlNav $m $sections))
-        [void]$sb.Append("<main class='wrap'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
+        [void]$sb.Append("<main class='wrap' id='main' tabindex='-1'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
         [void]$sb.Append((Get-HtmlPagedBody $sections))
-        [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
+        [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by GOVerview (Invoke-PPCSReview) v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
 
         $html = Join-Path $Dir 'report.html'
         $htmlText = $sb.ToString()
@@ -9613,12 +9936,12 @@ function Get-FindingLink {
 
 function Get-HtmlHero {
     param($M)
-    $subtitle = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; Security, best-practice and risk review" } else { 'Security, best-practice and risk review' }
+    $title = if ($CustomerName) { Format-Html $CustomerName } else { 'Power Platform and Copilot Studio review' }
     $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
     $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this report names users, environments and agents from the tenant. Share it only with people who need it.</div>" }
     return @"
-<header class='hero'><div class='wrap'><p class='sub'>$subtitle</p><h1>Power Platform and Copilot Studio review</h1>
-<div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span></div>
+<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> Power Platform and Copilot Studio governance review</p><h1>$title</h1>
+<div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span></div></div>
 $conf</div></header>
 "@
 }
@@ -9646,16 +9969,47 @@ function Get-HtmlAbout {
 '@ + (Get-HtmlRelatedTool) + '</div>'
 }
 
+$script:NavGroup = [ordered]@{ brief = 'Brief'; plan = 'Plan'; explore = 'Explore'; evidence = 'Evidence'; method = 'Method' }
+
+# The navigation bar of every report file. Items are @(address, label, group): an address that starts with # is a topic of this file, anything else is another file (listed on the
+# right as a related document). Topics that name a group are shown under the five group labels in page order, with the pages of the group you are in as a second row; without
+# JavaScript every page of every group stays visible. Topics without a group (the executive overview and the drift report scroll as one page) are a plain row of links.
 function Get-HtmlNavBar {
     param($Items)
-    $links = (@($Items | ForEach-Object { $cls = if ([string]$_[0] -like '#*') { '' } else { " class='pg'" }; "<a$cls href='$($_[0])'>$($_[1])</a>" })) -join ''
-    return "<nav class='top' aria-label='Report sections'><div class='wrap'><div class='links'>$links</div><div class='tools'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printBtn'>Print</button></div></div></nav><dialog id='aboutDlg' class='about' aria-labelledby='aboutTitle'><div class='about-head'><h2 id='aboutTitle'>About this report</h2><button type='button' class='tool' id='aboutClose' aria-label='Close about'>Close</button></div>$(Get-HtmlAbout)</dialog>"
+    $list = @($Items)
+    $docIcon = "<svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true'><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M6 3h8l4 4v14H6z'/><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M14 3v4h4'/></svg>"
+    $docs = @($list | Where-Object { [string]$_[0] -notlike '#*' })
+    $topics = @($list | Where-Object { [string]$_[0] -like '#*' })
+    $docsHtml = ''
+    if ($docs.Count -gt 0) {
+        $docLinks = (@($docs | ForEach-Object { "<a class='pg' href='$($_[0])' title='Opens another file in this folder'>$docIcon$(Format-Html $_[1])<span class='sr'> (opens another file)</span></a>" })) -join ''
+        $docsHtml = "<div class='docs' role='group' aria-label='Related documents'><span class='dlab'>Related documents</span>$docLinks</div>"
+    }
+    $tools = "<div class='tools'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printBtn'>Print</button></div>"
+    $grouped = @($topics | Where-Object { @($_).Count -ge 3 -and [string]$_[2] })
+    if ($grouped.Count -gt 0) {
+        $groups = ''
+        foreach ($key in $script:NavGroup.Keys) {
+            $mine = @($grouped | Where-Object { [string]$_[2] -eq $key })
+            if ($mine.Count -eq 0) { continue }
+            $pages = (@($mine | ForEach-Object { "<a href='$($_[0])'>$(Format-Html $_[1])</a>" })) -join ''
+            $one = if ($mine.Count -eq 1) { ' one' } else { '' }
+            $groups += "<div class='navgroup$one' data-group='$key'><a class='gl' href='$($mine[0][0])'>$($script:NavGroup[$key])</a><div class='navpages'>$pages</div></div>"
+        }
+        $body = "<details class='navmenu' open><summary><span>Menu</span><span class='cur'></span></summary><div class='navgroups'>$groups<div class='navside'>$docsHtml$tools</div></div></details>"
+        $inner = "<div class='wrap'>$body</div>"
+    }
+    else {
+        $links = (@($topics | ForEach-Object { "<a href='$($_[0])'>$(Format-Html $_[1])</a>" })) -join ''
+        $inner = "<div class='wrap navflat'><div class='links'>$links</div><div class='navside'>$docsHtml$tools</div></div>"
+    }
+    return "<nav class='top' aria-label='Report sections'>$inner</nav><dialog id='aboutDlg' class='about' aria-labelledby='aboutTitle'><div class='about-head'><h2 id='aboutTitle'>About this report</h2><button type='button' class='tool' id='aboutClose' aria-label='Close about'>Close</button></div>$(Get-HtmlAbout)</dialog>"
 }
 
 function Get-HtmlNav {
     param($M, $Sections)
     $items = New-Object System.Collections.ArrayList
-    foreach ($s in @($Sections)) { [void]$items.Add(@("#$($s.Id)", $s.Label)) }
+    foreach ($s in @($Sections)) { [void]$items.Add(@("#$($s.Id)", $s.Label, [string]$s.Group)) }
     foreach ($p in @($M.Pages | Where-Object { $_ })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
     return (Get-HtmlNavBar $items)
 }
@@ -9688,25 +10042,27 @@ function Get-HtmlSummary {
     $o = $M.Overall
     $c = $o.Counts
     $scoreTxt = if ($null -ne $o.Score) { "$($o.Score)" } else { '&ndash;' }
-    $pctMark = if ($null -ne $o.Score) { "<small style='font-size:14px'>%</small>" } else { '' }
+    $pctMark = if ($null -ne $o.Score) { '<small>%</small>' } else { '' }
     $ringP = if ($null -ne $o.Score) { [int]$o.Score } else { 0 }
     $cap = if ($o.Band.Capped) { "<div class='cap'>Rated no higher than Developing while a Critical gap is open.</div>" } else { '' }
-    if (-not $o.Rated) { $cap += "<div class='cap'><b>Not rated:</b> only $($o.Scored) automated check(s) returned a result (at least $MinScoredChecks are needed), so no maturity band is shown. Fix the access or data problems listed in the appendix and run again.</div>" }
+    if (-not $o.Rated) { $cap += "<div class='cap'><b>Not rated:</b> only $(Get-PluralText $o.Scored 'automated check') returned a result (at least $MinScoredChecks are needed), so no maturity band is shown. Fix the access or data problems listed in the appendix and run again.</div>" }
     elseif ($o.Provisional) { $cap += "<div class='cap'><b>Provisional:</b> $($o.UnverifiedAll) of $($o.Scored + $o.UnverifiedAll) checks could not be verified, so this rating may change once the data is available.</div>" }
     $parts = New-Object System.Collections.ArrayList
+    $gapCount = [int]$o.CriticalFail + [int]$o.HighFail
     if (-not $o.Rated) { [void]$parts.Add('Most checks could not be verified in this run, so no conclusion about the tenant should be drawn yet.') }
-    elseif ($o.CriticalFail -gt 0 -or $o.HighFail -gt 0) { [void]$parts.Add("<b>$($o.CriticalFail) Critical</b> and <b>$($o.HighFail) High</b> gap(s) are open.") }
+    elseif ($gapCount -gt 0) { [void]$parts.Add("<b>$($o.CriticalFail) Critical</b> and <b>$($o.HighFail) High</b> $(Get-PluralText $gapCount 'gap' -NoCount) $(if ($gapCount -eq 1) { 'is' } else { 'are' }) open.") }
     else { [void]$parts.Add('No Critical or High gaps were found by the automated checks.') }
-    if ($o.CriticalWarn -gt 0) { [void]$parts.Add("$($o.CriticalWarn) Critical control(s) are only partly met.") }
-    if ($o.Unverified -gt 0) { [void]$parts.Add("$($o.Unverified) Critical or High check(s) could not be verified.") }
+    if ($o.CriticalWarn -gt 0) { [void]$parts.Add("$(Get-PluralText $o.CriticalWarn 'Critical control') $(if ($o.CriticalWarn -eq 1) { 'is' } else { 'are' }) only partly met.") }
+    if ($o.Unverified -gt 0) { [void]$parts.Add("$(Get-PluralText $o.Unverified 'Critical or High check') could not be verified.") }
     if ($o.Accepted -gt 0) {
         $accSev = if ($o.AcceptedCritical -gt 0 -or $o.AcceptedHigh -gt 0) { " ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High)" } else { '' }
-        [void]$parts.Add("$($o.Accepted) accepted risk(s)$accSev are left out of the score; see <a href='#accepted'>Accepted risks</a>.")
+        [void]$parts.Add("$(Get-PluralText $o.Accepted 'accepted risk')$accSev $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score; see <a href='#accepted'>Accepted risks</a>.")
     }
     $headline = $parts -join ' '
     $pageNote = ''
     $pg = @($M.Pages | Where-Object { $_ })
-    if ($pg.Count -gt 0) { $pageNote = "<p class='small' style='margin:-8px 0 14px'>Also in this folder: " + ((@($pg | ForEach-Object { $note = if ($_.File -eq 'executive-overview.html') { ' (a short page for leadership)' } else { ' (what changed since earlier runs)' }; "<a href='$($_.File)'>$(Format-Html $_.Label)</a>$note" })) -join ' &middot; ') + '.</p>' }
+    if ($pg.Count -gt 0) { $pageNote = "<p class='small docnote'>Also in this folder: " + ((@($pg | ForEach-Object { $note = if ($_.File -eq 'executive-overview.html') { ' (a short page for leadership)' } else { ' (what changed since earlier runs)' }; "<a href='$($_.File)'>$(Format-Html $_.Label)</a>$note" })) -join ' &middot; ') + '.</p>' }
+    $statusKey = Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') })
 
     $matrix = New-Object System.Text.StringBuilder
     [void]$matrix.Append("<table class='matrix'><thead><tr><th scope='col'>Severity</th><th scope='col'>Fail</th><th scope='col'>Warning</th><th scope='col'>Not verified</th></tr></thead><tbody>")
@@ -9738,7 +10094,7 @@ function Get-HtmlSummary {
         $pct = if ($k -match '%$') { '%' } else { '' }
         $label = ($k -replace '\s*%$', '')
         $was = if ($kpiBefore.ContainsKey($k) -and "$($kpiBefore[$k])" -ne "$v") { " <span class='delta'>was $(Format-Html $kpiBefore[$k])$pct</span>" } else { '' }
-        $tiles += "<div class='tile $cls'><b>$(Format-Html $v)$pct</b><span>$(Format-Html $label)</span>$was</div>"
+        $tiles += Format-Tile -ValueHtml "$(Format-Html $v)$pct" -LabelHtml (Format-Html $label) -Class $cls -ExtraHtml $was
     }
     if ($tiles) { $tiles = "<div class='tiles' aria-label='Governance KPIs'>$tiles</div>" }
 
@@ -9756,42 +10112,47 @@ function Get-HtmlSummary {
         if ($act -and $whyTxt) { $actHtml += "<div class='w'>$(Format-Html $whyTxt)</div>" }
         $fixRoute = Get-OwnerRoute $f
         $actHtml += "<div class='rt'><b>Suggested owner:</b> $(Format-Html $fixRoute.Role) &middot; <b>Effort:</b> $(Format-Html $fixRoute.Effort)</div>"
-        $fix += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusChip $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
+        $fix += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
     }
-    $fixHtml = if ($fix) { "<ol class='fixlist'>$fix</ol><p class='small' style='margin-top:10px'>$(@($M.Actions).Count) item(s) need action or verification. The roadmap below groups all of them.</p>" } else { '<p>No open gaps were found by the automated checks.</p>' }
+    $actionCount = @($M.Actions).Count
+    $fixHtml = if ($fix) { "<ol class='fixlist'>$fix</ol><p class='small'>$(Get-PluralText $actionCount 'item') $(if ($actionCount -eq 1) { 'needs' } else { 'need' }) action or verification. The <a href='#roadmap'>roadmap</a> groups all of them.</p>" } else { '<p>No open gaps were found by the automated checks.</p>' }
 
     $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
     $covTotal = @($M.Coverage).Count
     $covPct = if ($covTotal -gt 0) { [int][math]::Round(100 * $autoCov / $covTotal, 0) } else { 0 }
-    $okPct = if ($M.Health.Total -gt 0) { [int][math]::Round(100 * $M.Health.Ok / $M.Health.Total, 0) } else { 100 }
+    $okPct = if ($M.Health.Total -gt 0) { [int][math]::Round(100 * $M.Health.Ok / $M.Health.Total, 0) } else { 0 }
+    # A meter over nothing (0 of 0) is not an empty bar and not a full one: it says it was not read.
+    $covMeter = if ($covTotal -gt 0) { "<div class='mbar'><i style='width:$covPct%'></i></div><b>$autoCov / $covTotal</b>" } else { "<div class='mbar nr' title='Not read'></div><b>not read</b>" }
+    $apiMeter = if ($M.Health.Total -gt 0) { "<div class='mbar'><i style='width:$okPct%'></i></div><b>$($M.Health.Ok) / $($M.Health.Total)</b>" } else { "<div class='mbar nr' title='Not read'></div><b>not read</b>" }
     $confCounts = [ordered]@{ Configuration = 0; Sample = 0; Heuristic = 0; NotVerified = 0 }
     foreach ($f in $script:Findings) { if ($confCounts.Contains([string]$f.Confidence)) { $confCounts[[string]$f.Confidence] = 1 + [int]$confCounts[[string]$f.Confidence] } }
     $tot = [math]::Max(1, $o.Total)
     $confRows = ''
-    foreach ($p in @(@('Configuration', 'Confirmed by configuration'), @('Sample', 'Confirmed by sample'), @('Heuristic', 'Heuristic (verify)'), @('NotVerified', 'Not verified'))) {
+    foreach ($p in @(@('Configuration', 'Confirmed by configuration'), @('Sample', 'Confirmed by sample'), @('Heuristic', 'Pattern match (verify)'), @('NotVerified', 'Not verified'))) {
         $n = [int]$confCounts[$p[0]]
         $confRows += "<div class='row'><span>$($p[1])</span><div class='mbar'><i style='width:$([int][math]::Round(100 * $n / $tot, 0))%'></i></div><b>$n</b></div>"
     }
-    $covNote = if ($covTotal -eq 0) { "<p class='small'>Checklist file not found, so coverage is not calculated.</p>" } else { "<p class='small'>$($covTotal - $autoCov) checklist item(s) need a manual review (see Manual checks).</p>" }
+    $manualCount = $covTotal - $autoCov
+    $covNote = if ($covTotal -eq 0) { "<p class='small'>Checklist file not found, so coverage is not calculated.</p>" } else { "<p class='small'>$(Get-PluralText $manualCount 'checklist item') $(if ($manualCount -eq 1) { 'needs' } else { 'need' }) a manual review (see <a href='#manual'>Manual checks</a>).</p>" }
     $lims = New-Object System.Collections.ArrayList
     [void]$lims.Add('Point-in-time, read-only snapshot. A Pass means the specific automated test passed, not that the whole checklist item is met.')
     [void]$lims.Add('Advisor-based usage covers managed environments only; flow runs and app sharing counts are sampled.')
     foreach ($l in @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] })) { [void]$lims.Add("$($l.Area): $($l.Text)") }
-    if ($c.Unavailable -gt 0) { [void]$lims.Add("$($c.Unavailable) finding(s) could not be verified; treat them as unknown, not as passes (see Data collection health in the appendix).") }
+    if ($c.Unavailable -gt 0) { [void]$lims.Add("$(Get-PluralText $c.Unavailable 'finding') could not be verified; treat $(if ($c.Unavailable -eq 1) { 'it' } else { 'them' }) as unknown, not as passes (see Data collection health in the appendix).") }
     $limHtml = '<ul>' + ((@($lims | Select-Object -First 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul>'
     if ($lims.Count -gt 8) { $limHtml += "<details><summary class='small'>$($lims.Count - 8) more</summary><ul>" + ((@($lims | Select-Object -Skip 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul></details>' }
 
     return @"
-<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote$(Get-HtmlCoverageNotice)
+<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote$(Get-HtmlCoverageNotice)$statusKey
 <div class='grid g3'>
-<div class='box'><h3>Overall maturity</h3><div class='verdict b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><div><div class='big bandtxt'>$(Format-Html $o.Band.Name)</div>$cap<div class='small' style='margin-top:6px'>Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90+.</div></div></div><p class='headline'>$headline</p></div>
+<div class='box'><h3>Overall maturity</h3><div class='verdict b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><div><div class='big bandtxt'>$(Format-Html $o.Band.Name)</div>$cap<div class='small'>Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90+.</div></div></div><p class='headline'>$headline</p></div>
 <div class='box'><h3>Findings by status</h3><div class='donutbox'>$(Format-DonutSvg $c $o.Total)<ul class='legend'>$legend</ul></div></div>
 <div class='box'><h3>Open items by severity</h3>$($matrix.ToString())</div>
 </div>
 $tiles
 <h3>Fix these first</h3>$fixHtml
 <h3>Scope and confidence</h3>
-<div class='grid g2 scope'><div class='box'><h3>How complete is this picture</h3><div class='meter'><div class='row'><span>Checklist items covered by automation</span><div class='mbar'><i style='width:$covPct%'></i></div><b>$autoCov / $covTotal</b></div><div class='row'><span>API calls that succeeded</span><div class='mbar'><i style='width:$okPct%'></i></div><b>$($M.Health.Ok) / $($M.Health.Total)</b></div>$confRows</div>$covNote</div>
+<div class='grid g2 scope'><div class='box'><h3>How complete is this picture</h3><div class='meter'><div class='row'><span>Checklist items covered by automation</span>$covMeter</div><div class='row'><span>API calls that succeeded</span>$apiMeter</div>$confRows</div>$covNote</div>
 <div class='box'><h3>Limitations to keep in mind</h3>$limHtml</div></div>
 </section>
 "@
@@ -9827,16 +10188,18 @@ function Get-HtmlStartHere {
     param($M)
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<section class='panel' id='starthere'><h2>Start here: the highest-value checks</h2><p class='lead'>If time is short, these cover the controls that most often turn a configuration gap into a data exposure or an uncontrolled action. Each row rolls up the automated findings that map to it. The last two rank by real usage.</p>")
-    [void]$sb.Append("<div class='tablewrap'><table class='data st'><thead><tr><th>#</th><th>Check</th><th>Result</th><th>What we found</th><th>Area</th><th>Checklist items</th></tr></thead><tbody>")
+    [void]$sb.Append("<div class='tablewrap'><table class='data st'><thead><tr><th scope='col'>#</th><th scope='col'>Check</th><th scope='col'>Result</th><th scope='col'>What we found</th><th scope='col'>Area</th><th scope='col'>Checklist items</th></tr></thead><tbody>")
     foreach ($r in $M.StartHere) {
         $w = $r.Worst
+        $txt = ''
         if ($w) {
             $txt = if ($w.Value) { $w.Value } else { $w.Detail }
             $found = "$(Format-Html (Get-ShortText $txt 170))<a class='go' href='#f-$($w.Key)'>details</a>"
             if (@($r.ManualIds).Count -gt 0) { $found += "<div class='small'>Also review manually: $(Format-Html ((@($r.ManualIds)) -join ', '))</div>" }
         }
         else { $found = "<span class='small'>Not automated. Review manually.</span>" }
-        $res = if ($r.Status -eq 'Manual') { "<span class='chip s-Manual'>Manual</span>" } else { Format-StatusChip $r.Status }
+        # A Pass whose own text says that a part could not be read is drawn hollow and says so, so it is not read as a clean pass.
+        $res = if ($r.Status -eq 'Manual') { "<span class='chip s-Manual'>Manual</span>" } elseif ($r.Status -eq 'Pass' -and $txt -match '(?i)not readable') { Format-StatusChip 'Pass' -Label 'Pass (part not readable)' -Partial } else { Format-StatusChip $r.Status }
         if ($r.Unverified -gt 0 -and $r.Status -ne 'Unavailable') { $res += "<div class='small'>$($r.Unverified) not verified</div>" }
         $ids = (@($r.Ids | ForEach-Object { Get-FindingLink $_ })) -join ', '
         [void]$sb.Append("<tr><td>$($r.N)</td><td><b>$(Format-Html $r.Check)</b><div class='small'>$(Format-Html $r.Question)</div>$(if ($script:PolicyModel -and @($r.Ids) -contains '4.1') { "<div class='small'><a href='#policies'>Open the Data policies page</a></div>" })</td><td>$res</td><td class='found'>$found</td><td><a href='#area-$($r.Area)'>$($r.Area)</a></td><td>$ids</td></tr>")
@@ -9861,7 +10224,7 @@ function Get-HtmlRoadmap {
             $verify = if ($f.Status -eq 'Unavailable') { 'Verify: ' } else { '' }
             $also = if (@($e.Related).Count -gt 1) { " <span class='small'>(+$(@($e.Related).Count - 1) related)</span>" } else { '' }
             $rt = Get-OwnerRoute $f
-            "<li><div><span class='id'>$(Format-Html $f.Id)</span><a href='#f-$($f.Key)'>$verify$(Format-Html $f.Title)</a>$also<div class='rt'>$(Format-Html $rt.Role) &middot; $(Format-Html $rt.Effort)</div></div>$(Format-StatusChip $f.Status)</li>"
+            "<li><div><span class='id'>$(Format-Html $f.Id)</span><a href='#f-$($f.Key)'>$verify$(Format-Html $f.Title)</a>$also<div class='rt'>$(Format-Html $rt.Role) &middot; $(Format-Html $rt.Effort)</div></div>$(Format-StatusText $f.Status)</li>"
         }
         $li = @($li)
         $body = if ($li.Count -eq 0) { "<p class='small'>Nothing in this window.</p>" } else { '<ul>' + (($li | Select-Object -First 6) -join '') + '</ul>' }
@@ -9869,7 +10232,7 @@ function Get-HtmlRoadmap {
         $cols += "<div class='rcol'><h3>$($d.T) <span class='small'>($($items.Count))</span></h3><div class='when'>$($d.W): $($d.D)</div>$body</div>"
     }
     $critManual = @($M.Manual | Where-Object { $_.Priority -eq 'Critical' }).Count
-    $manualNote = if (@($M.Manual).Count -gt 0) { " Plan time for the <a href='#manual'>$(@($M.Manual).Count) manual checklist item(s)</a> too, $critManual of them Critical." } else { '' }
+    $manualNote = if (@($M.Manual).Count -gt 0) { " Plan time for the <a href='#manual'>$(Get-PluralText (@($M.Manual).Count) 'manual checklist item')</a> too, $critManual of them Critical." } else { '' }
     $handoffNote = if ($script:HandoffEnabled) { ' To hand the work over, use owner-outreach.csv (who to notify) and workitems-azure-devops.csv or workitems-jira.csv (tracker import) in the report folder.' } else { '' }
     return "<section class='panel' id='roadmap'><h2>Suggested 30/60/90-day roadmap</h2><p class='lead'>Open findings placed by severity and status: Critical goes to Contain, High and medium gaps to Standardize, the rest to later windows. Each item names the role best placed to fix it and how much work it is. Adjust each item for the customer's likelihood and impact.$manualNote$handoffNote</p><div class='road'>$cols</div><p class='small'>Planning agent governance fixes? The independent $(Get-NavigatorLink) can help you pick the Microsoft tools and admin centers for each area.</p></section>"
 }
@@ -9923,11 +10286,17 @@ function Get-HtmlScorecard {
         $secTxt = if ($null -ne $secScore) { "$($secBand.Name), $secScore%" } else { 'no scored checks' }
         [void]$sb.Append("<div class='sechead'><h3>$(Format-Html $sec)</h3><span>$(Format-Html $secTxt)</span></div><div class='cards'>")
         foreach ($a in $as) {
-            $chip = if ($null -ne $a.Score) { "<span class='chip bd'>$(Format-Html $a.Band) $($a.Score)%</span>" } else { "<span class='chip s-Manual'>Not scored</span>" }
+            $scored = ($null -ne $a.Score)
+            $chip = if ($scored) { "<span class='chip bd'>$(Format-Html $a.Band) $($a.Score)%</span>" } else { "<span class='chip s-Manual'>Not scored</span>" }
             $counts = "$($a.Fail) fail &middot; $($a.Warning) warning &middot; $($a.Pass) pass &middot; $($a.Info) info &middot; $($a.Unavailable) not verified$(if ([int]$a.Accepted -gt 0) { " &middot; $($a.Accepted) accepted" })"
-            $link = if ($a.Total -gt 0) { "<a class='go' href='#area-$($a.Topic)'>View $($a.Total) finding(s)</a>" } else { "<span class='small'>No automated checks. $($a.ChecklistItems) checklist item(s) need a manual review.</span>" }
+            $link = if ($a.Total -gt 0) { "<a class='go' href='#area-$($a.Topic)'>View $(Get-PluralText $a.Total 'finding')</a>" } else { "<span class='small'>No automated checks.</span>" }
+            # An area with no score has nothing to rate: its bar is hatched and the way forward is its manual checks, never a full bar of Info findings.
+            if (-not $scored) {
+                $open = @($M.Manual | Where-Object { [int]$_.Topic -eq [int]$a.Topic }).Count
+                if ($open -gt 0) { $link += " <a class='go' href='#manual'>$(Get-PluralText $open 'manual check') open</a>" }
+            }
             if ($a.Topic -eq 4 -and $script:PolicyModel) { $link += " <a class='go' href='#policies'>Open the Data policies page</a>" }
-            [void]$sb.Append("<div class='acard b-$($a.BandKey)'><div class='h'><b><span class='num'>$($a.Topic)</span>$(Format-Html $a.Name)</b>$chip</div>$(Format-StackedBar $a.Fail $a.Warning $a.Pass $a.Info $a.Unavailable $a.Accepted)<div class='counts'>$counts</div><p>$(Format-Html $a.Why)</p>$link</div>")
+            [void]$sb.Append("<div class='acard b-$($a.BandKey)'><div class='h'><b><span class='num'>$($a.Topic)</span>$(Format-Html $a.Name)</b>$chip</div>$(Get-HtmlBand -Score $a.Score -Compact)<div class='counts'>$counts</div><p>$(Format-Html $a.Why)</p><div class='state'>$link</div></div>")
         }
         [void]$sb.Append('</div>')
     }
@@ -9947,60 +10316,93 @@ function Get-HtmlUsage {
         UnusedAgents = @('Agent', 'Environment', 'Owner', 'Channels', 'LastPublished')
         TopSharedApps = @('App', 'Environment', 'Owner', 'SharedUsers', 'SharedGroups', 'LastModified')
     }
+    $notRead = @{
+        Owner = 'The owner was not returned for this asset.'; LastAccessed = 'The last access date was not returned.'; LastRun = 'The last run was not returned.'
+        LastModified = 'The last modified date was not returned.'; LastPublished = 'The publish date was not returned.'; Users30d = 'The 30-day user count was not returned.'
+    }
     $render = {
         param($Lists)
         $out = ''
         foreach ($u in $Lists) {
             $rows = @($u.Rows)
+            # A "highest used" list over a metric that is zero or blank in every row ranks nothing, so it says so in one line instead of showing an arbitrary order.
+            $ranks = $true
+            if ($u.Group -eq 'top' -and $u.Metric -and $rows.Count -gt 0) {
+                $ranks = $false
+                foreach ($row in $rows) { $v = 0.0; if ([double]::TryParse([string]$row.($u.Metric), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -gt 0) { $ranks = $true; break } }
+            }
             if ($rows.Count -eq 0) { $tbl = "<p class='small'>None found.</p>" }
+            elseif (-not $ranks) { $tbl = Get-HtmlEmpty -Reason "Usage counts were not returned: every $(Get-ColumnLabel ([string]$u.Metric)) value is zero or blank, so these assets cannot be ranked. See Not used below." }
             else {
                 $first = $rows[0]
                 $cols = if ($usageCols.ContainsKey($u.Key)) { @($usageCols[$u.Key] | Where-Object { $first.PSObject.Properties[$_] }) } else { @($first.PSObject.Properties.Name | Select-Object -First 6) }
-                $tbl = Format-HtmlTable -Rows $rows -Columns $cols -Limit 8 -BarColumn $u.Metric -WideColumns @('OpenRecommendations') -MoreLabel 'rows'
+                $tbl = Get-HtmlRegister -Id "usage-$($u.Key)" -Rows $rows -Columns $cols -Limit 8 -BarColumn $u.Metric -WideColumns @('OpenRecommendations') -Noun 'rows' -SearchLabel "Search $($u.Title)" -NotRead $notRead
             }
-            $out += "<div class='box'><h3 style='text-transform:none;letter-spacing:0;font-size:14px;color:var(--ink)'>$(Format-Html $u.Title) ($($rows.Count))</h3><p class='small'>$(Format-Html $u.Note)</p>$tbl</div>"
+            $out += "<div class='box'><h3 class='lt'>$(Format-Html $u.Title) ($($rows.Count))</h3><p class='small'>$(Format-Html $u.Note)</p>$tbl</div>"
         }
         return $out
     }
     $top = @($script:Usage.Values | Where-Object { $_.Group -eq 'top' })
     $unused = @($script:Usage.Values | Where-Object { $_.Group -ne 'top' })
     $html = "<section class='panel' id='usage'><h2>Usage and adoption: highest used and not used</h2><p class='lead'>Usage multiplies impact. The busiest apps, flows and agents get the strongest controls first; assets nobody uses add exposure and cost, so they are quarantined and retired. Look-back: $UsageLookbackDays days. Full lists are in the usage-*.csv files.</p>"
-    if ($top.Count -gt 0) { $html += "<div class='sechead'><h3>Highest used: protect first</h3></div><div class='grid g2'>$(& $render $top)</div>" }
-    if ($unused.Count -gt 0) { $html += "<div class='sechead'><h3>Not used: retire candidates</h3></div><div class='grid g2'>$(& $render $unused)</div>" }
+    if ($top.Count -gt 0) { $html += "<div class='sechead'><h3>Highest used: protect first</h3></div><div class='usagelist'>$(& $render $top)</div>" }
+    if ($unused.Count -gt 0) { $html += "<div class='sechead'><h3>Not used: retire candidates</h3></div><div class='usagelist'>$(& $render $unused)</div>" }
     return $html + '</section>'
+}
+
+function Get-HtmlSpend {
+    param($M)
+    if (-not $M.Spend) { return '' }
+    return ''
 }
 
 function Get-HtmlAgents {
     param($M)
     $rows = @($M.AgentRisk)
     if ($rows.Count -eq 0) { return '' }
-    $tiles = "<div class='tiles'>"
+    $tiles = ''
     foreach ($r in @('Critical', 'High', 'Medium', 'Low', 'None')) {
         $n = @($rows | Where-Object { $_.Rating -eq $r }).Count
         $cls = switch ($r) { 'Critical' { if ($n -gt 0) { 'bad' } else { 'good' } } 'High' { if ($n -gt 0) { 'warn' } else { 'good' } } default { 'neutral' } }
         $label = if ($r -eq 'None') { 'No risk signals' } else { "$r risk" }
-        $tiles += "<div class='tile $cls'><b>$n</b><span>$label</span></div>"
+        $tiles += Format-Tile -ValueHtml "$n" -LabelHtml $label -Class $cls
     }
-    $tiles += '</div>'
+    $tiles = "<div class='tiles'>$tiles</div>"
     $view = @($rows | Select-Object -First 100 | Select-Object Agent, Environment, Owner, Authentication, Channels, Published, Rating, RiskScore, Signals, Credits30d)
-    $tbl = Format-HtmlTable -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'Rating', 'RiskScore', 'Signals', 'Credits30d') -Limit 15 -BarColumn 'RiskScore' -ChipColumns @('Rating') -WideColumns @('Signals') -MoreLabel 'agents'
+    $tbl = Get-HtmlRegister -Id 'agents-register' -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'Rating', 'RiskScore', 'Signals', 'Credits30d') -Limit 15 -BarColumn 'RiskScore' -ChipColumns @('Rating') -WideColumns @('Signals') -Noun 'agents' -SearchLabel 'Search agents' -SortedBy 'RiskScore' -NotRead @{ Credits30d = 'The 30-day Copilot credit use was not read for this agent (the credit report was not requested or returned nothing).' }
     $more = if ($rows.Count -gt 100) { " Showing the 100 highest of $($rows.Count); the full register is in agent-risk-register.csv." } else { " The full register is in agent-risk-register.csv." }
     return "<section class='panel' id='agents'><h2>Agent risk register</h2><p class='lead'>Every agent scored from the signals the script collected: authentication, channels, sharing, tool credentials, autonomy, knowledge and ownership. Compounding signals add up, so the top of the list is where exposure, reach and action risk meet. Credits show 30-day Copilot credit use, a proxy for how much the agent is used.</p>$tiles$tbl<p class='small'>Points per signal are listed in the Signals column (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium.$more</p><p class='small'>To decide which Microsoft tools and admin centers govern these agents, see the independent $(Get-NavigatorLink).</p></section>"
+}
+
+function Get-HtmlPeople {
+    param($M)
+    if (-not $M.People) { return '' }
+    return ''
 }
 
 function Get-HtmlEnvironments {
     param($M)
     $rows = @($M.EnvProfile)
     if ($rows.Count -eq 0) { return '' }
+    # A setting that could not be read says Not read; it is never drawn as "n/a / n/a".
     $view = @($rows | ForEach-Object {
+            $ca = [string]$_.ConversationAudit; $da = [string]$_.DataverseAudit
+            $audit = if (($ca -eq 'n/a' -or -not $ca) -and ($da -eq 'n/a' -or -not $da)) { '' } else { "$(if ($ca -eq 'n/a' -or -not $ca) { 'Not read' } else { $ca }) / $(if ($da -eq 'n/a' -or -not $da) { 'Not read' } else { $da })" }
             [pscustomobject]@{
                 Environment = $_.Environment; Type = $_.Type; Managed = $_.Managed; 'Security group' = $_.SecurityGroup
-                Assets = "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)"; Audit = "$($_.ConversationAudit) / $($_.DataverseAudit)"
+                Assets = "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)"; Audit = $audit
                 Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags
             }
         })
-    $tbl = Format-HtmlTable -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk', 'Flags') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -MoreLabel 'environments'
-    return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>Every environment on one line with the signals that decide its risk: management, security group, audit, admin count, assets and agent exposure. Sorted by risk; select a column heading to re-sort. Assets shows apps / flows / agents / sites. Audit shows Copilot Studio conversation audit logging / Dataverse auditing (n/a when the environment could not be read). Admins counts interactive System Administrators.</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.</p></section>"
+    $tbl = Get-HtmlRegister -Id 'environments-register' -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk', 'Flags') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Risk' -NotRead @{ Audit = 'The audit settings could not be read for this environment (no Dataverse access, or the setting was not returned).'; Admins = 'The System Administrator count could not be read for this environment.' }
+    return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>Every environment on one line with the signals that decide its risk: management, security group, audit, admin count, assets and agent exposure. Sorted by risk; select a column heading to re-sort. Assets shows apps / flows / agents / sites. Audit shows Copilot Studio conversation audit logging / Dataverse auditing (Not read when the environment could not be read). Admins counts interactive System Administrators.</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.</p></section>"
+}
+
+# The Estate, People and access, and Spend and capacity pages are filled in by later stages. Until a page has a model it returns an empty string, so it has no navigation entry and no page.
+function Get-HtmlEstate {
+    param($M)
+    if (-not $M.Estate) { return '' }
+    return ''
 }
 
 # ------------------------------------------------------------------ Data policies page (report.html)
@@ -10013,48 +10415,49 @@ function Get-PolicyHtml {
 
 function Get-PolicyCss {
     return @'
-#policies .jump{display:flex;flex-wrap:wrap;gap:6px 8px;margin:0 0 14px}
-#policies .jump a{display:inline-block;padding:5px 13px;border:1px solid var(--line);border-radius:18px;text-decoration:none;font-weight:600;font-size:12.5px;color:var(--brand2);background:var(--card)}
+#policies .jump{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:0 0 var(--s-4)}
+#policies .jump a{display:inline-block;padding:5px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);text-decoration:none;font-weight:600;font-size:var(--t-xs);color:var(--brand)}
 #policies .jump a:hover{background:var(--soft)}
-#policies h3.psec{margin:26px 0 4px;font-size:17px}#policies h4{margin:14px 0 6px;font-size:13.5px}
-#policies .pexplain ol{margin:8px 0 0;padding-left:20px}#policies .pexplain li{margin:7px 0;max-width:1000px}
-#policies .cls{display:inline-block;padding:1px 8px;border-radius:6px;font-weight:650;font-size:12px;white-space:nowrap}
-#policies .cb{background:var(--info-bg);color:var(--info)}#policies .cn{background:var(--na-bg);color:var(--na)}#policies .cx{background:var(--fail-bg);color:var(--fail)}
+#policies h3.psec{margin:var(--s-7) 0 var(--s-1);font-size:var(--t-md)}#policies h4{margin:var(--s-4) 0 var(--s-2);font-family:var(--font-ui);font-size:var(--t-base);font-weight:650}
+#policies .pexplain ol{margin:var(--s-2) 0 0;padding-left:var(--s-5)}#policies .pexplain li{margin:var(--s-2) 0;max-width:72ch}
+#policies .cls{display:inline-block;padding:1px var(--s-2);border-radius:var(--r-ctl);font-weight:650;font-size:var(--t-xs);white-space:nowrap}
+#policies .cb{background:var(--soft);color:var(--brand)}#policies .cn{background:var(--na-bg);color:var(--na)}#policies .cx{background:var(--fail-bg);color:var(--fail)}
 #policies .ca,#policies .ma{background:var(--pass-bg);color:var(--pass)}#policies .cs,#policies .mx{background:var(--warn-bg);color:var(--warn)}
 #policies td.cb,#policies td.cn,#policies td.cx,#policies td.ca,#policies td.cs,#policies td.ma,#policies td.mx{font-weight:600;white-space:nowrap}
 #policies table.data th a{color:inherit;font-weight:700}
-#policies table.data tbody th[scope=row]{background:transparent;color:var(--ink);position:static;font-weight:600;text-align:left}
-#policies tr.sel td,#policies tr.sel th{background:var(--soft);box-shadow:inset 0 2px 0 var(--brand2),inset 0 -2px 0 var(--brand2)}
-#policies tr[data-none="1"]>td:first-child,#policies tr[data-none="1"]>th:first-child{box-shadow:inset 5px 0 0 var(--c-warn)}
-#policies .ptools{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:8px 0}
-#policies .ptools label{font-size:12px;color:var(--muted);font-weight:600;margin-right:4px}
-#policies .ptools input[type=search],#policies .ptools select{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font-size:13px;max-width:100%}
-#policies .ptools input[type=search]{min-width:220px}
-#policies button.pbtn{border:1px solid var(--line);background:var(--card);color:var(--brand2);border-radius:8px;padding:5px 12px;font-size:12.5px;font-weight:600;cursor:pointer}
+#policies table.data tbody th[scope=row]{position:static;padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font-weight:600;text-align:left;vertical-align:top}
+#policies tr.sel td,#policies tr.sel th{background:var(--soft)}#policies tr.sel{outline:2px solid var(--brand);outline-offset:-2px}
+#policies tr[data-none="1"]>td,#policies tr[data-none="1"]>th{background:var(--warn-bg)}
+#policies .ptools{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-4);align-items:center;margin:var(--s-2) 0}
+#policies .ptools label{margin-right:var(--s-1);font-size:var(--t-xs);color:var(--muted);font-weight:600}
+#policies .ptools input[type=search],#policies .ptools select{max-width:100%;padding:6px var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}
+#policies .ptools input[type=search]{min-width:14rem}
+#policies button.pbtn{padding:5px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
+#policies button.pbtn:hover{background:var(--soft)}
 #policies button.pbtn[aria-pressed=true]{background:var(--brand);color:#fff;border-color:var(--brand)}
-#policies .pcount{font-size:12px;color:var(--muted);margin:2px 0 6px}
-#policies fieldset.cmp{border:1px solid var(--line);border-radius:10px;padding:6px 12px;margin:0}#policies fieldset.cmp legend{font-size:12px;color:var(--muted);font-weight:600;padding:0 4px}
-details.pcard{border:1px solid var(--line);border-radius:12px;margin:0 0 10px;background:var(--card)}details.pcard[hidden]{display:none}
-details.pcard>summary{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;cursor:pointer;padding:11px 16px;list-style:none;border-radius:12px}
+#policies .pcount{margin:var(--s-1) 0 var(--s-2);font-size:var(--t-xs);color:var(--muted)}
+#policies fieldset.cmp{margin:0;padding:6px var(--s-3);border:1px solid var(--line);border-radius:var(--r-panel)}#policies fieldset.cmp legend{padding:0 var(--s-1);font-size:var(--t-xs);color:var(--muted);font-weight:600}
+details.pcard{margin:0 0 var(--s-3);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card)}details.pcard[hidden]{display:none}
+details.pcard>summary{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-3);align-items:center;padding:var(--s-3) var(--s-4);border-radius:var(--r-panel);list-style:none;cursor:pointer}
 details.pcard>summary::-webkit-details-marker{display:none}
 details.pcard>summary:before{content:"\25B8";color:var(--muted)}details.pcard[open]>summary:before{transform:rotate(90deg)}
 details.pcard>summary:hover{background:var(--soft)}
-details.pcard .plab{display:inline-grid;place-items:center;min-width:30px;height:26px;padding:0 6px;border-radius:8px;background:var(--brand);color:#fff;font-weight:700;font-size:12.5px}
-@media (prefers-color-scheme:dark){details.pcard .plab{color:#06182b}#policies button.pbtn[aria-pressed=true]{color:#06182b}}
-details.pcard .pname{font-weight:650;font-size:14.5px;overflow-wrap:anywhere}details.pcard .pmeta{font-size:12.5px;color:var(--muted)}
-details.pcard .pbody{padding:2px 18px 16px}
-#policies .pplain{margin:4px 0 10px;max-width:980px}
-#policies dl.pset{display:grid;grid-template-columns:minmax(150px,230px) 1fr;gap:5px 16px;margin:8px 0;font-size:13px}#policies dl.pset dt{color:var(--muted);font-weight:600}#policies dl.pset dd{margin:0;overflow-wrap:anywhere}
-#policies .tablewrap[role=region]:focus{outline:2px solid var(--brand2);outline-offset:1px}
+details.pcard .plab{display:inline-grid;place-items:center;min-width:2rem;height:1.625rem;padding:0 6px;border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--soft);color:var(--ink);font-weight:700;font-size:var(--t-xs)}
+@media (prefers-color-scheme:dark){#policies button.pbtn[aria-pressed=true]{color:#06182b}}
+details.pcard .pname{font-weight:650;font-size:var(--t-base);overflow-wrap:anywhere}details.pcard .pmeta{font-size:var(--t-xs);color:var(--muted)}
+details.pcard .pbody{padding:2px var(--s-4) var(--s-4)}
+#policies .pplain{margin:var(--s-1) 0 var(--s-3);max-width:72ch}
+#policies dl.pset{display:grid;grid-template-columns:minmax(9.5rem,14rem) 1fr;gap:var(--s-1) var(--s-4);margin:var(--s-2) 0;font-size:var(--t-sm)}#policies dl.pset dt{color:var(--muted);font-weight:600}#policies dl.pset dd{margin:0;overflow-wrap:anywhere}
+#policies .tablewrap[role=region]:focus{outline:2px solid var(--brand);outline-offset:1px}
 #policies td.num,#policies th.num{text-align:right}
-#policies .plegend{font-size:12.5px;margin:6px 0 10px}#policies .plegend a{font-weight:600;text-decoration:none}
-#policies .pcallouts{display:grid;gap:8px;margin:14px 0 4px}#policies .pcallouts .note{margin:0}
+#policies .plegend{margin:var(--s-2) 0 var(--s-3);font-size:var(--t-xs)}#policies .plegend a{font-weight:600;text-decoration:none}
+#policies .pcallouts{display:grid;gap:var(--s-2);margin:var(--s-4) 0 var(--s-1)}#policies .pcallouts .note{margin:0}
 #policies .pcallouts .note a{font-weight:600}
 #policies .off{display:none}
-#policies .pnote{font-size:12px;color:var(--muted);max-width:1000px}
+#policies .pnote{max-width:72ch;font-size:var(--t-xs);color:var(--muted)}
 #policies .pset-sec[hidden]{display:none}
-#policies .ppanel{border:1px solid var(--brand2);border-radius:12px;padding:12px 16px;margin:10px 0;background:var(--soft)}#policies .ppanel[hidden]{display:none}#policies .ppanel h4{margin:0 0 6px;font-size:15px}
-#policies .ppanel ul{margin:4px 0;padding-left:18px}
+#policies .ppanel{margin:var(--s-3) 0;padding:var(--s-3) var(--s-4);border:1px solid var(--brand);border-radius:var(--r-panel);background:var(--soft)}#policies .ppanel[hidden]{display:none}#policies .ppanel h4{margin:0 0 var(--s-2);font-size:var(--t-md)}
+#policies .ppanel ul{margin:var(--s-1) 0;padding-left:var(--s-5)}
 html:not(.js) #policies .jsonly{display:none}
 @media (prefers-reduced-motion:reduce){details.pcard>summary:before{transition:none}}
 @media (max-width:720px){#policies dl.pset{grid-template-columns:1fr}#policies .ptools input[type=search]{min-width:0;width:100%}}
@@ -10089,8 +10492,7 @@ function Get-PolicyClassBadge {
 function Get-PolicyStatusChip {
     param($Env)
     $cls = switch ($Env.StatusKind) { 'none' { 's-Warning' } 'covered' { 's-Pass' } 'acp' { 's-Info' } default { 's-Unavailable' } }
-    $sym = switch ($Env.StatusKind) { 'none' { '&#9888; ' } 'covered' { '&#10003; ' } 'acp' { '&#10003; ' } default { '? ' } }
-    return "<span class='chip $cls'>$sym$(Get-PolicyHtml $Env.Status 40)</span>"
+    return "<span class='chip $cls'>$(Get-PolicyHtml $Env.Status 40)</span>"
 }
 
 # A list of environments with a link to each one's row in the environments table, cut at $Max.
@@ -10112,7 +10514,7 @@ function Get-HtmlPolicyCard {
     $total = @($Model.Environments).Count
     $sb = New-Object System.Text.StringBuilder
     $scope = Get-PolicyScopeLabel $P
-    $none = if ($P.ScopeKind -eq 'Unknown') { '' } else { "Applies to $($P.AppliesCount) of $total environment(s)" }
+    $none = if ($P.ScopeKind -eq 'Unknown') { '' } else { "Applies to $($P.AppliesCount) of $(Get-PluralText $total 'environment')" }
     [void]$sb.Append("<details class='pcard' id='$($P.Anchor)' open data-kind='dp' data-scope='$($P.ScopeKind)'><summary><span class='plab'>$($P.Label)</span><span class='pname'>$(Get-PolicyHtml $P.Name)</span><span class='chip s-Info'>$(Format-Html $scope)</span><span class='pmeta'>$none</span><span class='pmeta'>Default group: $(Get-PolicyHtml $(if ($P.Default) { $P.Default } else { 'not returned' }) 40)</span></summary><div class='pbody'>")
     $defSentence = switch ($P.Default) {
         'Blocked' { 'Connectors this policy does not list are blocked, including connectors added later, until an admin moves them.' }
@@ -10124,17 +10526,17 @@ function Get-HtmlPolicyCard {
     [void]$sb.Append("<dt>Type</dt><dd>Data policy (classic): sorts connectors into Business, Non-business and Blocked</dd><dt>Scope</dt><dd>$(Format-Html $scope)")
     if ($P.ScopeKind -eq 'Unknown') { [void]$sb.Append(" ($(Get-PolicyHtml $P.ScopeCode 60))") }
     [void]$sb.Append('</dd>')
-    $appl = "$($P.AppliesCount) of $total environment(s) in this inventory"
+    $appl = "$($P.AppliesCount) of $(Get-PluralText $total 'environment') in this inventory"
     if ($P.ScopeKind -eq 'Except') { $appl += "; $($P.ExcludedCount) excluded" }
-    if ($P.NotInInventory -gt 0) { $appl += "; $($P.NotInInventory) listed environment id(s) are not in the inventory" }
+    if ($P.NotInInventory -gt 0) { $appl += "; $(Get-PluralText $P.NotInInventory 'listed environment ID') $(if ($P.NotInInventory -eq 1) { 'is' } else { 'are' }) not in the inventory" }
     [void]$sb.Append("<dt>Applies to</dt><dd>$(Format-Html $appl)</dd><dt>Default group</dt><dd>$(Get-PolicyClassBadge $P.Default) for connectors the policy does not list</dd>")
     [void]$sb.Append("<dt>Connectors listed</dt><dd>$(Get-PolicyClassBadge 'Business') $($P.Classes['Business']) &middot; $(Get-PolicyClassBadge 'Non-business') $($P.Classes['Non-business']) &middot; $(Get-PolicyClassBadge 'Blocked') $($P.Classes['Blocked'])")
     if (@($P.Connectors).Count -gt 0) { [void]$sb.Append(" &middot; <a href='#policies-connectors'>see every connector</a>") }
     [void]$sb.Append('</dd>')
     $notRead = 'not returned by the policy data in this run; check it in the Power Platform admin center'
-    [void]$sb.Append("<dt>Custom connector URL patterns</dt><dd>$(if ($P.PatternsRead) { "$(@($P.Patterns).Count) rule(s)" } else { $notRead })</dd>")
-    [void]$sb.Append("<dt>Connector endpoint rules</dt><dd>$(if ($P.ConfigsRead) { "$(@($P.Endpoints).Count) rule(s) (preview feature per Learn)" } else { $notRead })</dd>")
-    [void]$sb.Append("<dt>Connector action rules</dt><dd>$(if ($P.ConfigsRead) { "$(@($P.Actions).Count) rule(s)" } else { $notRead })</dd>")
+    [void]$sb.Append("<dt>Custom connector URL patterns</dt><dd>$(if ($P.PatternsRead) { Get-PluralText (@($P.Patterns).Count) 'rule' } else { $notRead })</dd>")
+    [void]$sb.Append("<dt>Connector endpoint rules</dt><dd>$(if ($P.ConfigsRead) { (Get-PluralText (@($P.Endpoints).Count) 'rule') + ' (preview feature per Learn)' } else { $notRead })</dd>")
+    [void]$sb.Append("<dt>Connector action rules</dt><dd>$(if ($P.ConfigsRead) { Get-PluralText (@($P.Actions).Count) 'rule' } else { $notRead })</dd>")
     [void]$sb.Append("<dt>Created</dt><dd>$(Get-PolicyHtml (($P.CreatedBy, $P.CreatedAt | Where-Object { $_ }) -join ', ') 200)</dd><dt>Last modified</dt><dd>$(Get-PolicyHtml (($P.ModifiedBy, $P.ModifiedAt | Where-Object { $_ }) -join ', ') 200)</dd>")
     [void]$sb.Append('</dl>')
     # where it is assigned
@@ -10179,7 +10581,7 @@ function Get-HtmlAcpCard {
     $cap = $script:PolicyCap
     $where = if ($A.Assignments.Count -eq 0) { 'Not assigned' } else { 'Assigned to ' + (@($A.Assignments | ForEach-Object { $_.Type } | Select-Object -Unique) -join ' and ').ToLowerInvariant() }
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<details class='pcard' id='$($A.Anchor)' open data-kind='acp' data-scope='ACP'><summary><span class='plab'>$($A.Label)</span><span class='pname'>$(Get-PolicyHtml $A.Name)</span><span class='chip s-Manual'>Advanced connector policy</span><span class='pmeta'>$(Format-Html $where); covers $($A.AppliesCount) of $(@($Model.Environments).Count) environment(s)</span><span class='pmeta'>Allows $($A.AllowedCount) connector(s)</span></summary><div class='pbody'>")
+    [void]$sb.Append("<details class='pcard' id='$($A.Anchor)' open data-kind='acp' data-scope='ACP'><summary><span class='plab'>$($A.Label)</span><span class='pname'>$(Get-PolicyHtml $A.Name)</span><span class='chip s-Manual'>Advanced connector policy</span><span class='pmeta'>$(Format-Html $where); covers $($A.AppliesCount) of $(Get-PluralText (@($Model.Environments).Count) 'environment')</span><span class='pmeta'>Allows $(Get-PluralText $A.AllowedCount 'connector')</span></summary><div class='pbody'>")
     [void]$sb.Append("<p class='pplain'>A strict allowlist: every connector or action that is not allowed here is blocked, including connectors added later. It has no Business or Non-business groups. It applies to the environments and environment groups it is assigned to, not to the whole tenant, and it covers certified connectors (custom and HTTP connectors stay under data policies).</p><dl class='pset'>")
     [void]$sb.Append("<dt>Type</dt><dd>Advanced connector policy (ACP)</dd><dt>Rule set</dt><dd>ConnectorManagement$(if ($A.Version) { ', version ' + (Get-PolicyHtml $A.Version 20) })</dd>")
     [void]$sb.Append("<dt>Default</dt><dd>$(Get-PolicyClassBadge 'Blocked') every connector that is not on the allowlist</dd>")
@@ -10221,7 +10623,7 @@ function Get-HtmlPolicyEnvironment {
     foreach ($t in @($envs | ForEach-Object { $_.Type } | Where-Object { $_ } | Sort-Object -Unique)) { [void]$sb.Append("<option value='$(Get-PolicyHtml $t 40)'>$(Get-PolicyHtml $t 40)</option>") }
     [void]$sb.Append("</select><button type='button' class='pbtn' id='pol-enone' aria-pressed='false'>Only environments with no policy</button><button type='button' class='pbtn' data-csv='pol-envtbl' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-envtbl' data-act='download' data-file='environments-policies.csv'>Download CSV</button></div>")
     [void]$sb.Append("<div id='pol-envpanel' class='ppanel' role='region' aria-label='Selected environment' tabindex='-1' hidden></div>")
-    [void]$sb.Append("<p class='pcount' id='pol-envcount'>$($envs.Count) environment(s)</p>")
+    [void]$sb.Append("<p class='pcount' id='pol-envcount'>$(Get-PluralText $envs.Count 'environment')</p>")
     [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Environments and the policies that apply to them' tabindex='0'><table class='data sortable' id='pol-envtbl' data-plimit='$lim'><caption class='sr'>Environments and the policies that apply to them</caption><thead><tr><th scope='col'>Environment</th><th scope='col'>Type</th><th scope='col'>Managed</th><th scope='col'>Environment group</th><th scope='col'>Data policies</th><th scope='col'>ACP</th><th scope='col'>Status</th><th scope='col'>Policy set</th></tr></thead><tbody>")
     foreach ($e in $envs) {
         $dpIds = (@($e.DataPolicies | ForEach-Object { $_.N }) -join ' ')
@@ -10241,7 +10643,7 @@ function Get-HtmlPolicyEnvironment {
         $names = (@($s.DataPolicies | ForEach-Object { "<a href='#$($_.Anchor)'>$($_.Label)</a> $(Get-PolicyHtml $_.Name 80)" }) -join '; ')
         if (-not $names) { $names = 'none' }
         $acpText = if ($s.Acp) { "<a href='#$($s.Acp.Anchor)'>$($s.Acp.Label)</a> $(Get-PolicyHtml $s.Acp.Name 80) ($(Format-Html $s.AcpSource.ToLowerInvariant()))" } else { 'none' }
-        [void]$sb.Append("<details class='pcard pset-sec' id='$($s.Anchor)' open><summary><span class='plab'>Set $($s.N)</span><span class='pname'>$($s.Count) environment(s)</span><span class='chip s-$(switch ($s.StatusKind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Info' } default { 'Unavailable' } })'>$(Get-PolicyHtml $s.Status 40)</span></summary><div class='pbody'>")
+        [void]$sb.Append("<details class='pcard pset-sec' id='$($s.Anchor)' open><summary><span class='plab'>Set $($s.N)</span><span class='pname'>$(Get-PluralText $s.Count 'environment')</span><span class='chip s-$(switch ($s.StatusKind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Info' } default { 'Unavailable' } })'>$(Get-PolicyHtml $s.Status 40)</span></summary><div class='pbody'>")
         [void]$sb.Append("<dl class='pset'><dt>Data policies</dt><dd>$names</dd><dt>ACP</dt><dd>$acpText</dd><dt>Environments</dt><dd>$((@($s.Environments | Select-Object -First 12 | ForEach-Object { "<a href='#$($_.Anchor)'>$(Get-PolicyHtml $_.Name 60)</a>" }) -join ', '))$(if ($s.Count -gt 12) { " and $($s.Count - 12) more" })</dd></dl>")
         $rows = @($s.Connectors)
         if ($s.StatusKind -eq 'none') { [void]$sb.Append("<p class='pplain'>No data policy or ACP applies, so connectors are not classified or blocked by a policy in these environments.</p>") }
@@ -10250,7 +10652,7 @@ function Get-HtmlPolicyEnvironment {
         else {
             $cap = $script:PolicyCap.ProfileRows
             $blocked = @($rows | Where-Object { $_.Effective -eq 'Blocked' }).Count
-            [void]$sb.Append("<p class='pplain'>$($rows.Count) connector(s) are listed by these policies: <b>$blocked blocked</b> and $($rows.Count - $blocked) allowed. Blocked connectors come first.</p><div class='tablewrap' role='region' aria-label='Effective connectors for policy set $($s.N)' tabindex='0'><table class='data' id='pol-set-$($s.N)'><caption class='sr'>Effective connectors for policy set $($s.N)</caption><thead><tr><th scope='col'>Connector</th><th scope='col'>Effective result</th><th scope='col'>Why</th></tr></thead><tbody>")
+            [void]$sb.Append("<p class='pplain'>$(Get-PluralText $rows.Count 'connector') $(if ($rows.Count -eq 1) { 'is' } else { 'are' }) listed by these policies: <b>$blocked blocked</b> and $($rows.Count - $blocked) allowed. Blocked connectors come first.</p><div class='tablewrap' role='region' aria-label='Effective connectors for policy set $($s.N)' tabindex='0'><table class='data' id='pol-set-$($s.N)'><caption class='sr'>Effective connectors for policy set $($s.N)</caption><thead><tr><th scope='col'>Connector</th><th scope='col'>Effective result</th><th scope='col'>Why</th></tr></thead><tbody>")
             foreach ($r in @($rows | Select-Object -First $cap)) { [void]$sb.Append("<tr><td>$(Get-PolicyHtml $r.Connector 120)</td>$(if ($r.Effective -eq 'Blocked') { "<td class='cx'>&#10005; Blocked</td>" } else { "<td class='ca'>&#10003; Allowed</td>" })<td>$(Get-PolicyHtml $r.Detail 400)</td></tr>") }
             [void]$sb.Append('</tbody></table></div>')
             if ($rows.Count -gt $cap) { [void]$sb.Append("<p class='small'>Showing $cap of $($rows.Count) connectors. The full list is in data-policy-effective-connectors.csv.</p>") }
@@ -10270,7 +10672,7 @@ function Get-HtmlPolicyMatrix {
     [void]$sb.Append("<h3 class='psec' id='policies-matrix'>Environment by policy matrix</h3><p class='lead'>Rows are environments and columns are policies. A check mark with Yes means the policy applies; Excl. means a policy for all environments except a list names the environment; a blank cell means it does not apply. Select a policy label to open the policy, or an environment to open its row.</p>")
     if ($cols.Count -eq 0 -or $envs.Count -eq 0) { return $sb.ToString() + "<p class='small'>There is nothing to show: no policy or no environment was returned.</p>" }
     if ($pols.Count -gt $cols.Count) { [void]$sb.Append("<p class='note info'>The matrix shows the first $($cols.Count) of $($pols.Count) policies. Every policy is in the lists above and in data-policy-assignments.csv.</p>") }
-    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-mq'>Search</label><input type='search' id='pol-mq' placeholder='Environment name or type' autocomplete='off'><button type='button' class='pbtn' data-csv='pol-mtx' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-mtx' data-act='download' data-file='environment-policy-matrix.csv'>Download CSV</button></div><p class='pcount' id='pol-mcount'>$($envs.Count) environment(s)</p>")
+    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-mq'>Search</label><input type='search' id='pol-mq' placeholder='Environment name or type' autocomplete='off'><button type='button' class='pbtn' data-csv='pol-mtx' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-mtx' data-act='download' data-file='environment-policy-matrix.csv'>Download CSV</button></div><p class='pcount' id='pol-mcount'>$(Get-PluralText $envs.Count 'environment')</p>")
     [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Environment by policy matrix' tabindex='0'><table class='data sortable' id='pol-mtx' data-plimit='$($cap.Rows)'><caption class='sr'>Which policies apply to which environment</caption><thead><tr><th scope='col'>Environment</th><th scope='col'>Type</th>")
     foreach ($p in $cols) { [void]$sb.Append("<th scope='col' class='pc' data-col='$($p.Label)'><a href='#$($p.Anchor)' title='$(Get-PolicyHtml $p.Name 120)'>$($p.Label)</a></th>") }
     [void]$sb.Append('</tr></thead><tbody>')
@@ -10317,13 +10719,13 @@ function Get-HtmlPolicyConnector {
         [void]$sb.Append('</select> ')
     }
     [void]$sb.Append("<label><input type='checkbox' id='pol-cmpdiff'> Show only differences</label></fieldset><button type='button' class='pbtn' data-csv='pol-ctbl' data-act='copy'>Copy CSV</button><button type='button' class='pbtn' data-csv='pol-ctbl' data-act='download' data-file='connectors-by-policy.csv'>Download CSV</button></div>")
-    [void]$sb.Append("<p class='pcount' id='pol-ccount'>$($shownConns.Count) connector(s)</p>")
+    [void]$sb.Append("<p class='pcount' id='pol-ccount'>$(Get-PluralText $shownConns.Count 'connector')</p>")
     [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Connectors by policy' tabindex='0'><table class='data sortable' id='pol-ctbl' data-plimit='$($cap.Rows)'><caption class='sr'>How each policy classifies each connector</caption><thead><tr><th scope='col'>Connector</th><th scope='col'>Publisher</th><th scope='col'>Tier</th><th scope='col'>Policies differ</th>")
     foreach ($p in $cols) { [void]$sb.Append("<th scope='col' class='pc' data-col='$($p.Label)'><a href='#$($p.Anchor)' title='$(Get-PolicyHtml $p.Name 120)'>$($p.Label)</a></th>") }
     [void]$sb.Append('</tr></thead><tbody>')
     foreach ($c in $shownConns) {
         $diff = ''
-        if ($c.Differs) { $diff = (Get-PolicyHtml $c.Differs 40) + $(if ($c.ConflictEnvs -gt 0) { " <span class='small'>(together in $($c.ConflictEnvs) environment(s))</span>" } else { " <span class='small'>(not applied together anywhere)</span>" }) }
+        if ($c.Differs) { $diff = (Get-PolicyHtml $c.Differs 40) + " <span class='small'>(together in $(Get-PluralText $c.ConflictEnvs 'environment'))</span>" }
         $dattr = if ($c.Differs) { " data-d='1'" } else { '' }
         [void]$sb.Append("<tr$dattr><th scope='row'>$(Get-PolicyHtml $c.Name 120)</th><td>$(Get-PolicyHtml $c.Publisher 60)</td><td>$(Get-PolicyHtml $(if ($c.InCatalog) { $c.Tier } else { 'not in catalog' }) 30)</td><td>$diff</td>")
         foreach ($p in $cols) { [void]$sb.Append((Get-PolicyClassCell ([string]$c.Cells[$p.Label]))) }
@@ -10359,11 +10761,11 @@ function Get-HtmlPolicyPage {
     [void]$sb.Append("<div class='learn'><span class='lbl'>Microsoft Learn</span><ul>$li</ul></div></div>")
     # summary
     [void]$sb.Append("<h3 class='psec' id='policies-summary'>Summary</h3>")
-    $tile = { param($v, $l, $c) "<div class='tile $c'><b>$(Format-Html $v)</b><span>$(Format-Html $l)</span></div>" }
+    $tile = { param($v, $one, $many, $c) Format-Tile -ValueHtml (Format-Html $v) -LabelHtml (Format-Html $(if ([int]$v -eq 1) { $one } else { $many })) -Class $c }
     $noPolicyCls = if ($s.NoPolicy -gt 0) { 'warn' } elseif ($s.NotDetermined -gt 0) { '' } else { 'good' }
-    $tiles = (& $tile $s.DataPolicies 'data policies' '') + (& $tile $s.Acps 'advanced connector policies' '') + (& $tile $s.TenantWide 'tenant-wide data policies (all or all except)' '') + (& $tile $s.EnvironmentScoped 'environment-scoped data policies (selected or single)' '')
-    $tiles += (& $tile $s.Environments 'environments' '') + (& $tile $s.Covered 'environments covered by a policy' $(if ($s.Covered -gt 0) { 'good' } else { '' })) + (& $tile $s.NoPolicy 'environments with no policy' $noPolicyCls) + (& $tile $s.Sets 'policy sets' '')
-    $tiles += (& $tile $s.BlockedSomewhere 'connectors blocked by a policy' '') + (& $tile $s.BusinessSomewhere 'connectors in a Business group' '') + (& $tile $s.NonBusinessSomewhere 'connectors in a Non-business group' '') + (& $tile $s.Conflicts 'connectors policies treat differently' $(if ($s.Conflicts -gt 0) { 'warn' } else { '' }))
+    $tiles = (& $tile $s.DataPolicies 'data policy' 'data policies' '') + (& $tile $s.Acps 'advanced connector policy' 'advanced connector policies' '') + (& $tile $s.TenantWide 'tenant-wide data policy (all or all except)' 'tenant-wide data policies (all or all except)' '') + (& $tile $s.EnvironmentScoped 'environment-scoped data policy (selected or single)' 'environment-scoped data policies (selected or single)' '')
+    $tiles += (& $tile $s.Environments 'environment' 'environments' '') + (& $tile $s.Covered 'environment covered by a policy' 'environments covered by a policy' $(if ($s.Covered -gt 0) { 'good' } else { '' })) + (& $tile $s.NoPolicy 'environment with no policy' 'environments with no policy' $noPolicyCls) + (& $tile $s.Sets 'policy set' 'policy sets' '')
+    $tiles += (& $tile $s.BlockedSomewhere 'connector blocked by a policy' 'connectors blocked by a policy' '') + (& $tile $s.BusinessSomewhere 'connector in a Business group' 'connectors in a Business group' '') + (& $tile $s.NonBusinessSomewhere 'connector in a Non-business group' 'connectors in a Non-business group' '') + (& $tile $s.Conflicts 'connector that policies treat differently' 'connectors that policies treat differently' $(if ($s.Conflicts -gt 0) { 'warn' } else { '' }))
     [void]$sb.Append("<div class='tiles' role='group' aria-label='Data policy summary'>$tiles</div>")
     if (@($model.Callouts).Count -gt 0) {
         [void]$sb.Append("<div class='pcallouts' role='group' aria-label='What stands out'>")
@@ -10377,7 +10779,7 @@ function Get-HtmlPolicyPage {
     # the policies
     [void]$sb.Append("<h3 class='psec' id='policies-list'>All policies and their settings</h3><p class='lead'>Each policy opens to its settings in plain language, where it is assigned and its rules. Search and filter the list, or expand and collapse everything.</p>")
     $all = @(@($model.Policies) + @($model.Acps))
-    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-q'>Search</label><input type='search' id='pol-q' placeholder='Policy name or text' autocomplete='off'><label for='pol-kind'>Type</label><select id='pol-kind'><option value='all'>All types</option><option value='dp'>Data policies</option><option value='acp'>Advanced connector policies</option></select><label for='pol-scope'>Scope</label><select id='pol-scope'><option value='all'>Any scope</option><option value='All'>All environments</option><option value='Except'>All except selected</option><option value='Only'>Selected environments</option><option value='Single'>Single environment</option><option value='ACP'>ACP (environments and groups)</option></select><button type='button' class='pbtn' id='pol-expand'>Expand all</button><button type='button' class='pbtn' id='pol-collapse'>Collapse all</button></div><p class='pcount' id='pol-count'>$($all.Count) polic$(if ($all.Count -eq 1) { 'y' } else { 'ies' })</p><div id='pol-list'>")
+    [void]$sb.Append("<div class='ptools jsonly'><label for='pol-q'>Search</label><input type='search' id='pol-q' placeholder='Policy name or text' autocomplete='off'><label for='pol-kind'>Type</label><select id='pol-kind'><option value='all'>All types</option><option value='dp'>Data policies</option><option value='acp'>Advanced connector policies</option></select><label for='pol-scope'>Scope</label><select id='pol-scope'><option value='all'>Any scope</option><option value='All'>All environments</option><option value='Except'>All except selected</option><option value='Only'>Selected environments</option><option value='Single'>Single environment</option><option value='ACP'>ACP (environments and groups)</option></select><button type='button' class='pbtn' id='pol-expand'>Expand all</button><button type='button' class='pbtn' id='pol-collapse'>Collapse all</button></div><p class='pcount' id='pol-count'>$(Get-PluralText $all.Count 'policy' 'policies')</p><div id='pol-list'>")
     if ($all.Count -eq 0) { [void]$sb.Append("<p class='small'>No data policy or advanced connector policy was returned.</p>") }
     $shown = 0
     foreach ($p in @($model.Policies)) { if ($shown -ge $cap.Cards) { break }; [void]$sb.Append((Get-HtmlPolicyCard $p $model)); $shown++ }
@@ -10403,7 +10805,7 @@ function Get-HtmlFindings {
     $all = @($script:Findings)
     $c = $M.Overall.Counts
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<section class='panel' id='findings'><h2>All findings</h2><p class='lead'>Every automated result with its evidence, grouped by assessment area and ordered by priority. Select an area to open it, or use Expand all. Filters combine; search also looks inside evidence tables. Select the # next to a title to copy a link to it.</p><div class='filters'>")
+    [void]$sb.Append("<section class='panel' id='findings'><h2>All findings</h2><p class='lead'>Every automated result with its evidence, grouped by assessment area and ordered by priority. Select an area to open it, or use Expand all. Filters combine; search also looks inside evidence tables. Select the # next to a title to copy a link to it.</p>$(Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') }))<div class='filters'>")
     [void]$sb.Append("<div><label>Status</label><button type='button' class='chipbtn on' data-k='status' data-v='all'>All <span>$($all.Count)</span></button>")
     foreach ($p in @(@('Fail', 'Fail'), @('Warning', 'Warning'), @('Unavailable', 'Not verified'), @('Accepted', 'Accepted risk'), @('Pass', 'Pass'), @('Info', 'Info'))) { if ($p[0] -eq 'Accepted' -and [int]$c['Accepted'] -eq 0) { continue }; [void]$sb.Append("<button type='button' class='chipbtn' data-k='status' data-v='$($p[0])'>$($p[1]) <span>$($c[$p[0]])</span></button>") }
     [void]$sb.Append("</div><div><label>Severity</label><button type='button' class='chipbtn on' data-k='sev' data-v='all'>All</button>")
@@ -10459,7 +10861,7 @@ function Get-HtmlManual {
         $nm = $TopicNames[$t]
         $crit = @($grp | Where-Object { $_.Priority -eq 'Critical' }).Count
         $critChip = if ($crit -gt 0) { "<span class='chip r-Critical'>$crit Critical</span>" } else { '' }
-        [void]$sb.Append("<details class='marea'><summary><span class='anum'>$t</span><span class='aname'>$(Format-Html $nm)</span><span class='asum'>$critChip<span class='chip s-Manual'>$($grp.Count) item(s)</span></span></summary><div class='areabody'>$(Format-HtmlTable -Rows $rows -Columns @('ID', 'Priority', 'Feature', 'What to check', 'How to verify', 'Target state', 'Status') -ChipColumns @('Priority'))</div></details>")
+        [void]$sb.Append("<details class='marea'><summary><span class='anum'>$t</span><span class='aname'>$(Format-Html $nm)</span><span class='asum'>$critChip<span class='chip s-Manual'>$(Get-PluralText $grp.Count 'item')</span></span></summary><div class='areabody'>$(Format-HtmlTable -Rows $rows -Columns @('ID', 'Priority', 'Feature', 'What to check', 'How to verify', 'Target state', 'Status') -ChipColumns @('Priority'))</div></details>")
     }
     [void]$sb.Append('</section>')
     return $sb.ToString()
@@ -10470,8 +10872,8 @@ function Get-HtmlAppendix {
     $h = $M.Health
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<section class='panel' id='appendix'><h2>Appendix</h2><p class='lead'>How to read the results, what could not be read and why, and what was run.</p>")
+    [void]$sb.Append("<h3>How to read this report</h3>$(Get-HtmlStatusLine)")
     [void]$sb.Append(@'
-<h3>How to read this report</h3>
 <table class="legendtbl"><thead><tr><th>Result</th><th>Framework term</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><span class="chip s-Fail">Fail</span></td><td>Gap (0)</td><td>The control is absent or ineffective. Raise a finding.</td></tr>
 <tr><td><span class="chip s-Warning">Warning</span></td><td>Partial (1)</td><td>The control exists but is inconsistent, incomplete or only partly evidenced.</td></tr>
@@ -10483,7 +10885,7 @@ function Get-HtmlAppendix {
 <h3>Severity, confidence and scoring</h3>
 <table class="legendtbl"><tbody>
 <tr><th>Severity</th><td>The checklist's default priority: the severity if the check is a gap. Adjust it with likelihood and impact for the customer (an unauthenticated agent that only reads public content ranks below one that reaches HR data). Severity is shown only on items that need action or verification.</td></tr>
-<tr><th>Confidence</th><td><b>Configuration</b>: read directly from the service. <b>Sample</b>: covers only part of the tenant because of a scan cap or sampling (see Scope and confidence). <b>Heuristic</b>: pattern-based detection such as secret scanning or write-like tool names, so verify before reporting. <b>Not verified</b>: could not be read.</td></tr>
+<tr><th>Confidence</th><td><b>Configuration</b>: read directly from the service. <b>Sample</b>: covers only part of the tenant because of a scan cap or sampling (see Scope and confidence). <b>Pattern match</b> (Heuristic in the CSV and JSON files): pattern-based detection such as secret scanning or write-like tool names, so verify before reporting. <b>Not verified</b>: could not be read.</td></tr>
 <tr><th>Score</th><td>Points divided by twice the number of scored checks (Pass 2, Warning 1, Fail 0). Bands: below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading. An area or the overall result is held at Developing while it has a Critical gap. Accepted risks are not scored and do not count as open gaps.</td></tr>
 <tr><th>Risk ratings</th><td>Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.</td></tr>
 </tbody></table>
@@ -10549,49 +10951,39 @@ function Get-HtmlAppendix {
 # (when earlier runs of the tenant were found). Both link back to report.html and to each other.
 function Get-InsightCss {
     return @'
-:root{--c-mod:#d99a00;--mod:#7a5200;--mod-bg:#fcf0c8}
-@media (prefers-color-scheme:dark){:root{--c-mod:#f2c14e;--mod:#f2c14e;--mod-bg:#3a3010}}
-.rk-critical{--rc:var(--c-fail);--rt:var(--fail);--rb:var(--fail-bg)}
-.rk-high{--rc:var(--c-warn);--rt:var(--warn);--rb:var(--warn-bg)}
-.rk-moderate{--rc:var(--c-mod);--rt:var(--mod);--rb:var(--mod-bg)}
-.rk-low{--rc:var(--c-pass);--rt:var(--pass);--rb:var(--pass-bg)}
-.rk-unrated{--rc:var(--c-na);--rt:var(--na);--rb:var(--na-bg)}
-.riskhero{display:grid;grid-template-columns:minmax(210px,290px) 1fr minmax(130px,150px);gap:24px;align-items:center}
+.rk-critical{--rc:var(--c-fail);--rt:var(--fail);--rb:var(--fail-bg);--rl:var(--fail-line)}
+.rk-high{--rc:var(--c-warn);--rt:var(--warn);--rb:var(--warn-bg);--rl:var(--warn-line)}
+.rk-moderate,.rk-unrated{--rc:var(--c-na);--rt:var(--na);--rb:var(--na-bg);--rl:var(--na-line)}
+.rk-low{--rc:var(--c-pass);--rt:var(--pass);--rb:var(--pass-bg);--rl:var(--pass-line)}
+.riskhero{display:grid;grid-template-columns:minmax(13rem,18rem) 1fr minmax(8rem,10rem);gap:var(--s-5);align-items:center}
 @media (max-width:900px){.riskhero{grid-template-columns:1fr}}
-.riskbadge{border:2px solid var(--rc);background:var(--rb);color:var(--rt);border-radius:16px;padding:18px 20px;text-align:center}
-.riskbadge .k{display:block;font-size:12px;letter-spacing:.6px;text-transform:uppercase;font-weight:700}
-.riskbadge .v{display:block;font-size:40px;font-weight:750;line-height:1.1;margin-top:4px}
-.riskmean{font-size:15px;margin:0 0 8px}
-.cautions{margin:8px 0 0;padding:0;list-style:none;font-size:12.5px;color:var(--muted)}
-.cautions li{margin:3px 0;padding-left:16px;position:relative}
-.cautions li:before{content:"!";position:absolute;left:0;font-weight:700;color:var(--c-warn)}
-.ringbox{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
-.r-Moderate{background:var(--mod-bg);color:var(--mod);box-shadow:inset 0 0 0 1px var(--c-mod)}
-.r-Unrated{background:var(--na-bg);color:var(--na)}
-.stack .u{background:var(--c-fail)}.stack .h{background:var(--c-warn)}.stack .m{background:var(--c-mod)}.stack .l{background:var(--c-na)}
+.riskbadge{padding:var(--s-4) var(--s-5);border:1px solid var(--rl);border-radius:var(--r-panel);background:var(--rb);color:var(--rt);text-align:center}
+.riskbadge .k{display:block;font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase}
+.riskbadge .v{display:block;margin-top:var(--s-1);font-family:var(--font-display);font-size:var(--t-xl);font-weight:700;line-height:1.1}
+.riskmean{max-width:68ch;margin:0 0 var(--s-2);font-size:var(--t-md)}
+.cautions{margin:var(--s-2) 0 0;padding:0;list-style:none;font-size:var(--t-xs);color:var(--muted)}
+.cautions li{margin:var(--s-1) 0;padding-left:var(--s-4);position:relative}
+.cautions li:before{content:"!";position:absolute;left:0;font-weight:700;color:var(--warn)}
+.ringbox{display:flex;flex-direction:column;align-items:center;gap:var(--s-2);font-size:var(--t-xs);color:var(--muted)}
+.stack .u{background:var(--c-fail)}.stack .h{background:var(--c-warn)}.stack .m{background:var(--c-mod)}.stack .l{background:var(--c-info)}
 .stack.big{height:16px}
-.i-mod{background:var(--c-mod)}
-.dr-worse{background:var(--fail-bg);color:var(--fail)}.dr-better{background:var(--pass-bg);color:var(--pass)}.dr-neutral{background:var(--na-bg);color:var(--na)}
+.dr-worse{background:var(--fail-bg);border-color:var(--fail-line);color:var(--fail)}.dr-better{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}.dr-neutral{background:var(--na-bg);border-color:var(--na-line);color:var(--na)}
 .dl{font-weight:650;white-space:nowrap}.dl.good{color:var(--pass)}.dl.bad{color:var(--fail)}.dl.flat{color:var(--muted);font-weight:500}
-.tile .dl{display:block;font-size:11.5px;margin-top:2px}
-.twocol{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+.tile .dl{display:block;margin-top:var(--s-1);font-size:var(--t-xs)}
+.twocol{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-5);align-items:start}
 @media (max-width:900px){.twocol{grid-template-columns:1fr}}
 td.hm{text-align:center;font-weight:650;min-width:56px}
-.hm-atrisk{background:var(--fail-bg);color:var(--fail)}.hm-developing{background:var(--warn-bg);color:var(--warn)}.hm-established{background:var(--info-bg);color:var(--info)}.hm-leading{background:var(--pass-bg);color:var(--pass)}.hm-none{background:var(--na-bg);color:var(--na)}
+.hm-atrisk{background:var(--fail-bg);color:var(--fail)}.hm-developing{background:var(--warn-bg);color:var(--warn)}.hm-established{background:var(--soft);color:var(--pass)}.hm-leading{background:var(--pass-bg);color:var(--pass)}.hm-none{background:var(--na-bg);color:var(--na)}
 svg.chart{width:100%;height:auto;max-width:720px;display:block}
 svg.chart .gl{stroke:var(--line);stroke-width:1}
-svg.chart text{fill:var(--muted);font-size:11px}
-svg.chart .ln{fill:none;stroke:var(--brand2);stroke-width:2.5;stroke-linejoin:round}
-svg.chart .pt{fill:var(--card);stroke:var(--brand2);stroke-width:2}
-svg.chart .pt.now{fill:var(--brand2)}
-svg.chart .bu{fill:var(--c-fail)}svg.chart .bh{fill:var(--c-warn)}svg.chart .bo{fill:var(--c-na)}
-svg.spark{width:84px;height:22px;vertical-align:middle}
-svg.spark polyline{fill:none;stroke:var(--brand2);stroke-width:1.8;stroke-linejoin:round}
-svg.spark circle{fill:var(--brand2)}
-nav.top a.pg{border:1px solid var(--line)}
-.chartnote{margin:6px 0 0;font-size:12px;color:var(--muted)}
-.notes{margin:0;padding-left:18px;font-size:13px}.notes li{margin:4px 0}
-details.sub{margin:10px 0}details.sub>summary{cursor:pointer;font-weight:650;color:var(--brand2);margin-bottom:6px}
+svg.chart text{fill:var(--muted);font-size:var(--t-xs)}
+svg.chart .ln{fill:none;stroke:var(--brand);stroke-width:2.5;stroke-linejoin:round}
+svg.chart .pt{fill:var(--card);stroke:var(--brand);stroke-width:2}
+svg.chart .pt.now{fill:var(--brand)}
+svg.chart .bu{fill:var(--c-fail)}svg.chart .bh{fill:var(--c-warn)}svg.chart .bo{fill:var(--c-info)}
+.chartnote{margin:var(--s-2) 0 0;font-size:var(--t-xs);color:var(--muted)}
+.notes{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.notes li{margin:var(--s-1) 0}
+details.sub{margin:var(--s-3) 0}details.sub>summary{cursor:pointer;font-weight:650;color:var(--brand);margin-bottom:var(--s-2)}
 @media print{
 body.exec section.panel{break-inside:avoid;padding:12px 14px;margin:0 0 10px}
 body.exec .riskhero{grid-template-columns:190px 1fr 110px;gap:14px}
@@ -10599,7 +10991,7 @@ body.exec .riskbadge{padding:10px}body.exec .riskbadge .v{font-size:28px}
 body.exec .twocol,body.drift .twocol{grid-template-columns:1fr 1fr}
 body.exec .tiles{grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px}
 body.exec .diffgrid{grid-template-columns:repeat(4,1fr);gap:8px}
-body.exec .fixlist{gap:6px}body.exec .fixlist li{padding:7px 9px}
+body.exec .fixlist li{padding:7px 0}
 body.drift .tiles{break-inside:avoid}}
 '@
 }
@@ -10624,29 +11016,6 @@ function Format-ChangeChip {
     param([string]$Change, [string]$Direction)
     $d = if ($Direction -in @('worse', 'better')) { $Direction } else { 'neutral' }
     return "<span class='chip dr-$d'>$(Format-Html $Change)</span>"
-}
-
-# A small trend line for a table cell; empty when fewer than two runs have a number.
-function Format-SparklineSvg {
-    param($Values)
-    $inv = [System.Globalization.CultureInfo]::InvariantCulture
-    $pts = @(foreach ($v in @($Values)) { $d = 0.0; if ($null -ne $v -and [double]::TryParse([string]$v, [System.Globalization.NumberStyles]::Float, $inv, [ref]$d)) { $d } else { $null } })
-    $nums = @($pts | Where-Object { $null -ne $_ })
-    if ($nums.Count -lt 2) { return '' }
-    $min = ($nums | Measure-Object -Minimum).Minimum
-    $max = ($nums | Measure-Object -Maximum).Maximum
-    $span = if ($max -eq $min) { 1.0 } else { [double]($max - $min) }
-    $n = $pts.Count
-    $coords = New-Object System.Collections.ArrayList
-    $last = ''
-    for ($i = 0; $i -lt $n; $i++) {
-        if ($null -eq $pts[$i]) { continue }
-        $px = ([math]::Round(3 + 78.0 * $i / [math]::Max(1, $n - 1), 1)).ToString($inv)
-        $py = ([math]::Round(19 - 16.0 * ($pts[$i] - $min) / $span, 1)).ToString($inv)
-        $last = "cx='$px' cy='$py'"
-        [void]$coords.Add("$px,$py")
-    }
-    return "<svg class='spark' viewBox='0 0 84 22' role='img' aria-label='Trend over the runs'><polyline points='$($coords -join ' ')'/><circle $last r='2.4'/></svg>"
 }
 
 # The x-axis labels of a chart, thinned so they never overlap.
@@ -10747,16 +11116,16 @@ function Format-FixChartSvg {
 
 function Get-HtmlPageHero {
     param([string]$Title, $M, [string]$Lead = '')
-    $subtitle = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; Power Platform and Copilot Studio review" } else { 'Power Platform and Copilot Studio review' }
+    $customer = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; " } else { '' }
     $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
     $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page summarizes findings about the tenant and can name users, environments and agents. Share it only with people who need it.</div>" }
-    return "<header class='hero'><div class='wrap'><p class='sub'>$subtitle</p><h1>$(Format-Html $Title)</h1><div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span>$Lead</div>$conf</div></header>"
+    return "<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> $($customer)Power Platform and Copilot Studio governance review</p><h1>$(Format-Html $Title)</h1><div class='meta'><span><b>Tenant</b>$(Format-Html $M.TenantLabel)</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Access</b>read-only</span><span><b>Script</b>v$ScriptVersion</span>$Lead</div></div>$conf</div></header>"
 }
 
 function Get-HtmlPage {
     param([string]$Title, [string]$Hero, [string]$Nav, [string]$Body, [string]$BodyClass)
-    $foot = "<footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by Invoke-PPCSReview v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer>"
-    return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>$(Format-Html $Title)</title><style>$(Get-ReportCss)$(Get-InsightCss)</style></head><body class='$BodyClass'>$Hero$Nav<main class='wrap'>$Body</main>$foot<script>$(Get-ReportJs)</script></body></html>"
+    $foot = "<footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by GOVerview (Invoke-PPCSReview) v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer>"
+    return "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><!--ppcs-csp--><meta name='viewport' content='width=device-width,initial-scale=1'><title>$(Format-Html $Title)</title><style>$(Get-ReportCss)$(Get-InsightCss)</style></head><body class='$BodyClass'><a class='skip' href='#main'>Skip to report content</a>$Hero$Nav<main class='wrap' id='main' tabindex='-1'>$Body</main>$foot<script>$(Get-ReportJs)</script></body></html>"
 }
 
 function Write-HtmlPage {
@@ -10781,9 +11150,9 @@ function Get-HtmlExecutive {
     if ($drift -and $drift.Used -gt 0) { $prev = $drift.Previous }
     $levelName = if ($f.Level -eq 'Unrated') { 'Not rated' } else { $f.Level }
     $scoreTxt = if ($null -ne $o.Score) { "$($o.Score)" } else { '&ndash;' }
-    $pctMark = if ($null -ne $o.Score) { "<small style='font-size:14px'>%</small>" } else { '' }
+    $pctMark = if ($null -ne $o.Score) { '<small>%</small>' } else { '' }
     $ringP = if ($null -ne $o.Score) { [int]$o.Score } else { 0 }
-    if ($f.Level -eq 'Unrated') { $headline = "Only $($o.Scored) automated check(s) returned a result, so the tenant cannot be rated yet." }
+    if ($f.Level -eq 'Unrated') { $headline = "Only $(Get-PluralText $o.Scored 'automated check') returned a result, so the tenant cannot be rated yet." }
     elseif ($f.Fixes -eq 0) { $headline = 'The automated checks found no open gaps, so no fixes are recommended.' }
     else {
         $headline = "<b>$($f.UrgentOrHigh) of $($f.Fixes)</b> recommended fixes ($($f.Share)%) are urgent or high risk: <b>$($f.Urgent) urgent</b> ($($f.UrgentFail) failing, $($f.UrgentWarn) partly met) and <b>$($f.High) high risk</b> ($($f.HighFail) failing, $($f.HighWarn) partly met)."
@@ -10791,8 +11160,8 @@ function Get-HtmlExecutive {
     }
     $cautions = New-Object System.Collections.ArrayList
     if ($o.Provisional) { [void]$cautions.Add("Provisional: $($o.UnverifiedAll) of $($o.Scored + $o.UnverifiedAll) checks could not be verified, so this result may change once the data is available.") }
-    if ($f.Verify -gt 0) { [void]$cautions.Add("$($f.Verify) Critical or High check(s) could not be verified. The real risk could be higher until they are checked.") }
-    if ($o.Accepted -gt 0) { [void]$cautions.Add("$($o.Accepted) accepted risk(s) ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High) are left out of these numbers.") }
+    if ($f.Verify -gt 0) { [void]$cautions.Add("$(Get-PluralText $f.Verify 'Critical or High check') could not be verified. The real risk could be higher until $(if ($f.Verify -eq 1) { 'it is' } else { 'they are' }) checked.") }
+    if ($o.Accepted -gt 0) { [void]$cautions.Add("$(Get-PluralText $o.Accepted 'accepted risk') ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High) $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of these numbers.") }
     $cautionHtml = if ($cautions.Count -gt 0) { "<ul class='cautions'>" + ((@($cautions | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul>' } else { '' }
 
     $tileRows = New-Object System.Collections.ArrayList
@@ -10801,7 +11170,7 @@ function Get-HtmlExecutive {
     [void]$tileRows.Add(@($f.Fixes, 'Recommended fixes in total', 'neutral', $(if ($prev) { Format-Delta $prev.Fix.Fixes $f.Fixes 'down' } else { '' })))
     [void]$tileRows.Add(@($x.QuickWins, 'Urgent or high-risk quick wins', 'neutral', ''))
     [void]$tileRows.Add(@($f.Verify, 'Critical or High checks not verified', $(if ($f.Verify -gt 0) { 'warn' } else { 'good' }), ''))
-    $tiles = "<div class='tiles' aria-label='Key numbers'>" + ((@($tileRows | ForEach-Object { "<div class='tile $($_[2])'><b>$($_[0])</b><span>$(Format-Html $_[1])</span>$($_[3])</div>" })) -join '') + '</div>'
+    $tiles = "<div class='tiles' aria-label='Key numbers'>" + ((@($tileRows | ForEach-Object { Format-Tile -ValueHtml "$($_[0])" -LabelHtml (Format-Html $_[1]) -Class $_[2] -ExtraHtml $_[3] })) -join '') + '</div>'
     $verdict = @"
 <section class='panel' id='overview'><h2>Overall risk</h2><p class='lead'>The overall level of risk and how much of the recommended work is urgent. Every number comes from the same findings as the full report.</p>
 <div class='riskhero rk-$($f.Key)'><div class='riskbadge'><span class='k'>Overall risk</span><span class='v'>$(Format-Html $levelName)</span></div>
@@ -10812,7 +11181,7 @@ $tiles</section>
 
     $seg = { param($n, $cls, $label) if ([int]$n -gt 0) { "<i class='$cls' style='flex:$([int]$n)' title='$($label): $([int]$n)'></i>" } else { '' } }
     $bar = "<div class='stack big' role='img' aria-label='Urgent $($f.Urgent), high risk $($f.High), medium $($f.Medium), low $($f.Low)'>$(& $seg $f.Urgent 'u' 'Urgent')$(& $seg $f.High 'h' 'High risk')$(& $seg $f.Medium 'm' 'Medium')$(& $seg $f.Low 'l' 'Low')</div>"
-    $legend = "<ul class='legend'><li><i class='i-fail'></i><b>$($f.Urgent)</b> Urgent (Critical severity)</li><li><i class='i-warn'></i><b>$($f.High)</b> High risk (High severity)</li><li><i class='i-mod'></i><b>$($f.Medium)</b> Medium</li><li><i class='i-na'></i><b>$($f.Low)</b> Low</li></ul>"
+    $legend = "<ul class='legend'><li><i class='i-fail'></i><b>$($f.Urgent)</b> Urgent (Critical severity)</li><li><i class='i-warn'></i><b>$($f.High)</b> High risk (High severity)</li><li><i class='i-mod'></i><b>$($f.Medium)</b> Medium</li><li><i class='i-info'></i><b>$($f.Low)</b> Low</li></ul>"
     $sevMeaning = @{ Critical = 'Urgent: contain within 30 days'; High = 'High risk: standardize within 60 days'; Medium = 'Plan within 90 days'; Low = 'Improve when convenient' }
     $sevRows = @(foreach ($s in $SeverityOrder) {
             $fails = @($M.Actions | Where-Object { $_.Finding.Status -eq 'Fail' -and $_.Finding.Severity -eq $s }).Count
@@ -10835,10 +11204,10 @@ $tiles</section>
         $whyTxt = Get-WhyText $fd
         if ($act -and $whyTxt) { $actHtml += "<div class='w'>$(Format-Html $whyTxt)</div>" }
         $actHtml += "<div class='rt'><b>Suggested owner:</b> $(Format-Html $r.Role) &middot; <b>Effort:</b> $(Format-Html $r.Effort)</div>"
-        $li += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusChip $fd.Status) $(Format-SeverityChip $fd.Severity) <a href='report.html#f-$($fd.Key)'>$(Format-Html $fd.Title)</a> <span class='fid'>$(Format-Html $fd.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
+        $li += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $fd.Status) $(Format-SeverityChip $fd.Severity) <a href='report.html#f-$($fd.Key)'>$(Format-Html $fd.Title)</a> <span class='fid'>$(Format-Html $fd.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
     }
     $more = @($x.Hot).Count - $rank
-    if ($li) { $topBody = "<ol class='fixlist'>$li</ol>" + $(if ($more -gt 0) { "<p class='small' style='margin-top:10px'>$more more urgent or high-risk fix(es) are listed in the roadmap of the <a href='report.html#roadmap'>full report</a>.</p>" } else { '' }) }
+    if ($li) { $topBody = "<ol class='fixlist'>$li</ol>" + $(if ($more -gt 0) { "<p class='small'>$(Get-PluralText $more 'more urgent or high-risk fix' 'more urgent or high-risk fixes') $(if ($more -eq 1) { 'is' } else { 'are' }) listed in the roadmap of the <a href='report.html#roadmap'>full report</a>.</p>" } else { '' }) }
     else { $topBody = '<p>No urgent or high-risk fixes are open.</p>' }
     $top = "<section class='panel' id='top'><h2>Urgent and high-risk fixes</h2><p class='lead'>The most important fixes first: urgent (Critical) before high risk (High), failed controls before partly met ones. Each title opens the finding in the full report.</p>$topBody</section>"
 
@@ -10865,7 +11234,7 @@ $tiles</section>
     if ($drift -and $drift.Used -gt 0) {
         $trendRows = @($drift.History | Select-Object -Last 8 | ForEach-Object { [pscustomobject]@{ Run = $_.Run; 'Risk level' = $_.RiskLevel; Urgent = $_.UrgentFixes; 'High risk' = $_.HighRiskFixes; 'Recommended fixes' = $_.RecommendedFixes; 'Maturity %' = $_.Maturity } })
         [array]::Reverse($trendRows)
-        $trend = "<section class='panel' id='trend'><h2>Trend</h2><p class='lead'>This run against the $($drift.Used) earlier run(s) of this tenant found next to it. The <a href='drift-report.html'>tenant configuration drift report</a> shows what changed.</p>$(Format-HtmlTable -Rows $trendRows -Columns @('Run', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Maturity %') -ChipColumns @('Risk level') -Class 'st')</section>"
+        $trend = "<section class='panel' id='trend'><h2>Trend</h2><p class='lead'>This run against the $(Get-PluralText $drift.Used 'earlier run') of this tenant found next to it. The <a href='drift-report.html'>tenant configuration drift report</a> shows what changed.</p>$(Format-HtmlTable -Rows $trendRows -Columns @('Run', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Maturity %') -ChipColumns @('Risk level') -Class 'st')</section>"
     }
 
     $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
@@ -10910,13 +11279,13 @@ function Get-HtmlDriftGlance {
     [void]$tiles.Add(@($cfg, 'Tenant configuration changes', $(if ($cfg -gt 0) { 'warn' } else { 'good' }), ''))
     [void]$tiles.Add(@("$(& $count $envE 'Added') / $(& $count $envE 'Removed') / $(& $count $envE 'Changed')", 'Environments added / removed / changed', $(if ($envE.Count -gt 0) { 'warn' } else { 'good' }), ''))
     [void]$tiles.Add(@("$(& $count $agE 'Added') / $(& $count $agE 'Removed') / $(& $count $agE 'Changed')", 'Agents added / removed / changed', $(if ($agE.Count -gt 0) { 'warn' } else { 'good' }), ''))
-    $tileHtml = "<div class='tiles' aria-label='Changes since the previous run'>" + ((@($tiles | ForEach-Object { "<div class='tile $($_[2])'><b>$(Format-Html $_[0])</b><span>$(Format-Html $_[1])</span>$($_[3])</div>" })) -join '') + '</div>'
+    $tileHtml = "<div class='tiles' aria-label='Changes since the previous run'>" + ((@($tiles | ForEach-Object { Format-Tile -ValueHtml (Format-Html $_[0]) -LabelHtml (Format-Html $_[1]) -Class $_[2] -ExtraHtml $_[3] })) -join '') + '</div>'
     $net = ''
     if ($D.Used -gt 1) {
         $fs = if ($null -ne $first.Score) { "$($first.Score)%" } else { 'not rated' }
         $net = "<p>Since the first run ($(Format-Html (Format-RunDate $first.When -DateOnly))): maturity $fs to $scoreNow, urgent and high-risk fixes $($first.Fix.UrgentOrHigh) to $($cur.Fix.UrgentOrHigh), recommended fixes $($first.Fix.Fixes) to $($cur.Fix.Fixes).</p>"
     }
-    $range = "$($D.Used) earlier run(s) from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
+    $range = "$(Get-PluralText $D.Used 'earlier run') from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
     $covHtml = ''
     if (@($D.CoverageNotes).Count -gt 0) { $covHtml = "<div class='note covnote' role='note'><b>Coverage:</b><ul>" + ((@($D.CoverageNotes | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul></div>' }
     return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$covHtml$tileHtml$net</section>"
@@ -11027,11 +11396,10 @@ function Get-HtmlDriftKpi {
                 $o[$cols[$i]] = if ($null -eq $v) { '' } else { "$v" }
             }
             $o['Change'] = if ($k.Change) { "<span class='dl $(if ($k.Class -eq 'neutral') { 'flat' } else { $k.Class })'>$(Format-Html $k.Change)</span>" } else { '' }
-            $o['Trend'] = Format-SparklineSvg $vals
             [pscustomobject]$o
         })
-    $columns = @('Metric') + $cols + @('Change', 'Trend')
-    return "<section class='panel' id='kpis'><h2>Governance KPI trend</h2><p class='lead'>The governance KPIs of each run (the most recent $($show.Count) are shown). Change compares this run with the previous one: green is an improvement, red is a step backward. The same numbers are in run-summary.json.</p>$(Format-HtmlTable -Rows $rows -Columns $columns -HtmlColumns @('Change', 'Trend'))</section>"
+    $columns = @('Metric') + $cols + @('Change')
+    return "<section class='panel' id='kpis'><h2>Governance KPI trend</h2><p class='lead'>The governance KPIs of each run (the most recent $($show.Count) are shown). Change compares this run with the previous one: green is an improvement, red is a step backward. The same numbers are in run-summary.json.</p>$(Format-HtmlTable -Rows $rows -Columns $columns -HtmlColumns @('Change'))</section>"
 }
 
 function Get-HtmlDriftArea {
@@ -11072,7 +11440,7 @@ function Get-HtmlDriftNote {
     param($D)
     $items = New-Object System.Collections.ArrayList
     $where = if ($script:Redaction.Active) { 'the folder that holds the earlier runs' } else { "<b>$(Format-Html $D.Root)</b>" }
-    [void]$items.Add("Earlier runs were looked for in $where`: $($D.Looked) folder(s) with a run summary, $($D.Used) used. Only runs of this tenant that were not made with -Redact are used, the most recent $($script:HistoryRunLimit) at most (-MaxHistoryRuns). Change the folder with -HistoryPath; turn this page off with -SkipDrift.")
+    [void]$items.Add("Earlier runs were looked for in $where`: $(Get-PluralText $D.Looked 'folder') with a run summary, $($D.Used) used. Only runs of this tenant that were not made with -Redact are used, the most recent $($script:HistoryRunLimit) at most (-MaxHistoryRuns). Change the folder with -HistoryPath; turn this page off with -SkipDrift.")
     foreach ($n in @($D.Notes)) { [void]$items.Add((Format-Html $n)) }
     [void]$items.Add('Controls are matched on check ID and title, environments and agents on their ID, and configuration table rows on their key columns. Dates, times and "days from today" are ignored when two values are compared. The page counts a control that moved from Info or Not verified into Warning or Fail as a new problem, so its numbers can differ a little from Since the last run (-BaselinePath).')
     [void]$items.Add('Earlier runs are only read. Nothing in them or in the tenant is changed.')
@@ -12167,6 +12535,25 @@ function Get-DocxEnvironment {
     return $sb.ToString()
 }
 
+# The Word sections of the pages that later stages add. Each returns nothing while the model is $null, so the report has no section for it yet.
+function Get-DocxEstate {
+    param($M)
+    if (-not $M.Estate) { return '' }
+    return ''
+}
+
+function Get-DocxPeople {
+    param($M)
+    if (-not $M.People) { return '' }
+    return ''
+}
+
+function Get-DocxSpend {
+    param($M)
+    if (-not $M.Spend) { return '' }
+    return ''
+}
+
 function Get-DocxPolicyTone {
     param([string]$Kind)
     switch ($Kind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Info' } default { 'Unavailable' } }
@@ -12575,10 +12962,13 @@ function Write-DocxReport {
     [void]$plan.Add(@('Roadmap', { Get-DocxRoadmap $Model }))
     if ($script:ExceptionsLoaded) { [void]$plan.Add(@('Accepted risks', { Get-DocxAcceptedRisk })) }
     [void]$plan.Add(@('Scorecard', { Get-DocxScorecard $Model }))
-    [void]$plan.Add(@('Usage and adoption', { Get-DocxUsage }))
-    [void]$plan.Add(@('Agent risk register', { Get-DocxAgent $Model }))
+    [void]$plan.Add(@('Estate', { Get-DocxEstate $Model }))
     [void]$plan.Add(@('Environment profile', { Get-DocxEnvironment $Model }))
+    [void]$plan.Add(@('Agent risk register', { Get-DocxAgent $Model }))
+    [void]$plan.Add(@('People and access', { Get-DocxPeople $Model }))
     if ($Model.Policies) { [void]$plan.Add(@('Data policies', { Get-DocxPolicy $Model })) }
+    [void]$plan.Add(@('Spend and capacity', { Get-DocxSpend $Model }))
+    [void]$plan.Add(@('Usage and adoption', { Get-DocxUsage }))
     [void]$plan.Add(@('All findings', { Get-DocxFinding }))
     [void]$plan.Add(@('Manual checks', { Get-DocxManual $Model }))
     [void]$plan.Add(@('Appendix', { Get-DocxAppendix $Model }))
@@ -13358,6 +13748,22 @@ function Add-PptxEnvironmentSlide {
     )
 }
 
+# The slides of the pages that later stages add. Each adds nothing while the model is $null, so the deck has no slide for it yet.
+function Add-PptxEstateSlide {
+    param($M)
+    if (-not $M.Estate) { return }
+}
+
+function Add-PptxPeopleSlide {
+    param($M)
+    if (-not $M.People) { return }
+}
+
+function Add-PptxSpendSlide {
+    param($M)
+    if (-not $M.Spend) { return }
+}
+
 function Get-PptxPolicyTone {
     param([string]$Kind)
     switch ($Kind) { 'none' { 'Warning' } 'covered' { 'Pass' } 'acp' { 'Accepted' } default { 'Unavailable' } }
@@ -13617,10 +14023,13 @@ function Write-PptxReport {
     if ($Model.Diff) { [void]$agenda.Add('Since the last run') }
     if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$agenda.Add('Tenant configuration drift') }
     if ($script:ExceptionsLoaded) { [void]$agenda.Add('Accepted risks') }
-    if ($usage) { [void]$agenda.Add('Usage and adoption') }
-    if (@($Model.AgentRisk).Count -gt 0) { [void]$agenda.Add('Agent risk register') }
+    if ($Model.Estate) { [void]$agenda.Add('Estate') }
     if (@($Model.EnvProfile).Count -gt 0) { [void]$agenda.Add('Environment profile') }
+    if (@($Model.AgentRisk).Count -gt 0) { [void]$agenda.Add('Agent risk register') }
+    if ($Model.People) { [void]$agenda.Add('People and access') }
     if ($Model.Policies) { [void]$agenda.Add('Data policies') }
+    if ($Model.Spend) { [void]$agenda.Add('Spend and capacity') }
+    if ($usage) { [void]$agenda.Add('Usage and adoption') }
     foreach ($a in @('Critical and high findings', 'Manual review items', 'How complete is this picture', 'Next steps', 'Appendix')) { [void]$agenda.Add($a) }
     $plan = New-Object System.Collections.ArrayList
     [void]$plan.Add(@('title', { Add-PptxTitleSlide $Model }))
@@ -13634,10 +14043,13 @@ function Write-PptxReport {
     if ($Model.Diff) { [void]$plan.Add(@('since the last run', { Add-PptxChangesSlide $Model })) }
     if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$plan.Add(@('configuration drift', { Add-PptxDriftSlide $Model })) }
     if ($script:ExceptionsLoaded) { [void]$plan.Add(@('accepted risks', { Add-PptxAcceptedSlide })) }
-    if ($usage) { [void]$plan.Add(@('usage', { Add-PptxUsageSlide })) }
-    if (@($Model.AgentRisk).Count -gt 0) { [void]$plan.Add(@('agents', { Add-PptxAgentSlide $Model })) }
+    if ($Model.Estate) { [void]$plan.Add(@('estate', { Add-PptxEstateSlide $Model })) }
     if (@($Model.EnvProfile).Count -gt 0) { [void]$plan.Add(@('environments', { Add-PptxEnvironmentSlide $Model })) }
+    if (@($Model.AgentRisk).Count -gt 0) { [void]$plan.Add(@('agents', { Add-PptxAgentSlide $Model })) }
+    if ($Model.People) { [void]$plan.Add(@('people and access', { Add-PptxPeopleSlide $Model })) }
     if ($Model.Policies) { [void]$plan.Add(@('data policies', { Add-PptxPolicySummarySlide $Model; Add-PptxPolicyListSlide $Model; Add-PptxPolicySetSlide $Model })) }
+    if ($Model.Spend) { [void]$plan.Add(@('spend and capacity', { Add-PptxSpendSlide $Model })) }
+    if ($usage) { [void]$plan.Add(@('usage', { Add-PptxUsageSlide })) }
     [void]$plan.Add(@('critical and high findings', { Add-PptxFindingSlide $Model }))
     [void]$plan.Add(@('manual review items', { Add-PptxManualSlide $Model }))
     [void]$plan.Add(@('data quality', { Add-PptxCoverageSlide $Model }))
