@@ -187,6 +187,10 @@ jobs:
         shell: powershell
         run: .\tools\Test-DataPolicyPage.ps1
 
+      - name: The People and access page, its CSV file, its Word and PowerPoint sections and the Agents and Environments additions behave as expected (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-PeoplePage.ps1
+
       - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-ConsoleExperience.ps1
