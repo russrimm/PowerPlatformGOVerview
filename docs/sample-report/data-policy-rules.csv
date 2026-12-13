@@ -1,0 +1,3 @@
+﻿"Type","Label","Policy","RuleType","Connector","Order","Match","Behavior","Meaning"
+"Advanced connector policy","A1","Prod zone ACP","ACP allowed action","shared_sharepointonline","","GetItem","Allow","With SomeAllowed, only the listed actions are allowed on this connector; every other action, including ones added later, is blocked."
+"Advanced connector policy","A1","Prod zone ACP","ACP allowed action","shared_sharepointonline","","CreateItem","Allow","With SomeAllowed, only the listed actions are allowed on this connector; every other action, including ones added later, is blocked."

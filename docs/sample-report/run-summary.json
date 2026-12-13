@@ -1,0 +1,629 @@
+{
+  "SchemaVersion": 1,
+  "ScriptVersion": "2.3.0",
+  "GeneratedAt": "2026-12-14T10:00:00Z",
+  "Customer": "Contoso Energy",
+  "Tenant": "5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35",
+  "RunBy": "jane.doe@contoso.example",
+  "Redacted": false,
+  "PowerShell": "7.7.1",
+  "Scores": {
+    "Overall": 62,
+    "Band": "Developing",
+    "Capped": false,
+    "Provisional": false,
+    "ScoredChecks": 107,
+    "CriticalGaps": 8
+  },
+  "Gate": {
+    "FailOn": "None",
+    "Enabled": false,
+    "Passed": true,
+    "ExitCode": 0,
+    "OpenGaps": 0,
+    "Critical": 0,
+    "High": 0,
+    "Medium": 0,
+    "Low": 0,
+    "Reason": "",
+    "Findings": []
+  },
+  "Counts": {
+    "Total": 179,
+    "Fail": 21,
+    "Warning": 39,
+    "Pass": 47,
+    "Info": 61,
+    "Unavailable": 8,
+    "Accepted": 3
+  },
+  "Areas": [
+    {
+      "Topic": 1,
+      "Name": "Governance and ownership",
+      "Section": "Foundation",
+      "Score": 50,
+      "Band": "Developing",
+      "Fail": 0,
+      "Warning": 1,
+      "Pass": 0,
+      "Info": 4,
+      "Unavailable": 2,
+      "Accepted": 0
+    },
+    {
+      "Topic": 2,
+      "Name": "Tenant settings and admin access",
+      "Section": "Foundation",
+      "Score": 68,
+      "Band": "Developing",
+      "Fail": 3,
+      "Warning": 3,
+      "Pass": 8,
+      "Info": 5,
+      "Unavailable": 2,
+      "Accepted": 0
+    },
+    {
+      "Topic": 3,
+      "Name": "Environments and Managed Environments",
+      "Section": "Foundation",
+      "Score": 42,
+      "Band": "Developing",
+      "Fail": 2,
+      "Warning": 3,
+      "Pass": 1,
+      "Info": 6,
+      "Unavailable": 0,
+      "Accepted": 1
+    },
+    {
+      "Topic": 4,
+      "Name": "Data policies and connectors",
+      "Section": "Data and identity",
+      "Score": 62,
+      "Band": "Developing",
+      "Fail": 2,
+      "Warning": 2,
+      "Pass": 4,
+      "Info": 3,
+      "Unavailable": 0,
+      "Accepted": 1
+    },
+    {
+      "Topic": 5,
+      "Name": "Identity and authentication",
+      "Section": "Data and identity",
+      "Score": 64,
+      "Band": "Developing",
+      "Fail": 2,
+      "Warning": 1,
+      "Pass": 4,
+      "Info": 1,
+      "Unavailable": 2,
+      "Accepted": 0
+    },
+    {
+      "Topic": 6,
+      "Name": "Dataverse and data protection",
+      "Section": "Data and identity",
+      "Score": 75,
+      "Band": "Established",
+      "Fail": 1,
+      "Warning": 2,
+      "Pass": 5,
+      "Info": 10,
+      "Unavailable": 1,
+      "Accepted": 0
+    },
+    {
+      "Topic": 7,
+      "Name": "Power Apps and Power Pages",
+      "Section": "Build platforms",
+      "Score": 80,
+      "Band": "Established",
+      "Fail": 1,
+      "Warning": 2,
+      "Pass": 7,
+      "Info": 3,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 8,
+      "Name": "Power Automate",
+      "Section": "Build platforms",
+      "Score": 71,
+      "Band": "Developing",
+      "Fail": 2,
+      "Warning": 3,
+      "Pass": 7,
+      "Info": 1,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 9,
+      "Name": "Copilot Studio: configuration and publishing",
+      "Section": "Copilot Studio",
+      "Score": 30,
+      "Band": "At risk",
+      "Fail": 5,
+      "Warning": 4,
+      "Pass": 1,
+      "Info": 6,
+      "Unavailable": 0,
+      "Accepted": 1
+    },
+    {
+      "Topic": 10,
+      "Name": "Copilot Studio: knowledge",
+      "Section": "Copilot Studio",
+      "Score": 67,
+      "Band": "Developing",
+      "Fail": 0,
+      "Warning": 2,
+      "Pass": 1,
+      "Info": 2,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 11,
+      "Name": "Copilot Studio: tools, MCP and autonomy",
+      "Section": "Copilot Studio",
+      "Score": 56,
+      "Band": "Developing",
+      "Fail": 1,
+      "Warning": 5,
+      "Pass": 2,
+      "Info": 2,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 12,
+      "Name": "Responsible AI and quality",
+      "Section": "Copilot Studio",
+      "Score": 50,
+      "Band": "Developing",
+      "Fail": 0,
+      "Warning": 1,
+      "Pass": 0,
+      "Info": 0,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 13,
+      "Name": "ALM and DevOps",
+      "Section": "Operate",
+      "Score": 75,
+      "Band": "Established",
+      "Fail": 0,
+      "Warning": 1,
+      "Pass": 1,
+      "Info": 1,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 14,
+      "Name": "Monitoring and response",
+      "Section": "Operate",
+      "Score": 83,
+      "Band": "Established",
+      "Fail": 0,
+      "Warning": 1,
+      "Pass": 2,
+      "Info": 1,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 15,
+      "Name": "Capacity and cost",
+      "Section": "Operate",
+      "Score": 50,
+      "Band": "Developing",
+      "Fail": 1,
+      "Warning": 2,
+      "Pass": 1,
+      "Info": 6,
+      "Unavailable": 1,
+      "Accepted": 0
+    },
+    {
+      "Topic": 16,
+      "Name": "Compliance and privacy",
+      "Section": "Operate",
+      "Score": 50,
+      "Band": "Developing",
+      "Fail": 1,
+      "Warning": 0,
+      "Pass": 1,
+      "Info": 2,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 17,
+      "Name": "Resilience and lifecycle",
+      "Section": "Operate",
+      "Score": 75,
+      "Band": "Established",
+      "Fail": 0,
+      "Warning": 1,
+      "Pass": 1,
+      "Info": 1,
+      "Unavailable": 0,
+      "Accepted": 0
+    },
+    {
+      "Topic": 18,
+      "Name": "Usage and adoption (highest used, not used)",
+      "Section": "Usage",
+      "Score": 58,
+      "Band": "Developing",
+      "Fail": 0,
+      "Warning": 5,
+      "Pass": 1,
+      "Info": 7,
+      "Unavailable": 0,
+      "Accepted": 0
+    }
+  ],
+  "Kpis": {
+    "Highest Dataverse capacity use %": 124.4,
+    "Highest capacity use: type": "Database",
+    "Highest capacity use: used": 1273856.0,
+    "Highest capacity use: total": 1024000.0,
+    "Highest capacity use: unit": "MB",
+    "Highest capacity use: over entitlement": 249856,
+    "Environments drawing on the credit tenant pool": 6,
+    "Accepted risks": 3,
+    "Environments": 15,
+    "Managed environments %": 57,
+    "Environments in a group %": 40,
+    "Rule-set types configured": 6,
+    "Data policies": 2,
+    "Agents": 50,
+    "Agents (published)": 43,
+    "Agents (not published)": 7,
+    "Agents with an Entra Agent ID": 6,
+    "Unauthenticated agents": 4,
+    "Unauthenticated agents (published)": 4,
+    "Agents shared with entire tenant": 7,
+    "Agents shared with entire tenant (published)": 7,
+    "Agents using maker credentials": 8,
+    "Agents using maker credentials (by agent ID)": 8,
+    "Autonomous agents": 2,
+    "Apps": 205,
+    "Flows": 387,
+    "Unused apps (Advisor, 60d)": 64,
+    "Unused apps (distinct, Advisor 60d)": 64,
+    "Apps in managed environments": 148,
+    "Orphaned assets": 9,
+    "Published agents with no credit use": 10,
+    "Flows with no runs (sample)": 14,
+    "Sites without traffic (30d)": 1,
+    "Sites without traffic (distinct, 30d)": 1,
+    "Makers": 50,
+    "Capacity over entitlement (types)": 1,
+    "Credits consumed (window)": 28507
+  },
+  "Risk": {
+    "Level": "Critical",
+    "UrgentFixes": 15,
+    "HighRiskFixes": 28,
+    "RecommendedFixes": 60,
+    "UrgentOrHighPercent": 72,
+    "NotVerifiedCriticalHigh": 5,
+    "QuickWinsAmongUrgentOrHigh": 18
+  },
+  "Drift": {
+    "EarlierRuns": 2,
+    "FirstRun": "2026-10-15 10:00 UTC",
+    "PreviousRun": "2026-11-14 10:00 UTC",
+    "ControlsGotWorse": 1,
+    "ControlsImproved": 5,
+    "ConfigurationChanges": 6,
+    "EnvironmentChanges": 6,
+    "AgentChanges": 3,
+    "CoverageChanged": false
+  },
+  "Exceptions": {
+    "File": "exceptions.csv",
+    "Rows": 4,
+    "Active": 2,
+    "ExpiringSoon": 1,
+    "Expired": 1,
+    "Invalid": 0,
+    "NoOpenFinding": 0,
+    "AcceptedFindings": 3
+  },
+  "PolicyInventory": {
+    "DataPolicies": 2,
+    "AdvancedConnectorPolicies": 2,
+    "Environments": 15,
+    "EnvironmentsCovered": 13,
+    "EnvironmentsWithNoPolicy": 2,
+    "PolicySets": 5,
+    "ConnectorsListed": 17,
+    "DataPoliciesRead": "Read",
+    "AdvancedConnectorPoliciesRead": "Read",
+    "Files": [
+      "data-policies.csv",
+      "data-policy-connectors.csv",
+      "data-policy-rules.csv",
+      "data-policy-assignments.csv",
+      "environment-effective-policies.csv",
+      "data-policy-effective-connectors.csv"
+    ]
+  },
+  "Limitations": [
+    {
+      "Area": "Dataverse",
+      "Text": "The application user and column security reads were refused in 9 of 13 Dataverse environments (HTTP 403): the signed-in user holds no security role there. Findings 5.4 and 6.3 are Not verified."
+    },
+    {
+      "Area": "Usage",
+      "Text": "Flow run history was read for 100 of 362 cloud flows (-FlowRunSampleLimit 100; most recently modified first)."
+    },
+    {
+      "Area": "Usage",
+      "Text": "Copilot credit consumption was read from the Copilot Credit usage report (public preview) because the entitlement insight call was refused (HTTP 403). It covers the complete UTC days from 2026-11-15 to 2026-12-13 and counts billed plus non-billed credits."
+    }
+  ],
+  "Api": {
+    "Total": 133,
+    "Ok": 111,
+    "Failed": 22
+  },
+  "CoverageGaps": [
+    {
+      "Rank": 1,
+      "Service": "Microsoft Graph",
+      "Cause": "Permission denied (403)",
+      "Findings": 5,
+      "CheckIds": [
+        "1.7",
+        "2.3",
+        "15.2"
+      ],
+      "WhatToDo": "Needs directory read rights (for example Global Reader). The Microsoft 365 Copilot checks also need Copilot-specific delegated permissions that the default sign-in client may not carry (see -ClientId). Use -SkipM365Copilot to skip only those, or -SkipEntra to skip all Graph checks."
+    },
+    {
+      "Rank": 2,
+      "Service": "Dataverse (per environment)",
+      "Cause": "Permission denied (403)",
+      "Findings": 3,
+      "CheckIds": [
+        "5.4",
+        "6.3"
+      ],
+      "WhatToDo": "Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments."
+    },
+    {
+      "Rank": 3,
+      "Service": "Scan limit",
+      "Cause": "Capped by -FlowRunSampleLimit 100: Flow run history covered 100 of 362 cloud flows",
+      "Findings": 2,
+      "CheckIds": [
+        "18.4",
+        "18.5"
+      ],
+      "WhatToDo": "To read more of them, raise -FlowRunSampleLimit (each flow is one call)."
+    }
+  ],
+  "Coverage": [
+    {
+      "Key": "dataverse",
+      "Step": "Dataverse checks",
+      "Unit": "environment",
+      "Scanned": 13,
+      "Total": 13,
+      "Cap": 0,
+      "Parameter": "MaxDataverseEnvironments",
+      "Truncated": false,
+      "WhatToDo": ""
+    },
+    {
+      "Key": "app-sharing",
+      "Step": "App sharing counts",
+      "Unit": "environment",
+      "Scanned": 13,
+      "Total": 13,
+      "Cap": 0,
+      "Parameter": "MaxAppSharingEnvironments",
+      "Truncated": false,
+      "WhatToDo": ""
+    },
+    {
+      "Key": "credit-entitlements",
+      "Step": "Copilot credit entitlements",
+      "Unit": "environment",
+      "Scanned": 13,
+      "Total": 13,
+      "Cap": 0,
+      "Parameter": "MaxEntitlementEnvironments",
+      "Truncated": false,
+      "WhatToDo": ""
+    },
+    {
+      "Key": "environment-settings",
+      "Step": "Environment settings",
+      "Unit": "environment",
+      "Scanned": 13,
+      "Total": 13,
+      "Cap": 0,
+      "Parameter": "MaxEnvironmentSettingsCalls",
+      "Truncated": false,
+      "WhatToDo": ""
+    },
+    {
+      "Key": "flow-runs",
+      "Step": "Flow run history",
+      "Unit": "cloud flow",
+      "Scanned": 100,
+      "Total": 362,
+      "Cap": 100,
+      "Parameter": "FlowRunSampleLimit",
+      "Truncated": true,
+      "WhatToDo": "To read more of them, raise -FlowRunSampleLimit (each flow is one call)."
+    }
+  ],
+  "ReportFiles": [
+    "report.html",
+    "executive-overview.html",
+    "drift-report.html",
+    "report.docx",
+    "report.pptx",
+    "asset-register.csv",
+    "makers.csv",
+    "connector-usage.csv",
+    "capacity.csv",
+    "credit-consumption.csv",
+    "environment-entitlements.csv",
+    "licenses.csv",
+    "billing-policies.csv",
+    "privileged-access.csv",
+    "important-dates.csv",
+    "decisions.csv"
+  ],
+  "Parameters": {
+    "AuthMethod": "DeviceCode",
+    "Format": [
+      "Html",
+      "Docx",
+      "Pptx"
+    ],
+    "ApiTimeoutSec": 300,
+    "FailOn": "None",
+    "UsageLookbackDays": 30,
+    "TopN": 15,
+    "StaleDays": 365,
+    "EvidenceRowLimit": 500,
+    "MaxDataverseEnvironments": 0,
+    "MaxEnvironmentSettingsCalls": 0,
+    "MaxAgentComponentsPerEnvironment": 2000,
+    "MaxFlowDefinitionsPerEnvironment": 300,
+    "MaxTeamsPerEnvironment": 500,
+    "MaxEntitlementEnvironments": 0,
+    "FlowRunSampleLimit": 100,
+    "MaxAppSharingEnvironments": 0,
+    "DefaultEnvironmentAssetWarnThreshold": 25,
+    "DeveloperEnvironmentDeadline": "2026-12-15",
+    "SkipLegacyApis": false,
+    "SkipEntra": false,
+    "SkipM365Copilot": false,
+    "UseAdminModules": false,
+    "SkipDataverse": false,
+    "SkipUsage": false,
+    "SkipDeepScan": false,
+    "SkipHandoff": false,
+    "ChecklistSource": "Built into the script",
+    "PowerPlatformApiHost": "api.powerplatform.com",
+    "BapApiHost": "api.bap.microsoft.com",
+    "GraphHost": "graph.microsoft.com",
+    "ExceptionsFile": "exceptions.csv",
+    "Profile": "Standard"
+  },
+  "Outcome": {
+    "Class": "INCOMPLETE",
+    "Reasons": [
+      "5 Critical or High checks could not be verified",
+      "a scan limit cut 1 step short"
+    ]
+  },
+  "Estate": {
+    "Environments": 15,
+    "Makers": 50,
+    "Assets": {
+      "Total": 645,
+      "Apps": 205,
+      "Flows": 387,
+      "Agents": 50,
+      "Sites": 3,
+      "WithFlags": 240,
+      "WithoutOwner": 12
+    },
+    "ConnectorsInUse": {
+      "Total": 26,
+      "Standard": 17,
+      "Premium": 6,
+      "Custom": 3,
+      "Deprecated": 3
+    },
+    "InventoryRead": {
+      "Apps": "Read",
+      "Flows": "Read",
+      "Agents": "Read",
+      "Sites": "Read"
+    },
+    "OwnerLookup": "Read",
+    "ConnectorCatalogRead": true,
+    "DataPoliciesRead": true,
+    "AssetsOnPage": 500,
+    "Files": [
+      "asset-register.csv",
+      "makers.csv",
+      "connector-usage.csv"
+    ]
+  },
+  "Spend": {
+    "CapacityTypes": 4,
+    "CapacityTypesOverEntitlement": 1,
+    "CapacityTypesNeedingAction": 1,
+    "HighestStorageType": "Database",
+    "HighestStoragePercent": 124.4,
+    "EnvironmentsReadForEntitlements": 13,
+    "DataverseEnvironments": 13,
+    "EnvironmentsInCreditOverage": 3,
+    "CreditsConsumed": 28507,
+    "CreditsBilled": 14424,
+    "CreditsNotBilled": 14083,
+    "CreditSource": "Copilot Credit usage report (public preview)",
+    "CreditsFrom": "2026-11-15",
+    "CreditsTo": "2026-12-13",
+    "LicenseSkus": 14,
+    "CopilotSeatsPurchased": 500,
+    "CopilotSeatsAssigned": 420,
+    "BillingPolicies": 2,
+    "EnvironmentsOnPayAsYouGo": 3,
+    "SpendingPolicies": 3,
+    "Files": [
+      "capacity.csv",
+      "credit-consumption.csv",
+      "environment-entitlements.csv",
+      "licenses.csv",
+      "billing-policies.csv"
+    ]
+  },
+  "People": {
+    "PrivilegedPeople": 32,
+    "TenantWidePeople": 8,
+    "EnvironmentLevelPeople": 29,
+    "PeopleInBoth": 5,
+    "PrivilegedGuests": 2,
+    "ApplicationUsers": 1,
+    "TeamsAndGroups": 5,
+    "StandingEntraAssignments": 8,
+    "EligibleEntraAccounts": 4,
+    "EnvironmentsOverFiveSystemAdministrators": 4,
+    "EnvironmentsOverTenSystemAdministrators": 0,
+    "Rows": 177,
+    "Sources": {
+      "Entra admin roles: standing assignments": "Read",
+      "Entra admin roles: PIM eligible assignments": "Read",
+      "System Administrators in each environment": "Read",
+      "Maker and customizer roles in each environment": "Read",
+      "Application users and their roles": "Not read",
+      "Who can read conversation transcripts": "Read",
+      "Teams that hold an admin, build or transcript role": "Read"
+    },
+    "Files": [
+      "privileged-access.csv"
+    ]
+  }
+}

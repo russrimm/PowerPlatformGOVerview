@@ -1,0 +1,4 @@
+﻿"Row","Id","Title","State","Owner","Expires","Notes"
+"2","3.1","Default environment hardening","Expiring soon","priya.nair@contoso.example","2026-12-31","Expires in 17 day(s)"
+"3","4.6","HTTP connector blocked or endpoint-filtered","Active","elena.petrova@contoso.example","2027-02-28","Review due: last approved or reviewed on 2026-08-20"
+"4","7.4","Apps not modified for over 365 days","Expired","sofia.rossi@contoso.example","2026-11-30","Expired on 2026-11-30; the finding is open again; Review due: last approved or reviewed on 2026-08-03"

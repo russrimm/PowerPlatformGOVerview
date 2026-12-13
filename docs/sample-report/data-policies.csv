@@ -1,0 +1,5 @@
+﻿"Type","Label","Policy","PolicyId","Scope","ScopeValue","EnvironmentsListed","EnvironmentsCovered","DefaultGroup","Business","NonBusiness","Blocked","ConnectorsAllowed","ConnectorsWithActionLimits","CustomConnectorUrlRules","EndpointRules","ActionRules","OtherRuleSets","CreatedBy","Created","ModifiedBy","Modified"
+"Data policy","P1","Tenant baseline","pol-tenantbaseline","All except selected","ExceptEnvironments","2","13","Non-business","9","5","3","","","0","0","0","","","","",""
+"Data policy","P2","Default environment lockdown","pol-defaultenvironmentlockdown","Selected environments","OnlyEnvironments","1","1","Blocked","5","0","0","","","0","0","0","","","","",""
+"Advanced connector policy","A1","Prod zone ACP","acp-1","Assigned to environment group","","1","5","Blocked (default-deny)","","","","12","1","","","","","","","","2026-02-02 00:00 UTC"
+"Advanced connector policy","A2","Finance ACP","acp-2","Assigned to environment group","","1","1","Blocked (default-deny)","","","","9","0","","","","","","","","2026-02-02 00:00 UTC"

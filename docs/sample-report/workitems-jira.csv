@@ -1,0 +1,817 @@
+﻿"Summary","Issue Type","Priority","Description","Labels","Labels","Labels","Labels"
+"PPCS 2.1: Global Administrator: active members","Task","Highest","Severity: Critical (Fail)  |  Check: 2.1  |  Area: Tenant settings and admin access
+
+What we found: 7 active user assignment(s) (threshold 5); eligible (PIM) assignments: 2
+
+Recommended action: Reduce standing assignments; use Environment Admin or System Administrator where possible and make the rest PIM-eligible.
+
+Why: Standing admin accounts are the highest-value targets in the tenant, so fewer of them means less damage if one is compromised.
+
+Suggested owner: Entra / identity admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Use service admin roles to manage your tenant: https://learn.microsoft.com/en-us/power-platform/admin/use-service-admin-role-manage-tenant
+- Use Entra Privileged Identity Management in the admin center: https://learn.microsoft.com/en-us/power-platform/admin/manage-high-privileged-admin-roles
+- Best practices for Microsoft Entra roles: https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/best-practices","PPCS","Severity-Critical","Owner-Entra-identity-admin","Effort-Policy-or-process-change"
+"PPCS 3.5: Unmanaged developer environments (deprecation)","Task","Highest","Severity: Critical (Fail)  |  Check: 3.5  |  Area: Environments and Managed Environments
+
+What we found: 2 unmanaged developer environment(s); Microsoft documents a 15 Dec 2026 deadline (1 day from today)
+
+Recommended action: Enable Managed Environments on developer environments you want to keep, or delete them. Confirm the latest date on Microsoft Learn (Managed environments overview).
+
+Why: Microsoft documents a deprecation for unmanaged developer environments, so ones you want to keep need a plan before the deadline.
+
+Suggested owner: Environment admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Managed Environments overview: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-overview
+- Enable Managed Environments: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-enable
+- Develop a tenant environment strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy","PPCS","Severity-Critical","Owner-Environment-admin","Effort-Policy-or-process-change"
+"PPCS 4.7: Unauthenticated agent chat connector blocked by a tenant-scoped policy","Task","Highest","Severity: Critical (Fail)  |  Check: 4.7  |  Area: Data policies and connectors
+
+What we found: Not blocked by Tenant baseline
+
+Recommended action: Block ""Chat without Microsoft Entra ID authentication in Copilot Studio"" in a data policy so agents must authenticate users.
+
+Why: The unauthenticated chat connector lets agents answer anyone who finds them, and blocking it enforces sign-in tenant-wide.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Configure data policies for agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-data-loss-prevention
+- Connector classification: https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification
+- Data policies: https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention","PPCS","Severity-Critical","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 5.1: Conditional Access requires MFA for all apps or targets Power Platform","Task","Highest","Severity: Critical (Fail)  |  Check: 5.1  |  Area: Identity and authentication
+
+What we found: No enabled policy requires MFA for all users on all apps or on Power Platform apps (2 enabled policies target some users)
+
+Recommended action: Create Conditional Access policies (MFA, compliant device) covering makers, admins and agent end users. If MFA policies exist only for selected users or roles, extend them to all users or document who is intentionally excluded.
+
+Why: MFA and Conditional Access protect makers, admins and agent users from stolen or phished credentials.
+
+Suggested owner: Entra / identity admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Microsoft Entra Conditional Access overview: https://learn.microsoft.com/en-us/entra/identity/conditional-access/overview
+- Conditional Access templates: https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-conditional-access-policy-common
+- Power Platform security overview: https://learn.microsoft.com/en-us/power-platform/admin/security/security-overview","PPCS","Severity-Critical","Owner-Entra-identity-admin","Effort-Policy-or-process-change"
+"PPCS 8.2: Flows started by an HTTP request trigger","Task","Highest","Severity: Critical (Fail)  |  Check: 8.2  |  Area: Power Automate
+
+What we found: 19 HTTP-triggered flows: 7 set to Anyone, 12 restricted
+
+Recommended action: Set Who can trigger the flow? to Any user in my tenant or Specific users in my tenant on each flow, validate the input and treat the URL as a secret; review flows set to Anyone first.
+
+Why: A flow started by an HTTP request can be called by anyone who has the URL, so access and input need to be restricted.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Add OAuth authentication for HTTP request triggers: https://learn.microsoft.com/en-us/power-automate/oauth-authentication
+- Secure data used in cloud flows: https://learn.microsoft.com/en-us/power-automate/guidance/coding-guidelines/use-secure-inputs-outputs-triggers","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 9.1: Agents configured with No authentication","Task","Highest","Severity: Critical (Fail)  |  Check: 9.1  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 4 of 50 agents have no authentication (all published)
+
+Recommended action: Switch to Authenticate with Microsoft or manual Entra ID, and block the unauthenticated chat connector in a data policy.
+
+Why: Agents without authentication answer anyone, so they must not be able to reach internal knowledge or actions.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Configure user authentication: https://learn.microsoft.com/en-us/microsoft-copilot-studio/configuration-end-user-authentication
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 9.3: Unauthenticated agents on open channels","Task","Highest","Severity: Critical (Fail)  |  Check: 9.3  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 4 published agents have no authentication and an open channel
+
+Recommended action: Highest priority: require authentication or unpublish these agents.
+
+Why: Open and website channels expose agents to the internet, where an unauthenticated agent can leak data or be abused.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Publish and deploy your agent: key concepts: https://learn.microsoft.com/en-us/microsoft-copilot-studio/publication-fundamentals-publish-channels
+- Configure web and Direct Line channel security: https://learn.microsoft.com/en-us/microsoft-copilot-studio/configure-web-security
+- Configure user authentication: https://learn.microsoft.com/en-us/microsoft-copilot-studio/configuration-end-user-authentication","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 11.3: Write-like tool operations running as the maker","Task","Highest","Severity: Critical (Fail)  |  Check: 11.3  |  Area: Copilot Studio: tools, MCP and autonomy
+
+What we found: 9 write-like operations run as the maker, in 8 agents
+
+Recommended action: Require end-user credentials or user confirmation for these actions; confirm the maker account is least privilege.
+
+Why: Write-like actions that run as the maker or without user consent can change data without the user approving it.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Add tools to custom agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent
+- Configure data policies for agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-data-loss-prevention
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 6.1: Interactive System Administrators per environment","Task","Highest","Severity: Critical (Warning)  |  Check: 6.1  |  Area: Dataverse and data protection
+
+What we found: Most System Administrators: 9 in Contoso Production; {sysadmin.over5} environments above 5
+
+Recommended action: Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.
+
+Why: Many System Administrators means many people who can read all data and change security, so least privilege reduces risk.
+
+Suggested owner: Environment admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Security roles for Dataverse: https://learn.microsoft.com/en-us/power-platform/admin/database-security
+- Power Platform security overview: https://learn.microsoft.com/en-us/power-platform/admin/security/security-overview","PPCS","Severity-Critical","Owner-Environment-admin","Effort-Policy-or-process-change"
+"PPCS 7.9: Power Pages sites allowing anonymous access","Task","Highest","Severity: Critical (Warning)  |  Check: 7.9  |  Area: Power Apps and Power Pages
+
+What we found: 2 of 3 production sites allow anonymous access (Customer Outage Portal, Vendor Portal)
+
+Recommended action: Review table permissions, web roles and form/list exposure on every anonymous site; enable WAF for production sites.
+
+Why: Anonymous Power Pages sites are exposed to the internet, so site visibility and table permissions must be deliberate.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Pages security: https://learn.microsoft.com/en-us/power-pages/security/power-pages-security
+- Site visibility in Power Pages: https://learn.microsoft.com/en-us/power-pages/security/site-visibility
+- Power Pages security best practices: https://learn.microsoft.com/en-us/power-pages/security/security-best-practices","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 9.2: Agents published to external or open-web channels","Task","Highest","Severity: Critical (Warning)  |  Check: 9.2  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 7 published agents are on open channels (Direct Line, Demo website)
+
+Recommended action: Confirm each web/external agent requires authentication, uses secured web channel access and is intentionally public.
+
+Why: Open and website channels expose agents to the internet, where an unauthenticated agent can leak data or be abused.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Publish and deploy your agent: key concepts: https://learn.microsoft.com/en-us/microsoft-copilot-studio/publication-fundamentals-publish-channels
+- Configure web and Direct Line channel security: https://learn.microsoft.com/en-us/microsoft-copilot-studio/configure-web-security
+- Configure user authentication: https://learn.microsoft.com/en-us/microsoft-copilot-studio/configuration-end-user-authentication","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 11.2: Agent tools using maker-provided credentials","Task","Highest","Severity: Critical (Warning)  |  Check: 11.2  |  Area: Copilot Studio: tools, MCP and autonomy
+
+What we found: 8 agents have tool operations that run with the maker's connection
+
+Recommended action: Move tools to end-user credentials (PPAC > environment/group > Control maker credential options) or document each exception. Note: enforcing end-user credentials breaks scheduled/autonomous agents.
+
+Why: A tool that runs as the maker gives every user of the agent the maker's access, which breaks least privilege.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Add tools to custom agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent
+- Configure data policies for agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-data-loss-prevention
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 11.3: Write-like tools available ""Anytime"" without end-user consent","Task","Highest","Severity: Critical (Warning)  |  Check: 11.3  |  Area: Copilot Studio: tools, MCP and autonomy
+
+What we found: 9 write-like operations can run Anytime without end-user consent
+
+Recommended action: Set whenCanBeUsed to specific topics or add confirmation for impactful actions.
+
+Why: Write-like actions that run as the maker or without user consent can change data without the user approving it.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Add tools to custom agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent
+- Configure data policies for agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-data-loss-prevention
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 11.4: Autonomous agents (external triggers)","Task","Highest","Severity: Critical (Warning)  |  Check: 11.4  |  Area: Copilot Studio: tools, MCP and autonomy
+
+What we found: 2 agents run on event triggers; none uses maker-credential tools
+
+Recommended action: Give autonomous agents a reviewed service identity, least-privilege tools, volume limits and monitoring; avoid maker credentials with broad access.
+
+Why: Autonomous agents act without a person present, so they need a reviewed identity, limits and monitoring.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Event trigger overview: https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-triggers-about
+- Add tools to custom agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Critical","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 14.1: Copilot Studio conversation audit logging enabled","Task","Highest","Severity: Critical (Warning)  |  Check: 14.1  |  Area: Monitoring and response
+
+What we found: Conversation audit logging is off in 3 of 13 Dataverse environments (not production)
+
+Recommended action: Enable conversation audit logging (environment management settings) so agent conversations reach Purview audit.
+
+Why: Conversation audit logging records what agents said and did, which investigations and compliance reviews depend on.
+
+Suggested owner: Security and compliance  |  Effort: Quick win
+
+Microsoft Learn:
+- View admin activity logs in Microsoft Purview: https://learn.microsoft.com/en-us/power-platform/admin/activity-logging-auditing/activity-logs-power-platform-admin
+- Control transcript access and retention: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-transcript-controls
+- Monitor agent performance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/analytics-overview","PPCS","Severity-Critical","Owner-Security-and-compliance","Effort-Quick-win"
+"PPCS 2.4: Environment creation limited to admins","Task","High","Severity: High (Fail)  |  Check: 2.4  |  Area: Tenant settings and admin access
+
+What we found: Any user can create production and sandbox environments
+
+Recommended action: Set ""Who can create production and sandbox environments"" to Only specific admins in PPAC > Settings.
+
+Why: Uncontrolled environment creation produces sprawl outside data policies, ownership and monitoring.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Control who can create and manage environments: https://learn.microsoft.com/en-us/power-platform/admin/control-environment-creation
+- Tenant settings: https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings
+- Develop a tenant environment strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 2.5: Tenant isolation enabled","Task","High","Severity: High (Fail)  |  Check: 2.5  |  Area: Tenant settings and admin access
+
+What we found: Tenant isolation is off: connectors can reach other tenants
+
+Recommended action: Turn on tenant isolation and allow-list only required tenants (PPAC > Security > Identity and access).
+
+Why: Without tenant isolation, connectors can move data to and from other tenants outside your control.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Restrict cross-tenant inbound and outbound access: https://learn.microsoft.com/en-us/power-platform/admin/cross-tenant-restrictions
+- Tenant settings: https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 3.8: Dataverse environments restricted to a security group","Task","High","Severity: High (Fail)  |  Check: 3.8  |  Area: Environments and Managed Environments
+
+What we found: 5 of 13 Dataverse environments have no security group (including a sandbox)
+
+Recommended action: Associate an Entra security group with each Dataverse environment so only licensed, intended users can enter.
+
+Why: A security group limits who can enter a Dataverse environment, so access is intentional rather than tenant-wide.
+
+Suggested owner: Environment admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Power Platform environments overview: https://learn.microsoft.com/en-us/power-platform/admin/environments-overview
+- Control who can create and manage environments: https://learn.microsoft.com/en-us/power-platform/admin/control-environment-creation
+- Develop a tenant environment strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy","PPCS","Severity-High","Owner-Environment-admin","Effort-Quick-win"
+"PPCS 5.8: Orphaned assets (owner deleted or disabled)","Task","High","Severity: High (Fail)  |  Check: 5.8  |  Area: Identity and authentication
+
+What we found: 9 of 645 assets have a deleted or disabled owner; 12 assets report no owner
+
+Recommended action: Reassign ownership (PPAC, Reassign Copilot Agent API, or admin cmdlets) and add a leaver step to offboarding.
+
+Why: Assets owned by deleted or disabled people have no one accountable and often keep running with stale connections.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory
+- Power Platform inventory API: https://learn.microsoft.com/en-us/power-platform/admin/inventory-api
+- Quarantine agents with the Power Platform API: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-api-quarantine","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 6.4: Dataverse auditing enabled","Task","High","Severity: High (Fail)  |  Check: 6.4  |  Area: Dataverse and data protection
+
+What we found: Auditing is off in 2 of 13 Dataverse environments
+
+Recommended action: Turn on auditing and define retention (environment Settings > Audit settings).
+
+Why: Auditing is the evidence trail for who accessed or changed data, and it has to be on before an incident happens.
+
+Suggested owner: Security and compliance  |  Effort: Quick win
+
+Microsoft Learn:
+- Manage Dataverse auditing: https://learn.microsoft.com/en-us/power-platform/admin/manage-dataverse-auditing
+- View admin activity logs in Microsoft Purview: https://learn.microsoft.com/en-us/power-platform/admin/activity-logging-auditing/activity-logs-power-platform-admin","PPCS","Severity-High","Owner-Security-and-compliance","Effort-Quick-win"
+"PPCS 8.1: Orphaned flows (owner deleted or disabled)","Task","High","Severity: High (Fail)  |  Check: 8.1  |  Area: Power Automate
+
+What we found: 3 of 387 flows have a deleted or disabled owner; 12 assets report no owner
+
+Recommended action: Reassign ownership (PPAC, Reassign Copilot Agent API, or admin cmdlets) and add a leaver step to offboarding.
+
+Why: Flows owned by deleted or disabled accounts can fail or keep running with no one accountable.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory
+- Secure the default environment: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/secure-default-environment","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 9.4: Agent sharing scope","Task","High","Severity: High (Fail)  |  Check: 9.4  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 7 agents are shared with the entire tenant
+
+Recommended action: Share by security group, reduce co-authors, and require review for tenant-wide sharing (Sharing and CopilotAuth rules in environment groups).
+
+Why: Sharing an agent tenant-wide puts it in front of every user, guests included.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Share agents with other users: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-share-bots
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 9.7: Agents making HTTP requests from topics","Task","High","Severity: High (Fail)  |  Check: 9.7  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 1 agent builds the URL of an HTTP request at run time; 4 more use fixed URLs
+
+Recommended action: Allow-list endpoints with connector endpoint filtering or block the HTTP connector; avoid URLs built from user input.
+
+Why: HTTP requests from topics send data to external endpoints that data policies may not govern.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Configure data policies for agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-data-loss-prevention
+- Connector endpoint filtering: https://learn.microsoft.com/en-us/power-platform/admin/connector-endpoint-filtering
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 2.5: Cross-tenant connections observed","Task","High","Severity: High (Warning)  |  Check: 2.5  |  Area: Tenant settings and admin access
+
+What we found: 2 cross-tenant connections in the latest report (3 outbound, 1 inbound)
+
+Recommended action: Review each tenant; if not required, enable tenant isolation and block it.
+
+Why: Without tenant isolation, connectors can move data to and from other tenants outside your control.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Restrict cross-tenant inbound and outbound access: https://learn.microsoft.com/en-us/power-platform/admin/cross-tenant-restrictions
+- Tenant settings: https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 3.3: Makers and customizers holding build roles in production","Task","High","Severity: High (Warning)  |  Check: 3.3  |  Area: Environments and Managed Environments
+
+What we found: 14 people hold Environment Maker or System Customizer in 7 production environments
+
+Recommended action: Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.
+
+Why: Build roles in production let people change live apps outside change control; makers should build in development and deploy through pipelines.
+
+Suggested owner: Environment admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Security roles for Dataverse: https://learn.microsoft.com/en-us/power-platform/admin/database-security
+- Solution concepts for ALM: https://learn.microsoft.com/en-us/power-platform/alm/solution-concepts-alm
+- Pipelines in Power Platform: https://learn.microsoft.com/en-us/power-platform/alm/pipelines","PPCS","Severity-High","Owner-Environment-admin","Effort-Policy-or-process-change"
+"PPCS 4.3: Default group for new connectors: Tenant baseline","Task","High","Severity: High (Warning)  |  Check: 4.3  |  Area: Data policies and connectors
+
+What we found: Default group = General
+
+Recommended action: Set the default group to Blocked (at least for the default-environment policy) so new connectors stay unusable until reviewed.
+
+Why: The default group decides how every new connector is treated, and Blocked or Non-business is the safer default.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Data policies: https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention
+- Implement a data policy strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/dlp-strategy
+- Connector classification: https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 4.4: Environments with no effective data policy","Task","High","Severity: High (Warning)  |  Check: 4.4  |  Area: Data policies and connectors
+
+What we found: 2 developer or trial environments are covered by no data policy
+
+Recommended action: Cover every environment with a data policy: add the listed environments to a policy, or remove them from the exclusions of a tenant-wide policy. A policy for all environments except a short, reviewed list is the usual baseline.
+
+Why: An environment that no data policy covers has no connector classification or blocking, so makers there can combine any connectors and send business data to any service.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Implement a data policy strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/dlp-strategy
+- Manage data policies: https://learn.microsoft.com/en-us/power-platform/admin/prevent-data-loss
+- Data policies: https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 6.2: Teams that hold administrator or build roles","Task","High","Severity: High (Warning)  |  Check: 6.2  |  Area: Dataverse and data protection
+
+What we found: 5 teams hold an administrator or build role (1 is a default team)
+
+Recommended action: Remove the administrator or build role from the default team and from teams that include guests. Give these roles to named teams with a small, reviewed membership and keep guest accounts out of them.
+
+Why: A role given to a team reaches every member, so an administrator or build role on a default team or on a team with guests grants far more access than it appears to.
+
+Suggested owner: Environment admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Manage group teams: https://learn.microsoft.com/en-us/power-platform/admin/manage-group-teams
+- Teams in Dataverse: https://learn.microsoft.com/en-us/power-platform/admin/manage-teams
+- Security roles and privileges for Dataverse: https://learn.microsoft.com/en-us/power-platform/admin/security-roles-privileges","PPCS","Severity-High","Owner-Environment-admin","Effort-Policy-or-process-change"
+"PPCS 8.1: Flows living in the default environment","Task","High","Severity: High (Warning)  |  Check: 8.1  |  Area: Power Automate
+
+What we found: 37 of 387 flows live in the default environment
+
+Recommended action: Move business-critical flows to solution-aware production environments with service identities.
+
+Why: Business-critical flows in the default environment lack ownership, isolation and lifecycle control.
+
+Suggested owner: Maker or asset owner  |  Effort: Project
+
+Microsoft Learn:
+- Secure the default environment: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/secure-default-environment
+- Develop a tenant environment strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Project"
+"PPCS 8.6: Apps and flows using external-service connectors","Task","High","Severity: High (Warning)  |  Check: 8.6  |  Area: Power Automate
+
+What we found: 33 apps and flows use external-service connectors (for example Gmail, Dropbox and SMTP)
+
+Recommended action: Review the data leaving the tenant through these connectors and confirm they are allowed by data policy.
+
+Why: Flows and apps that send data to external services can move business data outside approved boundaries.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Implement a data policy strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/dlp-strategy
+- Connector endpoint filtering: https://learn.microsoft.com/en-us/power-platform/admin/connector-endpoint-filtering
+- Connector classification: https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 8.6: Flows calling external (non-Microsoft) hosts","Task","High","Severity: High (Warning)  |  Check: 8.6  |  Area: Power Automate
+
+What we found: 13 flows call 9 external hosts (heuristic)
+
+Recommended action: Confirm each destination is approved and covered by connector endpoint filtering.
+
+Why: Flows and apps that send data to external services can move business data outside approved boundaries.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Implement a data policy strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/dlp-strategy
+- Connector endpoint filtering: https://learn.microsoft.com/en-us/power-platform/admin/connector-endpoint-filtering
+- Connector classification: https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 9.1: Agents reachable from other Microsoft Entra tenants (multitenant access)","Task","High","Severity: High (Warning)  |  Check: 9.1  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 1 agent allows access from other tenants (Meter Reading Support)
+
+Recommended action: Confirm each of these agents is meant to be used from other Microsoft Entra tenants and turn multitenant mode off where it is not. Turning on tenant isolation (PPAC > Security > Identity and access) also blocks multitenant use.
+
+Why: An agent open to other Microsoft Entra tenants can be used by people outside your organization, so each one should be a deliberate choice.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Multitenant mode in Copilot Studio (preview): https://learn.microsoft.com/en-us/microsoft-copilot-studio/multi-tenant-overview
+- Restrict cross-tenant inbound and outbound access: https://learn.microsoft.com/en-us/power-platform/admin/cross-tenant-restrictions
+- Configure user authentication: https://learn.microsoft.com/en-us/microsoft-copilot-studio/configuration-end-user-authentication","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 9.6: Environment group rule: GenerativeAISettings","Task","High","Severity: High (Warning)  |  Check: 9.6  |  Area: Copilot Studio: configuration and publishing
+
+What we found: No rule set of this type
+
+Recommended action: Configure the GenerativeAISettings rule on environment groups; it controls generative AI features in Copilot Studio.
+
+Why: Environment group rules for Copilot settings enforce one standard for agent behavior.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Rules for environment groups: https://learn.microsoft.com/en-us/power-platform/admin/environment-groups-rules
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 10.5: Agents with web search enabled as a knowledge source","Task","High","Severity: High (Warning)  |  Check: 10.5  |  Area: Copilot Studio: knowledge
+
+What we found: 5 agents have web search enabled
+
+Recommended action: Limit public-web grounding to approved sites with endpoint filtering and disable it where agents handle internal data.
+
+Why: Public websites and web search let agents answer from content nobody on your side has vetted.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Add a public website as a knowledge source: https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-add-public-website
+- Knowledge sources summary: https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-copilot-studio","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 10.5: Agents grounded on public websites","Task","High","Severity: High (Warning)  |  Check: 10.5  |  Area: Copilot Studio: knowledge
+
+What we found: 8 agents reference public websites
+
+Recommended action: Limit public grounding to approved domains with endpoint filtering and confirm answers are acceptable for the audience.
+
+Why: Public websites and web search let agents answer from content nobody on your side has vetted.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Add a public website as a knowledge source: https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-add-public-website
+- Knowledge sources summary: https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-copilot-studio","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 11.5: Agents invoking MCP or external agent actions","Task","High","Severity: High (Warning)  |  Check: 11.5  |  Area: Copilot Studio: tools, MCP and autonomy
+
+What we found: 1 agent invokes an MCP server (Field Safety Advisor)
+
+Recommended action: Confirm each MCP server is approved, owned and authenticated; blocking Power Platform connectors by data policy also blocks MCP tools.
+
+Why: MCP servers and external agents extend an agent's reach into systems you may not control.
+
+Suggested owner: Security and compliance  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Connect an agent to an MCP server: https://learn.microsoft.com/en-us/microsoft-copilot-studio/mcp-add-existing-server-to-agent
+- Add other agents overview: https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-add-other-agents
+- Add tools to custom agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent","PPCS","Severity-High","Owner-Security-and-compliance","Effort-Policy-or-process-change"
+"PPCS 13.1: Agents delivered in managed solutions (preview field)","Task","High","Severity: High (Warning)  |  Check: 13.1  |  Area: ALM and DevOps
+
+What we found: 7 of 50 agents report that they are not in a managed solution (preview field)
+
+Recommended action: Package production agents in solutions and deploy through pipelines.
+
+Why: Managed solutions deployed through pipelines give repeatable, reviewable releases instead of untracked changes in production.
+
+Suggested owner: Maker or asset owner  |  Effort: Project
+
+Microsoft Learn:
+- Create and manage custom solutions: https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-solutions-overview
+- Solution concepts for ALM: https://learn.microsoft.com/en-us/power-platform/alm/solution-concepts-alm","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Project"
+"PPCS 15.2: Copilot credit boundaries by environment","Task","High","Severity: High (Warning)  |  Check: 15.2  |  Area: Capacity and cost
+
+What we found: 13 environments with a credit entitlement: drawing from tenant pool 6; pay-as-you-go 3; in overage 3; non-production drawing from the pool with no allocation 6
+
+Recommended action: Allocate defined credits to exploration and test environments and turn off tenant-pool draw; use agent-level limits where a hard stop is needed.
+
+Why: Credit boundaries stop one agent or environment from draining the shared pool or causing unexpected cost.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Manage Copilot Credits and capacity: https://learn.microsoft.com/en-us/power-platform/admin/manage-copilot-studio-copilot-credits-capacity
+- Govern Copilot Credit consumption: https://learn.microsoft.com/en-us/microsoft-copilot-studio/guidance/govern-credit-consumption
+- Billing rates and management: https://learn.microsoft.com/en-us/microsoft-copilot-studio/requirements-messages-management","PPCS","Severity-High","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 15.2: Spending policies with no monthly limit","Task","High","Severity: High (Warning)  |  Check: 15.2  |  Area: Capacity and cost
+
+What we found: 1 enabled spending policy(ies) can bill pay-as-you-go with no monthly limit
+
+Recommended action: Set a monthly limit on each policy in the evidence (Microsoft 365 admin center > Copilot > Cost Management > Configuration, edit the policy, Spending limits), and turn on a threshold alert so admins are told before the limit is reached.
+
+Why: Without a monthly limit, pay-as-you-go use can keep growing, so a limit is the control that keeps spending predictable.
+
+Suggested owner: Microsoft 365 / AI admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Managing AI experiences enabled by usage-based billing: https://learn.microsoft.com/en-us/copilot/implement/usage-based-billing-manage-copilot-credits
+- Understand usage-based billing and cost management for Copilot Credits: https://learn.microsoft.com/en-us/copilot/plan/usage-based-billing-overview-copilot-credits
+- Microsoft 365 Copilot Cost Management API overview: https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/admin-settings/cost-management/overview","PPCS","Severity-High","Owner-Microsoft-365-AI-admin","Effort-Quick-win"
+"PPCS 18.3: Unused apps (no use in 60 days)","Task","High","Severity: High (Warning)  |  Check: 18.3  |  Area: Usage and adoption (highest used, not used)
+
+What we found: 64 apps have had no use in 60 days (managed environments)
+
+Recommended action: Notify owners, quarantine, and delete after a grace period; unused apps keep live connections and shared access. Convert environments to Managed Environments and turn on tenant-wide analytics so Advisor can report unused apps, or review usage in PPAC analytics.
+
+Why: Usage shows where risk and value meet: heavily used assets deserve stronger controls, and unused ones are risk with no benefit.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Actions overview (Advisor recommendations): https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor
+- Usage insights: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-usage-insights
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 18.3: Widely shared apps not modified for over 365 days","Task","High","Severity: High (Warning)  |  Check: 18.3  |  Area: Usage and adoption (highest used, not used)
+
+What we found: 50 app(s) shared with 10 or more users/groups and not modified in 365 days
+
+Recommended action: Confirm these are still used (Advisor or PPAC analytics) before leaving broad access in place.
+
+Why: Usage shows where risk and value meet: heavily used assets deserve stronger controls, and unused ones are risk with no benefit.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Actions overview (Advisor recommendations): https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor
+- Usage insights: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-usage-insights
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 18.7: Published agents with no consumption","Task","High","Severity: High (Warning)  |  Check: 18.7  |  Area: Usage and adoption (highest used, not used)
+
+What we found: 10 of 43 published agents show no credit consumption since 2026-11-15
+
+Recommended action: Confirm with owners, then unpublish or delete idle agents (especially any with open channels or no authentication).
+
+Why: Credit consumption shows which agents cost money and which are idle but still exposed.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- Manage Copilot Credits and capacity: https://learn.microsoft.com/en-us/power-platform/admin/manage-copilot-studio-copilot-credits-capacity
+- Monitor agent performance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/analytics-overview
+- Govern Copilot Credit consumption: https://learn.microsoft.com/en-us/microsoft-copilot-studio/guidance/govern-credit-consumption","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 18.8: Power Pages sites without traffic","Task","High","Severity: High (Warning)  |  Check: 18.8  |  Area: Usage and adoption (highest used, not used)
+
+What we found: 1 of 3 Power Pages sites had no traffic in the last 30 days (Safety Hub)
+
+Recommended action: Shut down or retire sites nobody visits; each one is an exposed endpoint.
+
+Why: Usage shows where risk and value meet: heavily used assets deserve stronger controls, and unused ones are risk with no benefit.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Actions overview (Advisor recommendations): https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor
+- Usage insights: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-usage-insights
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory","PPCS","Severity-High","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 4.12: Desktop flow data policy management enabled","Task","Medium","Severity: Medium (Fail)  |  Check: 4.12  |  Area: Data policies and connectors
+
+What we found: Desktop flow data policy management is off
+
+Recommended action: Enable desktop flow data policy management so RPA actions fall under data policies.
+
+Why: Desktop flows can touch local apps and data, so data policies should cover them too.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Data policies: https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention
+- Implement a data policy strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/dlp-strategy
+- Connector classification: https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 7.4: Orphaned apps (owner deleted or disabled)","Task","Medium","Severity: Medium (Fail)  |  Check: 7.4  |  Area: Power Apps and Power Pages
+
+What we found: 4 of 205 apps have a deleted or disabled owner; 12 assets report no owner
+
+Recommended action: Reassign ownership (PPAC, Reassign Copilot Agent API, or admin cmdlets) and add a leaver step to offboarding.
+
+Why: Unowned or long-unchanged apps keep live connections and access without anyone maintaining them.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory
+- Usage insights: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-usage-insights
+- Managed Environments overview: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-overview","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 9.9: Orphaned agents (owner deleted or disabled)","Task","Medium","Severity: Medium (Fail)  |  Check: 9.9  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 2 of 50 agents have a deleted or disabled owner; 12 assets report no owner
+
+Recommended action: Reassign ownership (PPAC, Reassign Copilot Agent API, or admin cmdlets) and add a leaver step to offboarding.
+
+Why: Drafts, stale publishes and orphaned agents are unmanaged risk, so retire or reassign them.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory
+- Quarantine agents with the Power Platform API: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-api-quarantine","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 15.3: Dataverse capacity (database, file, log)","Task","Medium","Severity: Medium (Fail)  |  Check: 15.3  |  Area: Capacity and cost
+
+What we found: Highest consumption of database/file/log capacity: 124.4%
+
+Recommended action: Reclaim storage (transcripts, audit, attachments) or purchase capacity; over-capacity can block backups and environment operations.
+
+Why: Running out of Dataverse capacity blocks new data and can stop apps from working.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Dataverse capacity-based storage: https://learn.microsoft.com/en-us/power-platform/admin/capacity-storage
+- Tenant settings: https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 16.1: Model data sharing with Microsoft disabled","Task","Medium","Severity: Medium (Fail)  |  Check: 16.1  |  Area: Compliance and privacy
+
+What we found: Model data sharing with Microsoft is on
+
+Recommended action: Leave Power Automate Copilot data sharing off unless approved by privacy and legal.
+
+Why: Sharing data with Microsoft for AI features is optional and should be a deliberate decision.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- FAQ: optional data sharing for Copilot AI features: https://learn.microsoft.com/en-us/power-platform/faqs-copilot-data-sharing
+- Move data across regions for Copilots and AI agents: https://learn.microsoft.com/en-us/power-platform/admin/geographical-availability-copilot","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 1.5: Exception register (accepted risks)","Task","Medium","Severity: Medium (Warning)  |  Check: 1.5  |  Area: Governance and ownership
+
+What we found: 4 exception row(s): 3 active, covering 3 finding(s); 1 expire within 30 days; 1 expired; 1 due for review (over 90 days)
+
+Recommended action: Renew or remove expired exceptions, give every exception an owner and an expiry date, and review each one at least every quarter.
+
+Why: Time-boxed, owned exceptions keep accepted risk visible and reviewed, so a temporary exemption cannot quietly become a permanent, undocumented one.
+
+Suggested owner: Governance lead  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Manage Power Platform adoption at scale: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/govern-at-scale
+- Power Platform governance overview and strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/admin-best-practices","PPCS","Severity-Medium","Owner-Governance-lead","Effort-Policy-or-process-change"
+"PPCS 2.6: Advisor recommendation: Unused apps in managed environments","Task","Medium","Severity: Medium (Warning)  |  Check: 2.6  |  Area: Tenant settings and admin access
+
+What we found: 64 resource(s); last refreshed 2026-12-13 04:12 UTC
+
+Recommended action: Open the Actions page in PPAC and remediate the listed resources (managed environments only).
+
+Why: Advisor already detected these exposures (broad sharing, idle assets, heavily used apps in the default environment), so they are cheap to confirm and fix.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Actions overview (Advisor recommendations): https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor
+- Managed Environments overview: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-overview","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 2.6: Advisor recommendation: Power Pages sites with no traffic","Task","Medium","Severity: Medium (Warning)  |  Check: 2.6  |  Area: Tenant settings and admin access
+
+What we found: 1 resource(s); last refreshed 2026-12-13 04:12 UTC
+
+Recommended action: Open the Actions page in PPAC and remediate the listed resources (managed environments only).
+
+Why: Advisor already detected these exposures (broad sharing, idle assets, heavily used apps in the default environment), so they are cheap to confirm and fix.
+
+Suggested owner: Power Platform admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Actions overview (Advisor recommendations): https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor
+- Managed Environments overview: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-overview","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Policy-or-process-change"
+"PPCS 3.1: Default environment renamed to state its purpose","Task","Medium","Severity: Medium (Warning)  |  Check: 3.1  |  Area: Environments and Managed Environments
+
+What we found: Still named Contoso Energy (default)
+
+Recommended action: Rename to something like ""Personal Productivity"" to communicate intent.
+
+Why: Every licensed user can build in the default environment, so unless it is hardened it becomes where shadow apps and data pile up.
+
+Suggested owner: Power Platform admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Secure the default environment: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/secure-default-environment
+- Develop a tenant environment strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy
+- Environment routing: https://learn.microsoft.com/en-us/power-platform/admin/default-environment-routing","PPCS","Severity-Medium","Owner-Power-Platform-admin","Effort-Quick-win"
+"PPCS 3.9: Environment lifecycle (empty, trial, unhealthy)","Task","Medium","Severity: Medium (Warning)  |  Check: 3.9  |  Area: Environments and Managed Environments
+
+What we found: 1 environment with no assets older than 90 days; 1 trial environment
+
+Recommended action: Retire environments with no apps, flows or agents and investigate environments that are not Ready.
+
+Why: Empty, trial or unhealthy environments use capacity and widen the attack surface without delivering value.
+
+Suggested owner: Environment admin  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Platform environments overview: https://learn.microsoft.com/en-us/power-platform/admin/environments-overview
+- Control who can create and manage environments: https://learn.microsoft.com/en-us/power-platform/admin/control-environment-creation
+- Develop a tenant environment strategy: https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy","PPCS","Severity-Medium","Owner-Environment-admin","Effort-Policy-or-process-change"
+"PPCS 5.7: Guest access to Dataverse restricted per environment","Task","Medium","Severity: Medium (Warning)  |  Check: 5.7  |  Area: Identity and authentication
+
+What we found: Guest access is allowed in 2 of 13 Dataverse environments, including production
+
+Why: Restricting guest access keeps external B2B users out of Dataverse data and apps in that environment, which matters most in production.
+
+Suggested owner: Environment admin  |  Effort: Quick win
+
+Microsoft Learn:
+- Control guest access in Power Platform environments: https://learn.microsoft.com/en-us/power-platform/admin/security/guest-access
+- Identity and access management: https://learn.microsoft.com/en-us/power-platform/admin/security/identity-access-management","PPCS","Severity-Medium","Owner-Environment-admin","Effort-Quick-win"
+"PPCS 7.4: Apps not modified for over 365 days","Task","Medium","Severity: Medium (Warning)  |  Check: 7.4  |  Area: Power Apps and Power Pages
+
+What we found: 78 of 205 apps (last-modified is a proxy; usage analytics are in the Advisor recommendations)
+
+Recommended action: Archive or reassign dormant apps; they keep live connections and licenses.
+
+Why: Unowned or long-unchanged apps keep live connections and access without anyone maintaining them.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory
+- Usage insights: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-usage-insights
+- Managed Environments overview: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-overview","PPCS","Severity-Medium","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 9.9: Agent lifecycle: drafts, stale publishes, quarantine","Task","Medium","Severity: Medium (Warning)  |  Check: 9.9  |  Area: Copilot Studio: configuration and publishing
+
+What we found: 7 drafts older than 90 days, 6 agents last published over 365 days ago, 0 quarantined
+
+Recommended action: Delete or archive abandoned agents and review stale published agents with their owners.
+
+Why: Drafts, stale publishes and orphaned agents are unmanaged risk, so retire or reassign them.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Quarantine agents with the Power Platform API: https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-api-quarantine
+- Create and manage custom solutions: https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-solutions-overview
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Medium","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"
+"PPCS 11.8: Agents invoking Azure Bot Service skills","Task","Medium","Severity: Medium (Warning)  |  Check: 11.8  |  Area: Copilot Studio: tools, MCP and autonomy
+
+What we found: 1 agent invokes a skill (Hazard Report Intake)
+
+Recommended action: Allow-list skills or block the Skills with Copilot Studio connector.
+
+Why: Connected agents and skills pass data between agents, so each hop needs to be trusted.
+
+Suggested owner: Security and compliance  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Add other agents overview: https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-add-other-agents
+- Add tools to custom agents: https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Medium","Owner-Security-and-compliance","Effort-Policy-or-process-change"
+"PPCS 12.1: Agents with reduced content moderation","Task","Medium","Severity: Medium (Warning)  |  Check: 12.1  |  Area: Responsible AI and quality
+
+What we found: 2 agents use low content moderation
+
+Recommended action: Confirm a reduced moderation level is intended for the audience and use case, especially on agents with open channels.
+
+Why: Weaker content moderation raises the chance of harmful or off-topic responses.
+
+Suggested owner: Maker or asset owner  |  Effort: Quick win
+
+Microsoft Learn:
+- FAQ for generative answers: https://learn.microsoft.com/en-us/microsoft-copilot-studio/faqs-generative-answers
+- Copilot Studio security and governance: https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance","PPCS","Severity-Medium","Owner-Maker-or-asset-owner","Effort-Quick-win"
+"PPCS 17.6: Resources using deprecated connectors","Task","Medium","Severity: Medium (Warning)  |  Check: 17.6  |  Area: Resilience and lifecycle
+
+What we found: 6 resources use 3 deprecated connectors
+
+Recommended action: Plan migration away from deprecated connectors before retirement.
+
+Why: Deprecated connectors lose support, which eventually breaks the apps and flows that depend on them.
+
+Suggested owner: Maker or asset owner  |  Effort: Project
+
+Microsoft Learn:
+- Connector classification: https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification
+- Data policies: https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention","PPCS","Severity-Medium","Owner-Maker-or-asset-owner","Effort-Project"
+"PPCS 18.5: Flows with no runs or mostly failing","Task","Medium","Severity: Medium (Warning)  |  Check: 18.5  |  Area: Usage and adoption (highest used, not used)
+
+What we found: No runs in 30 days: 14; mostly failing (50% or more of 5+ runs): 3; sampled 100
+
+Recommended action: Retire flows nobody triggers and fix or turn off flows that fail repeatedly; both leave connections and credentials active.
+
+Why: Usage shows where risk and value meet: heavily used assets deserve stronger controls, and unused ones are risk with no benefit.
+
+Suggested owner: Maker or asset owner  |  Effort: Policy or process change
+
+Microsoft Learn:
+- Actions overview (Advisor recommendations): https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor
+- Usage insights: https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-usage-insights
+- Power Platform inventory: https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory","PPCS","Severity-Medium","Owner-Maker-or-asset-owner","Effort-Policy-or-process-change"

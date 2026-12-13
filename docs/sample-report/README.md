@@ -4,6 +4,8 @@ This folder is a complete GOVerview run for a tenant that does not exist: **Cont
 
 GitHub shows HTML files as source, not rendered. **Download the folder** (or clone the repository) and open `report.html` in a browser. The screenshots in the [README](../../README.md#what-the-report-looks-like) come from here.
 
+The folder is about 5.3 MB in 115 files: the 98 files the tool writes (about 2.8 MB; `report.html` is 1.3 MB, `report.docx` and `report.pptx` about 140 KB each, `api-log.csv` 25 KB and the 54 small CSV files of `evidence\` 40 KB in all), the 16 screenshots (2.4 MB) and this file. The run it holds has 179 findings (21 Fail, 39 Warning, 47 Pass, 61 Info, 8 Not verified and 3 Accepted risk), a maturity of 62 percent (Developing, +4 points since the run before) and an overall risk of Critical: 60 recommended fixes, of which 15 are urgent and 28 high risk.
+
 ## What is in the folder
 
 | File | What it is |
@@ -12,7 +14,7 @@ GitHub shows HTML files as source, not rendered. **Download the folder** (or clo
 | `executive-overview.html` | A short document for leaders (about one or two printed pages). |
 | `drift-report.html` | What changed across the three runs. |
 | `report.docx`, `report.pptx` | The Word report and the PowerPoint deck. |
-| `findings.csv`, `findings.json`, `run-summary.json`, `api-log.csv` | The data behind the report. |
+| `findings.csv`, `findings.json`, `run-summary.json`, `api-log.csv`, `checklist-coverage.csv` | The data behind the report. |
 | `owner-outreach.csv`, `workitems-azure-devops.csv`, `workitems-jira.csv`, `findings-register.csv` | The hand-off files. |
 | `accepted-risks.csv`, `drift-history.csv`, `drift-changes.csv` | Accepted risks and drift. |
 | `usage-*.csv`, `data-polic*.csv`, `environment-effective-policies.csv`, `environment-profile.csv`, `agent-risk-register.csv` | The usage lists, the Data policies page and the environment and agent registers. |
@@ -31,7 +33,7 @@ GitHub shows HTML files as source, not rendered. **Download the folder** (or clo
 - **Four accepted risks, in four states:** active, expiring soon, due for a review, and expired (so its finding is open again).
 - **Not verified findings that explain themselves:** five findings from refused Microsoft Graph reads (HTTP 403), three from Dataverse reads that were refused in nine environments, and one scan limit (flow run history covers 100 flows). They are grouped under **Getting more coverage**.
 - **Every check is there.** The findings use the IDs and titles of [docs/check-reference.csv](../check-reference.csv). The severity and the recommended action of a gap are the **Rated** and **Do** text of [docs/checks.md](../checks.md), and the Why, the Learn links and the suggested owner come from the script's own rules. Only a few checks have no finding: the two that need `-UseAdminModules`, and the ones a run raises only when a whole read failed or found nothing.
-- **Every page has data.** The Summary shows the dates that matter with the count of what they touch in this tenant (a Dataverse for Teams environment, two unmanaged developer environments, accepted risks that expire), a mix of decisions (adopted, not adopted, to review and not read) and its key numbers. The Estate page lists about 50 makers (a guest, a service account, a disabled and a deleted owner among them), about 650 assets with flags, and 27 connectors (three of them deprecated and four custom). Environments and Agents show the register columns a real run fills. Spend and capacity shows a database over its entitlement, two environments in credit overage and one covered by pay-as-you-go, license seats, billing policies and spending policies. People and access shows who administers or builds in production directly, through a team, as a standing or PIM-eligible role and as an application.
+- **Every page has data.** The Summary shows the dates that matter with the count of what they touch in this tenant (a Dataverse for Teams environment, two unmanaged developer environments, accepted risks that expire), a mix of decisions (adopted, not adopted, to review and not read) and its key numbers. The Estate page lists 50 makers (a guest, a service account, a disabled and a deleted owner among them), 645 assets (240 with at least one flag) and 26 connectors (17 standard, 6 premium and 3 custom, three of them deprecated). Environments and Agents show the register columns a real run fills. Spend and capacity shows a database over its entitlement, two environments in credit overage and one covered by pay-as-you-go, license seats, billing policies and spending policies. People and access shows who administers or builds in production directly, through a team, as a standing or PIM-eligible role and as an application.
 
 ## How it is generated
 
@@ -39,7 +41,7 @@ GitHub shows HTML files as source, not rendered. **Download the folder** (or clo
 .\tools\New-SampleReport.ps1
 ```
 
-It needs PowerShell 7, no tenant and no network, and takes one to two minutes. It writes only to its output folder and its work folder (deleted at the end).
+It needs PowerShell 7, no tenant and no network, and takes about a minute. It writes only to its output folder and its work folder (deleted at the end).
 
 | Parameter | Meaning |
 |---|---|
@@ -76,15 +78,17 @@ The story of the findings is a list in the tool (`Get-SampleStory`, one row for 
 
 ## The screenshots
 
-The README refers to these files in this folder, taken from the pages of this run:
+The README refers to these 16 files in this folder, taken from the pages of this run (the tool does not write them):
 
 | File | What it shows |
 |---|---|
-| `report-summary.png` | The Summary page of `report.html`. |
-| `report-start-here.png`, `report-roadmap.png`, `report-scorecard.png` | The Start here, Roadmap and Scorecard pages. |
-| `report-estate.png`, `report-environments.png`, `report-agents.png`, `report-policies.png`, `report-people.png`, `report-spend.png`, `report-usage.png` | The Explore pages: Estate, Environments, Agents, Data policies, People and access, Spend and capacity and Usage. |
-| `report-findings.png`, `report-finding-detail.png` | All findings, and one finding opened. |
-| `report-executive.png`, `report-drift.png` | `executive-overview.html` and `drift-report.html`. |
-| `console-run.png` | The console of a run. It comes from the mocked network of `tools\Test-ConsoleExperience.ps1` (pass `-WorkPath` to keep the output of each run), because the sample has no tenant to sign in to. |
+| `report-summary.png` | The Summary page of `report.html`: the verdict, the maturity band, the run outcome note and the first rows of the three columns (about 1010 px tall). |
+| `report-start-here.png`, `report-roadmap.png`, `report-scorecard.png` | The Start here table, the four columns of the Roadmap and the ranked Scorecard (the first screen of each page). |
+| `report-estate.png`, `report-environments.png`, `report-agents.png`, `report-policies.png`, `report-people.png`, `report-spend.png`, `report-usage.png` | The Explore pages: Estate, Environments, Agents, Data policies (scrolled to its summary strip, because the top of that page is an explanation), People and access, Spend and capacity and Usage. |
+| `report-findings.png`, `report-finding-detail.png` | All findings with its filters, and finding 9.1 opened with its evidence (the card only). |
+| `report-executive.png`, `report-drift.png` | The first screen of `executive-overview.html` and `drift-report.html`. |
+| `console-run.png` | The console of a run, in a dark terminal style. It is made from the real lines of a run against the mocked network of `tools\Test-ConsoleExperience.ps1` (pass `-WorkPath` to keep the output of each run; the lines are in `rich\stdout.txt`), because the sample has no tenant to sign in to. Lines that are left out are marked `...`. |
 
-Files in this folder that the tool does not write, older screenshots and `PowerPlatformCopilotStudioAudit.html`, belong to the sample that shipped up to version 2.2.x. That sample came from a real tenant that was redacted by hand; it is replaced by this one.
+The page screenshots are 1440 pixels wide, taken with Microsoft Edge in the light theme with reduced motion, each cut between two lines of text so that nothing is clipped. Regenerate the sample first, then take them again after any change to the pages, so the images show what the files in this folder show.
+
+The sample that shipped up to version 2.2.x came from a real tenant that was redacted by hand; this one replaced it in version 2.3.0.

@@ -1,0 +1,5 @@
+﻿"Environment","Type","Allocated","Consumed","DrawsFromTenantPool","PayAsYouGo"
+"Contoso Sandbox","Sandbox","400","462","False","True"
+"Contoso Dev","Developer","0","120","True","False"
+"Grid Analytics Dev","Developer","0","865","True","False"
+"Marcus Webb's Environment","Developer","0","71","True","False"
