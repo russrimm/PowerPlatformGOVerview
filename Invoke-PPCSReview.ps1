@@ -11025,7 +11025,9 @@ html:not(.js) button.more{display:none}
 .chipbtn span{margin-left:var(--s-1);font-weight:500;opacity:.75}.chipbtn.on span{opacity:1}
 .filters{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-5);align-items:center;margin:0 0 var(--s-4);padding:var(--s-3) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .filters label{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs);font-weight:600}
-.filters input,.filters select,.regbar input{padding:6px var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}.filters input[type=search]{min-width:14rem}
+.filters input,.filters select,.regbar input{padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}.filters input[type=search]{min-width:14rem}
+.filters>div{min-width:0;max-width:100%}.filters select{max-width:100%;text-overflow:ellipsis}
+@media (max-width:480px){.filters>div{flex:1 1 100%}.filters label{display:block;margin:0 0 var(--s-1)}.filters select,.filters input[type=search]{width:100%;min-width:0}}
 details.area,details.marea{margin:0;border-top:1px solid var(--line)}
 details.area>summary,details.marea>summary{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap;cursor:pointer;padding:var(--s-3) 0;list-style:none}
 details.area>summary::-webkit-details-marker,details.marea>summary::-webkit-details-marker{display:none}
@@ -11062,7 +11064,7 @@ a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:
 .mbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.mbar i{display:block;height:100%;background:var(--muted)}
 .mbar.nr{border:1px dashed var(--na-line);background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}
 .two{columns:2;column-gap:var(--s-6)}@media (max-width:900px){.two{columns:1}}
-.legendtbl{width:100%;border-collapse:collapse;font-size:var(--t-sm)}.legendtbl td,.legendtbl th{padding:var(--s-2) var(--s-3);border-top:1px solid var(--line);vertical-align:top;text-align:left}
+.legendtbl{width:100%;border-collapse:collapse;font-size:var(--t-sm)}.legendtbl td,.legendtbl th{padding:var(--s-2) var(--s-3);border-top:1px solid var(--line);vertical-align:top;text-align:left;overflow-wrap:anywhere}.legendtbl .chip{white-space:normal}
 .diffgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:var(--s-5);margin-bottom:var(--s-4)}
 .mini{padding-top:var(--s-3);border-top:1px solid var(--line)}.mini b{display:block;font-size:var(--t-lg);line-height:1.15;font-weight:650}.mini span{font-size:var(--t-xs);color:var(--muted)}
 footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) auto 0;padding:var(--s-6) 0 var(--s-7);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-xs)}
@@ -14462,7 +14464,7 @@ function Get-HtmlAppendix {
     [void]$sb.Append("<section class='panel' id='appendix'><h2>Appendix</h2><p class='lead'>How to read the results, what could not be read and why, and what was run.</p>")
     [void]$sb.Append("<h3>How to read this report</h3>$(Get-HtmlStatusLine)")
     [void]$sb.Append(@'
-<table class="legendtbl"><thead><tr><th>Result</th><th>Framework term</th><th>Meaning</th></tr></thead><tbody>
+<div class="tablewrap"><table class="legendtbl"><thead><tr><th>Result</th><th>Framework term</th><th>Meaning</th></tr></thead><tbody>
 <tr><td><span class="chip s-Fail">Fail</span></td><td>Gap (0)</td><td>The control is absent or ineffective. Raise a finding.</td></tr>
 <tr><td><span class="chip s-Warning">Warning</span></td><td>Partial (1)</td><td>The control exists but is inconsistent, incomplete or only partly evidenced.</td></tr>
 <tr><td><span class="chip s-Pass">Pass</span></td><td>Meets (2)</td><td>The automated test passed. This is not proof that the whole checklist item is satisfied.</td></tr>
@@ -14471,7 +14473,7 @@ function Get-HtmlAppendix {
 <tr><td><span class="chip s-Accepted">Accepted risk</span></td><td>Not scored</td><td>A Fail or Warning the customer accepted in the exceptions file (-ExceptionsPath). It is left out of the score, Fix these first and the roadmap, and stays listed under Accepted risks until it expires.</td></tr>
 </tbody></table>
 <h3>Severity, confidence and scoring</h3>
-<table class="legendtbl"><tbody>
+<div class="tablewrap"><table class="legendtbl"><tbody>
 <tr><th>Severity</th><td>The checklist's default priority: the severity if the check is a gap. Adjust it with likelihood and impact for the customer (an unauthenticated agent that only reads public content ranks below one that reaches HR data). Severity is shown only on items that need action or verification.</td></tr>
 <tr><th>Confidence</th><td><b>Configuration</b>: read directly from the service. <b>Sample</b>: covers only part of the tenant because of a scan cap or sampling (see Scope and confidence). <b>Pattern match</b> (Heuristic in the CSV and JSON files): pattern-based detection such as secret scanning or write-like tool names, so verify before reporting. <b>Not verified</b>: could not be read.</td></tr>
 <tr><th>Score</th><td>Points divided by twice the number of scored checks (Pass 2, Warning 1, Fail 0). Bands: below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading. An area or the overall result is held at Developing while it has a Critical gap. Accepted risks are not scored and do not count as open gaps.</td></tr>
@@ -14510,7 +14512,7 @@ function Get-HtmlAppendix {
     $pr += @{ N = 'Profile'; V = $Profile }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
     $fileRows = foreach ($f in @(Get-ReportFileRow)) { "<tr><th>$(Format-Html $f[0])</th><td>$(Format-Html $f[1])</td></tr>" }
-    [void]$sb.Append("<h3>Files in this folder</h3>`n<table class='legendtbl'><tbody>`n$($fileRows -join "`n")`n</tbody></table>")
+    [void]$sb.Append("<h3>Files in this folder</h3>`n<div class='tablewrap'><table class='legendtbl'><tbody>`n$($fileRows -join "`n")`n</tbody></table></div>")
     $log = @($script:ApiLog | Sort-Object @{ Expression = { if ($_.Ok) { 1 } else { 0 } } }, Name | Select-Object Name, Method, Endpoint, Status, Ok, Rows, Ms, Error, RequestId)
     [void]$sb.Append("<h3>Related tools</h3>" + (Get-HtmlRelatedTool))
     if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
