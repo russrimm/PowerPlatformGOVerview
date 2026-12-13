@@ -34,6 +34,8 @@
     Automated Power Platform and Copilot Studio security / best-practice review.
 
 .DESCRIPTION
+    Reads a Power Platform and Copilot Studio tenant and writes a report that shows what to fix first. It is read-only: it signs in as you, only reads, and never changes the tenant. A full review reads each environment one after the other, so it takes minutes for a small tenant and about an hour for 200 environments (see "Scan limits and large tenants" in the README); -Profile Quick is a much shorter first look.
+
     Runs read-only checks against a tenant and writes an HTML report, a Word report, a PowerPoint deck, and CSV and JSON files with
     Pass / Fail / Warning / Info results mapped to the review checklist (PPCS-Checklist.csv).
     Checks that cannot be automated are listed as "Manual" so nothing is silently skipped.
@@ -90,9 +92,27 @@
     The same results are written as report.html, report.docx (a Word report) and report.pptx (a PowerPoint deck), so the numbers in
     the three always match. Use -Format to write only the ones you need. The Word and PowerPoint files are built in PowerShell: no
     Office, module or download is needed to create them.
-    DeviceCode (default, no modules needed), Az (uses Az.Accounts), or Token (supply -AccessToken for the
-    Power Platform API only; Graph/BAP/Dataverse checks are then skipped).
-    The inventory API supports delegated user sign-in only (service principals get 403).
+
+.PARAMETER AuthMethod
+    How the script signs in. DeviceCode (the default) needs no module: it shows a code to enter on microsoft.com/devicelogin, and you sign in as an administrator of the
+    tenant you want to review. Az uses an existing Az.Accounts session, or asks Connect-AzAccount to sign in. Token uses the token in -AccessToken (or the
+    PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft Graph, BAP and Dataverse checks are skipped. The inventory API supports
+    delegated user sign-in only (service principals get 403).
+
+.PARAMETER Profile
+    A ready-made set of options. Quick is a first look: it skips the Dataverse checks (about 31 of the roughly 34 calls a full review makes for each environment), the
+    agent and flow deep scan, the usage and adoption analysis and the hand-off files, and writes the HTML report only (-SkipDataverse -SkipDeepScan -SkipUsage
+    -SkipHandoff -Format Html). Standard (the default) is the full review with the defaults described below. Deep is Standard plus -UseAdminModules and
+    -EvidenceRowLimit 2000. A parameter you give yourself always wins over the profile (for example -Profile Quick -Format All writes every report).
+    run-summary.json and the report's Run parameters name the profile.
+
+.PARAMETER Quiet
+    Print only warnings, errors and the result lines (the headline outcome, the not verified groups, the output folder and the -FailOn gate). The sign-in code is
+    always shown, because the run cannot go on without it. Use it in a scheduled task or a pipeline. Redirected output, a CI run (CI, TF_BUILD or GITHUB_ACTIONS)
+    and a host started with -NonInteractive already get plain lines without colors, and the script never asks a question there.
+
+.PARAMETER Force
+    Reuse an output folder that already contains files. Without it the script stops, because files from an earlier run would be mixed with this run's results.
 
 .PARAMETER AccessToken
     Bearer token for https://api.powerplatform.com (AuthMethod Token). If omitted, the PPCS_ACCESS_TOKEN
@@ -100,14 +120,14 @@
 
 .PARAMETER BaselinePath
     A previous run folder (or its findings.json). Adds a "Since the last run" section that lists new,
-    resolved, improved and regressed findings and the change in the governance KPIs.
+    resolved, improved and regressed findings and the change in the governance KPIs. The script checks at the start that it exists.
 
 .PARAMETER HistoryPath
     The folder that holds earlier review runs. At the end of every run the script looks in it for earlier runs of the same
     tenant. The default is the folder that contains the output folder, so PPCS-Review-<timestamp> folders that sit side by
     side are found automatically. When the script finds one or more, it combines their statistics with this run's and writes
     drift-report.html (the tenant configuration drift report), drift-history.csv and drift-changes.csv. Runs made with
-    -Redact, runs of another tenant and folders without a findings.json are not used. Earlier runs are only read.
+    -Redact, runs of another tenant and folders without a findings.json are not used. Earlier runs are only read. The script checks at the start that the folder exists.
 
 .PARAMETER MaxHistoryRuns
     The most recent earlier runs to include in the drift report. Default 24.
@@ -147,14 +167,15 @@
 
 .PARAMETER StaleDays
     Age in days after which an app, flow, published agent or widely shared app counts as dormant when it has
-    not been modified. Default 365.
+    not been modified. Default 365. Must be 1 or more.
 
 .PARAMETER DeveloperEnvironmentDeadline
     Date by which unmanaged developer environments must be managed or removed. Default 15 Dec 2026 (confirm the
     current date on Microsoft Learn, Managed environments overview).
 
 .PARAMETER TenantId
-    Tenant domain or ID to sign in to. Defaults to the home tenant of the signed-in user.
+    Tenant domain (for example contoso.onmicrosoft.com) or tenant ID (a GUID) to sign in to, not an e-mail address or a URL. Defaults to the home tenant of the
+    signed-in user. The console shows the tenant that you signed in to, so check it before you rely on the result.
 
 .PARAMETER ClientId
     Optional. Public client used for device code sign-in; -AuthMethod Az and Token do not use it. Default is the
@@ -165,7 +186,8 @@
     and each Dataverse environment, always as <resource>/.default. See "Using your own app registration" in the README.
 
 .PARAMETER OutputPath
-    Folder for the report and exports. Default .\PPCS-Review-<timestamp>.
+    Folder for the report and exports. Default .\PPCS-Review-<timestamp>. The parent folder must exist. A folder that already contains files is refused unless you
+    give -Force, so the results of two runs are never mixed.
 
 .PARAMETER Format
     The report documents to write: All (the default), Html, Docx or Pptx. Give one value or several, for example -Format Docx or
@@ -176,14 +198,13 @@
     are not written without it. The Word and PowerPoint files are built from the same results as report.html, need no Office, module
     or download to create, and follow -Redact like every other file. If one of them cannot be written, the run goes on, writes
     the rest and records a limitation. With -OpenReport the first document that was written opens: HTML, then Word, then PowerPoint.
-    When you start the script with powershell.exe -File or pwsh -File, a comma-separated list is not split into values: give one
-    value, or start the script from a PowerShell prompt or with -Command.
+    A comma-separated list also works when you start the script with powershell.exe -File or pwsh -File.
 
 .PARAMETER ChecklistPath
     The framework checklist CSV (Id, Topic, Feature, Check, Verify, Target, Priority). Default PPCS-Checklist.csv
     next to the script. When present, items that are not automated are listed as Manual and coverage is calculated.
     If the file is not found, the copy built into the script is used (it is generated from the framework document by
-    tools\Export-Checklist.ps1). A CSV next to the script wins, so it can be customized.
+    tools\Export-Checklist.ps1). A CSV next to the script wins, so it can be customized. A path you give with this parameter must exist.
     Findings that do not set their own severity take the checklist priority.
 
 .PARAMETER PowerPlatformApiHost
@@ -256,21 +277,21 @@
     and 18.7 are then Not verified when the entitlement insight call is refused.
 
 .PARAMETER MaxAgentComponentsPerEnvironment
-    Agent components (topics, knowledge, triggers) read per environment. Default 2000.
+    Agent components (topics, knowledge, triggers) read per environment. Default 2000. Must be 1 or more.
 
 .PARAMETER MaxFlowDefinitionsPerEnvironment
-    Cloud flow definitions read per environment. Default 300.
+    Cloud flow definitions read per environment. Default 300. Must be 1 or more.
 
 .PARAMETER MaxTeamsPerEnvironment
     Dataverse owner and Microsoft Entra group teams listed per environment for the team counts. Teams that hold an
-    administrator, maker or transcript role are always read in full, and access teams are only counted. Default 500.
+    administrator, maker or transcript role are always read in full, and access teams are only counted. Default 500. Must be 1 or more.
 
 .PARAMETER MaxEntitlementEnvironments
     Environments whose Copilot credit entitlements are read, default then production then sandbox first. Default 0, which reads all of them. A limit that
     bites is reported on the console, in the report and in run-summary.json (Coverage).
 
 .PARAMETER UsageLookbackDays
-    Look-back in days for credit consumption and flow runs. Default 30.
+    Look-back in days for credit consumption and flow runs. Default 30. Must be 1 or more.
 
 .PARAMETER FlowRunSampleLimit
     Cloud flows sampled for run history. Default 100. Use 0 to skip run history.
@@ -279,7 +300,7 @@
     Environments (those with the most apps first) whose app sharing counts are read. Default 0, which reads all of them.
 
 .PARAMETER TopN
-    Rows in each top-N list. Default 15.
+    Rows in each top-N list. Default 15. Must be 1 or more.
 
 .PARAMETER MaxDataverseEnvironments
     Environments scanned in Dataverse, default then production then sandbox first. Default 0, which scans all of them. Each environment takes about
@@ -296,11 +317,16 @@
     Number of apps, flows, agents and sites in the default environment above which it is flagged. Default 25.
 
 .PARAMETER EvidenceRowLimit
-    Evidence rows written per finding CSV. Default 500. The report shows the first 50.
+    Evidence rows written per finding CSV. Default 500. The report shows the first 50. Must be 1 or more.
 
 .PARAMETER OpenReport
-    Open the report when the run finishes: report.html with its extra pages, or, when -Format leaves HTML out, the first document
-    that was written (Word, then PowerPoint).
+    Open the report when the run finishes: report.html, or, when -Format leaves HTML out, the first document that was written (Word, then PowerPoint). Only that one
+    file opens; the other pages (the executive overview and the drift report) are listed in the FILES block of the console. If the file cannot be opened, the script
+    says so and goes on, and the exit code is not affected.
+
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -Profile Quick -TenantId contoso.onmicrosoft.com -OpenReport
+    A first look: no Dataverse scan, no usage analysis, no hand-off files, and the HTML report only. It is much shorter than a full review on a large tenant.
 
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -OpenReport
@@ -340,7 +366,7 @@
     CSV cells that start with = + - @ are prefixed with an apostrophe so a maker-chosen name cannot run as a
     spreadsheet formula.
 
-    Run it with PowerShell 7 or later (Windows PowerShell 5.1 can fail on large inventory responses).
+    Run it with PowerShell 7 or later. Windows PowerShell 5.1 works too, but it is slower (about 0.3 s of the script's own work for each environment instead of 0.1 s) and less tested.
 
     Exit codes (see -FailOn): 0 when the review finished (and, with -FailOn, no open gap reached the level), 1 for an unhandled error, 2 when -FailOn found an open
     gap at its level or higher, 3 when -FailOn found none but the tenant could not be rated.
@@ -371,15 +397,36 @@
     Place PPCS-Checklist.csv next to this script to customize the checklist. Without it the script uses a built-in copy
     (generated from the framework document by tools\Export-Checklist.ps1), so a script copied on its own still lists
     the framework items that automation cannot cover.
+
+.LINK
+    https://github.com/russrimm/PowerPlatformGOVerview#readme
+
+.LINK
+    https://learn.microsoft.com/en-us/power-platform/admin/admin-documentation
 #>
-[CmdletBinding()]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidAssignmentToAutomaticVariable', 'Profile', Justification = '-Profile is the name people type; the script never reads the automatic $PROFILE variable.')]
+[CmdletBinding(PositionalBinding = $false)]
 param(
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.-]*$')][string]$TenantId,
+    [ValidateScript({
+            if ("$_" -match '@') { throw '-TenantId takes a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address. Use the part after the @.' }
+            if ("$_" -match '[/\\:]') { throw '-TenantId takes a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not a URL.' }
+            if ("$_" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw '-TenantId takes a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID).' }
+            $true
+        })][string]$TenantId,
     [ValidateSet('DeviceCode', 'Az', 'Token')][string]$AuthMethod = 'DeviceCode',
-    [ValidatePattern('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')][string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
+    [ValidateScript({
+            if ("$_" -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { throw '-ClientId takes the application (client) ID of an app registration: a GUID such as 00000000-0000-0000-0000-000000000000.' }
+            $true
+        })][string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
     [string]$AccessToken,
     [string]$OutputPath,
-    [ValidateSet('All', 'Html', 'Docx', 'Pptx')][string[]]$Format = 'All',
+    [ArgumentCompleter({ 'All', 'Html', 'Docx', 'Pptx' | Where-Object { $_ -like "$($args[2])*" } })]
+    [ValidateScript({
+            foreach ($item in ("$_" -split ',')) {
+                if ($item.Trim() -and $item.Trim() -notin 'All', 'Html', 'Docx', 'Pptx') { throw "-Format takes All, Html, Docx or Pptx, one or several separated by commas (for example Html,Docx). '$($item.Trim())' is not one of them." }
+            }
+            $true
+        })][string[]]$Format = 'All',
     [string]$ChecklistPath,
     [string]$PowerPlatformApiHost = 'api.powerplatform.com',
     [string]$BapApiHost = 'api.bap.microsoft.com',
@@ -394,19 +441,19 @@ param(
     [switch]$SkipCreditReport,
     [switch]$SkipDeepScan,
     [switch]$SkipHandoff,
-    [int]$MaxAgentComponentsPerEnvironment = 2000,
-    [int]$MaxFlowDefinitionsPerEnvironment = 300,
-    [int]$MaxTeamsPerEnvironment = 500,
+    [ValidateRange(1, 2147483647)][int]$MaxAgentComponentsPerEnvironment = 2000,
+    [ValidateRange(1, 2147483647)][int]$MaxFlowDefinitionsPerEnvironment = 300,
+    [ValidateRange(1, 2147483647)][int]$MaxTeamsPerEnvironment = 500,
     [ValidateRange(0, 2147483647)][int]$MaxEntitlementEnvironments = 0,
-    [int]$UsageLookbackDays = 30,
-    [int]$FlowRunSampleLimit = 100,
+    [ValidateRange(1, 2147483647)][int]$UsageLookbackDays = 30,
+    [ValidateRange(0, 2147483647)][int]$FlowRunSampleLimit = 100,
     [ValidateRange(0, 2147483647)][int]$MaxAppSharingEnvironments = 0,
-    [int]$TopN = 15,
+    [ValidateRange(1, 2147483647)][int]$TopN = 15,
     [ValidateRange(0, 2147483647)][int]$MaxDataverseEnvironments = 0,
     [ValidateRange(0, 2147483647)][int]$MaxEnvironmentSettingsCalls = 0,
-    [int]$StaleDays = 365,
-    [int]$DefaultEnvironmentAssetWarnThreshold = 25,
-    [int]$EvidenceRowLimit = 500,
+    [ValidateRange(1, 2147483647)][int]$StaleDays = 365,
+    [ValidateRange(0, 2147483647)][int]$DefaultEnvironmentAssetWarnThreshold = 25,
+    [ValidateRange(1, 2147483647)][int]$EvidenceRowLimit = 500,
     [datetime]$DeveloperEnvironmentDeadline = [datetime]'2026-12-15',
     [string]$BaselinePath,
     [string]$HistoryPath,
@@ -419,16 +466,203 @@ param(
     [string]$RedactionMapPath,
     [switch]$OpenReport,
     [ValidateRange(1, 2147483647)][int]$ApiTimeoutSec = 300,
-    [ValidateSet('None', 'Critical', 'High', 'Medium', 'Low')][string]$FailOn = 'None'
+    [ValidateSet('None', 'Critical', 'High', 'Medium', 'Low')][string]$FailOn = 'None',
+    [ValidateSet('Quick', 'Standard', 'Deep')][string]$Profile = 'Standard',
+    [switch]$Quiet,
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $ScriptVersion = '2.2.1'
-if ($PSVersionTable.PSVersion.Major -lt 7) { Write-Warning 'PowerShell 7 or later is recommended. Windows PowerShell 5.1 can fail on large inventory responses.' }
+# The parameters that were given on the command line, for the functions that need to tell a default from a choice (a function has its own $PSBoundParameters).
+$script:Bound = @($PSBoundParameters.Keys)
+
+# -Format takes a comma-separated list also when the script is started with -File, because the shell then passes the list as one string.
+$Format = @($Format | ForEach-Object { ([string]$_).Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+# A profile sets only the options you did not give yourself: a parameter on the command line always wins over the profile.
+if ($Profile -eq 'Quick') {
+    if (-not $PSBoundParameters.ContainsKey('SkipDataverse')) { $SkipDataverse = [switch]$true }
+    if (-not $PSBoundParameters.ContainsKey('SkipDeepScan')) { $SkipDeepScan = [switch]$true }
+    if (-not $PSBoundParameters.ContainsKey('SkipUsage')) { $SkipUsage = [switch]$true }
+    if (-not $PSBoundParameters.ContainsKey('SkipHandoff')) { $SkipHandoff = [switch]$true }
+    if (-not $PSBoundParameters.ContainsKey('Format')) { $Format = @('Html') }
+}
+elseif ($Profile -eq 'Deep') {
+    if (-not $PSBoundParameters.ContainsKey('UseAdminModules')) { $UseAdminModules = [switch]$true }
+    if (-not $PSBoundParameters.ContainsKey('EvidenceRowLimit')) { $EvidenceRowLimit = 2000 }
+}
+if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location).Path ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+
+# ------------------------------------------------------------------ console output
+# One small layer owns what the console shows: the look (indent, color, width), plurals and the modes. A person at a terminal gets color and can be asked a
+# question. Redirected output, a CI run (CI, TF_BUILD or GITHUB_ACTIONS) and a host started with -NonInteractive get plain lines and are never asked anything.
+# -Quiet shows only warnings, errors and the result lines. A console line holds counts, times and the script's own words, never the name of an environment, an
+# agent, an app, a flow or a person, an address or a token (the account you signed in as and your own output folder are the exceptions).
+$script:Ui = @{ Quiet = [bool]$Quiet; Interactive = $false; Color = $false; Width = 100 }
+
+# True only for a person at a terminal: no CI variable is set, output and input are not redirected, and the host was not started with -NonInteractive.
+function Test-UiInteractive {
+    foreach ($name in 'CI', 'TF_BUILD', 'GITHUB_ACTIONS') {
+        $v = [Environment]::GetEnvironmentVariable($name)
+        if ($v -and $v -notmatch '^(0|false)$') { return $false }
+    }
+    if ($Host.Name -eq 'Windows PowerShell ISE Host') { return $true }
+    try { if ([Console]::IsOutputRedirected -or [Console]::IsInputRedirected) { return $false } } catch { return $false }
+    foreach ($a in @([Environment]::GetCommandLineArgs())) { if ($a -match '^[-/]noni') { return $false } }
+    return $true
+}
+
+function Initialize-Ui {
+    $script:Ui.Interactive = [bool](Test-UiInteractive)
+    $redirected = $false
+    try { $redirected = [Console]::IsOutputRedirected } catch { $redirected = $true }
+    $script:Ui.Color = ((-not $redirected) -or ($Host.Name -eq 'Windows PowerShell ISE Host')) -and -not [Environment]::GetEnvironmentVariable('NO_COLOR')
+    # In a log or a pipeline there is no terminal to color. PowerShell 7.2 and later still wrap a warning, a verbose line and an error in escape codes there, so they are
+    # turned off while the review runs (Restore-UiStyle puts the setting back).
+    $script:Ui.Rendering = ''
+    if (-not $script:Ui.Color -and $PSVersionTable.PSVersion -ge [version]'7.2' -and (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue)) {
+        $script:Ui.Rendering = [string]$PSStyle.OutputRendering
+        $PSStyle.OutputRendering = 'PlainText'
+    }
+}
+
+function Restore-UiStyle {
+    if ($script:Ui.Rendering) { $PSStyle.OutputRendering = $script:Ui.Rendering; $script:Ui.Rendering = '' }
+}
+
+# The only place that writes a line to the console host. -Always keeps a line in -Quiet mode (warnings, errors, the result lines and the sign-in code).
+function Write-UiLine {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'The one place that writes to the console host, so color, quiet mode and the plain mode of a log are decided here and nowhere else.')]
+    param([string]$Text = '', [ValidateSet('Normal', 'Dim', 'Ok', 'Warn', 'Error', 'Section', 'Title')][string]$Kind = 'Normal', [switch]$Always)
+    if ($script:Ui.Quiet -and -not $Always) { return }
+    $color = ''
+    if ($script:Ui.Color) { $color = switch ($Kind) { 'Ok' { 'Green' } 'Warn' { 'Yellow' } 'Error' { 'Red' } 'Section' { 'Cyan' } 'Dim' { 'DarkGray' } 'Title' { 'White' } default { '' } } }
+    if ($color) { Write-Host $Text -ForegroundColor $color } else { Write-Host $Text }
+}
+
+# A blank line and a heading: Sign in, Read the tenant, Run the checks, Write the reports.
+function Write-UiSection {
+    param([string]$Title)
+    Write-UiLine ''
+    Write-UiLine $Title -Kind Section
+}
+
+function Write-UiNote {
+    param([string]$Text, [string]$Indent = '  ', [ValidateSet('Normal', 'Dim', 'Ok', 'Warn', 'Error')][string]$Kind = 'Normal', [switch]$Always, [switch]$Wrap)
+    if ($Wrap) {
+        foreach ($l in @(Format-UiWrap -Text $Text -Width $script:Ui.Width -FirstIndent $Indent -NextIndent ($Indent + '  '))) { Write-UiLine $l -Kind $Kind -Always:$Always }
+        return
+    }
+    Write-UiLine "$Indent$Text" -Kind $Kind -Always:$Always
+}
+
+# A warning stays on the warning stream, so -WarningAction and 3> keep working, and it is shown with -Quiet too. $Detail lines explain it, indented below.
+function Write-UiWarn {
+    param([string]$Text, [string[]]$Detail = @())
+    Write-Warning $Text
+    foreach ($d in @($Detail)) {
+        foreach ($l in @(Format-UiWrap -Text $d -Width $script:Ui.Width -FirstIndent '  ' -NextIndent '     ')) { Write-UiLine $l -Kind Warn -Always }
+    }
+}
+
+# The plural of a noun for the words the console uses: findings, fixes, groups, Power Pages sites.
+function Get-PluralNoun {
+    param([string]$Noun)
+    if ($Noun -match '(s|x|z|ch|sh)$') { return "${Noun}es" }
+    if ($Noun -match '[^aeiou]y$') { return ($Noun.Substring(0, $Noun.Length - 1) + 'ies') }
+    return "${Noun}s"
+}
+
+# "3 findings", "1 finding", "2 fixes": the count with the noun in the right number, so the console never says "finding(s)".
+function Format-Count {
+    param([long]$Count, [string]$Noun, [string]$Plural = '')
+    $text = $Count.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)
+    if ($Count -eq 1) { return "$text $Noun" }
+    if (-not $Plural) { $Plural = Get-PluralNoun $Noun }
+    return "$text $Plural"
+}
+
+# Time for a step line: tenths of a second under 10 s (0.3 s), then whole seconds, then minutes (3m 12s).
+function Format-StepTime {
+    param([TimeSpan]$Span)
+    if ($Span.TotalSeconds -lt 10) { return ('{0} s' -f $Span.TotalSeconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)) }
+    return (Format-Elapsed $Span)
+}
+
+# A path as the person typed it: relative to the current folder when it is inside it, otherwise as it is.
+function Get-UiPath {
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    if (-not [System.IO.Path]::IsPathRooted($Path)) { if ($Path -match '^\.') { return $Path } else { return ('.' + $sep + $Path) } }
+    $cwd = (Get-Location).Path.TrimEnd('\', '/')
+    if ($cwd -and $Path.StartsWith($cwd + $sep, [System.StringComparison]::OrdinalIgnoreCase)) { return ('.' + $sep + $Path.Substring($cwd.Length + 1)) }
+    return $Path
+}
+
+# Breaks a text into lines of at most $Width characters at word boundaries (a word longer than the line stays whole). The first line starts with $FirstIndent and
+# the others with $NextIndent, so a block can hang under its label.
+function Format-UiWrap {
+    param([string]$Text, [int]$Width = 100, [string]$FirstIndent = '', [string]$NextIndent = '')
+    $lines = New-Object System.Collections.ArrayList
+    $line = $FirstIndent
+    $fresh = $true
+    foreach ($word in ([string]$Text -split '\s+')) {
+        if (-not $word) { continue }
+        if ($fresh) { $line += $word; $fresh = $false }
+        elseif (($line.Length + 1 + $word.Length) -gt $Width) { [void]$lines.Add($line); $line = $NextIndent + $word }
+        else { $line += ' ' + $word }
+    }
+    [void]$lines.Add($line)
+    return $lines.ToArray()
+}
+
+# A label and a text that wraps under it: "RESULT  ...", "ERROR   ...".
+function Write-UiBlock {
+    param([string]$Label, [string]$Text, [ValidateSet('Normal', 'Dim', 'Ok', 'Warn', 'Error', 'Section', 'Title')][string]$Kind = 'Normal', [int]$LabelWidth = 8, [switch]$Always)
+    $first = $Label.PadRight($LabelWidth)
+    foreach ($l in @(Format-UiWrap -Text $Text -Width $script:Ui.Width -FirstIndent $first -NextIndent (' ' * $LabelWidth))) { Write-UiLine $l -Kind $Kind -Always:$Always }
+}
+
+# The first sentences of a text that fit in about $Max characters (always at least the first one), cut only at the end of a sentence, never in the middle of one.
+function Get-UiSentence {
+    param([string]$Text, [int]$Max = 200)
+    $t = ([regex]::Replace(([string]$Text -replace '[\x00-\x1F\x7F]', ' '), '\s{2,}', ' ')).Trim()
+    $out = ''
+    foreach ($m in [regex]::Matches($t, '.+?(?:[.!?](?=\s|$)|$)')) {
+        $s = $m.Value.Trim()
+        if (-not $s) { continue }
+        if ($out -and ($out.Length + 1 + $s.Length) -gt $Max) { break }
+        $out = if ($out) { "$out $s" } else { $s }
+    }
+    return $out
+}
+
+# Asks only a person at a terminal. A log, a CI run and a -NonInteractive host are never asked: the answer is yes, and the caller labels the outcome instead.
+function Confirm-UiContinue {
+    param([string]$Question = 'Continue anyway?')
+    if (-not $script:Ui.Interactive) { return $true }
+    $answer = ''
+    try { $answer = [string](Read-Host "$Question [y/N]") } catch { return $true }
+    return ($answer.Trim() -match '^(y|yes)$')
+}
+
+Initialize-Ui
+
+function Write-UiBanner {
+    Write-UiLine "Invoke-PPCSReview $ScriptVersion - read-only review of Power Platform and Copilot Studio." -Kind Title
+    Write-UiLine 'It never changes your tenant. Not an official Microsoft product.'
+    $edition = if ($PSVersionTable.PSVersion.Major -ge 7) { "PowerShell $($PSVersionTable.PSVersion)" } else { "Windows PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)" }
+    $profileText = if ($Profile -ne 'Standard') { " | Profile: $Profile" } else { '' }
+    Write-UiLine ('Started {0} | {1}{2} | Output: {3}' -f (Get-Date -Format 'HH:mm'), $edition, $profileText, (Get-UiPath $OutputPath)) -Kind Dim
+}
+
+# The banner is the first thing the script prints; the tests load the script with PPCS_DOTSOURCE and print nothing.
+if (-not $env:PPCS_DOTSOURCE) { Write-UiBanner }
+if ($PSVersionTable.PSVersion.Major -lt 7) { Write-Warning 'Windows PowerShell 5.1 works but is slower than PowerShell 7 (about 0.3 s of script time for each environment instead of 0.1 s) and is tested less. For the best result run pwsh (to install it: winget install --id Microsoft.PowerShell).' }
 if (-not $AccessToken -and $env:PPCS_ACCESS_TOKEN) { $AccessToken = $env:PPCS_ACCESS_TOKEN }
 if ($MyInvocation.BoundParameters.ContainsKey('AccessToken')) { Write-Warning 'A token passed with -AccessToken is visible in the shell history and in process listings. Set the PPCS_ACCESS_TOKEN environment variable instead.' }
-if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location).Path ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 if (-not $ChecklistPath) { $ChecklistPath = Join-Path $scriptDir 'PPCS-Checklist.csv' }
 $ApiVersion = '2024-10-01'
@@ -480,6 +714,17 @@ $script:OfficeFiles = [ordered]@{}
 $script:CoverageGaps = @()
 # The exit code gate (Get-RunGate), set when the report is written.
 $script:RunGate = $null
+# How the run went (Get-RunOutcome: OK, INCOMPLETE, FAILED or NOT RELIABLE), set when the report is written, and what the console learned along the way.
+$script:RunOutcome = $null
+$script:EmptyInventory = $false
+$script:InventoryRefused = 0
+$script:InventoryFailed = $false
+$script:RunCompleted = $false
+$script:OutputCreated = $false
+$script:RedactionCheck = $null
+$script:StepIndex = 0
+$script:StepTotal = 0
+$script:RunTimer = $null
 
 $TopicNames = @{
     1 = 'Governance and ownership'; 2 = 'Tenant settings and admin access'; 3 = 'Environments and Managed Environments'
@@ -776,7 +1021,7 @@ function Get-RetryAfterSeconds {
 # Progress lines for long steps. $ProgressPreference is silent in this script, so these are plain lines that also read well in a transcript or a pipeline log.
 function Write-StepNote {
     param([string]$Text)
-    Write-Information "  $Text" -InformationAction Continue
+    Write-UiNote $Text
 }
 
 function Format-Elapsed {
@@ -799,10 +1044,20 @@ function ConvertTo-ConsoleText {
     return $t
 }
 
+# The name of the step that is running (or the inventory read), so a wait line says which step is waiting even when the call that waits has no -Activity of its own.
+$script:CurrentStep = ''
+
+function Get-ActivityPrefix {
+    param([string]$Activity)
+    if ($Activity) { return "${Activity}: " }
+    if ($script:CurrentStep) { return "$($script:CurrentStep): " }
+    return ''
+}
+
 # Waits out a throttling or server-error retry in slices of up to 10 seconds and says what it is waiting for, so a long Retry-After never looks like a hang.
 function Wait-ApiRetry {
     param([int]$Seconds, [int]$Attempt, [int]$MaxAttempts, [int]$Status, [string]$Activity)
-    $prefix = if ($Activity) { "${Activity}: " } else { '' }
+    $prefix = Get-ActivityPrefix $Activity
     $why = if ($Status -eq 429) { 'the service is throttling requests' } else { 'the service returned a server error' }
     Write-StepNote "${prefix}HTTP $Status, $why; waiting $Seconds s before retry $Attempt of $MaxAttempts."
     $left = $Seconds
@@ -832,13 +1087,16 @@ function Step-LoopProgress {
     $now = $Progress.Timer.Elapsed
     if (($now - $Progress.LastNote).TotalSeconds -lt $script:ProgressSeconds) { return }
     $Progress.LastNote = $now
-    Write-StepNote "$($Progress.Label): $($Progress.Index - 1) of $($Progress.Total) $($Progress.Noun)(s) done, $(Format-Elapsed $now) elapsed..."
+    Write-StepNote "$($Progress.Label): $($Progress.Index - 1) of $($Progress.Total) $(Get-PluralNoun $Progress.Noun) done, $(Format-Elapsed $now) elapsed..."
 }
 
+# One line in the API log for every call. With -Verbose the console shows it too (method, host and path without the query string, status, time), so the switch an
+# administrator tries when a run is slow or stuck says what the script is waiting on.
 function Add-ApiLog {
     param($Name, $Method, $Uri, $Status, $Ok, $Ms, $Rows, $Err, $RequestId = '')
     $safe = ($Uri -replace '\?.*$', '')
     [void]$script:ApiLog.Add([pscustomobject]@{ Name = $Name; Method = $Method; Endpoint = $safe; Status = $Status; Ok = $Ok; Ms = $Ms; Rows = $Rows; Error = $Err; RequestId = $RequestId })
+    Write-Verbose ('{0} {1} {2} {3} ms' -f $Method, ($safe -replace '^https?://', ''), $(if ([int]$Status -gt 0) { $Status } else { 'no response' }), $Ms)
 }
 
 function Add-Limitation {
@@ -907,11 +1165,22 @@ function Add-CoverageRecord {
     }
     if ($first -and $truncated) {
         $lead = if ($Order) { " $Order" } else { '' }
-        Write-Information "$Step will cover $Scanned of $Total $units$capText.$lead $Action" -InformationAction Continue
+        Write-StepNote "$Step will cover $Scanned of $Total $units$capText.$lead $Action"
     }
     elseif ($first -and $Announce -and $Total -gt $script:ManyEnvironments) {
-        Write-Information "$Step will scan all $Total $units, one at a time. This can take a while in a large tenant, and each step prints its progress. To limit it, run with -$Parameter <n>." -InformationAction Continue
+        Write-StepNote "$Step will scan all $Total $units, one at a time: $(Get-ScanForecast $Total). To limit it, run with -$Parameter <n>."
     }
+}
+
+# What the README says a scan costs ("Scan limits and large tenants"): a whole run makes about 190 calls plus about 34 for each environment, and a call takes about
+# 0.25 to 0.5 s. The numbers are an estimate, so the console says "about".
+function Get-ScanForecast {
+    param([int]$Environments)
+    $calls = 190 + 34 * $Environments
+    $low = [Math]::Max(1, [int][Math]::Round($calls * 0.25 / 60))
+    $high = [Math]::Max($low, [int][Math]::Round($calls * 0.5 / 60))
+    $range = if ($low -eq $high) { "about $low" } else { "about $low to $high" }
+    return "about $($calls.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)) calls in all, $range minutes if a call takes 0.25 to 0.5 s"
 }
 
 function Get-CoverageNote {
@@ -921,13 +1190,30 @@ function Get-CoverageNote {
     return ''
 }
 
-# The closing line of a capped step.
+# The environments the Dataverse checks could not open, by the status of the refused read: counts only, never a name. The first Dataverse step reads each
+# environment's organization record, and an environment that refuses it is skipped by the later steps, so the log of that read says why.
+function Get-DataverseRefusal {
+    $refused = 0
+    foreach ($f in @($script:EnvFacts.Values)) { if ($f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ } }
+    $groups = @($script:ApiLog | Where-Object { -not $_.Ok -and ([string]$_.Name) -like 'Dataverse: organization basic (*' } | Group-Object { [int]$_.Status } | Sort-Object @{ Expression = 'Count'; Descending = $true }, @{ Expression = { [int]$_.Name } })
+    $parts = @($groups | ForEach-Object { "$(if ([int]$_.Name -gt 0) { "HTTP $($_.Name)" } else { 'no response' }) x$($_.Count)" })
+    return [pscustomobject]@{ Count = $refused; Causes = ($parts -join ', ') }
+}
+
+# The closing line of a capped step. The Dataverse checks add a second line when an environment refused the read: how many were read and how many were not.
 function Write-CoverageEnd {
     param([string]$Key, [switch]$Announce)
     $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq $Key })[0]
     if (-not $rec) { return }
-    if ($rec.Truncated) { Write-Information "$($rec.Summary) $($rec.WhatToDo)" -InformationAction Continue }
-    elseif ($Announce -and $rec.Total -gt $script:ManyEnvironments) { Write-Information $rec.Summary -InformationAction Continue }
+    if ($rec.Truncated) { Write-StepNote "$($rec.Summary) $($rec.WhatToDo)" }
+    elseif ($Announce -and $rec.Total -gt $script:ManyEnvironments) { Write-StepNote $rec.Summary }
+    if ($Key -eq 'dataverse') {
+        $r = Get-DataverseRefusal
+        if ($r.Count -gt 0) {
+            $causeText = if ($r.Causes) { " ($($r.Causes))" } else { '' }
+            Write-StepNote "Dataverse checks read $($rec.Scanned - $r.Count) of $($rec.Scanned) $(Get-PluralNoun $rec.Unit); $($r.Count) refused or did not answer$causeText, so $(if ($r.Count -eq 1) { 'that environment is' } else { 'those environments are' }) not covered."
+        }
+    }
 }
 
 function Clear-StepCoverage {
@@ -994,29 +1280,97 @@ function Export-SafeCsv {
 # ------------------------------------------------------------------ authentication
 function Get-TokenEndpoint { "https://login.microsoftonline.com/$($script:Auth.Tenant)/oauth2/v2.0" }
 
+# An error for a person: the message says what is wrong and $Try what to do about it. The top-level handler (Write-UiFatal) prints both and nothing else, so a
+# mistake in a parameter or a sign-in shows up as a sentence, not as a call stack or a service response.
+function ConvertTo-UserError {
+    param([string]$Message, [string]$Try = '')
+    $er = New-Object System.Management.Automation.ErrorRecord((New-Object System.InvalidOperationException($Message)), 'PPCSUserError', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
+    if ($Try) { $er.ErrorDetails = New-Object System.Management.Automation.ErrorDetails($Message); $er.ErrorDetails.RecommendedAction = $Try }
+    return $er
+}
+
+# The tenant ID and the account a token is for. v1 tokens carry upn, v2 tokens preferred_username; the account is only used to show who signed in.
+function Get-TokenIdentity {
+    param($Claims)
+    $user = ''
+    foreach ($n in 'upn', 'preferred_username', 'unique_name', 'email') {
+        $v = [string](Get-Prop $Claims $n '')
+        if ($v) { $user = $v; break }
+    }
+    return [pscustomobject]@{ Tid = [string](Get-Prop $Claims 'tid' ''); User = $user }
+}
+
+# A token you pass with -AccessToken is checked before any call is made: a token that is not a JWT, has expired or is for another service would otherwise be sent
+# to the API, which answers 401 for every call of the run.
+function Test-AccessToken {
+    param($Claims)
+    $new = 'Get a new token for https://api.powerplatform.com and pass it with -AccessToken or the PPCS_ACCESS_TOKEN environment variable, or leave out -AuthMethod Token to sign in with a code.'
+    if (-not $Claims) { throw (ConvertTo-UserError 'The access token is not valid: a token is a JWT, three parts separated by dots.' $new) }
+    $exp = 0L
+    if ([long]::TryParse([string](Get-Prop $Claims 'exp' ''), [ref]$exp) -and $exp -gt 0) {
+        $until = [DateTimeOffset]::FromUnixTimeSeconds($exp)
+        if ($until -le [DateTimeOffset]::UtcNow) { throw (ConvertTo-UserError "The access token has expired (it was valid until $($until.UtcDateTime.ToString('yyyy-MM-dd HH:mm')) UTC)." $new) }
+    }
+    $aud = @(Get-Prop $Claims 'aud' @()) | ForEach-Object { [string]$_ } | Where-Object { $_ }
+    $ppApp = '8578e004-a5c6-46e7-913e-12f58912df43'
+    if (@($aud).Count -gt 0 -and @($aud | Where-Object { $_ -like "*$PowerPlatformApiHost*" -or $_ -eq $ppApp }).Count -eq 0) {
+        throw (ConvertTo-UserError "The access token is for another service (audience $(ConvertTo-ConsoleText (@($aud)[0]) 80)), not for the Power Platform API ($PowerPlatformApiHost)." $new)
+    }
+}
+
+# The sign-in steps for a device code, one block that says what to do and until when. They are shown with -Quiet too: the run cannot go on without them.
+function Write-UiSignInPrompt {
+    param($DeviceCode)
+    $uri = ConvertTo-ConsoleText ([string]$DeviceCode.verification_uri) 200
+    $code = ConvertTo-ConsoleText ([string]$DeviceCode.user_code) 40
+    if (-not $uri -or -not $code) { Write-UiNote (ConvertTo-ConsoleText ([string]$DeviceCode.message) 400) -Kind Warn -Always; return }
+    $until = (Get-Date).AddSeconds([int]$DeviceCode.expires_in)
+    Write-UiNote "1. Open   $uri" -Kind Warn -Always
+    Write-UiNote "2. Enter  $code" -Kind Warn -Always
+    Write-UiNote '3. Sign in as an administrator of the tenant you want to review.' -Always
+    Write-UiNote ('The code expires at {0}. Press Ctrl+C to cancel.' -f $until.ToString('HH:mm')) -Kind Dim -Always
+}
+
+# Who signed in and to which tenant, so a wrong tenant is seen at once. A value that is not known is said so, never printed empty.
+function Write-UiSignedIn {
+    $user = [string]$script:Auth.User
+    $guid = [string]$script:Auth.TenantGuid
+    Write-UiNote $(if ($user) { "Signed in as $user" } else { 'Signed in (account unknown: the token has no user name claim)' }) -Kind Ok
+    $domain = ''
+    if ($TenantId -and $TenantId -notmatch '^[0-9a-fA-F-]{32,36}$' -and $TenantId -notin 'organizations', 'common', 'consumers') { $domain = $TenantId }
+    elseif ($user -match '@([^@\s]+)$') { $domain = $Matches[1] }
+    if ($domain -and $guid) { Write-UiNote "Tenant    $domain ($guid)" }
+    elseif ($domain -or $guid) { Write-UiNote "Tenant    $domain$guid" }
+    else { Write-UiNote 'Tenant    unknown (the token has no tenant claim)' -Kind Warn }
+    if ($guid -and $TenantId -match '^[0-9a-fA-F-]{32,36}$' -and $TenantId -ne $guid) { Write-UiWarn "You asked for tenant $TenantId, but this sign-in is for tenant $guid. Check that it is the tenant you want to review." }
+}
+
 function Initialize-Auth {
     if ($script:Auth.Method -eq 'Token') {
-        if (-not $script:Auth.StaticToken) { throw 'AuthMethod Token requires -AccessToken (a token for https://api.powerplatform.com).' }
+        if (-not $script:Auth.StaticToken) { throw (ConvertTo-UserError '-AuthMethod Token needs a token.' 'Pass -AccessToken, or set the PPCS_ACCESS_TOKEN environment variable (a token for https://api.powerplatform.com).') }
         $claims = ConvertFrom-Jwt $script:Auth.StaticToken
-        if ($claims) { $script:Auth.TenantGuid = $claims.tid; $script:Auth.User = $claims.upn }
+        Test-AccessToken $claims
+        $id = Get-TokenIdentity $claims
+        $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
         return
     }
     if ($script:Auth.Method -eq 'Az') {
-        if (-not (Get-Module -ListAvailable Az.Accounts)) { throw 'Az.Accounts module not found. Install-Module Az.Accounts or use -AuthMethod DeviceCode.' }
+        if (-not (Get-Module -ListAvailable Az.Accounts)) { throw (ConvertTo-UserError 'The Az.Accounts module is not installed, so -AuthMethod Az cannot sign in.' 'Use the default sign-in (-AuthMethod DeviceCode), which needs no module.') }
         Import-Module Az.Accounts -ErrorAction Stop
         if (-not (Get-AzContext)) {
             if ($TenantId) { Connect-AzAccount -Tenant $TenantId | Out-Null } else { Connect-AzAccount | Out-Null }
         }
         $tok = Get-AccessTokenFor "https://$PowerPlatformApiHost"
-        $claims = ConvertFrom-Jwt $tok
-        if ($claims) { $script:Auth.TenantGuid = $claims.tid; $script:Auth.User = $claims.upn }
+        $id = Get-TokenIdentity (ConvertFrom-Jwt $tok)
+        $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
         return
     }
     if (-not $script:Auth.Tenant) { $script:Auth.Tenant = 'organizations' }
     $scope = "https://$PowerPlatformApiHost/.default offline_access"
-    $dc = Invoke-RestMethod -Method Post -Uri "$(Get-TokenEndpoint)/devicecode" -Body @{ client_id = $ClientId; scope = $scope }
-    Write-Host ''
-    Write-Host $dc.message -ForegroundColor Yellow
+    $dc = $null
+    try { $dc = Invoke-RestMethod -Method Post -Uri "$(Get-TokenEndpoint)/devicecode" -Body @{ client_id = $ClientId; scope = $scope } }
+    catch { throw "Sign-in could not start: $(Get-HttpErrorText $_)" }
+    Write-UiSignInPrompt $dc
     $interval = [int]$dc.interval
     if ($interval -lt 2) { $interval = 5 }
     $deadline = (Get-Date).AddSeconds([int]$dc.expires_in)
@@ -1039,9 +1393,23 @@ function Initialize-Auth {
     }
     if (-not $tok) { throw 'Device code sign-in timed out.' }
     $script:Auth.Refresh = $tok.refresh_token
-    $claims = ConvertFrom-Jwt $tok.access_token
-    if ($claims) { $script:Auth.TenantGuid = $claims.tid; $script:Auth.User = $claims.upn; $script:Auth.Tenant = $claims.tid }
+    $id = Get-TokenIdentity (ConvertFrom-Jwt $tok.access_token)
+    $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
+    if ($id.Tid) { $script:Auth.Tenant = $id.Tid }
     $script:Auth.Tokens[("https://$PowerPlatformApiHost").ToLower()] = @{ Token = $tok.access_token; Expires = (Get-Date).AddSeconds([int]$tok.expires_in) }
+}
+
+# A token that cannot be refreshed (a Conditional Access policy, a sign-in frequency limit, a revoked session) would otherwise show up only as many "No access token"
+# rows. It is said once for each resource, with the sign-in error code when there is one, and never the response itself.
+$script:TokenFailureNoted = @{}
+function Write-TokenFailure {
+    param([string]$Resource, $ErrorRecord)
+    $key = $Resource.TrimEnd('/').ToLower()
+    if ($script:TokenFailureNoted.ContainsKey($key)) { return }
+    $script:TokenFailureNoted[$key] = $true
+    $why = ''
+    try { $m = [regex]::Match((Get-HttpErrorText $ErrorRecord), 'AADSTS\d+'); if ($m.Success) { $why = " ($($m.Value))" } } catch { Write-Verbose 'The sign-in error could not be read.' }
+    Write-UiNote "Could not get a token for $($key -replace '^https?://', '')$why. The checks that need it will be Not verified." -Kind Warn -Always
 }
 
 function Get-AccessTokenFor {
@@ -1062,7 +1430,7 @@ function Get-AccessTokenFor {
                 if ($token -is [securestring]) { $token = [System.Net.NetworkCredential]::new('', $token).Password }
                 $script:Auth.Tokens[$key] = @{ Token = $token; Expires = $r.ExpiresOn.LocalDateTime }
             }
-            catch { return $null }
+            catch { Write-TokenFailure $Resource $_; return $null }
         }
         'DeviceCode' {
             if (-not $script:Auth.Refresh) { return $null }
@@ -1075,7 +1443,7 @@ function Get-AccessTokenFor {
                 $token = $r.access_token
                 $script:Auth.Tokens[$key] = @{ Token = $token; Expires = (Get-Date).AddSeconds([int]$r.expires_in) }
             }
-            catch { return $null }
+            catch { Write-TokenFailure $Resource $_; return $null }
         }
     }
     return $token
@@ -1150,7 +1518,7 @@ function Invoke-Api {
     $httpStatus = 200
     do {
         # -Activity names the step for the console: a long paged read says which page it is on and how many rows it has so far.
-        if ($Activity -and $pages -gt 0) { Write-StepNote "${Activity}: reading page $($pages + 1), $($items.Count) row(s) so far, $(Format-Elapsed $sw.Elapsed) on this call..." }
+        if ($Activity -and $pages -gt 0) { Write-StepNote "${Activity}: reading page $($pages + 1), $(Format-Count $items.Count 'row') so far, $(Format-Elapsed $sw.Elapsed) on this call..." }
         $attempt = 0
         $json = $null
         $shapeError = ''
@@ -1186,6 +1554,9 @@ function Invoke-Api {
                     $wait = Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)
                     Wait-ApiRetry -Seconds $wait -Attempt $attempt -MaxAttempts $maxRetries -Status $status -Activity $Activity
                     continue
+                }
+                if (-not $NoRetry -and ($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -ge $maxRetries) {
+                    Write-StepNote "$(Get-ActivityPrefix $Activity)giving up after $maxRetries retries (HTTP $status); this read will be Not verified."
                 }
                 $msg = Get-HttpErrorText $_
                 $rid = ''
@@ -1254,7 +1625,7 @@ function Invoke-InventoryQuery {
         foreach ($d in @(Get-Prop $r.Data 'data' @())) { [void]$rows.Add($d) }
         $skipToken = Get-Prop $r.Data 'skipToken'
         # A query with another page is a large one: say how far it is, as the long reads of the later steps do.
-        if ($skipToken -and $rows.Count -lt $MaxRows) { Write-StepNote "${Name}: $($rows.Count) row(s) read so far, $(Format-Elapsed $timer.Elapsed) elapsed..." }
+        if ($skipToken -and $rows.Count -lt $MaxRows) { Write-StepNote "${Name}: $(Format-Count $rows.Count 'row') read so far, $(Format-Elapsed $timer.Elapsed) elapsed..." }
     } while ($skipToken -and $rows.Count -lt $MaxRows)
     return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = $rows.ToArray(); Truncated = [bool]$skipToken }
 }
@@ -1621,17 +1992,17 @@ function Test-AdvisorRecommendations {
     if ($sc.Ok) { foreach ($x in @($sc.Data)) { $names[[string](Get-Prop $x 'scenario' '')] = [string](Get-Prop $x 'scenarioName' '') } }
     else { Write-StepNote "Advisor: scenario names could not be read ($(Format-ApiStatus $sc)); scenario IDs are used instead." }
     if (-not $r.Ok) {
-        $denied = if ($r.Status -eq 401 -or $r.Status -eq 403) { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' } else { '' }
+        $denied = if ($r.Status -eq 403) { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' } elseif ($r.Status -eq 401) { ' The token was rejected; run the script again and sign in with an account of the tenant under review (-TenantId).' } else { '' }
         Write-StepNote "Advisor: the recommendations call failed ($(Format-ApiStatus $r)).$denied The Advisor findings will be Not verified and the run continues."
         Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return
     }
     $recs = @($r.Data)
-    if ($r.Truncated) { Write-StepNote "Advisor: the recommendation list was cut short after $($recs.Count) item(s), so later recommendations are not included." }
+    if ($r.Truncated) { Write-StepNote "Advisor: the recommendation list was cut short after $(Format-Count $recs.Count 'item'), so later recommendations are not included." }
     if ($recs.Count -eq 0) {
         Write-StepNote "Advisor: no active recommendations (checked in $(Format-Elapsed $timer.Elapsed))."
         Add-Finding -Id '2.6' -Title 'Advisor recommendations' -Status Pass -Value 'No active recommendations' -Source $src; return
     }
-    Write-StepNote "Advisor: found $($recs.Count) recommendation(s); reading the resources behind each one..."
+    Write-StepNote "Advisor: found $(Format-Count $recs.Count 'recommendation'); reading the resources behind each one..."
     $index = 0; $read = 0; $failed = 0; $noList = 0
     foreach ($rec in $recs) {
         $index++
@@ -1641,12 +2012,12 @@ function Test-AdvisorRecommendations {
         $raw = @()
         if ($count -gt 0) {
             $where = "Advisor: recommendation $index of $($recs.Count) ($(ConvertTo-ConsoleText $(if ($names[$scen]) { $names[$scen] } else { $scen })))"
-            Write-StepNote "${where}: reading $count resource(s); $read read so far, $(Format-Elapsed $timer.Elapsed) elapsed..."
+            Write-StepNote "${where}: reading $(Format-Count $count 'resource'); $read read so far, $(Format-Elapsed $timer.Elapsed) elapsed..."
             $res = Invoke-Api -Name "Analytics: resources for $scen" -Uri "https://$PowerPlatformApiHost/analytics/advisorRecommendations/$([uri]::EscapeDataString($scen))/resources?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -Activity $where
             if ($res.Ok) {
                 $raw = @($res.Data)
                 $read += $raw.Count
-                if ($res.Truncated) { Write-StepNote "${where}: the resource list was cut short after $($raw.Count) resource(s), so it is incomplete." }
+                if ($res.Truncated) { Write-StepNote "${where}: the resource list was cut short after $(Format-Count $raw.Count 'resource'), so it is incomplete." }
             }
             elseif (Test-AdvisorNoResourceList $res) {
                 $tenantLevel = $true
@@ -1671,7 +2042,7 @@ function Test-AdvisorRecommendations {
             -Source $src -Evidence $ev -Detail $detail -Recommendation $action
     }
     $noListNote = if ($noList -eq 1) { '; 1 recommendation has no resource list' } elseif ($noList -gt 1) { "; $noList recommendations have no resource list" } else { '' }
-    Write-StepNote "Advisor: collected $read resource(s) across $($recs.Count) recommendation(s) in $(Format-Elapsed $timer.Elapsed)$(if ($failed) { "; $failed resource call(s) failed" })$noListNote."
+    Write-StepNote "Advisor: collected $(Format-Count $read 'resource') across $(Format-Count $recs.Count 'recommendation') in $(Format-Elapsed $timer.Elapsed)$(if ($failed) { "; $(Format-Count $failed 'resource call') failed" })$noListNote."
 }
 function Test-Environments {
     param($EnvMap, $Inv)
@@ -2201,7 +2572,7 @@ function Get-DataPolicies {
     # a run that nobody is watching (a pipeline, a scheduled task) must never wait for a sign-in window.
     if (Get-Module -ListAvailable Microsoft.PowerApps.Administration.PowerShell) {
         if ($script:RunAdminModules) {
-            Write-Information '  Data policy endpoints did not answer; signing in to the Power Apps admin module (-UseAdminModules). A sign-in window may open, and the script does not sign it out afterward.' -InformationAction Continue
+            Write-StepNote 'Data policy endpoints did not answer; signing in to the Power Apps admin module (-UseAdminModules). A sign-in window may open, and the script does not sign it out afterward.'
             try {
                 Import-Module Microsoft.PowerApps.Administration.PowerShell -DisableNameChecking -ErrorAction Stop
                 if ($script:Auth.TenantGuid) { Add-PowerAppsAccount -TenantID $script:Auth.TenantGuid | Out-Null } else { Add-PowerAppsAccount | Out-Null }
@@ -6204,7 +6575,7 @@ function Test-SelfServicePurchase {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         Import-Module -Name MSCommerce -ErrorAction Stop
-        Write-Information '  Signing in to the MSCommerce module (a sign-in window may open). The script does not sign it out afterward.' -InformationAction Continue
+        Write-StepNote 'Signing in to the MSCommerce module (a sign-in window may open). The script does not sign it out afterward.'
         Connect-MSCommerce -ErrorAction Stop | Out-Null
         $rows = @(Get-MSCommerceProductPolicies -PolicyId AllowSelfServicePurchase -ErrorAction Stop)
         Add-ApiLog 'Admin module: Get-MSCommerceProductPolicies' 'PS' 'Get-MSCommerceProductPolicies' 200 $true $sw.ElapsedMilliseconds $rows.Count ''
@@ -6266,7 +6637,7 @@ function Test-TeamsCopilotPolicy {
         $current = $null
         try { $current = Get-CsTenant -ErrorAction Stop } catch { Write-Verbose "No Microsoft Teams session yet: $($_.Exception.Message)" }
         if ($null -eq $current -or ([string]$current.TenantId) -ne $tenant) {
-            Write-Information '  Signing in to the Microsoft Teams module (a sign-in window may open). The script does not sign it out afterward.' -InformationAction Continue
+            Write-StepNote 'Signing in to the Microsoft Teams module (a sign-in window may open). The script does not sign it out afterward.'
             Connect-MicrosoftTeams -TenantId $tenant -ErrorAction Stop | Out-Null
             $current = Get-CsTenant -ErrorAction Stop
         }
@@ -6668,11 +7039,15 @@ function Get-OverallStats {
     $unav = $counts.Unavailable
     # Too few scored checks cannot support a rating; many unverified checks make the rating provisional.
     $rated = $scored -ge $MinScoredChecks
-    $prov = $rated -and (($unav / [double]($scored + $unav)) -ge 0.25)
+    # An empty inventory (no environment came back) is a reason of its own: the checks that read environments, agents, apps and flows had nothing to look at, however
+    # large the share of verified checks is. It makes the rating provisional; no score is changed.
+    $thisRun = ($null -eq $Findings)
+    $emptyInventory = $thisRun -and [bool]$script:EmptyInventory
+    $prov = $rated -and ((($unav / [double]($scored + $unav)) -ge 0.25) -or $emptyInventory)
     if (-not $rated) { $score = $null }
     return [pscustomobject]@{
         Counts = $counts; Total = $all.Count; Score = $score; Band = (Get-MaturityBand $score $crit); CriticalFail = $crit
-        Scored = $scored; UnverifiedAll = $unav; Rated = $rated; Provisional = $prov
+        Scored = $scored; UnverifiedAll = $unav; Rated = $rated; Provisional = $prov; EmptyInventory = $emptyInventory
         HighFail = @($all | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'High' }).Count
         CriticalWarn = @($all | Where-Object { $_.Status -eq 'Warning' -and $_.Severity -eq 'Critical' }).Count
         Unverified = @($all | Where-Object { $_.Status -eq 'Unavailable' -and $_.Severity -in @('Critical', 'High') }).Count
@@ -6873,6 +7248,7 @@ function Get-FailureCause {
     param($Status)
     $s = [int]$Status
     if ($s -eq 0) { return 'No token or no response' }
+    if ($s -eq 200) { return 'The call succeeded but the answer was not in the expected shape' }
     if ($s -eq 401) { return 'Not signed in or token rejected (401)' }
     if ($s -eq 403) { return 'Permission denied (403)' }
     if ($s -eq 404) { return 'Endpoint or feature not available (404)' }
@@ -6894,11 +7270,13 @@ function Get-FailureHint {
     param([string]$HostName, $Status, [string]$ErrorText = '')
     $s = [int]$Status
     if ($s -eq 429) { return 'Throttled. Re-run later or lower the scan caps.' }
-    if ($HostName -like 'Dataverse*') { if ($s -eq 401 -or $s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
-    if ($HostName -like 'graph*') { if ($s -eq 401 -or $s -eq 403) { return 'Needs directory read rights (for example Global Reader). The Microsoft 365 Copilot checks also need Copilot-specific delegated permissions that the default sign-in client may not carry (see -ClientId). Use -SkipM365Copilot to skip only those, or -SkipEntra to skip all Graph checks.' } }
+    # A rejected token (401) is fixed by signing in again with an account of the tenant, a refusal (403) by a role or a permission: different advice.
+    if ($s -eq 401 -and ($HostName -like 'Dataverse*' -or $HostName -like 'graph*' -or $HostName -like '*powerplatform*')) { return 'The service rejected the token. Run the script again and sign in with an account of the tenant under review (-TenantId); a token that expired or belongs to another tenant is rejected.' }
+    if ($HostName -like 'Dataverse*') { if ($s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
+    if ($HostName -like 'graph*') { if ($s -eq 403) { return 'Needs directory read rights (for example Global Reader). The Microsoft 365 Copilot checks also need Copilot-specific delegated permissions that the default sign-in client may not carry (see -ClientId). Use -SkipM365Copilot to skip only those, or -SkipEntra to skip all Graph checks.' } }
     if ($HostName -like '*bap*') { return 'Best-effort fallback with no api.powerplatform.com equivalent. Use -SkipLegacyApis to skip it.' }
     if ($HostName -like '*powerplatform*') {
-        if ($s -eq 401 -or $s -eq 403) {
+        if ($s -eq 403) {
             $perm = @(Get-MissingPermission $ErrorText)
             if ($perm.Count -gt 0) { return "The token lacks the delegated permission $($perm -join ', '). Add it to your app registration (Power Platform API delegated permissions), grant admin consent and run the script again." }
             return 'Needs the Power Platform Administrator role (or equivalent) in the tenant. With your own app registration (-ClientId) it also needs Power Platform API delegated permissions with admin consent.'
@@ -7016,21 +7394,45 @@ function Get-CoverageGap {
         })
 }
 
-# The same list for the console: the five groups that add the most coverage, one line each, with what to do.
+# The same list for the console: the five groups that add the most coverage, each with what to do, in plain words and wrapped to the width of the console. Only the
+# cause and the number of findings are printed (the check IDs are in the report and in run-summary.json), and an action is cut only at the end of a sentence. These
+# lines are part of the result, so they are shown with -Quiet too.
 function Write-CoverageGapSummary {
     param($Gaps)
     $gaps = @($Gaps | Where-Object { $null -ne $_ })
     if ($gaps.Count -eq 0) { return }
     $total = 0; $limited = 0
     foreach ($g in $gaps) { if ($g.PSObject.Properties['Kind'] -and $g.Kind -eq 'Scan limit') { $limited += [int]$g.Findings } else { $total += [int]$g.Findings } }
-    if ($limited -eq 0) { Write-Information "Coverage: $total finding(s) are Not verified, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue }
-    elseif ($total -eq 0) { Write-Information "Coverage: $limited finding(s) cover only part of the tenant because of a scan limit, for $($gaps.Count) reason(s). Raising the first limits adds the most:" -InformationAction Continue }
-    else { Write-Information "Coverage: $total finding(s) are Not verified and $limited cover only part of the tenant because of a scan limit, for $($gaps.Count) reason(s). Fixing the first ones adds the most:" -InformationAction Continue }
+    $groups = Format-Count $gaps.Count 'group'
+    if ($limited -eq 0) { $head = "Not verified: $(Format-Count $total 'finding') in $groups. Fixing the first ones adds the most coverage:" }
+    elseif ($total -eq 0) { $head = "Scan limits: $(Format-Count $limited 'finding') cover only part of the tenant, in $groups. Raising the first limits adds the most coverage:" }
+    else { $head = "Not verified: $(Format-Count $total 'finding'); $(Format-Count $limited 'more finding') cover only part of the tenant because of a scan limit ($groups). Fixing the first ones adds the most coverage:" }
+    foreach ($l in @(Format-UiWrap -Text $head -Width $script:Ui.Width -FirstIndent '  ' -NextIndent '  ')) { Write-UiLine $l -Always }
     foreach ($g in @($gaps | Select-Object -First 5)) {
-        Write-Information "  $($g.Rank). $($g.Service), $($g.Cause): $($g.Findings) finding(s) ($($g.Checks)). $(ConvertTo-ConsoleText $g.WhatToDo 260)" -InformationAction Continue
+        $first = "    $($g.Rank). "
+        # The cause follows the service after a comma, so it starts in lower case ("permission denied (403)") unless it starts with an acronym or a switch name.
+        $cause = [string]$g.Cause
+        if ($cause -cmatch '^[A-Z][a-z]') { $cause = $cause.Substring(0, 1).ToLower() + $cause.Substring(1) }
+        $text = "$($g.Service), ${cause}: $(Format-Count $g.Findings 'finding'). $(Get-UiSentence $g.WhatToDo 200)"
+        foreach ($l in @(Format-UiWrap -Text $text -Width $script:Ui.Width -FirstIndent $first -NextIndent (' ' * $first.Length))) { Write-UiLine $l -Always }
     }
-    if ($gaps.Count -gt 5) { Write-Information "  ... and $($gaps.Count - 5) more reason(s)." -InformationAction Continue }
-    Write-Information '  The full list is under Appendix > Getting more coverage in the report and in run-summary.json (CoverageGaps).' -InformationAction Continue
+    if ($gaps.Count -gt 5) { Write-UiLine "    ... and $(Format-Count ($gaps.Count - 5) 'more group')." -Always }
+    foreach ($l in @(Format-UiWrap -Text 'The full list is under Appendix > Getting more coverage in the report and in run-summary.json (CoverageGaps).' -Width $script:Ui.Width -FirstIndent '  ' -NextIndent '    ')) { Write-UiLine $l -Always }
+}
+
+# A finding's title for the console. The title of check 4.3 ends with the name of a data policy, which is tenant text, so only the part before it is shown.
+function Get-ConsoleTitle {
+    param($Finding)
+    $t = ConvertTo-ConsoleText ([string]$Finding.Title) 400
+    if ([string]$Finding.Id -eq '4.3') { $t = ($t -replace ':.*$', '').Trim() }
+    return $t
+}
+
+# One gap on the console: severity, check ID and title, wrapped under the title.
+function Write-UiGapLine {
+    param($Finding, [string]$Indent = '  ')
+    $prefix = '{0}{1,-10}{2,-7}' -f $Indent, $Finding.Severity, $Finding.Id
+    foreach ($l in @(Format-UiWrap -Text (Get-ConsoleTitle $Finding) -Width $script:Ui.Width -FirstIndent $prefix -NextIndent (' ' * $prefix.Length))) { Write-UiLine $l -Always }
 }
 
 # ------------------------------------------------------------------ exit code gate (-FailOn)
@@ -7039,7 +7441,7 @@ function Write-CoverageGapSummary {
 function Get-RunGate {
     param([string]$Level, $Overall)
     if (-not $Level -or $Level -eq 'None') {
-        return [pscustomobject]@{ FailOn = 'None'; Enabled = $false; Passed = $true; ExitCode = 0; OpenGaps = 0; Critical = 0; High = 0; Medium = 0; Low = 0; Reason = '' }
+        return [pscustomobject]@{ FailOn = 'None'; Enabled = $false; Passed = $true; ExitCode = 0; OpenGaps = 0; Critical = 0; High = 0; Medium = 0; Low = 0; Reason = ''; Findings = @() }
     }
     $limit = [array]::IndexOf($SeverityOrder, $Level)
     $hits = @($script:Findings | Where-Object {
@@ -7059,18 +7461,41 @@ function Get-RunGate {
         $code = 3
         $reason = "The tenant could not be rated: only $($Overall.Scored) check(s) returned a result, so no gap at $Level or higher does not mean there is none."
     }
-    return [pscustomobject]@{ FailOn = $Level; Enabled = $true; Passed = ($code -eq 0); ExitCode = $code; OpenGaps = $hits.Count; Critical = $by['Critical']; High = $by['High']; Medium = $by['Medium']; Low = $by['Low']; Reason = $reason }
+    # The findings that counted, most urgent first, so a failed build log says what to fix (the console shows the first five, run-summary.json lists them all).
+    $counted = @($hits | Sort-Object @{ Expression = { Get-PriorityRank $_ } }, Topic, @{ Expression = { [version]($_.Id + '.0') } }, Key | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Severity = $_.Severity; Status = $_.Status; Title = $_.Title } })
+    return [pscustomobject]@{ FailOn = $Level; Enabled = $true; Passed = ($code -eq 0); ExitCode = $code; OpenGaps = $hits.Count; Critical = $by['Critical']; High = $by['High']; Medium = $by['Medium']; Low = $by['Low']; Reason = $reason; Findings = $counted }
 }
 
-# Says how the gate ended and sets the exit code. Without -FailOn nothing is printed and the script ends as it always did.
+# Error lines that GitHub Actions and Azure DevOps turn into annotations on the run, written only when one of them runs the script and the gate did not pass.
+function Write-GateAnnotation {
+    param($Gate, $Counted)
+    $github = ([Environment]::GetEnvironmentVariable('GITHUB_ACTIONS') -eq 'true')
+    $devops = ([Environment]::GetEnvironmentVariable('TF_BUILD') -eq 'True')
+    if (($Gate.ExitCode -eq 0) -or -not ($github -or $devops)) { return }
+    $messages = New-Object System.Collections.ArrayList
+    [void]$messages.Add("Gate (-FailOn $($Gate.FailOn)): $($Gate.Reason) Exit code $($Gate.ExitCode).")
+    foreach ($f in @($Counted | Select-Object -First 5)) { [void]$messages.Add("$($f.Severity) $($f.Id): $(Get-ConsoleTitle $f)") }
+    foreach ($m in $messages) {
+        if ($github) { Write-UiLine ('::error title=GOVerview gate::' + ([string]$m).Replace('%', '%25').Replace("`r", '').Replace("`n", ' ')) -Always }
+        else { Write-UiLine ('##vso[task.logissue type=error;]' + ([string]$m -replace '[\r\n%\[\]]', ' ')) -Always }
+    }
+}
+
+# Says how the gate ended and sets the exit code. Without -FailOn nothing is printed and the script ends as it always did. The line is followed by the most urgent
+# findings that counted, so the end of a build log says what to fix.
 function Exit-RunGate {
     param($Gate)
     if (-not $Gate -or -not $Gate.Enabled) { return }
     $verdict = switch ($Gate.ExitCode) { 0 { 'passed' } 2 { 'FAILED' } default { 'could not decide' } }
-    Write-Information "Gate (-FailOn $($Gate.FailOn)): $verdict. $($Gate.Reason) Exit code $($Gate.ExitCode)." -InformationAction Continue
+    $kind = switch ($Gate.ExitCode) { 0 { 'Ok' } 2 { 'Error' } default { 'Warn' } }
+    Write-UiLine "Gate (-FailOn $($Gate.FailOn)): $verdict. $($Gate.Reason) Exit code $($Gate.ExitCode)." -Kind $kind -Always
+    $counted = if ($Gate.PSObject.Properties['Findings']) { @($Gate.Findings) } else { @() }
+    foreach ($f in @($counted | Select-Object -First 5)) { Write-UiGapLine $f }
+    if ($counted.Count -gt 5) { Write-UiLine "  ... and $($counted.Count - 5) more (see the report, and Gate in run-summary.json)." -Always }
+    Write-GateAnnotation $Gate $counted
     # A scan limit is a coverage gap, not a gap in the tenant, so it never changes the exit code; the line says the verdict covers only what was scanned.
     $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
-    if ($capped.Count -gt 0) { Write-Information "Gate note: $($capped.Count) scan limit(s) were reached, so the verdict covers only what was scanned (see the Coverage lines above and run-summary.json, Coverage)." -InformationAction Continue }
+    if ($capped.Count -gt 0) { Write-UiLine "Gate note: $($capped.Count) scan limit(s) were reached, so the verdict covers only what was scanned (see the scan limits above and Coverage in run-summary.json)." -Always }
     exit $Gate.ExitCode
 }
 
@@ -9353,6 +9778,7 @@ function Write-Report {
     $gaps = @(Get-CoverageGap)
     $script:CoverageGaps = $gaps
     $script:RunGate = Get-RunGate -Level $FailOn -Overall $overall
+    $script:RunOutcome = Get-RunOutcome -Overall $overall
     $manual = @($coverage | Where-Object { $_.Coverage -eq 'Manual' -or $_.Coverage -eq 'Attempted, unavailable' })
     $tenantLabel = if ($script:Auth.TenantGuid) { $script:Auth.TenantGuid } else { $TenantId }
     $exec = $null
@@ -9493,6 +9919,7 @@ function Write-Report {
         Gate = [ordered]@{
             FailOn = $script:RunGate.FailOn; Enabled = $script:RunGate.Enabled; Passed = $script:RunGate.Passed; ExitCode = $script:RunGate.ExitCode; OpenGaps = $script:RunGate.OpenGaps
             Critical = $script:RunGate.Critical; High = $script:RunGate.High; Medium = $script:RunGate.Medium; Low = $script:RunGate.Low; Reason = $script:RunGate.Reason
+            Findings = @($script:RunGate.Findings)
         }
         Counts = $summaryCounts
         Areas = @($areas | Select-Object Topic, Name, Section, Score, Band, Fail, Warning,         Pass, Info, Unavailable, Accepted)
@@ -9514,7 +9941,9 @@ function Write-Report {
             DeveloperEnvironmentDeadline = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'); SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra; SkipM365Copilot = [bool]$SkipM365Copilot; UseAdminModules = [bool]$UseAdminModules
             SkipDataverse = [bool]$SkipDataverse; SkipUsage = [bool]$SkipUsage; SkipDeepScan = [bool]$SkipDeepScan; SkipHandoff = [bool]$SkipHandoff; ChecklistSource = $script:ChecklistSource
             PowerPlatformApiHost = $PowerPlatformApiHost; BapApiHost = $BapApiHost; GraphHost = $GraphHost; ExceptionsFile = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { '' })
+            Profile = $Profile
         }
+        Outcome = [ordered]@{ Class = $script:RunOutcome.Class; Reasons = @($script:RunOutcome.Reasons) }
     }
     $summaryOut = $summary
     if ($script:Redaction.Active) {
@@ -9571,15 +10000,12 @@ function Write-Report {
     if ($script:Redaction.Active) {
         $check = Test-RedactionOutput -Dir $Dir
         if ($check.Count -gt 0 -and -not $AfterRedactionCheck) {
-            $where = (@($check.Survivors | ForEach-Object { $_.File }) -join ', ')
+            $where = Get-RedactionSurvivorText -Check $check -Dir $Dir -Started $Started
             Add-Limitation 'Redaction' "The post-write redaction check found $($check.Count) value(s) that were not replaced, in: $where. Review those files before you share this folder."
-            Write-Warning "Redaction check FAILED: $($check.Count) registered or unregistered value(s) survived in $where. Writing the files again with this noted as a limitation; review them before you share the folder."
+            Write-Warning "Redaction check FAILED: $(Format-Count $check.Count 'registered or unregistered value') survived in $where. Writing the files again with this noted as a limitation; review them before you share the folder."
             return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck)
         }
-        if ($check.Count -gt 0) {
-            foreach ($s in $check.Survivors) { Write-Warning "Redaction check: $($s.Count) value(s) survived in $($s.File) ($($s.Kinds)). Review this file before you share the folder." }
-        }
-        else { Write-Information "Redaction check: passed. Scanned $($check.Files) file(s) for $($script:Redaction.Entries.Count) registered value(s) and the email, GUID and tenant host patterns." -InformationAction Continue }
+        Write-RedactionCheckResult -Check $check -Dir $Dir -Started $Started
         Export-RedactionMap -Dir $Dir
     }
     return $html
@@ -10516,6 +10942,7 @@ function Get-HtmlAppendix {
     $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }) }
+    $pr += @{ N = 'Profile'; V = $Profile }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
     $officeRows = ''
     if ($script:OfficeFiles.Contains('Docx')) { $officeRows += '<tr><th>report.docx</th><td>The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and this appendix. Built from the same results, so the numbers match this report.</td></tr>' }
@@ -12534,6 +12961,7 @@ function Get-DocxAppendix {
         , @('Developer environment deadline', $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'))
         , @('Skipped steps', $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }))
         , @('Admin modules (opt-in)', $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }))
+        , @('Profile', $Profile)
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Setting'; Width = 4200 }, @{ Title = 'Value'; Width = 5880 }) -Rows $pr -Caption 'Run parameters' -Description 'The settings this run used.'))
     [void]$sb.Append((Get-DocxHeading 'Files in this folder' 2))
@@ -12637,8 +13065,8 @@ function Write-OfficeReport {
             $r = if ($k.Key -eq 'Docx') { Write-DocxReport -Path $path -Model $Model } else { Write-PptxReport -Path $path -Model $Model }
             $made[$k.Key] = $path
             $kb = [int][Math]::Max(1, [Math]::Round($r.Bytes / 1024.0))
-            $about = if ($k.Key -eq 'Docx') { "about $($r.Pages) page(s), counted without opening Word" } else { "$($r.Pages) slide(s)" }
-            Write-StepNote "$($k.Name) written: $about, $($r.Tables) table(s), $kb KB, in $(Format-Elapsed $sw.Elapsed)."
+            $about = if ($k.Key -eq 'Docx') { "about $(Format-Count $r.Pages 'page')" } else { Format-Count $r.Pages 'slide' }
+            Write-StepNote "$($k.Name) written: $about, $(Format-Count $r.Tables 'table'), $kb KB, in $(Format-Elapsed $sw.Elapsed)."
         }
         catch {
             Write-Verbose $_.ScriptStackTrace
@@ -14275,20 +14703,54 @@ function Test-RedactionOutput {
     return [pscustomobject]@{ Files = $files.Count; Survivors = $found.ToArray(); Count = [int](($found | Measure-Object -Property Count -Sum).Sum) }
 }
 
+# How many of the files that still hold a value were not written by this run (older than the start of the run).
+function Get-OlderFileCount {
+    param($Check, [string]$Dir, $Started)
+    $old = 0
+    foreach ($s in @($Check.Survivors)) {
+        try { if ((Get-Item -LiteralPath (Join-Path $Dir $s.File)).LastWriteTime -lt $Started.AddSeconds(-2)) { $old++ } } catch { Write-Verbose "Could not read the time of a file: $($_.Exception.Message)" }
+    }
+    return $old
+}
+
+# The files that still hold a value after redaction: at most five by name, then "and N more", and how many of them this run did not write. A folder that held the
+# files of an earlier run keeps them, and they can hold real names, so the text says so instead of listing every file in one very long line.
+function Get-RedactionSurvivorText {
+    param($Check, [string]$Dir, $Started)
+    $names = @($Check.Survivors | ForEach-Object { $_.File })
+    $text = (@($names | Select-Object -First 5) -join ', ')
+    if ($names.Count -gt 5) { $text += " and $($names.Count - 5) more" }
+    $old = Get-OlderFileCount -Check $Check -Dir $Dir -Started $Started
+    if ($old -gt 0) { $text += " ($old of them not written by this run: left over from an earlier run in the same folder)" }
+    return $text
+}
+
+# What the check after writing found, for the warnings (capped at five files) and for the result block, which says whether it passed.
+function Write-RedactionCheckResult {
+    param($Check, [string]$Dir, $Started)
+    $script:RedactionCheck = [pscustomobject]@{ Files = $Check.Files; Values = @($script:Redaction.Entries).Count; Survivors = @($Check.Survivors).Count; Passed = ($Check.Count -eq 0) }
+    if ($Check.Count -eq 0) { return }
+    foreach ($s in @($Check.Survivors | Select-Object -First 5)) { Write-Warning "Redaction check: $(Format-Count $s.Count 'value') survived in $($s.File) ($($s.Kinds)). Review this file before you share the folder." }
+    $more = @($Check.Survivors).Count - 5
+    if ($more -gt 0) { Write-Warning "Redaction check: $more more $(if ($more -eq 1) { 'file holds' } else { 'files hold' }) values that survived (not listed). Review the whole folder before you share it." }
+    $old = Get-OlderFileCount -Check $Check -Dir $Dir -Started $Started
+    if ($old -gt 0) { Write-Warning "Redaction check: $old $(if ($old -eq 1) { 'file was' } else { 'files were' }) not written by this run: left over from an earlier run in the same folder. Use a new folder for each run." }
+}
+
 # The map holds the real values, so it must never be written into the folder that gets shared.
 function Test-RedactionSetting {
     param([string]$OutputDir)
     $mapPath = $script:Redaction.MapPath
-    if ($mapPath -and -not $script:Redaction.Active) { throw '-RedactionMapPath needs -Redact. Run again with -Redact, or leave -RedactionMapPath out.' }
+    if ($mapPath -and -not $script:Redaction.Active) { throw (ConvertTo-UserError '-RedactionMapPath needs -Redact.' 'Run again with -Redact, or leave -RedactionMapPath out.') }
     if (-not $mapPath) { return }
     if (-not $OutputDir) { $OutputDir = $OutputPath }
     $sess = $ExecutionContext.SessionState.Path
     $map = $sess.GetUnresolvedProviderPathFromPSPath($mapPath).TrimEnd('\', '/')
     $out = $sess.GetUnresolvedProviderPathFromPSPath($OutputDir).TrimEnd('\', '/')
     if ($map -ieq $out -or $map.StartsWith($out + '\', [System.StringComparison]::OrdinalIgnoreCase) -or $map.StartsWith($out + '/', [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "-RedactionMapPath ($mapPath) is inside the output folder ($OutputDir), which is meant to be shared. The map holds the real names, so choose a path outside the output folder."
+        throw (ConvertTo-UserError "-RedactionMapPath ($mapPath) is inside the output folder ($OutputDir), which is meant to be shared." 'The map holds the real names, so choose a path outside the output folder.')
     }
-    if (Test-Path -LiteralPath $map -PathType Container) { throw "-RedactionMapPath ($mapPath) is a folder. Give a file name, for example redaction-map.csv." }
+    if (Test-Path -LiteralPath $map -PathType Container) { throw (ConvertTo-UserError "-RedactionMapPath ($mapPath) is a folder." 'Give a file name, for example redaction-map.csv.') }
 }
 
 function Export-RedactionMap {
@@ -14569,28 +15031,438 @@ function Get-BuiltInChecklist {
     catch { Write-Verbose "The built-in checklist could not be read: $($_.Exception.Message)"; return @() }
 }
 
+# ------------------------------------------------------------------ console: checks before the run, the steps, the result and the files
+# What can be checked before the run signs in, so a mistyped path costs seconds and not a whole run. The messages follow the one for -ExceptionsPath ("The exceptions
+# file was not found: <path>").
+function Test-ReviewSetting {
+    if ($script:Bound -contains 'ChecklistPath' -and -not (Test-Path -LiteralPath $ChecklistPath -PathType Leaf)) { throw (ConvertTo-UserError "The checklist file was not found: $ChecklistPath" 'Check the path of -ChecklistPath, or leave it out to use the checklist built into the script.') }
+    if ($BaselinePath -and -not (Test-Path -LiteralPath $BaselinePath)) { throw (ConvertTo-UserError "The baseline was not found: $BaselinePath" 'Give the folder of an earlier run (or its findings.json) as -BaselinePath, or leave it out.') }
+    if ($HistoryPath -and -not (Test-Path -LiteralPath $HistoryPath -PathType Container)) { throw (ConvertTo-UserError "The history folder was not found: $HistoryPath" 'Give the folder that holds the earlier PPCS-Review-* folders as -HistoryPath, or leave it out.') }
+    if ($ExceptionsPath -and -not (Test-Path -LiteralPath $ExceptionsPath -PathType Leaf)) { throw (ConvertTo-UserError "The exceptions file was not found: $ExceptionsPath" 'Check the path of -ExceptionsPath (docs\exceptions-template.csv is a template), or leave it out.') }
+    $full = ''
+    try { $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) }
+    catch { throw (ConvertTo-UserError "The parent folder of -OutputPath was not found: $OutputPath" 'Check the drive and the path of -OutputPath.') }
+    $parent = Split-Path -Parent $full
+    if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) { throw (ConvertTo-UserError "The parent folder of -OutputPath was not found: $parent" 'Create that folder first, or give an -OutputPath inside a folder that exists.') }
+    if (Test-Path -LiteralPath $full -PathType Leaf) { throw (ConvertTo-UserError "-OutputPath is a file, not a folder: $OutputPath" 'Give the name of a folder.') }
+    if (Test-Path -LiteralPath $full -PathType Container) {
+        # The count stops at 1,001 files, so a folder with a very large tree is not walked to the end.
+        $files = @(Get-ChildItem -LiteralPath $full -Force -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1001)
+        $count = if ($files.Count -gt 1000) { 'more than 1,000 files' } else { Format-Count $files.Count 'file' }
+        if ($files.Count -gt 0 -and -not $Force) { throw (ConvertTo-UserError "The output folder already contains $count. Use a new folder, or -Force to reuse it (files from an earlier run may remain)." 'Give -OutputPath a folder that does not exist yet, or add -Force.') }
+        if ($files.Count -gt 0) { Write-UiWarn "Reusing the output folder (-Force): it already holds $count, and they stay. Results of an earlier run can be mixed with this run's." }
+    }
+}
+
+# True when two checklists are the same list of checks (ID, priority and wording), which is what the copy built into the script is.
+function Test-ChecklistSame {
+    param($Left, $Right)
+    if (@($Left).Count -eq 0 -or @($Left).Count -ne @($Right).Count) { return $false }
+    $signature = { param($Rows) (@($Rows | ForEach-Object { "$($_.Id)|$($_.Priority)|$($_.Check)" } | Sort-Object) -join "`n") }
+    return ((& $signature $Left) -ceq (& $signature $Right))
+}
+
+# The tenant for a console line: its domain and ID when both are known, never an empty value.
+function Get-UiTenantText {
+    $user = [string]$script:Auth.User
+    $guid = [string]$script:Auth.TenantGuid
+    $domain = ''
+    if ($TenantId -and $TenantId -notmatch '^[0-9a-fA-F-]{32,36}$' -and $TenantId -notin 'organizations', 'common', 'consumers') { $domain = $TenantId }
+    elseif ($user -match '@([^@\s]+)$') { $domain = $Matches[1] }
+    if ($domain -and $guid) { return "$domain ($guid)" }
+    if ($domain -or $guid) { return "$domain$guid" }
+    return 'unknown'
+}
+
+# What the inventory found, in one line: counts and time, no names.
+function Write-InventorySummary {
+    param($Inventory, $EnvMap, [TimeSpan]$Elapsed)
+    $found = New-Object System.Collections.ArrayList
+    $notRead = New-Object System.Collections.ArrayList
+    $add = {
+        param([string]$Noun, [int]$Count, [bool]$Read)
+        if ($Read) { [void]$found.Add((Format-Count $Count $Noun)) } else { [void]$notRead.Add((Get-PluralNoun $Noun)) }
+    }
+    $envRead = ($Inventory.Envs -and $Inventory.Envs.Ok) -or ($Inventory.EnvMgmt -and $Inventory.EnvMgmt.Ok)
+    & $add 'environment' $EnvMap.Count $envRead
+    foreach ($kind in @(@('Agents', 'agent'), @('Apps', 'app'), @('Flows', 'flow'), @('Sites', 'Power Pages site'))) {
+        $r = $Inventory[$kind[0]]
+        & $add $kind[1] @(Get-OkRows $r).Count ([bool]($r -and $r.Ok))
+    }
+    if ($found.Count -eq 0) {
+        $status = if ($Inventory.Envs -and [int]$Inventory.Envs.Status -gt 0) { "HTTP $($Inventory.Envs.Status)" } else { 'no response' }
+        Write-StepNote "Could not read the inventory ($status). Environments, agents, apps, flows and Power Pages sites were not read ($(Format-StepTime $Elapsed))"
+        return
+    }
+    $text = "Found $($found -join ', ')"
+    if ($notRead.Count -gt 0) { $text += "; not read: $($notRead -join ', ')" }
+    Write-StepNote "$text ($(Format-StepTime $Elapsed))"
+}
+
+# Fails fast on a role or tenant problem, before a long run: a refused inventory (HTTP 401 or 403) and an empty one both mean that most checks would have nothing to
+# look at, and the score of such a run would look plausible. A person at a terminal is asked whether to go on; a log or a pipeline goes on and the result says
+# NOT RELIABLE.
+function Test-InventoryAccess {
+    param($Inventory, $EnvMap)
+    $envs = $Inventory.Envs
+    $refused = 0
+    if ($envs -and -not $envs.Ok -and ([int]$envs.Status -eq 401 -or [int]$envs.Status -eq 403)) { $refused = [int]$envs.Status }
+    $tenant = Get-UiTenantText
+    if ($refused -gt 0) {
+        $script:InventoryRefused = $refused
+        Add-Limitation 'Inventory' "The Power Platform inventory was refused (HTTP $refused), so the checks that read environments, agents, apps and flows had little or nothing to look at. The result is not reliable."
+        if ($refused -eq 401) {
+            Write-UiWarn 'The Power Platform API rejected the sign-in token (HTTP 401), so the inventory could not be read.' -Detail @(
+                '1. Run the script again and sign in with an account of the tenant you want to review (-TenantId).',
+                "2. Check that this is the tenant you meant: $tenant.")
+        }
+        else {
+            Write-UiWarn 'Cannot read the Power Platform inventory (HTTP 403).' -Detail @(
+                '1. The account needs the Power Platform Administrator role, assigned to the user directly: a role that comes from a group does not count.',
+                '2. If the role is eligible through Privileged Identity Management (PIM), activate it, wait a few minutes and sign in again.',
+                "3. Check that this is the tenant you meant: $tenant.")
+        }
+    }
+    elseif ($EnvMap.Count -eq 0) {
+        $script:EmptyInventory = $true
+        if ($envs -and -not $envs.Ok -and [int]$envs.Status -eq 0) {
+            $script:InventoryFailed = $true
+            Add-Limitation 'Inventory' 'The Power Platform inventory got no answer, so the checks that read environments, agents, apps and flows had nothing to look at. The result is not reliable: check the internet connection, proxy and VPN.'
+            Write-UiWarn 'The Power Platform API did not answer (no HTTP response), so the inventory could not be read.' -Detail @(
+                '1. Check your internet connection, proxy and VPN. The script needs login.microsoftonline.com, api.powerplatform.com, graph.microsoft.com and the Dataverse hosts of your environments.',
+                '2. Then run the script again.')
+        }
+        else {
+            $why = if ($envs -and $envs.Ok) { 'is empty (0 environments)' } else { 'returned no environments' }
+            Add-Limitation 'Inventory' "The Power Platform inventory $why, so the checks that read environments, agents, apps and flows had nothing to look at. The result is not reliable: check the role of the signed-in account and the tenant (-TenantId)."
+            Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
+                '1. The account lacks the Power Platform Administrator role, or the role is eligible through PIM and not activated yet (activate it, then run again).',
+                "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+        }
+    }
+    else { return }
+    if (-not (Confirm-UiContinue 'Continue anyway?')) {
+        Write-UiLine 'Stopped at your request. Nothing was written.' -Kind Warn -Always
+        exit 1
+    }
+}
+
+# Each step runs on its own: one failure becomes a Not verified finding and the run continues. After it, one line says how many findings it added, how many of them are
+# Not verified and how long it took, and a second line says which calls failed and why (counts and causes only, never a name or an address).
+function Get-StepFailureText {
+    param([int]$From)
+    $calls = @($script:ApiLog | Select-Object -Skip $From)
+    $failed = @($calls | Where-Object { -not $_.Ok })
+    if ($failed.Count -eq 0) { return '' }
+    $causes = @($failed | Group-Object { [int]$_.Status } | Sort-Object @{ Expression = 'Count'; Descending = $true }, @{ Expression = { [int]$_.Name } } | ForEach-Object { "$(Get-FailureCause $_.Name) x$($_.Count)" })
+    return "$($failed.Count) of $(Format-Count $calls.Count 'call') failed: $($causes -join ', ')."
+}
+
+function Write-UiStep {
+    param([int]$Index, [int]$Total, [string]$Label, [int]$Findings, [int]$NotVerified, [TimeSpan]$Elapsed, [string]$FailureText = '', [switch]$Stopped)
+    $result = if ($Stopped) { 'the check stopped with an error (the finding says why)' } elseif ($Findings -eq 0) { 'no findings' } else { Format-Count $Findings 'finding' }
+    if ($NotVerified -gt 0 -and -not $Stopped) { $result += ", $NotVerified not verified" }
+    $result += ", $(Format-StepTime $Elapsed)"
+    $kind = if ($Stopped) { 'Error' } elseif ($NotVerified -gt 0) { 'Warn' } else { 'Normal' }
+    $head = '[{0}/{1}] {2} ... ' -f "$Index".PadLeft("$Total".Length), $Total, $Label
+    foreach ($l in @(Format-UiWrap -Text ($head + $result) -Width $script:Ui.Width -NextIndent '        ')) { Write-UiLine $l -Kind $kind }
+    if ($FailureText) { Write-UiNote $FailureText -Kind Dim }
+}
+
+# The switches that were given, by name, for the plan line.
+function Get-SkippedScope {
+    $names = New-Object System.Collections.ArrayList
+    foreach ($s in @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipCreditReport', $SkipCreditReport), @('SkipHandoff', $SkipHandoff), @('SkipDrift', $SkipDrift))) {
+        if ([bool]$s[1]) { [void]$names.Add("-$($s[0])") }
+    }
+    return $names.ToArray()
+}
+
+# How the run went, for the headline of the result: OK, INCOMPLETE, FAILED or NOT RELIABLE, with the reasons in plain words. It reads what the run already knows (the API
+# log, the findings, the scan limits and the inventory) and changes no score, finding, file or exit code.
+function Get-RunOutcome {
+    param($Overall)
+    $log = @($script:ApiLog)
+    $failed = @($log | Where-Object { -not $_.Ok })
+    $reasons = New-Object System.Collections.ArrayList
+    $class = 'OK'
+    if ($log.Count -ge 4 -and ($failed.Count * 2) -gt $log.Count) {
+        $class = 'FAILED'
+        $noAnswer = @($failed | Where-Object { [int]$_.Status -eq 0 }).Count
+        $refused = @($failed | Where-Object { [int]$_.Status -eq 401 -or [int]$_.Status -eq 403 }).Count
+        if (($noAnswer * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') got no answer: check your internet connection, proxy or VPN, then run again") }
+        elseif (($refused * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') were refused (HTTP 401 or 403): check the account, its role (Power Platform Administrator, activated if it is eligible through PIM) and the tenant") }
+        else { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') failed") }
+    }
+    elseif ($script:EmptyInventory -or $script:InventoryRefused -gt 0) {
+        $class = 'NOT RELIABLE'
+        if ($script:InventoryRefused -gt 0) { [void]$reasons.Add("the Power Platform inventory was refused (HTTP $($script:InventoryRefused)), so most checks had nothing to look at") }
+        elseif ($script:InventoryFailed) { [void]$reasons.Add('the inventory could not be read (no answer), so most checks had nothing to look at') }
+        else { [void]$reasons.Add('the inventory was empty, so most checks had nothing to look at') }
+    }
+    else {
+        $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
+        if (-not $Overall.Rated) { [void]$reasons.Add("only $($Overall.Scored) of the checks returned a result (10 are needed to rate the tenant)") }
+        elseif ($Overall.Provisional) { [void]$reasons.Add("$($Overall.UnverifiedAll) of $($Overall.Scored + $Overall.UnverifiedAll) checks could not be verified") }
+        elseif ($Overall.Unverified -gt 0) { [void]$reasons.Add("$(Format-Count $Overall.Unverified 'Critical or High check') could not be verified") }
+        if ($capped.Count -gt 0) { [void]$reasons.Add("a scan limit cut $(Format-Count $capped.Count 'step') short") }
+        if ($reasons.Count -gt 0) { $class = 'INCOMPLETE' }
+    }
+    return [pscustomobject]@{ Class = $class; Reasons = $reasons.ToArray(); Calls = $log.Count; FailedCalls = $failed.Count }
+}
+
+# The result of the run: the headline, the score for reference, the most urgent gaps and what could not be verified. It is shown with -Quiet too.
+function Write-ResultBlock {
+    param($Outcome, $Overall, [string]$Dir)
+    $kind = switch ($Outcome.Class) { 'OK' { 'Ok' } 'INCOMPLETE' { 'Warn' } default { 'Error' } }
+    $reasonText = (@($Outcome.Reasons) -join '; ')
+    $headline = switch ($Outcome.Class) {
+        'OK' { $text = 'OK - no Critical or High check was left unverified.'; if ($Overall.UnverifiedAll -gt 0) { $text += " $(Format-Count $Overall.UnverifiedAll 'lower-risk finding') could not be verified." }; $text }
+        'INCOMPLETE' { "INCOMPLETE - $reasonText." }
+        'FAILED' { "FAILED - $reasonText." }
+        default { "NOT RELIABLE - $reasonText." }
+    }
+    Write-UiBlock -Label 'RESULT' -Text $headline -Kind $kind -Always
+    $pad = ' ' * 8
+    if ($Outcome.Class -ne 'FAILED') {
+        $score = if ($Overall.Rated) { "$($Overall.Band.Name) ($($Overall.Score)%)$(if ($Overall.Provisional) { ', provisional' })" } else { "not rated (only $($Overall.Scored) checks returned a result)" }
+        $lead = if ($Outcome.Class -eq 'NOT RELIABLE') { 'Score for reference only' } else { 'Maturity' }
+        $risk = ''
+        if ($script:Executive -and $Overall.Rated) { $fx = $script:Executive.Fix; $risk = " Overall risk: $($fx.Level) ($(Format-Count $fx.Urgent 'urgent fix') and $(Format-Count $fx.High 'high-risk fix'))." }
+        foreach ($l in @(Format-UiWrap -Text "${lead}: $score.$risk" -Width $script:Ui.Width -FirstIndent $pad -NextIndent $pad)) { Write-UiLine $l -Always }
+    }
+    Write-UiLine "${pad}Output folder: $(Get-UiPath $Dir)" -Always
+    if ($Outcome.Class -eq 'FAILED') {
+        foreach ($l in @(Format-UiWrap -Text 'No score is shown because nothing was read. api-log.csv in the output folder lists every call and why it failed.' -Width $script:Ui.Width -FirstIndent $pad -NextIndent $pad)) { Write-UiLine $l -Always }
+        return
+    }
+    $open = @(Get-ActionList | Where-Object { $_.Finding.Status -in @('Fail', 'Warning') })
+    if ($open.Count -gt 0) {
+        Write-UiLine ''  -Always
+        Write-UiLine '  Most urgent' -Always
+        foreach ($e in @($open | Select-Object -First 3)) { Write-UiGapLine $e.Finding '    ' }
+        $more = @($open | Select-Object -Skip 3 | Where-Object { $_.Finding.Severity -in @('Critical', 'High') }).Count
+        if ($more -gt 0) { Write-UiLine "    ... and $(Format-Count $more 'more Critical or High gap') in the report." -Always }
+    }
+    if (@($script:CoverageGaps).Count -gt 0) { Write-UiLine '' -Always; Write-CoverageGapSummary $script:CoverageGaps }
+    if ($script:RedactionCheck) {
+        if ($script:RedactionCheck.Passed) { Write-UiLine "  Redaction: passed. $(Format-Count $script:RedactionCheck.Files 'file') scanned for $(Format-Count $script:RedactionCheck.Values 'registered value') and the e-mail, GUID and tenant host patterns." -Always }
+        else { Write-UiLine "  Redaction: values survived in $(Format-Count $script:RedactionCheck.Survivors 'file'). Do not share this folder before you have read the warnings above." -Kind Warn -Always }
+    }
+}
+
+# What the earlier runs say, as one History line: a first run is a normal state, not a problem.
+function Write-HistoryLine {
+    if ($script:ExtraReports.Contains('drift-report.html')) {
+        $dm = $script:DriftModel
+        $dctl = @($dm.Latest | Where-Object { $_.Kind -eq 'Control' })
+        $scoreWas = if ($null -ne $dm.Previous.Score) { "$($dm.Previous.Score)%" } else { 'not rated' }
+        $scoreNow = if ($null -ne $dm.Current.Score) { "$($dm.Current.Score)%" } else { 'not rated' }
+        $worse = @($dctl | Where-Object { $_.Direction -eq 'worse' }).Count
+        $better = @($dctl | Where-Object { $_.Direction -eq 'better' }).Count
+        Write-UiNote "History: compared with $(Format-Count $dm.Used 'earlier run') of this tenant. Since the previous run: maturity $scoreWas to $scoreNow; $worse $(if ($worse -eq 1) { 'control' } else { 'controls' }) got worse, $better improved." -Wrap
+    }
+    elseif (-not $script:RunDrift) { Write-UiNote 'History: skipped (-SkipDrift).' -Wrap }
+    elseif ($script:DriftModel -and -not (Get-ReportFormat).Html) {
+        if ($script:DriftModel.Used -gt 0) { Write-UiNote "History: compared with $(Format-Count $script:DriftModel.Used 'earlier run'). drift-report.html belongs to the HTML format (see -Format), so only drift-history.csv and drift-changes.csv were written." -Wrap }
+    }
+    elseif ($script:DriftModel) {
+        $skipped = @($script:DriftModel.Skipped)
+        $note = if ($skipped.Count -gt 0) { " $(Format-Count $skipped.Count 'run folder') there $(if ($skipped.Count -eq 1) { 'was' } else { 'were' }) not used, for example: $($skipped[0].Reason)." } else { '' }
+        Write-UiNote "History: first run for this tenant.$note Keep PPCS-Review-* folders side by side and the next run adds a drift report (see -HistoryPath)." -Wrap
+    }
+}
+
+# Where everything is: the output folder once, then relative names, the report first. The folder holds tenant data, and the block says how to share a copy.
+function Write-FilesBlock {
+    param([string]$Dir, $Html, [TimeSpan]$Elapsed)
+    Write-UiLine ''
+    Write-UiLine "FILES   $(Get-UiPath $Dir)    (finished in $(Format-StepTime $Elapsed))" -Kind Section
+    $exists = { param($Name) Test-Path -LiteralPath (Join-Path $Dir $Name) }
+    $listed = New-Object System.Collections.ArrayList
+    $line = {
+        param([string[]]$Names, [string]$Text)
+        $present = @($Names | Where-Object { & $exists $_ })
+        if ($present.Count -eq 0) { return }
+        foreach ($n in $present) { [void]$listed.Add($n) }
+        foreach ($l in @(Format-UiWrap -Text "$($present -join ', ') - $Text" -Width $script:Ui.Width -FirstIndent '  ' -NextIndent '    ')) { Write-UiLine $l }
+    }
+    $first = ''
+    if ($Html) { $first = 'report.html' } elseif ($script:OfficeFiles.Contains('Docx')) { $first = 'report.docx' } elseif ($script:OfficeFiles.Contains('Pptx')) { $first = 'report.pptx' }
+    if ($first -eq 'report.html') { & $line @('report.html') 'open this first (Summary > Start here)' }
+    elseif ($first) { & $line @($first) 'open this first' }
+    $exec = if ($script:Executive) { " (overall risk: $($script:Executive.Fix.Level))" } else { '' }
+    & $line @('executive-overview.html') "one page for leaders$exec"
+    & $line @('drift-report.html') 'what changed since the earlier runs'
+    $office = @('report.docx', 'report.pptx' | Where-Object { $_ -ne $first -and (& $exists $_) })
+    $officeText = if ($office.Count -eq 2) { 'the Word report and the PowerPoint deck, to edit and present' } elseif ($office -contains 'report.docx') { 'the Word report, to edit' } else { 'the PowerPoint deck, to present' }
+    & $line $office $officeText
+    $handoff = if (& $exists 'owner-outreach.csv') { 'hand-off to a tracker and to the owners' } else { 'hand-off to a tracker' }
+    & $line @('workitems-azure-devops.csv', 'workitems-jira.csv', 'owner-outreach.csv') $handoff
+    & $line @('findings.csv', 'findings.json', 'run-summary.json', 'api-log.csv') 'the data behind the report (run-summary.json has the gate and the coverage)'
+    if (& $exists 'evidence') { Write-UiLine '  evidence\ - one CSV for each finding that has evidence' }
+    $other = @(Get-ChildItem -LiteralPath $Dir -File -ErrorAction SilentlyContinue | Where-Object { $listed -notcontains $_.Name }).Count
+    if ($other -gt 0) { Write-UiLine "  and $(Format-Count $other 'more data file') (registers, usage and data policy tables)" }
+    Write-HistoryLine
+    if ($script:Redaction.Active) { Write-UiNote 'Written with -Redact: names, accounts, IDs and URLs are replaced. Read the files before you share them.' -Wrap }
+    else { Write-UiNote 'This folder holds tenant data (people, environments, agents). Share only a copy made with -Redact.' -Wrap }
+}
+
+# ------------------------------------------------------------------ console: errors and an interrupted run
+# One sentence for the cause and one for the action: what a person sees when the run cannot go on. It reads the message of the error (a sign-in error carries the
+# AADSTS code in it) and never the raw response.
+function Get-FriendlyError {
+    param($ErrorRecord)
+    $raw = [string]$ErrorRecord.Exception.Message
+    $action = ''
+    try { $action = [string]$ErrorRecord.ErrorDetails.RecommendedAction } catch { Write-Verbose 'The error has no recommended action.' }
+    $m = ConvertTo-ErrorSummary $raw
+    if (-not $m) { $m = $raw }
+    $code = ''
+    $cm = [regex]::Match("$m $raw", 'AADSTS(\d+)')
+    if ($cm.Success) { $code = $cm.Groups[1].Value }
+    $cause = ''
+    $try = $action
+    switch ($code) {
+        '90002' { $cause = 'Microsoft sign-in could not find the tenant.'; $try = '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling, or leave -TenantId out to use your home tenant.' }
+        '50020' { $cause = 'This account does not belong to the tenant you asked for.'; $try = 'Sign in with an account of that tenant (a guest account works only if it was invited), or check -TenantId.' }
+        '53003' { $cause = 'A Conditional Access policy blocked the sign-in.'; $try = 'Ask your identity administrator, or run from a device and a location that the policy allows. -AuthMethod Az uses a different sign-in client.' }
+        '65001' { $cause = 'The sign-in client has not been approved for this tenant.'; $try = 'Ask a Global Administrator to grant admin consent, or use your own app registration (-ClientId) that already has consent.' }
+        '70000' { $cause = 'The sign-in was declined or not completed.'; $try = 'Run the script again and choose Continue when Microsoft asks you to approve the sign-in.' }
+        '700016' { $cause = 'The application (-ClientId) was not found in the tenant.'; $try = 'Check -ClientId, or leave it out to use the default sign-in client.' }
+        '70008' { $cause = 'The sign-in code expired before the sign-in was finished.'; $try = 'Run the script again and finish the sign-in within the time it shows.' }
+    }
+    if (-not $cause) {
+        if ($m -match 'authorization_declined|The user denied') { $cause = 'The sign-in was declined.'; $try = 'Run the script again and choose Continue when Microsoft asks you to approve the sign-in.' }
+        elseif ($m -match 'Device code sign-in timed out|expired_token') { $cause = 'The sign-in code expired before the sign-in was finished.'; $try = 'Run the script again and finish the sign-in within the time it shows.' }
+        elseif ($m -match '(?i)No such host|could not be resolved|Name or service not known|nodename nor servname|Unable to connect to the remote server|connection attempt failed|actively refused|network is unreachable|proxy|SSL connection could not be established|operation has timed out') {
+            $cause = 'Cannot reach login.microsoftonline.com or the Power Platform API.'; $try = 'Check your internet connection, proxy and VPN, then run the script again.'
+        }
+    }
+    if (-not $cause) {
+        $cause = Protect-ErrorText $m
+        if (-not $cause) { $cause = 'The review stopped with an error.' }
+        if (-not $try) { $try = 'Fix what the message says and run the script again.' }
+    }
+    elseif (-not $try) { $try = 'Run the script again.' }
+    return [pscustomobject]@{ Cause = $cause; Try = $try }
+}
+
+# The details of an error for the person who reports it: the message and the call stack, in a file next to the output (or in the current folder when there is none or
+# -Redact is on, because the message can hold names). Never a token: the message goes through Protect-ErrorText.
+function Write-ErrorLog {
+    param($ErrorRecord)
+    $dir = (Get-Location).Path
+    # With findings in memory the folder is the place for it; otherwise (a failure at the start) the output folder would hold nothing else, so the log goes to the current folder.
+    if ($OutputPath -and -not $script:Redaction.Active -and @($script:Findings).Count -gt 0 -and (Test-Path -LiteralPath $OutputPath -PathType Container)) { $dir = $OutputPath }
+    $path = Join-Path $dir 'PPCS-error.log'
+    $lines = @("Invoke-PPCSReview $ScriptVersion", "Time: $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))", "PowerShell: $($PSVersionTable.PSVersion)", "Error: $(Protect-ErrorText (ConvertTo-ErrorSummary ([string]$ErrorRecord.Exception.Message)) 1000)", 'Call stack:')
+    $lines += @(([string]$ErrorRecord.ScriptStackTrace) -split "`r?`n" | ForEach-Object { "  $_" })
+    [System.IO.File]::WriteAllLines($path, $lines, (New-Object System.Text.UTF8Encoding($true)))
+    return $path
+}
+
+# The friendly top-level error: ERROR (the cause), Try (the action) and Details. The exit code stays 1.
+function Write-UiFatal {
+    param($ErrorRecord)
+    try {
+        $f = Get-FriendlyError $ErrorRecord
+        Write-Verbose ([string]$ErrorRecord.ScriptStackTrace)
+        Write-UiLine ''
+        Write-UiBlock -Label 'ERROR' -Text $f.Cause -Kind Error -Always
+        Write-UiBlock -Label 'Try' -Text $f.Try -Always
+        $where = ''
+        # A mistake in an input (a path, a token, a switch) needs no call stack, so only an unexpected error is written to a file.
+        if ([string]$ErrorRecord.FullyQualifiedErrorId -ne 'PPCSUserError') {
+            try { $where = Get-UiPath (Write-ErrorLog $ErrorRecord) } catch { Write-Verbose "The error log could not be written: $($_.Exception.Message)" }
+            $detail = 'Run the script again with -Verbose to see where it stopped.'
+            if ($where) { $detail += " The call stack is in $where." }
+        }
+        else { $detail = 'This is a mistake in the input, so there is no call stack to read. Your tenant was not changed.' }
+        Write-UiBlock -Label 'Details' -Text $detail -Always
+    }
+    catch { $Host.UI.WriteErrorLine("ERROR   $([string]$ErrorRecord.Exception.Message)") }
+}
+
+# After Ctrl+C or an error that stops the run, what the run knows is written so the work is not lost: the API log, the findings so far and a note that says the folder is
+# incomplete. The files go through the same writers as a normal run, so with -Redact they are redacted, and when the redaction cannot be prepared nothing is written.
+function Save-PartialRun {
+    if (@($script:Findings).Count -eq 0 -or -not $OutputPath) { return }
+    $dir = Join-Path $OutputPath 'partial'
+    try {
+        if ($script:Redaction.Active) { Initialize-Redaction }
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Export-SafeCsv -Rows @($script:ApiLog) -Path (Join-Path $dir 'api-log.csv')
+        $rows = @($script:Findings | Select-Object -Property Key, Id, Title, Status, Severity, Value, Detail, Source, Confidence)
+        $json = if ($script:Redaction.Active) { Protect-Object $rows } else { $rows }
+        ConvertTo-Json -InputObject $json -Depth 3 | Out-File -FilePath (Join-Path $dir 'findings-partial.json') -Encoding UTF8
+        $note = @('This folder holds the partial results of a review that did not finish (Ctrl+C, a closed window or an error).',
+            "Findings so far: $(@($script:Findings).Count). API calls so far: $(@($script:ApiLog).Count). Script version: $ScriptVersion.",
+            "Redacted: $(if ($script:Redaction.Active) { 'yes' } else { 'no' }).",
+            'The results are incomplete: do not use them for a decision. Run the review again.')
+        [System.IO.File]::WriteAllLines((Join-Path $dir 'INCOMPLETE.txt'), $note, (New-Object System.Text.UTF8Encoding($true)))
+        Write-UiLine "Interrupted: $(Format-Count @($script:Findings).Count 'finding') saved to $(Get-UiPath $dir)" -Kind Warn -Always
+    }
+    catch {
+        if ((Test-Path -LiteralPath $dir) -and @(Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue).Count -eq 0) { Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue }
+        Write-UiWarn "The partial results could not be saved: $(Protect-ErrorText ([string]$_.Exception.Message) 200)"
+    }
+}
+
+# The run with the friendly error handler around it. An error prints ERROR, Try and Details and ends with exit code 1; Ctrl+C or an error after findings exist writes
+# what exists (Save-PartialRun) before the script ends; an output folder that this run created and left empty is removed again.
+function Invoke-ReviewGuarded {
+    $failed = $false
+    try {
+        Invoke-Review
+        $script:RunCompleted = $true
+    }
+    catch {
+        $failed = $true
+        Write-UiFatal $_
+    }
+    finally {
+        if (-not $script:RunCompleted) {
+            Save-PartialRun
+            if ($script:OutputCreated -and (Test-Path -LiteralPath $OutputPath -PathType Container) -and @(Get-ChildItem -LiteralPath $OutputPath -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                Remove-Item -LiteralPath $OutputPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Restore-UiStyle
+    }
+    if ($failed) { exit 1 }
+}
+
 # ------------------------------------------------------------------ main
 function Invoke-Review {
+    $script:RunTimer = [Diagnostics.Stopwatch]::StartNew()
+    # What the console learned in an earlier run in this process (the tests run the review more than once) must not carry over.
+    $script:EmptyInventory = $false; $script:InventoryRefused = 0; $script:InventoryFailed = $false; $script:RunOutcome = $null; $script:RedactionCheck = $null; $script:CurrentStep = ''
+    $started = Get-Date
+    Test-ReviewSetting
     if ($ExceptionsPath) {
         $script:ExceptionRows = @(Read-ExceptionFile -Path $ExceptionsPath)
         $script:ExceptionsLoaded = $true
-        Write-Information "Loaded $($script:ExceptionRows.Count) exception row(s) from $ExceptionsPath" -InformationAction Continue
+        Write-StepNote "Loaded $(Format-Count $script:ExceptionRows.Count 'exception row') from $([System.IO.Path]::GetFileName($ExceptionsPath))"
     }
-    $started = Get-Date
     Test-RedactionSetting -OutputDir $OutputPath
-    if ($script:Redaction.Active) { Write-Information 'Redact mode: names, accounts, IDs and URLs will be replaced with pseudonyms in every file this run writes.' -InformationAction Continue }
+    if ($script:Redaction.Active) { Write-StepNote 'Redact mode: names, accounts, IDs and URLs will be replaced with pseudonyms in every file this run writes.' }
+    if (-not (Test-Path -LiteralPath $OutputPath)) { $script:OutputCreated = $true }
     New-Item -ItemType Directory -Force -Path $OutputPath | Out-Null
     $checklistRows = @()
     if (Test-Path -LiteralPath $ChecklistPath) {
         $checklistRows = @(Import-Csv -LiteralPath $ChecklistPath)
         $script:ChecklistSource = $ChecklistPath
-        Write-Host "Loaded $($checklistRows.Count) checklist items from $ChecklistPath"
+        # The copy built into the script is the same list, so the file is mentioned only when you chose it or changed it: a normal run starts without that line.
+        $builtIn = @(Get-BuiltInChecklist)
+        $same = (Test-ChecklistSame -Left $builtIn -Right $checklistRows)
+        if ($script:Bound -contains 'ChecklistPath' -or -not $same) { Write-StepNote "Using the checklist in $([System.IO.Path]::GetFileName($ChecklistPath)) ($(Format-Count $checklistRows.Count 'item')$(if (-not $same) { '; it differs from the copy built into the script' }))" }
     }
     else {
         $checklistRows = @(Get-BuiltInChecklist)
         if ($checklistRows.Count -gt 0) {
             $script:ChecklistSource = 'Built into the script'
-            Write-Information "Checklist file not found at $ChecklistPath; using the $($checklistRows.Count) items built into this script. Keep PPCS-Checklist.csv next to the script to customize it." -InformationAction Continue
+            Write-Verbose "Checklist file not found at $ChecklistPath; using the $($checklistRows.Count) items built into this script."
         }
         else {
             Write-Warning "Checklist file not found at $ChecklistPath and the checklist built into this script could not be read. The report will not list manual checks or coverage, and findings without their own severity default to Medium. Get PPCS-Checklist.csv from the repository (or rebuild it with tools\Export-Checklist.ps1) and keep it next to the script."
@@ -14599,15 +15471,21 @@ function Invoke-Review {
     }
     foreach ($row in $checklistRows) { $script:Checklist[$row.Id] = $row }
 
-    Write-Host 'Signing in...' -ForegroundColor Cyan
+    Write-UiSection 'Sign in'
     Initialize-Auth
-    Write-Host "Signed in as $($script:Auth.User) (tenant $($script:Auth.TenantGuid))" -ForegroundColor Green
+    Write-UiSignedIn
 
-    Write-Host 'Loading Power Platform inventory and environments...' -ForegroundColor Cyan
+    Write-UiSection 'Read the tenant'
+    Write-StepNote 'Reading environments, agents, apps, flows and Power Pages sites...'
+    $script:CurrentStep = 'Inventory'
+    $readTimer = [Diagnostics.Stopwatch]::StartNew()
     $inv = Get-Inventory
     $script:Inventory = $inv
     $envMap = Merge-Environments $inv
     $script:EnvMap = $envMap
+    $script:CurrentStep = ''
+    Write-InventorySummary -Inventory $inv -EnvMap $envMap -Elapsed $readTimer.Elapsed
+    Test-InventoryAccess -Inventory $inv -EnvMap $envMap
     $catalog = @{}
     foreach ($c in (Get-OkRows $inv.Connectors)) {
         $cid = [string](Get-Prop $c 'connectorId' '')
@@ -14622,74 +15500,87 @@ function Invoke-Review {
     elseif ($SkipDeepScan) { Add-Limitation 'Scope' 'Agent topic, knowledge and trigger scans and flow definition scans were skipped (-SkipDeepScan).' }
     if ($SkipUsage) { Add-Limitation 'Scope' 'The usage and adoption analysis was skipped (-SkipUsage).' }
 
-    # Each step runs on its own: one failure becomes a Not verified finding and the run continues.
+    # Each step runs on its own (Invoke-Step): one failure becomes a Not verified finding and the run continues. The steps are listed first, so the plan can say how many
+    # there are and every step line can say which one it is ([14/31]). A silent entry runs between two steps and is not counted.
+    $plan = New-Object System.Collections.ArrayList
+    function Add-ReviewStep {
+        param([string]$Label, [string]$FailId, [scriptblock]$Action, [string]$Key = '', [switch]$Silent)
+        [void]$plan.Add([pscustomobject]@{ Label = $Label; FailId = $FailId; Action = $Action; Key = $Key; Silent = [bool]$Silent })
+    }
     function Invoke-Step {
         param([string]$Label, [string]$FailId, [scriptblock]$Action)
-        Write-Host "Checking: $Label" -ForegroundColor Cyan
+        $script:StepIndex++
+        $script:CurrentStep = $Label
+        $findingsBefore = $script:Findings.Count
+        $callsBefore = $script:ApiLog.Count
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $stopped = $false
         $script:StepConfidence = 'Configuration'
         Clear-StepCoverage
         try { & $Action }
-        catch { Add-Finding -Id $FailId -Title "Check failed: $Label" -Status Unavailable -Detail $_.Exception.Message -Source 'script' }
+        catch { $stopped = $true; Add-Finding -Id $FailId -Title "Check failed: $Label" -Status Unavailable -Detail $_.Exception.Message -Source 'script' }
         Write-StepCoverageEnd
         Clear-StepCoverage
         $script:StepConfidence = 'Configuration'
+        $added = @($script:Findings | Select-Object -Skip $findingsBefore)
+        Write-UiStep -Index $script:StepIndex -Total $script:StepTotal -Label $Label -Findings $added.Count -NotVerified @($added | Where-Object { $_.Status -eq 'Unavailable' }).Count -Elapsed $timer.Elapsed -FailureText (Get-StepFailureText $callsBefore) -Stopped:$stopped
+        $script:CurrentStep = ''
     }
 
-    Invoke-Step 'Environments' '3.2' { Test-Environments -EnvMap $envMap -Inv $inv }
-    Invoke-Step 'Environment settings' '14.1' { Test-EnvironmentSettings -EnvMap $envMap }
-    Invoke-Step 'Managed Environment settings' '7.1' { Test-ManagedEnvironmentConfiguration -EnvMap $envMap }
-    Invoke-Step 'Environment group rules' '3.7' { Test-RuleSets }
-    Invoke-Step 'Advisor recommendations' '2.6' { Test-AdvisorRecommendations }
-    Invoke-Step 'Capacity and billing' '15.3' { Test-Capacity }
-    Invoke-Step 'Tenant settings' '2.3' { Test-TenantSettings }
-    Invoke-Step 'Tenant isolation' '2.5' { Test-TenantIsolation }
-    Invoke-Step 'Data policies' '4.1' { Test-DataPolicies -EnvMap $envMap }
+    Add-ReviewStep 'Environments' '3.2' { Test-Environments -EnvMap $envMap -Inv $inv }
+    Add-ReviewStep 'Environment settings' '14.1' { Test-EnvironmentSettings -EnvMap $envMap }
+    Add-ReviewStep 'Managed Environment settings' '7.1' { Test-ManagedEnvironmentConfiguration -EnvMap $envMap }
+    Add-ReviewStep 'Environment group rules' '3.7' { Test-RuleSets }
+    Add-ReviewStep 'Advisor recommendations' '2.6' { Test-AdvisorRecommendations }
+    Add-ReviewStep 'Capacity and billing' '15.3' { Test-Capacity }
+    Add-ReviewStep 'Tenant settings' '2.3' { Test-TenantSettings }
+    Add-ReviewStep 'Tenant isolation' '2.5' { Test-TenantIsolation }
+    Add-ReviewStep 'Data policies' '4.1' { Test-DataPolicies -EnvMap $envMap }
     # The Data policies page reads what check 4.1 read, plus the advanced connector policies. It adds no finding: a problem becomes a limitation and the page is left out.
-    Write-StepNote 'Reading data policy and advanced connector policy inventory (adds no finding)...'
-    try { $script:PolicyModel = Get-PolicyInventory -EnvMap $envMap -Catalog $catalog }
-    catch { Add-Limitation 'Data policies page' "The Data policies page could not be built, so it was left out: $($_.Exception.Message)" }
-    $agentView = @(Invoke-Step 'Copilot Studio agents' '9.1' { Test-Agents -Inv $inv -EnvMap $envMap })
-    $script:AgentView = $agentView
-    [void](Invoke-Step 'apps, flows, Power Pages' '7.4' { Test-AppsFlowsSites -Inv $inv -EnvMap $envMap -Catalog $catalog })
-    if (-not $SkipUsage) { Invoke-Step 'usage and adoption (highest used, not used)' '18.1' { Test-Usage -Inv $inv -EnvMap $envMap -AgentView $agentView } }
-    Invoke-Step 'Copilot credit controls' '15.2' { Test-CreditControls -EnvMap $envMap }
+    Add-ReviewStep '' '' {
+        Write-StepNote 'Reading data policy and advanced connector policy inventory (adds no finding)...'
+        try { $script:PolicyModel = Get-PolicyInventory -EnvMap $envMap -Catalog $catalog }
+        catch { Add-Limitation 'Data policies page' "The Data policies page could not be built, so it was left out: $($_.Exception.Message)" }
+    } -Silent
+    Add-ReviewStep 'Copilot Studio agents' '9.1' { Test-Agents -Inv $inv -EnvMap $envMap } -Key 'agents'
+    Add-ReviewStep 'Apps, flows and Power Pages sites' '7.4' { Test-AppsFlowsSites -Inv $inv -EnvMap $envMap -Catalog $catalog }
+    if (-not $SkipUsage) { Add-ReviewStep 'Usage and adoption' '18.1' { Test-Usage -Inv $inv -EnvMap $envMap -AgentView $script:AgentView } }
+    Add-ReviewStep 'Copilot credit controls' '15.2' { Test-CreditControls -EnvMap $envMap }
     if (-not $SkipEntra) {
-        Invoke-Step 'owners (Microsoft Graph)' '5.8' { Test-Owners -Inv $inv -EnvMap $envMap -AgentView $agentView }
-        Invoke-Step 'Entra roles and Conditional Access (Microsoft Graph)' '2.1' { Test-Entra }
+        Add-ReviewStep 'Owners (Microsoft Graph)' '5.8' { Test-Owners -Inv $inv -EnvMap $envMap -AgentView $script:AgentView }
+        Add-ReviewStep 'Entra roles and Conditional Access (Graph)' '2.1' { Test-Entra }
     }
     if ($script:RunM365Copilot) {
-        Invoke-Step 'Microsoft Copilot licenses (Microsoft Graph)' '18.9' { Test-CopilotLicense }
-        Invoke-Step 'Microsoft 365 Copilot admin settings (Microsoft Graph)' '2.3' { Test-M365CopilotSetting }
-        Invoke-Step 'Copilot Credits spending policies and Cowork access (Microsoft Graph)' '15.2' { Test-CopilotSpendingPolicy }
-        Invoke-Step 'Microsoft 365 agent catalog (Microsoft Graph)' '1.7' { Test-M365AgentCatalog }
+        Add-ReviewStep 'Copilot licenses (Graph)' '18.9' { Test-CopilotLicense }
+        Add-ReviewStep 'Microsoft 365 Copilot settings (Graph)' '2.3' { Test-M365CopilotSetting }
+        Add-ReviewStep 'Copilot Credits policies and Cowork (Graph)' '15.2' { Test-CopilotSpendingPolicy }
+        Add-ReviewStep 'Microsoft 365 agent catalog (Graph)' '1.7' { Test-M365AgentCatalog }
     }
     # Opt-in: each module signs in on its own, so it runs early, while the person who started the review is still at the keyboard.
     if ($script:RunAdminModules) {
-        Invoke-Step 'self-service purchase policy (MSCommerce module)' '15.7' { Test-SelfServicePurchase }
-        Invoke-Step 'Copilot in Teams meeting and calling policies (MicrosoftTeams module)' '2.3' { Test-TeamsCopilotPolicy }
+        Add-ReviewStep 'Self-service purchase policy (MSCommerce module)' '15.7' { Test-SelfServicePurchase }
+        Add-ReviewStep 'Copilot policies in Teams (MicrosoftTeams module)' '2.3' { Test-TeamsCopilotPolicy }
     }
-    Invoke-Step 'shadow environments' '2.4' { Test-ShadowEnvironments -EnvMap $envMap }
+    Add-ReviewStep 'Shadow environments' '2.4' { Test-ShadowEnvironments -EnvMap $envMap }
     if (-not $SkipDataverse) {
-        Invoke-Step 'Dataverse (per environment)' '6.4' { Test-Dataverse -EnvMap $envMap }
-        Invoke-Step 'Dataverse environment security settings' '6.6' { Test-DataverseEnvironmentSecurity -EnvMap $envMap }
-        Invoke-Step 'Dataverse access review' '3.3' { Test-DataverseAccess -EnvMap $envMap }
-        Invoke-Step 'Dataverse teams and team membership' '6.2' { Test-DataverseTeam -EnvMap $envMap }
-        Invoke-Step 'Dataverse business units and column security' '6.3' { Test-DataverseStructure -EnvMap $envMap }
-        Invoke-Step 'agent author roles (Dataverse)' '9.8' { Test-DataverseAuthorRole -EnvMap $envMap }
-        Invoke-Step 'application users (Dataverse)' '5.4' { Test-DataverseApplicationUser -EnvMap $envMap }
-        Invoke-Step 'service endpoints, environment variables and publishers (Dataverse)' '8.6' { Test-DataverseIntegration -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse (per environment)' '6.4' { Test-Dataverse -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse environment security settings' '6.6' { Test-DataverseEnvironmentSecurity -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse access review' '3.3' { Test-DataverseAccess -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse teams and team membership' '6.2' { Test-DataverseTeam -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse business units and column security' '6.3' { Test-DataverseStructure -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse agent author roles' '9.8' { Test-DataverseAuthorRole -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse application users' '5.4' { Test-DataverseApplicationUser -EnvMap $envMap }
+        Add-ReviewStep 'Dataverse service endpoints and variables' '8.6' { Test-DataverseIntegration -EnvMap $envMap }
         if (-not $SkipDeepScan) {
-            Invoke-Step 'agent topics, knowledge and triggers (Dataverse)' '9.7' { Test-DeepAgents -EnvMap $envMap -AgentView $agentView }
-            Invoke-Step 'flow definitions (Dataverse)' '8.2' { Test-DeepFlows -EnvMap $envMap }
+            Add-ReviewStep 'Dataverse agent topics, knowledge and triggers' '9.7' { Test-DeepAgents -EnvMap $envMap -AgentView $script:AgentView }
+            Add-ReviewStep 'Dataverse flow definitions' '8.2' { Test-DeepFlows -EnvMap $envMap }
         }
-        Invoke-Step 'agent access control and sign-in (Dataverse)' '9.1' { Test-AgentAccessControl -EnvMap $envMap -AgentView $agentView }
-        Write-CoverageEnd 'dataverse' -Announce
+        Add-ReviewStep 'Dataverse agent access control and sign-in' '9.1' { Test-AgentAccessControl -EnvMap $envMap -AgentView $script:AgentView }
+        Add-ReviewStep '' '' { Write-CoverageEnd 'dataverse' -Announce } -Silent
     }
-
-    Add-TokenScopeLimitation
-
+    Add-ReviewStep '' '' { Add-TokenScopeLimitation } -Silent
     if ($script:ExceptionsLoaded) {
-        Invoke-Step 'accepted risks (exceptions file)' '1.5' {
+        Add-ReviewStep 'Accepted risks (exceptions file)' '1.5' {
             Resolve-AcceptedRisk -Rows $script:ExceptionRows
             $script:Kpi['Accepted risks'] = @($script:Findings | Where-Object { $_.Status -eq 'Accepted' }).Count
             Add-ExceptionFinding -Rows $script:ExceptionRows
@@ -14697,6 +15588,27 @@ function Invoke-Review {
         }
     }
 
+    # The plan comes before the first step: how many steps there are, what a switch left out and, for the Dataverse checks, how long the scan of every environment takes.
+    $script:StepTotal = @($plan | Where-Object { -not $_.Silent }).Count
+    $script:StepIndex = 0
+    $skipped = @(Get-SkippedScope)
+    Write-StepNote "Plan: $(Format-Count $script:StepTotal 'step')$(if ($Profile -ne 'Standard') { " (profile $Profile)" }). Skipped by switch: $(if ($skipped.Count -gt 0) { $skipped -join ', ' } else { 'none' })."
+    if (-not $SkipDataverse) {
+        # Finding the Dataverse targets also records the scan limit and says, once, how many environments the Dataverse checks cover and what that costs.
+        [void](Get-DataverseTargets $envMap)
+        Clear-StepCoverage
+        $script:StepConfidence = 'Configuration'
+    }
+
+    Write-UiSection 'Run the checks'
+    $checksTimer = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($item in $plan) {
+        if ($item.Silent) { & $item.Action; continue }
+        $out = @(Invoke-Step $item.Label $item.FailId $item.Action)
+        if ($item.Key -eq 'agents') { $script:AgentView = $out }
+    }
+    $counts = Get-StatusCounts @($script:Findings)
+    Write-StepNote ("{0} in {1}: {2} fail, {3} warning, {4} pass, {5} info, {6} not verified{7}." -f (Format-Count $script:Findings.Count 'finding'), (Format-StepTime $checksTimer.Elapsed), $counts.Fail, $counts.Warning, $counts.Pass, $counts.Info, $counts.Unavailable, $(if ($script:ExceptionsLoaded) { ", $($counts.Accepted) accepted" } else { '' }))
     if ($script:Kpi.Count -gt 0) {
         $kv = ($script:Kpi.Keys | ForEach-Object { "$_=$($script:Kpi[$_])" }) -join '; '
         Add-Finding -Id '14.8' -Title 'Governance KPIs (this run)' -Status Info -Value $kv -Source 'derived from the checks above' `
@@ -14706,47 +15618,29 @@ function Invoke-Review {
     try { Resolve-EvidenceOwnerName }
     catch { Add-Limitation 'Ownership' "Friendly names for the owners in the evidence tables could not be looked up, so those rows show the account ID: $($_.Exception.Message)" }
 
+    Write-UiSection 'Write the reports'
+    $reportParts = @('the CSV and JSON files')
+    if ((Get-ReportFormat).Html) { $reportParts += 'the HTML report' }
+    Write-StepNote "Writing $($reportParts -join ' and ')..."
     $html = Write-Report -Dir $OutputPath -Started $started
-    $c = @{}; foreach ($s in 'Pass', 'Fail', 'Warning', 'Info', 'Unavailable', 'Accepted') { $c[$s] = @($script:Findings | Where-Object Status -eq $s).Count }
+    $script:RunCompleted = $true
     $ov = Get-OverallStats
-    Write-Host ''
-    Write-Host "Done. Fail=$($c.Fail) Warning=$($c.Warning) Pass=$($c.Pass) Info=$($c.Info) Unavailable=$($c.Unavailable)$(if ($script:ExceptionsLoaded) { " Accepted=$($c.Accepted)" })" -ForegroundColor Green
-    $matText = if ($ov.Rated) { "$($ov.Band.Name) ($($ov.Score)%)$(if ($ov.Provisional) { ', provisional' })" } else { "not rated (only $($ov.Scored) check(s) returned a result)" }
-    Write-Host "Maturity: $matText; Critical gaps: $($ov.CriticalFail); High gaps: $($ov.HighFail)" -ForegroundColor Green
-    Write-CoverageGapSummary $script:CoverageGaps
-    if ($html) { Write-Host "Report: $html" }
-    if ($script:OfficeFiles.Contains('Docx')) { Write-Information "Word report: $($script:OfficeFiles['Docx'])" -InformationAction Continue }
-    if ($script:OfficeFiles.Contains('Pptx')) { Write-Information "PowerPoint deck: $($script:OfficeFiles['Pptx'])" -InformationAction Continue }
-    if ($script:ExtraReports.Contains('executive-overview.html') -and $script:Executive) {
-        $fx = $script:Executive.Fix
-        $riskText = if ($fx.Level -eq 'Unrated') { 'not rated' } else { $fx.Level }
-        Write-Information "Executive overview: $($script:ExtraReports['executive-overview.html'])" -InformationAction Continue
-        Write-Information "  Overall risk: $riskText. $($fx.Urgent) urgent and $($fx.High) high-risk fix(es) among $($fx.Fixes) recommended." -InformationAction Continue
+    if (-not $script:RunOutcome) { $script:RunOutcome = Get-RunOutcome -Overall $ov }
+    Write-UiLine '' -Always
+    Write-ResultBlock -Outcome $script:RunOutcome -Overall $ov -Dir $OutputPath
+    Write-FilesBlock -Dir $OutputPath -Html $html -Elapsed $script:RunTimer.Elapsed
+    try {
+        if ($OpenReport) {
+            # Only the first report document opens: HTML when it was written, otherwise Word, otherwise PowerPoint. The other pages are listed above. A report that
+            # cannot be opened (no browser, no desktop) is said and never changes the exit code.
+            $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } else { $null }
+            if ($first) {
+                try { Start-Process $first }
+                catch { Write-UiWarn "The report could not be opened: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 160) Open it yourself: $(Get-UiPath $first)" }
+            }
+        }
     }
-    if ($script:ExtraReports.Contains('drift-report.html')) {
-        $dm = $script:DriftModel
-        $dctl = @($dm.Latest | Where-Object { $_.Kind -eq 'Control' })
-        $scoreWas = if ($null -ne $dm.Previous.Score) { "$($dm.Previous.Score)%" } else { 'not rated' }
-        $scoreNow = if ($null -ne $dm.Current.Score) { "$($dm.Current.Score)%" } else { 'not rated' }
-        Write-Information "Tenant configuration drift: $($script:ExtraReports['drift-report.html'])" -InformationAction Continue
-        Write-Information "  Compared with $($dm.Used) earlier run(s) of this tenant. Since the previous run: maturity $scoreWas to $scoreNow; $(@($dctl | Where-Object { $_.Direction -eq 'worse' }).Count) control(s) got worse, $(@($dctl | Where-Object { $_.Direction -eq 'better' }).Count) improved." -InformationAction Continue
-    }
-    elseif (-not $script:RunDrift) { Write-Information 'Tenant configuration drift: skipped (-SkipDrift).' -InformationAction Continue }
-    elseif ($script:DriftModel -and -not (Get-ReportFormat).Html) {
-        if ($script:DriftModel.Used -gt 0) { Write-Information "Tenant configuration drift: compared with $($script:DriftModel.Used) earlier run(s). drift-report.html belongs to the HTML format (see -Format), so only drift-history.csv and drift-changes.csv were written." -InformationAction Continue }
-    }
-    elseif ($script:DriftModel) {
-        $why = if ($script:DriftModel.Root) { "no earlier run of this tenant was found in $($script:DriftModel.Root)" } else { 'the folder that holds earlier runs could not be found' }
-        if (@($script:DriftModel.Skipped).Count -gt 0) { $why += " ($(@($script:DriftModel.Skipped).Count) run folder(s) there were not used, for example: $(@($script:DriftModel.Skipped)[0].Reason))" }
-        Write-Information "Tenant configuration drift: not written because $why. Run the review again to build a history (see -HistoryPath)." -InformationAction Continue
-    }
-    if ($OpenReport) {
-        # The first report document that was written: HTML when it was, otherwise Word, otherwise PowerPoint.
-        $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } else { $null }
-        if ($first) { Start-Process $first }
-        foreach ($p in @($script:ExtraReports.Values)) { Start-Process $p }
-    }
-    Exit-RunGate $script:RunGate
+    finally { Exit-RunGate $script:RunGate }
 }
 
-if (-not $env:PPCS_DOTSOURCE) { Invoke-Review }
+if (-not $env:PPCS_DOTSOURCE) { Invoke-ReviewGuarded }

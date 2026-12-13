@@ -1,6 +1,8 @@
 # Review output contains tenant data (users, environments, agents). Never commit it.
 PPCS-Review-*/
 *.har
+# The call stack of an unexpected error is written to the folder you run the script from. It can hold paths and error text, so never commit it.
+PPCS-error.log
 # Files the README tells you to create next to the script: accepted risks (owner names, reasons) and the redaction map (the real names behind the pseudonyms).
 /exceptions*.csv
 /redaction-map*.csv

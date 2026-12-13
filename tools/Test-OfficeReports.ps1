@@ -373,19 +373,26 @@ try {
         $script:Findings.Clear(); $script:Limitations.Clear(); $script:ApiLog.Clear(); $script:Kpi.Clear(); $script:Usage.Clear()
         $script:OfficeFiles = [ordered]@{}; $script:ExtraReports = [ordered]@{}
         $text = (Invoke-Review *>&1 | Out-String -Width 4096)
-        $flat = $text -replace '\s+', ' '
+        $filesAt = $text.IndexOf("`nFILES")
+        $files = if ($filesAt -ge 0) { $text.Substring($filesAt) } else { '' }
         $want = @('Html', 'Docx', 'Pptx') | Where-Object { @($c.F) -contains 'All' -or @($c.F) -contains $_ }
         $tail = ($text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 6) -join ' // '
-        Assert-That (($flat -match '(?:^| )Report: \S*report\.html') -eq ($want -contains 'Html')) "-Format $($c.F -join ','): the Done lines should$(if ($want -notcontains 'Html') { ' not' }) show Report:."
-        Assert-That (($flat -match 'Word report: \S*report\.docx') -eq ($want -contains 'Docx')) "-Format $($c.F -join ','): the Done lines should$(if ($want -notcontains 'Docx') { ' not' }) show Word report: (output ended with: $tail)."
-        Assert-That (($flat -match 'PowerPoint deck: \S*report\.pptx') -eq ($want -contains 'Pptx')) "-Format $($c.F -join ','): the Done lines should$(if ($want -notcontains 'Pptx') { ' not' }) show PowerPoint deck: (output ended with: $tail)."
+        Assert-That ($files -ne '') "-Format $($c.F -join ','): the run should end with a FILES block (output ended with: $tail)."
+        Assert-That (($files -match 'report\.html') -eq ($want -contains 'Html')) "-Format $($c.F -join ','): the FILES block should$(if ($want -notcontains 'Html') { ' not' }) list report.html."
+        Assert-That (($files -match 'report\.docx') -eq ($want -contains 'Docx')) "-Format $($c.F -join ','): the FILES block should$(if ($want -notcontains 'Docx') { ' not' }) list report.docx (output ended with: $tail)."
+        Assert-That (($files -match 'report\.pptx') -eq ($want -contains 'Pptx')) "-Format $($c.F -join ','): the FILES block should$(if ($want -notcontains 'Pptx') { ' not' }) list report.pptx (output ended with: $tail)."
+        Assert-That ([regex]::Match($files, '(?m)^  (report\.\w+)').Groups[1].Value -eq $c.Open) "-Format $($c.F -join ','): the FILES block should list $($c.Open) first."
+        Assert-That ($text -notmatch '\bUnavailable\b|(?m)^Done\.|finding\(s\)|\(s\)') "-Format $($c.F -join ','): the console should use one vocabulary (Not verified) and no (s) plurals."
         Assert-That ($opened.Count -gt 0 -and [System.IO.Path]::GetFileName([string]$opened[0]) -eq $c.Open) "-Format $($c.F -join ','): -OpenReport should open $($c.Open) first (opened: $(@($opened | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) }) -join ', '))."
-        if ($want -contains 'Docx') { Assert-That ($text -match 'Writing the Word report\.\.\.' -and $text -match 'Word report written: about \d+ page\(s\).* in \d+') "-Format $($c.F -join ','): the console should say it is writing the Word report and how long it took." }
-        if ($want -contains 'Pptx') { Assert-That ($text -match 'Writing the PowerPoint deck\.\.\.' -and $text -match 'PowerPoint deck written: \d+ slide\(s\).* in \d+') "-Format $($c.F -join ','): the console should say it is writing the deck, with the slide count and the time." }
+        Assert-That ($opened.Count -eq 1) "-Format $($c.F -join ','): -OpenReport should open one file and list the other pages (opened $($opened.Count))."
+        if ($want -contains 'Docx') { Assert-That ($text -match 'Writing the Word report\.\.\.' -and $text -match 'Word report written: about \d+ pages?, \d+ tables?, \d+ KB, in \d+') "-Format $($c.F -join ','): the console should say it is writing the Word report and how long it took." }
+        if ($want -contains 'Pptx') { Assert-That ($text -match 'Writing the PowerPoint deck\.\.\.' -and $text -match 'PowerPoint deck written: \d+ slides?, \d+ tables?, \d+ KB, in \d+') "-Format $($c.F -join ','): the console should say it is writing the deck, with the slide count and the time." }
         if ($want -notcontains 'Docx') { Assert-That ($text -notmatch 'Writing the Word report') "-Format $($c.F -join ','): nothing should be said about the Word report." }
     }
     Remove-Item function:\Start-Process -ErrorAction SilentlyContinue
     ${function:Initialize-Auth} = $realInitializeAuth
+    # The mocked answers are empty, so the runs above flag an empty inventory; the sections below build their own made-up state.
+    $script:EmptyInventory = $false; $script:InventoryRefused = 0; $script:InventoryFailed = $false; $script:RunOutcome = $null
     $script:OpenReport = $false; $OpenReport = $false
     $AuthMethod = 'DeviceCode'; $AccessToken = ''; $SkipHandoff = $false
     $SkipEntra = $false; $SkipDataverse = $false; $SkipLegacyApis = $false; $SkipUsage = $false; $script:HandoffEnabled = $true

@@ -149,12 +149,15 @@ Add-AreaFindings
 $many = @(Get-CoverageGap)
 Assert-That ($many.Count -eq 7) "Seven different statuses should be seven groups (got $($many.Count))."
 $lines = @(Write-CoverageGapSummary $many 6>&1 | ForEach-Object { [string]$_ })
-Assert-That ($lines.Count -eq 8) "The console should print a heading, five groups, a line for the rest and the pointer (got $($lines.Count) lines)."
-Assert-That ($lines[0] -like 'Coverage: 7 finding(s) are Not verified, for 7 reason(s).*') "The heading should count the findings and the reasons (got '$($lines[0])')."
-Assert-That ($lines[1] -match '^\s+1\. Power Platform API, ' -and $lines[5] -match '^\s+5\. ') 'The five groups that add the most should be numbered.'
-Assert-That ($lines[6] -like '*and 2 more reason(s)*') "The rest should be one line (got '$($lines[6])')."
-Assert-That ($lines[7] -like '*Appendix > Getting more coverage*' -and $lines[7] -like '*CoverageGaps*') 'The last line should say where the full list is.'
-Assert-That (($lines -join "`n") -notmatch 'https?://|Bearer|tok-') 'The console summary must not print an address or a token.'
+$numbered = @($lines | Where-Object { $_ -match '^\s+\d+\. ' })
+Assert-That ($numbered.Count -eq 5) "The console should print five groups, each starting on a numbered line (got $($numbered.Count) of $($lines.Count) lines)."
+Assert-That ($lines[0] -ceq '  Not verified: 7 findings in 7 groups. Fixing the first ones adds the most coverage:') "The heading should count the findings and the groups, in the plural (got '$($lines[0])')."
+Assert-That ($numbered[0] -match '^\s+1\. Power Platform API, ' -and $numbered[4] -match '^\s+5\. ') 'The five groups that add the most should be numbered.'
+Assert-That (@($lines | Where-Object { $_ -ceq '    ... and 2 more groups.' }).Count -eq 1) "The rest should be one line (got '$($lines -join ' | ')')."
+Assert-That ((($lines[-2..-1]) -join ' ') -match 'Appendix > Getting more coverage' -and (($lines[-2..-1]) -join ' ') -match 'CoverageGaps') 'The last lines should say where the full list is.'
+Assert-That (@($lines | Where-Object { $_.Length -gt 100 }).Count -eq 0) "Every line should fit in 100 columns (longest: $(($lines | Measure-Object -Property Length -Maximum).Maximum))."
+Assert-That (($lines -join "`n") -notmatch 'https?://|Bearer|tok-|finding\(s\)|reason\(s\)|Unavailable') 'The console summary must not print an address, a token, a (s) plural or the word Unavailable.'
+Assert-That ((($lines -join ' ') -replace '\s+', ' ') -notmatch '\(\d+\.\d+(, \d+\.\d+)*\)') 'The console summary should not list check IDs; they are in the report and in run-summary.json.'
 Assert-That (@(Write-CoverageGapSummary @() 6>&1).Count -eq 0) 'Nothing is printed when nothing is Not verified.'
 Assert-That (@(Write-CoverageGapSummary $null 6>&1).Count -eq 0) 'Nothing is printed for a null list.'
 
