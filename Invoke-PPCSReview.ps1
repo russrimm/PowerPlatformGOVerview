@@ -8183,7 +8183,7 @@ function Get-DecisionRow {
         param($Decision, $State, $F, [int]$Position)
         $route = Get-OwnerRoute $F
         [pscustomobject]@{
-            Decision = $Decision; State = $State; Owner = $route.Role; Effort = $route.Effort; CheckId = [string]$F.Id; Finding = [string]$F.Title
+            Decision = $Decision; State = $State; Owner = $route.Role; Effort = $route.Effort; CheckId = [string]$F.Id; Finding = (Get-ShortText ([string]$F.Title) 200)
             Found = (Get-ShortText $(if ($F.Value) { [string]$F.Value } else { [string]$F.Detail }) 160); Key = [string]$F.Key; Sort = ($order[$State] * 1000 + $Position)
         }
     }
@@ -8211,7 +8211,7 @@ function Get-DecisionRow {
     }
     foreach ($f in @($script:Findings | Where-Object { $_.Status -eq 'Info' -and ([string]$_.Recommendation) -match '^Recommended' -and -not $used.ContainsKey([string]$_.Key) })) {
         $index++
-        [void]$rows.Add((& $make ([string]$f.Title) 'To review' $f $index))
+        [void]$rows.Add((& $make (Get-ShortText ([string]$f.Title) 160) 'To review' $f $index))
     }
     return @($rows | Sort-Object Sort)
 }

@@ -190,3 +190,7 @@ jobs:
       - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-ConsoleExperience.ps1
+
+      - name: The Summary leads with the verdict, dates and decisions, and the Word report and the deck say the same (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-SummaryBrief.ps1
