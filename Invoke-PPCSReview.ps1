@@ -8076,7 +8076,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .stack{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line)}
 .stack i{display:block}
 .sechead{display:flex;align-items:baseline;gap:var(--s-3);margin:var(--s-7) 0 var(--s-3)}.sechead h3{margin:0}.sechead span{color:var(--muted);font-size:var(--t-xs)}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(22rem,1fr));gap:var(--s-4)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(22rem,100%),1fr));gap:var(--s-4)}
 .acard{display:flex;flex-direction:column;gap:var(--s-2);padding:var(--s-4);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card)}
 .acard .h{display:flex;gap:var(--s-2);align-items:flex-start;justify-content:space-between}.acard .h b{font-size:var(--t-base)}
 .acard .num{display:inline-block;min-width:1.5rem;margin-right:var(--s-1);color:var(--muted);font-weight:650}
@@ -8126,7 +8126,7 @@ details.area>summary:hover .aname,details.marea>summary:hover .aname{text-decora
 .anum{display:inline-block;min-width:1.5rem;color:var(--muted);font-weight:650}
 .aname{font-size:var(--t-base);font-weight:650}.asum{display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center;margin-left:auto}
 details.area>.why{margin:0 0 var(--s-3)}
-.areabody{display:grid;gap:var(--s-3);padding:0 0 var(--s-4)}
+.areabody{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);padding:0 0 var(--s-4)}
 .finding{border:1px solid var(--line);border-radius:var(--r-panel);padding-bottom:var(--s-3);background:var(--card)}
 .finding>:not(.f-top){margin-left:var(--s-4);margin-right:var(--s-4)}
 .finding[hidden]{display:none}.finding.flash{animation:fl 1.6s ease}@keyframes fl{0%{box-shadow:0 0 0 4px var(--c-warn)}100%{box-shadow:none}}
@@ -8211,7 +8211,7 @@ dl.lg{margin:0}
 .band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
 .band .bs1{fill:var(--c-fail)}.band .bs2{fill:var(--c-warn)}.band .bs3,.band .bs4{fill:var(--c-pass)}.band .bseg{opacity:.35}.band .bmark{fill:var(--ink)}.band .bgap{stroke:var(--bg);stroke-width:.8}
 .band .bhatch{height:14px;border:1px dashed var(--na-line);border-radius:3px;background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}.band.compact .bhatch{height:10px}
-.usagelist{display:grid;gap:var(--s-6)}
+.usagelist{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-6)}
 .box>h3.lt{margin:0 0 var(--s-1);font-family:var(--font-display);font-size:var(--t-base);font-weight:650;letter-spacing:0;text-transform:none;color:var(--ink)}
 .docnote{margin:calc(var(--s-3)*-1) 0 var(--s-5)}
 .heroid{min-width:0}
@@ -8225,7 +8225,7 @@ nav.top .navflat .links{flex:1 1 auto}
 @media print{
 html.js .rpage{display:block!important}nav.pager{display:none!important}
 nav.top,.skip,.filters,.regbar,button.more,.tool,a.perma{display:none!important}
-html{font-size:14px}
+html{font-size:87.5%}
 body{background:#fff;color:#000;font-size:10.5pt}.hero{background:#0b2a4a!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 section.panel{break-inside:auto}.acard,.rcol{break-inside:avoid}.finding{break-inside:auto}.f-top{break-after:avoid}
 table.data tr.xrow{display:table-row}table.data thead th{position:static}.tablewrap{overflow:visible}details.area>summary:before{display:none}
@@ -8436,7 +8436,7 @@ if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal()
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
 ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
 var pb=$('#printBtn');if(pb)pb.addEventListener('click',function(){window.print()});
-function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
+function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t);var c=$('.regcount',box);if(live&&c)live.textContent=c.textContent});regCount(t)}
 var nm=$('details.navmenu');
 if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
 $$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();
@@ -8771,7 +8771,7 @@ function Get-HtmlRegister {
     $table = Format-HtmlTable -Rows $items -Columns $Columns -Class $Class -Limit $Limit -BarColumn $BarColumn -ChipColumns $ChipColumns -WideColumns $WideColumns -MoreLabel $Noun -HtmlColumns $HtmlColumns -Labels $Labels -NotRead $NotRead -SortedBy $SortedBy
     $key = $Id -replace '[^A-Za-z0-9_-]', ''
     $search = if ($items.Count -gt 15) { "<input type='search' class='regq jsonly' id='$key-q' placeholder='$(Format-Html $SearchLabel)' aria-label='$(Format-Html $SearchLabel)' autocomplete='off'>" } else { '' }
-    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n' role='status'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
+    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
 }
 
 # ------------------------------------------------------------------ Why it is recommended
