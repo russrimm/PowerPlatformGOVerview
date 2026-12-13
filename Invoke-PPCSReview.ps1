@@ -11723,7 +11723,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .sc-meter{grid-column:1/-1;max-width:22rem}
 .sc-counts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4)}
 .sc-n{font-size:var(--t-sm)}.sc-n b{font-weight:700}.sc-n.z{color:var(--muted)}.sc-n.z b{font-weight:500}
-.sc-gap,.sc-owner{grid-column:1/-1;max-width:80ch;font-size:var(--t-sm)}.sc-gap a{font-weight:600}
+.sc-gap,.sc-owner{grid-column:1/-1;max-width:80ch;font-size:var(--t-sm);overflow-wrap:anywhere}.sc-gap a{font-weight:600}
 .sc-owner{font-size:var(--t-xs);color:var(--muted)}.sc-k{font-weight:650;color:var(--ink)}
 @media (min-width:1101px){
 .sc-w{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
@@ -11866,7 +11866,7 @@ details.howto{margin:var(--s-4) 0 var(--s-5)}details.howto>summary{cursor:pointe
 @media (max-width:480px){.band .bnames{display:flex;justify-content:space-between;gap:var(--s-2)}}
 .band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
 .band .bs1{fill:var(--c-fail)}.band .bs2{fill:var(--c-warn)}.band .bs3,.band .bs4{fill:var(--c-pass)}.band .bseg{opacity:.35}.band .bmark{fill:var(--ink)}.band .bgap{stroke:var(--bg);stroke-width:.8}
-.band .bnone{display:flex;align-items:center;justify-content:center;min-height:var(--s-5);border:1px solid var(--na-line);border-radius:3px;background:var(--na-bg);color:var(--na);font-size:var(--t-xs);font-weight:650;line-height:1}.band.compact .bnone{min-height:0;height:10px;font-size:0}
+.band .bnone{display:flex;align-items:center;justify-content:center;min-height:var(--s-5);border:1px solid var(--na-line);border-radius:3px;background:var(--na-bg);color:var(--na);font-size:var(--t-xs);font-weight:650;line-height:1}.band.compact .bnone{min-height:0;padding:var(--s-1) var(--s-2)}
 .vband{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:var(--s-5) var(--s-7);align-items:start;margin:var(--s-5) 0 var(--s-4);padding:var(--s-5) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .vkey{margin:0 0 var(--s-2);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .vkey .term{border-bottom:1px dotted var(--muted);cursor:help}
@@ -14261,7 +14261,7 @@ function Get-HtmlScorecard {
             $onScale = if ($a.Score -lt 40) { 'At risk' } elseif ($a.Score -lt 70) { 'Developing' } elseif ($a.Score -lt 90) { 'Established' } else { 'Leading' }
             $meter = $meter.Replace("percent, $onScale.", "percent, $($a.Band) (held at Developing while a Critical gap is open).")
         }
-        $scoreHtml = if ($scored) { "<b>$($a.Score)<small>%</small></b><span class='bandtxt'>$(Format-Html $a.Band)</span>$(if ($a.Capped) { "<span class='sc-held'>held by a Critical gap</span>" })" } else { "<b>&ndash;</b><span class='bandtxt'>Not scored</span>" }
+        $scoreHtml = if ($scored) { "<b>$($a.Score)<small>%</small></b><span class='bandtxt'>$(Format-Html $a.Band)</span>$(if ($a.Capped) { "<span class='sc-held'>held by a Critical gap</span>" })" } else { "<b>&ndash;</b><span class='sr'>Not scored</span>" }
         $counts = (& $cell 'Fail' $a.Fail) + (& $cell 'Warning' $a.Warning) + (& $cell 'Pass' $a.Pass) + (& $cell 'Unavailable' $a.Unavailable) + (& $cell 'Info' $a.Info) + $(if ($acc) { & $cell 'Accepted' $a.Accepted })
         [void]$rows.Append("<li class='sc-row b-$($a.BandKey)' data-rank='$rank' data-area='$($a.Topic)' data-name='$(Format-Html $a.Name)'><div class='sc-area'><p class='sc-name'><span class='sc-num'>$($a.Topic)</span>$title</p><p class='sc-sub'>$($sub -join ' &middot; ')</p></div><div class='sc-meter'>$meter</div><div class='sc-score'>$scoreHtml</div><div class='sc-counts'>$counts</div><p class='sc-gap'><span class='sc-k'>Biggest gap:</span> $gap</p><p class='sc-owner'><span class='sc-k'>Suggested owner:</span> $owner</p></li>")
     }
