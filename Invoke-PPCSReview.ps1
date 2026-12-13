@@ -11957,10 +11957,293 @@ function Get-HtmlUsage {
     return $html + '</section>'
 }
 
+# A state as a glyph and a word for a register cell (the markup is fixed text, never a tenant string). -Word replaces the word; no state (not read) is an empty cell.
+function Format-SpendState {
+    param([string]$State, [string]$Word = '')
+    $cls = switch ($State) { 'Needs action' { 'bad' } 'Watch' { 'warn' } 'OK' { 'good' } 'No rule' { 'none' } default { '' } }
+    if (-not $cls) { return '' }
+    $text = if ($Word) { $Word } else { $State }
+    return "<i class='ts $cls'>$(Format-Html $text)</i>"
+}
+
+# A bar for a share of an entitlement (full at 100 percent, never wider) with the number written next to it, so the meaning does not rest on the bar.
+function Format-SpendBar {
+    param($Percent)
+    $p = ConvertTo-SpendNumber $Percent
+    if ($null -eq $p) { return '' }
+    $w = [math]::Min(100.0, [math]::Max(0.0, $p)).ToString('0.#', [System.Globalization.CultureInfo]::InvariantCulture)
+    return "<span class='barcell'><span class='bar'><i style='width:$w%'></i></span><b>$(Format-Html ($p.ToString('0.#', [System.Globalization.CultureInfo]::InvariantCulture)))%</b></span>"
+}
+
+# The sentence under a table that shows part of its rows, with the CSV file that has all of them (when the file was written).
+function Get-SpendLimitNote {
+    param([int]$Shown, [int]$Total, [string]$File)
+    if ($Total -le $Shown) { return '' }
+    $more = if ($File -and @($script:Spend.Files) -contains $File) { " Every row is in $File." } else { '' }
+    return "<p class='small'>Showing $Shown of $Total rows.$(Format-Html $more)</p>"
+}
+
+# Why a section has nothing to show and what to do about it.
+function Get-HtmlSpendEmpty {
+    param([string]$What, $Model)
+    $next = ((@($Model.Reason, $Model.Next) | Where-Object { $_ }) -join ' ')
+    return (Get-HtmlEmpty -Reason "Not read: $What" -Next $next)
+}
+
+# A titled block inside a section: the small heading of the design system with room above it.
+function Get-HtmlSpendBlock {
+    param([string]$Title, [string]$Html)
+    return "<div class='box' style='margin-top:var(--s-6)'><h3 class='lt'>$(Format-Html $Title)</h3>$Html</div>"
+}
+
+# A collapsed block: the summary line is plain text, Html is markup the caller has already encoded.
+function Get-HtmlSpendDisclosure {
+    param([string]$Summary, [string]$Html)
+    return "<details style='margin:var(--s-3) 0'><summary style='cursor:pointer;color:var(--brand);font-weight:650'>$(Format-Html $Summary)</summary>$Html</details>"
+}
+
+function Get-HtmlSpendCapacity {
+    param($M)
+    $cap = $M.Capacity
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 id='spend-capacity'>Capacity</h3>")
+    if ($cap.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'tenant capacity.' $cap)); return $sb.ToString() }
+    if (@($cap.Row).Count -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'The service returned no capacity types.' -Next 'The answer was valid but empty, so nothing is shown instead of a zero.')); return $sb.ToString() }
+    [void]$sb.Append("<p class='lead'>Capacity is counted per type for the whole tenant. A type can be above its own total without being an overage: Microsoft Learn says file can use unused log and database capacity, and log can use unused database capacity, before a tenant counts as over capacity. The status is what the service reports for each type.</p>")
+    $view = @($cap.Row | ForEach-Object {
+            $word = if ($_.State -eq 'No rule') { 'No entitlement' } else { '' }
+            [pscustomobject]@{
+                Capacity = $_.Label; Unit = (Get-SpendUnitName $_.Units); Used = (Get-SpendAmount $_.Used $_.Units); Total = (Get-SpendAmount $_.Total $_.Units); UsedBar = (Format-SpendBar $_.Percent)
+                Over = $(if ($null -ne $_.Over) { Get-SpendAmount $_.Over $_.Units } else { $null }); ServiceStatus = (Get-ColumnLabel $_.ServiceStatus); State = (Format-SpendState $_.State $word)
+            }
+        })
+    [void]$sb.Append((Get-HtmlRegister -Id 'spend-capacity-register' -Rows $view -Columns @('Capacity', 'Unit', 'Used', 'Total', 'UsedBar', 'Over', 'ServiceStatus', 'State') -HtmlColumns @('UsedBar', 'State') -Labels @{ UsedBar = 'Used of total'; Over = 'Over by'; ServiceStatus = 'Service status' } `
+                -NotRead @{ Used = 'The use was not returned for this capacity type.'; Total = 'The total was not returned for this capacity type.'; Over = 'Needs both a total above zero and a use.'; State = 'A state needs both a total and a use.' } -Noun 'capacity types' -SearchLabel 'Search capacity types'))
+    $notes = New-Object System.Collections.ArrayList
+    if ($cap.Message) { [void]$notes.Add("The service says: $($cap.Message)") }
+    if ($cap.ModelType) { [void]$notes.Add("Capacity model reported: $(Get-ColumnLabel $cap.ModelType).") }
+    [void]$notes.Add('Sizes the service reports in megabytes are shown in gigabytes (GB = MB / 1,024). Over by is what a type uses beyond its own total. Capacity is read for the whole tenant: the storage use of single environments is not read by this review.')
+    [void]$sb.Append("<p class='small'>$(Format-Html ($notes -join ' '))</p>")
+    if (@($cap.Source).Count -gt 0) {
+        $src = @($cap.Source | ForEach-Object { [pscustomobject]@{ Capacity = $_.Label; Source = $_.Source; Unit = (Get-SpendUnitName $_.Units); Amount = (Get-SpendAmount $_.Total $_.Units); NextChange = (Format-SpendDate $_.NextLifecycle) } })
+        [void]$sb.Append((Get-HtmlSpendDisclosure "Where each total comes from ($(@($src).Count))" "<p class='small'>The parts that add up to a capacity type: the base entitlement, what each license adds and what was bought as an add-on. Next change is when the latest license behind a part ends or changes state, if the service returned it.</p>$(Format-HtmlTable -Rows $src -Columns @('Capacity', 'Source', 'Unit', 'Amount', 'NextChange') -NotRead @{ NextChange = 'The service returned no date for this part.' } -Labels @{ NextChange = 'Next change' })"))
+    }
+    $ent = $M.Entitlement
+    if ($ent.State -eq 'Read') {
+        if ($null -ne $ent.CleanupBytes) {
+            $gb = [math]::Round($ent.CleanupBytes / 1GB, 1)
+            $top = @($ent.Cleanup | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; ReclaimableGb = $_.Gb; Recommendations = $_.Recommendations } })
+            $body = if ($top.Count -gt 0) { Format-HtmlTable -Rows $top -Columns @('Environment', 'Type', 'ReclaimableGb', 'Recommendations') -Labels @{ ReclaimableGb = 'Reclaimable (GB)'; Recommendations = 'Cleanup recommendations' } -NotRead @{ Recommendations = 'The number of recommendations was not returned.' } } else { '' }
+            [void]$sb.Append((Get-HtmlSpendDisclosure "Storage the service says could be reclaimed: $(Format-SpendNumber $gb 1) GB in $($ent.CleanupEnvironments) $(Get-PluralText $ent.CleanupEnvironments 'environment' -NoCount)" "<p class='small'>From the entitlement read of each environment (cleanupOpportunitySize). The top 10 environments are listed; the amount is a suggestion from the service, not a measurement of what is safe to delete.</p>$body"))
+        }
+        else { [void]$sb.Append("<p class='small'>Reclaimable storage: not read. The service returned no cleanupOpportunitySize for the environments it answered for.</p>") }
+    }
+    return $sb.ToString()
+}
+
+# One of the three "top 10" tables of the credit breakdown (environment, product, feature, channel, model, resource type).
+function Get-HtmlSpendCreditTable {
+    param($Rows, [string]$Label, [bool]$Split)
+    $all = @($Rows)
+    $top = @($all | Select-Object -First 10)
+    $cols = if ($Split) { @('Name', 'Credits', 'Billed', 'NotBilled') } else { @('Name', 'Credits') }
+    $body = if ($top.Count -gt 0) { Format-HtmlTable -Rows $top -Columns $cols -Labels @{ Name = $Label; NotBilled = 'Not billed' } } else { "<p class='small'>None returned.</p>" }
+    $note = if ($all.Count -gt 10) { "<p class='small'>Showing the top 10 of $($all.Count). The rest are in credit-consumption.csv.</p>" } else { '' }
+    return "<div class='box'><h3 class='lt'>By $(Format-Html $Label.ToLower())</h3>$body$note</div>"
+}
+
+function Get-HtmlSpendCredit {
+    param($M)
+    $cred = $M.Credits
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 id='spend-credits'>Credits</h3>")
+    if ($cred.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'Copilot credit consumption.' $cred)) }
+    else {
+        [void]$sb.Append("<p class='lead'>$(Format-Html "Copilot credits consumed from $($cred.From) to $($cred.To) (complete UTC days). $($cred.Route)")</p>")
+        if ($cred.Rows -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'The source returned no consumption rows for this window.' -Next 'No credits are counted in the window. If you expected use, check the window dates and that the sign-in can read the report.')) }
+        else {
+            $total = "$(Format-SpendNumber $cred.Total 0) credits in all"
+            if ($cred.Split) { $total += ": $(Format-SpendNumber $cred.Billed 0) billed (credits that were deducted) and $(Format-SpendNumber $cred.NotBilled 0) not billed (activity that did not deduct credits)" }
+            [void]$sb.Append("<p><b>$(Format-Html $total).</b>$(if ($cred.UnattributedRows -gt 0) { " $(Format-Html "$(Format-SpendNumber $cred.Unattributed 0) of them are on rows with no resource ID, so they are not tied to one agent.") " })</p>")
+            [void]$sb.Append("<div class='grid g3'>$(Get-HtmlSpendCreditTable $cred.Dimension['Environment'] 'Environment' $cred.Split)$(Get-HtmlSpendCreditTable $cred.Dimension['Product'] 'Product' $cred.Split)$(Get-HtmlSpendCreditTable $cred.Dimension['Feature'] 'Feature' $cred.Split)</div>")
+            if ($cred.Source -eq 'report') {
+                [void]$sb.Append((Get-HtmlSpendDisclosure 'More breakdowns: channel, model and resource type' "<div class='grid g3' style='margin-top:var(--s-3)'>$(Get-HtmlSpendCreditTable $cred.Dimension['Channel'] 'Channel' $true)$(Get-HtmlSpendCreditTable $cred.Dimension['Model'] 'Model' $true)$(Get-HtmlSpendCreditTable $cred.Dimension['Resource type'] 'Resource type' $true)</div>"))
+            }
+        }
+    }
+    $bal = $M.Balance
+    if ($bal.State -eq 'Read' -and @($bal.Row).Count -gt 0) {
+        $rows = @($bal.Row | ForEach-Object {
+                $payg = ($_.BillingMethod -eq 'Pay-as-you-go')
+                [pscustomobject]@{
+                    BillingMethod = $_.BillingMethod; Purchased = $(if ($null -ne $_.Purchased) { $_.Purchased } elseif ($payg) { 'No pool' } else { '' }); Consumed = $_.Consumed
+                    Remaining = $(if ($null -ne $_.Remaining) { $_.Remaining } elseif ($payg) { 'No pool' } else { '' }); Unit = $_.Unit; AsOf = $_.AsOf
+                }
+            })
+        [void]$sb.Append((Get-HtmlSpendBlock 'Credit balance by billing method' "<p class='small'>A snapshot from the Microsoft 365 Copilot Cost Management API. Pay-as-you-go has no purchased pool, so it shows no purchased or remaining credits.</p>$(Format-HtmlTable -Rows $rows -Columns @('BillingMethod', 'Purchased', 'Consumed', 'Remaining', 'Unit', 'AsOf') -Labels @{ BillingMethod = 'Billing method'; AsOf = 'As of' } -NotRead @{ Purchased = 'Not returned.'; Consumed = 'Not returned.'; Remaining = 'Not returned.' })"))
+    }
+    elseif ($bal.State -ne 'Read') { [void]$sb.Append("<p class='small'>Credit balance: not read. $(Format-Html ((@($bal.Reason, $bal.Next) | Where-Object { $_ }) -join ' '))</p>") }
+    $pol = $M.Policies
+    $polHtml = ''
+    if ($pol.State -ne 'Read') { $polHtml = Get-HtmlSpendEmpty 'the spending policies.' $pol }
+    elseif (@($pol.Row).Count -eq 0) { $polHtml = Get-HtmlEmpty -Reason 'The service returned no spending policies.' -Next 'An empty answer is not proof that none exist: confirm that the sign-in can read them.' }
+    else {
+        $limit = { param($kind, $value) if ($kind -eq 'Unlimited') { 'Unlimited' } elseif ($kind -eq 'Limited' -and $null -ne $value) { "$(Format-SpendNumber $value 0) credits" } else { '' } }
+        $rows = @($pol.Row | Select-Object -First 100 | ForEach-Object {
+                $cowork = if ($null -ne $_.Cowork) { Format-SpendYesNo $_.Cowork } else { [string]$_.ServicesNote }
+                $groups = if ($null -ne $_.Groups) { $_.Groups } elseif ($_.Audience -eq 'All users') { 'Not applicable' } elseif ($_.Status -ne 'enabled') { 'Not read (the policy is not enabled)' } else { '' }
+                [pscustomobject]@{
+                    Policy = $_.Policy; Status = $_.Status; Audience = $_.Audience; Billing = $_.Billing; MonthlyLimit = (& $limit $_.MonthlyLimitKind $_.MonthlyLimit); PerUserLimit = (& $limit $_.PerUserLimitKind $_.PerUserLimit)
+                    Cowork = $cowork; Groups = $groups; Alerts = $_.Alerts
+                }
+            })
+        $polHtml = "<p class='small'>A spending policy decides who can use a Copilot Credits service, how many credits a person and the policy can use in a UTC calendar month, and how they are billed. Only enabled policies are read for services, groups and alerts. Alerts notify; they do not stop use. $(Format-Html $pol.Note)</p>"
+        $polHtml += Get-HtmlRegister -Id 'spend-policy-register' -Rows $rows -Columns @('Policy', 'Status', 'Audience', 'Billing', 'MonthlyLimit', 'PerUserLimit', 'Cowork', 'Groups', 'Alerts') -Labels @{ MonthlyLimit = 'Monthly limit'; PerUserLimit = 'Per-user limit'; Cowork = 'Selects Cowork' } `
+            -NotRead @{ MonthlyLimit = 'The limit was not returned.'; PerUserLimit = 'The limit was not returned.'; Cowork = 'The services of this policy were not read.'; Groups = 'The groups of this policy were not read.' } -Noun 'policies' -SearchLabel 'Search spending policies' -WideColumns @('Alerts')
+    }
+    [void]$sb.Append((Get-HtmlSpendBlock 'Spending policies' $polHtml))
+    return $sb.ToString()
+}
+
+function Get-HtmlSpendEnvironment {
+    param($M)
+    $ent = $M.Entitlement
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 id='spend-environments'>Allocations by environment</h3>")
+    if ($ent.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'the credit entitlement of each environment.' $ent)); return $sb.ToString() }
+    [void]$sb.Append("<p class='lead'>Each environment can be allocated Copilot credits. When an allocation runs out the environment can draw on the unallocated pool of the tenant or bill pay-as-you-go; the enforcement rules say which. Status is what the service reports for the allocation. Consumption is for the basis the service gives (month to date unless the CSV says otherwise).</p>")
+    $credit = @($ent.Credit)
+    if ($credit.Count -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason "None of the $($ent.Read) environments read returned a Copilot credit entitlement." -Next 'Other entitlement types may still be listed below.')) }
+    else {
+        $word = { param($s) if ($s -eq 'Overage') { "<i class='ts bad'>Overage</i>" } elseif ($s -eq 'CoveredOverage') { "<i class='ts warn'>Covered overage</i>" } elseif ($s) { Format-Html (Get-ColumnLabel $s) } else { '' } }
+        $view = @($credit | Select-Object -First 100 | ForEach-Object {
+                [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; Allocated = $_.Allocated; Consumed = $_.Consumed; Status = (& $word $_.Status); TenantPool = (Format-SpendYesNo $_.TenantPool); PayAsYouGo = (Format-SpendYesNo $_.PayGo) }
+            })
+        [void]$sb.Append((Get-HtmlRegister -Id 'spend-credit-register' -Rows $view -Columns @('Environment', 'Type', 'Allocated', 'Consumed', 'Status', 'TenantPool', 'PayAsYouGo') -HtmlColumns @('Status') -Labels @{ TenantPool = 'Draws on the tenant pool'; PayAsYouGo = 'Pay-as-you-go'; Allocated = 'Allocated (credits)'; Consumed = 'Consumed (credits)' } `
+                    -NotRead @{ Allocated = 'No allocation was returned for this environment (none is configured, or it could not be read).'; Consumed = 'The consumption was not returned.'; Status = 'The status was not returned.'; TenantPool = 'The enforcement rules were not returned.'; PayAsYouGo = 'The enforcement rules and pay-as-you-go use were not returned.' } -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Consumed'))
+        [void]$sb.Append((Get-SpendLimitNote $view.Count $credit.Count 'environment-entitlements.csv'))
+        if ($ent.Unbounded.Count -gt 0) {
+            $un = @($ent.Unbounded | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; Consumed = $_.Consumed } })
+            [void]$sb.Append((Get-HtmlSpendDisclosure "$($ent.Unbounded.Count) non-production $(Get-PluralText $ent.Unbounded.Count 'environment' -NoCount) $(if ($ent.Unbounded.Count -eq 1) { 'draws' } else { 'draw' }) on the tenant pool with no allocation" "<p class='small'>These environments can consume credits from the shared pool without a limit of their own (the same list as finding 15.2).</p>$(Format-HtmlTable -Rows $un -Columns @('Environment', 'Type', 'Consumed') -Labels @{ Consumed = 'Consumed (credits)' } -NotRead @{ Consumed = 'The consumption was not returned.' })"))
+        }
+    }
+    if (@($ent.Other).Count -gt 0) {
+        $oth = @($ent.Other | ForEach-Object { [pscustomobject]@{ Entitlement = $_.Label; Environments = $_.Environments; InOverage = $_.InOverage; Allocated = $_.Allocated; Consumed = $_.Consumed; Unit = $_.Unit } })
+        [void]$sb.Append((Get-HtmlSpendBlock 'Other entitlement types' "<p class='small'>Entitlement types other than Copilot credits, added up over the environments that have them (the unit is the one the service reports).</p>$(Format-HtmlTable -Rows $oth -Columns @('Entitlement', 'Environments', 'InOverage', 'Allocated', 'Consumed', 'Unit') -Labels @{ InOverage = 'In overage' } -NotRead @{ Allocated = 'No allocation was returned.'; Consumed = 'No consumption was returned.'; Unit = 'The service named no unit.' })"))
+    }
+    return $sb.ToString()
+}
+
+function Get-HtmlSpendLicense {
+    param($M)
+    $lic = $M.Licenses
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 id='spend-licenses'>Licenses</h3>")
+    if ($lic.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'the license SKUs.' $lic)); return $sb.ToString() }
+    [void]$sb.Append("<p class='lead'>Every license SKU of the tenant: seats bought, seats assigned to people and seats not assigned. A seat that is bought but not assigned is idle. Whether an assigned seat is used is not read here (that is the Microsoft 365 Copilot usage report, which needs a permission this review does not ask for).</p>")
+    $rows = @($lic.Row | Select-Object -First 100 | ForEach-Object {
+            [pscustomobject]@{
+                Sku = $_.Sku; Area = $_.Area; Status = $_.Status; Purchased = $_.Purchased; Assigned = $_.Assigned; NotAssigned = $_.NotAssigned; PercentAssigned = $_.PercentAssigned
+                Trial = $_.Trial; NextChange = (Format-SpendDate $_.NextChange); SubscriptionStatus = $_.SubscriptionStatus
+            }
+        })
+    $subWhy = if ($lic.SubscriptionState -eq 'Read') { 'This SKU has no subscription in the answer.' } else { "The subscriptions were not read: $((@($lic.SubscriptionReason, $lic.SubscriptionNext) | Where-Object { $_ }) -join ' ')" }
+    [void]$sb.Append((Get-HtmlRegister -Id 'spend-license-register' -Rows $rows -Columns @('Sku', 'Area', 'Status', 'Purchased', 'Assigned', 'NotAssigned', 'PercentAssigned', 'Trial', 'NextChange', 'SubscriptionStatus') `
+                -Labels @{ Sku = 'SKU'; NotAssigned = 'Not assigned'; PercentAssigned = 'Assigned (%)'; NextChange = 'Next change'; SubscriptionStatus = 'Subscription status' } `
+                -NotRead @{ Purchased = 'The number bought was not returned.'; Assigned = 'The number assigned was not returned.'; NotAssigned = 'Needs both numbers.'; PercentAssigned = 'Needs both numbers and at least one seat bought.'; Trial = $subWhy; NextChange = $subWhy; SubscriptionStatus = $subWhy } `
+                -Noun 'SKUs' -SearchLabel 'Search license SKUs'))
+    $licAll = @($lic.Row).Count
+    [void]$sb.Append((Get-SpendLimitNote $rows.Count $licAll 'licenses.csv'))
+    $why = 'Area is a best guess from the SKU name, and only Microsoft 365 Copilot is certain (it comes from the service plans, the same rule as finding 18.9). Free and trial SKUs can report very large purchased counts, so read Trial and Next change before treating the not assigned count as idle seats. Next change is when the subscription ends or moves to its next state if it is not renewed.'
+    [void]$sb.Append("<p class='small'>$(Format-Html $why)</p>")
+    if ($lic.SubscriptionState -ne 'Read') { [void]$sb.Append("<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind info -Title 'Renewal and trial dates were not read.' -Html (Format-Html ((@($lic.SubscriptionReason, $lic.SubscriptionNext) | Where-Object { $_ }) -join ' ')))</div>") }
+    return $sb.ToString()
+}
+
+function Get-HtmlSpendBilling {
+    param($M)
+    $bill = $M.Billing
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<h3 id='spend-billing'>Billing policies</h3>")
+    if ($bill.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'the pay-as-you-go billing policies.' $bill)); return $sb.ToString() }
+    [void]$sb.Append("<p class='lead'>A pay-as-you-go billing policy links environments to an Azure subscription that is billed for use beyond prepaid capacity. This page shows the policies and the environments linked to them, in credits and units: the cost is in Azure Cost Management, which this review does not read.</p>")
+    if (@($bill.Row).Count -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'The service returned no billing policies.' -Next 'No environment is on pay-as-you-go through a billing policy.')); return $sb.ToString() }
+    $rows = @($bill.Row | Select-Object -First 100 | ForEach-Object {
+            [pscustomobject]@{ Policy = $_.Name; Status = $_.Status; Region = $_.Location; AzureSubscription = $_.Subscription; LastModified = (Format-SpendDate $_.LastModified); Environments = $_.Environments }
+        })
+    $why = if ($bill.LinkReason) { $bill.LinkReason } else { 'The environments of this policy were not read.' }
+    [void]$sb.Append((Get-HtmlRegister -Id 'spend-billing-register' -Rows $rows -Columns @('Policy', 'Status', 'Region', 'AzureSubscription', 'LastModified', 'Environments') -Labels @{ AzureSubscription = 'Azure subscription'; LastModified = 'Last modified'; Environments = 'Linked environments' } `
+                -NotRead @{ Region = 'The region was not returned.'; AzureSubscription = 'The Azure subscription was not returned.'; LastModified = 'The change date was not returned.'; Environments = $why } -Noun 'policies' -SearchLabel 'Search billing policies'))
+    if ($bill.LinkState -ne 'Read' -and $bill.LinkReason) { [void]$sb.Append("<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind info -Title 'The environments of the policies were not fully read.' -Html (Format-Html ((@($bill.LinkReason, $bill.LinkNext) | Where-Object { $_ }) -join ' ')))</div>") }
+    if (@($bill.Link).Count -gt 0) {
+        $links = @($bill.Link | Select-Object -First 100 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; Policy = $_.Policy; PolicyStatus = $_.PolicyStatus } })
+        $linkHtml = Get-HtmlRegister -Id 'spend-billing-links' -Rows $links -Columns @('Environment', 'Type', 'Policy', 'PolicyStatus') -Labels @{ PolicyStatus = 'Policy status' } -NotRead @{ Type = 'The environment is not in the environment list of this run.' } -Noun 'links' -SearchLabel 'Search linked environments'
+        $linkAll = @($bill.Link).Count
+        $linkHtml += Get-SpendLimitNote $links.Count $linkAll 'billing-policies.csv'
+        [void]$sb.Append((Get-HtmlSpendBlock 'Environments linked to a billing policy' $linkHtml))
+    }
+    return $sb.ToString()
+}
+
+# The plain-language help of the page: a bold lead-in and its text, shared by the collapsed "How to read this page" and the Word section.
+function Get-SpendHelpItem {
+    return @(
+        @{ Title = 'Credits and units only.'; Text = 'Consumption is shown in Copilot Credits and capacity in gigabytes or in the unit the service reports. No source this review reads returns a price, so money is in Azure Cost Management (pay-as-you-go) and in billing in the Microsoft 365 admin center.' }
+        @{ Title = 'Billed and not billed.'; Text = 'Microsoft Learn: billed credits are activity that deducted credits, not billed credits are activity that did not. The agent Monitor page in Copilot Studio shows billed credits only, so it can show less than this page.' }
+        @{ Title = 'The window.'; Text = 'The usage report covers complete UTC days and keeps 30 days, so the window ends yesterday. Credit use is counted per calendar month, and unused capacity does not carry over.' }
+        @{ Title = 'Over capacity.'; Text = 'The service decides whether a type is covered by unused capacity of another type; this page shows its status next to the raw numbers, and calls a type "needs action" only when it is above its entitlement and not reported as covered.' }
+        @{ Title = 'Seats.'; Text = 'Purchased is what was bought, assigned is what is held by people. Seats in use is not read here.' }
+        @{ Title = 'Not read'; Text = 'means the answer could not be read or was not in the documented shape: the reason and the next step are shown, and the number is never replaced by zero.' }
+    )
+}
+
+# The Microsoft Learn pages the page leans on (title, address).
+function Get-SpendLearnLink {
+    return @(
+        , @('Manage Copilot Credits and capacity', 'https://learn.microsoft.com/en-us/power-platform/admin/manage-copilot-studio-copilot-credits-capacity')
+        , @('Dataverse capacity-based storage', 'https://learn.microsoft.com/en-us/power-platform/admin/capacity-storage')
+        , @('Copilot Credit usage reports (preview)', 'https://learn.microsoft.com/en-us/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports')
+        , @('List subscriptions (Microsoft Graph)', 'https://learn.microsoft.com/en-us/graph/api/directory-list-subscriptions?view=graph-rest-1.0')
+    )
+}
+
+# The content of the collapsed "How to read this page".
+function Get-HtmlSpendHelp {
+    $li = (@(Get-SpendHelpItem | ForEach-Object { "<li><b>$(Format-Html $_.Title)</b> $(Format-Html $_.Text)</li>" }) -join '')
+    $links = (@(Get-SpendLearnLink | ForEach-Object { "<li><a href='$(Format-Html $_[1])' target='_blank' rel='noopener noreferrer'>$(Format-Html $_[0])<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens Microsoft Learn in a new tab)</span></a></li>" }) -join '')
+    return "<ul style='margin:0 0 var(--s-2);padding-left:var(--s-5)'>$li</ul><div class='learn'><span class='lbl'>Microsoft Learn</span><ul>$links</ul></div>"
+}
+
+# "What this page read": every source with the host, the access it needs, whether it was read and what is missing.
+function Get-HtmlSpendRead {
+    param($M)
+    $rows = @($M.Read | ForEach-Object {
+            $cls = switch ($_.State) { 'Read' { 'good' } 'Partly read' { 'warn' } default { 'none' } }
+            [pscustomobject]@{ Source = $_.Source; Where = $_.Where; Needs = $_.Needs; State = "<i class='ts $cls'>$(Format-Html $_.State)</i>"; Detail = $_.Detail }
+        })
+    $files = @($script:Spend.Files)
+    $f = if ($files.Count -gt 0) { "<p class='small'>Files with the full data: $(Format-Html ($files -join ', ')).</p>" } else { '' }
+    return "<h3 id='spend-read'>What this page read</h3><p class='small'>Every source, the host it came from, the access it needs and whether it was read. A source that was not read is named here with its reason; nothing on this page replaces it with zero.</p>$(Format-HtmlTable -Rows $rows -Columns @('Source', 'Where', 'Needs', 'State', 'Detail') -HtmlColumns @('State') -WideColumns @('Needs', 'Detail') -Labels @{ Where = 'Host and path' })$f"
+}
+
 function Get-HtmlSpend {
     param($M)
     if (-not $M.Spend) { return '' }
-    return ''
+    $m = $M.Spend
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='spend'><h2>Spend and capacity</h2><p class='lead'>Are we about to run out of capacity or credits, where does the consumption come from, and which seats are idle? Everything here is in credits and capacity units: no source this review reads returns a price.</p>")
+    [void]$sb.Append((Get-HtmlLedger -Groups @($m.Ledger | ForEach-Object { @{ Title = $_.Title; Rows = @($_.Rows) } })))
+    foreach ($c in @($m.Callouts)) { [void]$sb.Append("<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind $c.Kind -Title $c.Title -Html (Format-Html $c.Text))</div>") }
+    [void]$sb.Append("<p class='small'>On this page: <a href='#spend-capacity'>Capacity</a> &middot; <a href='#spend-credits'>Credits</a> &middot; <a href='#spend-environments'>Allocations</a> &middot; <a href='#spend-licenses'>Licenses</a> &middot; <a href='#spend-billing'>Billing policies</a> &middot; <a href='#spend-read'>What this page read</a></p>")
+    [void]$sb.Append((Get-HtmlSpendCapacity $m))
+    [void]$sb.Append((Get-HtmlSpendCredit $m))
+    [void]$sb.Append((Get-HtmlSpendEnvironment $m))
+    [void]$sb.Append((Get-HtmlSpendLicense $m))
+    [void]$sb.Append((Get-HtmlSpendBilling $m))
+    [void]$sb.Append((Get-HtmlSpendDisclosure 'How to read this page' (Get-HtmlCallout -Kind info -Html (Get-HtmlSpendHelp))))
+    [void]$sb.Append((Get-HtmlSpendRead $m))
+    [void]$sb.Append('</section>')
+    return $sb.ToString()
 }
 
 function Get-HtmlAgents {
