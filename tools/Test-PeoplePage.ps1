@@ -743,6 +743,43 @@ $pxA = Get-PptxSlideXml { Add-PptxAgentSlide ([pscustomobject]@{ AgentRisk = $re
 Assert-That ((Get-XmlText $pxA).Contains('0 of 250 agents report an Entra Agent ID.')) 'The deck says how many agents report an Entra Agent ID.'
 Assert-That ($KpiInfo['Agents with an Entra Agent ID'].Basis -match 'report one' -and $KpiInfo['Agents with an Entra Agent ID'].Basis -notmatch 'counts as without') 'The basis of the Entra Agent ID key number says that an agent that does not report one is not counted as without one.'
 
+# 9c: a table that is cut says so, in the page, the Word report and the deck
+Assert-That ($build250.Contains('Showing the 100 highest of 250 agents; the full register is in agent-risk-register.csv.')) 'The build register of the Agents page says it holds the 100 highest of the 250 agents, and where the full register is.'
+$reg30 = @($reg250 | Select-Object -First 30)
+$build30 = Get-HtmlAgentBuild $reg30
+Assert-That ($build30.Contains('The full register is in agent-risk-register.csv.') -and -not $build30.Contains('Showing the 100')) 'A register that is not cut does not say that it is.'
+Assert-That ($txA.Contains('Showing the first 25 of 250 agents; the rest are in agent-risk-register.csv.')) 'The Word report says that it lists the first 25 of 250 agents.'
+$txA10 = Get-XmlText (Get-DocxPartXml { Get-DocxAgent ([pscustomobject]@{ AgentRisk = @($reg250 | Select-Object -First 10) }) })
+Assert-That ($txA10.Contains('Fields the inventory returns about each agent') -and $txA10 -notmatch 'first 25|Showing the first') 'The Word report does not claim a cut when all 10 agents are listed.'
+Assert-That ((Get-XmlText $pxA).Contains('Showing the 5 highest-risk of 250 agents.')) 'The deck says that the table shows the 5 highest-risk of 250 agents.'
+Initialize-State
+$envs30 = @(1..30 | ForEach-Object { New-Env ('e0000000-0000-4000-8000-{0:D12}' -f (7000 + $_)) ('Profile Env {0:D2}' -f $_) 'Production' })
+foreach ($e in $envs30) { $script:EnvMap[$e.Id] = $e }
+$prof30 = @(Get-EnvironmentProfile)
+Assert-That ($prof30.Count -eq 30) 'The profile has one row for each of the 30 environments.'
+$txE = Get-XmlText (Get-DocxPartXml { Get-DocxEnvironment ([pscustomobject]@{ EnvProfile = $prof30 }) })
+Assert-That ($txE.Contains('Showing the first 25 of 30 environments (highest risk first); environment-profile.csv has all of them.')) 'The Word report says that the table of who created each environment lists the first 25 of 30.'
+$txE10 = Get-XmlText (Get-DocxPartXml { Get-DocxEnvironment ([pscustomobject]@{ EnvProfile = @($prof30 | Select-Object -First 10) }) })
+Assert-That ($txE10.Contains('Who created each environment and how it is kept') -and $txE10 -notmatch 'Showing the first 25') 'The Word report does not claim a cut when all 10 environments are listed.'
+$pxE = Get-PptxSlideXml { Add-PptxEnvironmentSlide ([pscustomobject]@{ EnvProfile = $prof30 }) }
+Assert-That ((Get-XmlText $pxE).Contains('Showing the 5 highest-risk of 30 environments.')) 'The deck says that the table shows the 5 highest-risk of 30 environments.'
+# the People page: more environments and more holders than a table of the Word report or the deck shows
+Initialize-State
+$cutEnvs = @(1..12 | ForEach-Object { New-Env ('e0000000-0000-4000-8000-{0:D12}' -f (3000 + $_)) ('Cut Env {0:D2}' -f $_) 'Production' -Host1 "cut$_" })
+foreach ($e in $cutEnvs) { $script:EnvMap[$e.Id] = $e; Add-EnvFact $e.Id 'SysAdmins' (20 - [int]$e.Name.Substring(8)); Set-EnvRead $e '3.3', '5.4'; Add-AccessRow '6.1' $e 'Solo Admin' 'solo@contoso.test' 'User' 'System Administrator' 'Direct' }
+foreach ($p in 1..12) { foreach ($e in @($cutEnvs[0], $cutEnvs[1])) { Add-AccessRow '6.1' $e "Person $p" "person$p@contoso.test" 'User' 'System Administrator' 'Direct' } }
+foreach ($id in '6.1', '3.3', '5.4') { Add-AccessSource $id -Read 12 -Total 12 }
+$mCutP = Get-PeopleModel
+Assert-That ($mCutP.TopTotal -eq 13 -and @($mCutP.Top).Count -eq 10 -and @($mCutP.EnvRows).Count -eq 12) 'The model keeps the 10 people with the most places and says that there are 13.'
+$mPeople = [pscustomobject]@{ People = $mCutP }
+Assert-That ((Get-HtmlPeople $mPeople).Contains('Showing the 10 with the most places, of 13.')) 'The People page says that it shows the 10 people with the most places, of 13.'
+$txP = Get-XmlText (Get-DocxPartXml { Get-DocxPeople $mPeople })
+Assert-That ($txP.Contains('Showing the 10 with the most places, of 13.') -and $txP.Contains('Showing the 10 environments with the most System Administrators, of 12.')) 'The Word report says that it lists 10 of the 13 holders with the most places and 10 of the 12 environments.'
+$pxP = Get-XmlText (Get-PptxSlideXml { Add-PptxPeopleSlide $mPeople })
+Assert-That ($pxP.Contains('showing 5 of 13')) 'The deck says that the table shows 5 of the 13 holders with the most places.'
+$txP2 = Get-XmlText (Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $m1 }) })
+Assert-That ($txP2 -notmatch 'Showing the 10 environments' -and $txP2 -notmatch 'with the most places, of') 'The Word report does not claim a cut when everything is listed.'
+
 # ---- 8: a large tenant
 $rows = if ($Full) { 100000 } else { 20000 }
 Initialize-State
