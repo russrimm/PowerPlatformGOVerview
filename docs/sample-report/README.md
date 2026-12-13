@@ -4,14 +4,14 @@ This folder is a complete GOVerview run for a tenant that does not exist: **Cont
 
 GitHub shows HTML files as source, not rendered. **Download the folder** (or clone the repository) and open `report.html` in a browser. The screenshots in the [README](../../README.md#what-the-report-looks-like) come from here.
 
-The folder is about 5.3 MB in 115 files: the 98 files the tool writes (about 2.8 MB; `report.html` is 1.3 MB, `report.docx` and `report.pptx` about 140 KB each, `api-log.csv` 25 KB and the 54 small CSV files of `evidence\` 40 KB in all), the 16 screenshots (2.4 MB) and this file. The run it holds has 179 findings (21 Fail, 39 Warning, 47 Pass, 61 Info, 8 Not verified and 3 Accepted risk), a maturity of 62 percent (Developing, +4 points since the run before) and an overall risk of Critical: 60 recommended fixes, of which 15 are urgent and 28 high risk.
+The folder is about 5.3 MB in 115 files: the 98 files the tool writes (about 2.9 MB; `report.html` is 1.2 MB, `report.docx` 144 KB, `report.pptx` 127 KB, `api-log.csv` 25 KB and the 54 small CSV files of `evidence\` 40 KB in all), the 16 screenshots (2.4 MB) and this file. The run it holds has 179 findings (21 Fail, 39 Warning, 47 Pass, 61 Info, 8 Not verified and 3 Accepted risk), a maturity of 62 percent (Developing, +4 points since the run before) and an overall risk of Critical: 60 recommended fixes, of which 15 are urgent and 28 high risk.
 
 ## What is in the folder
 
 | File | What it is |
 |---|---|
 | `report.html` | The report. Open this first. |
-| `executive-overview.html` | A short document for leaders (about one or two printed pages). |
+| `executive-overview.html` | A short document for leaders: one printed page with up to six urgent or high-risk fixes, two with up to ten (two here, see [Printing the sample](#printing-the-sample)). |
 | `drift-report.html` | What changed across the three runs. |
 | `report.docx`, `report.pptx` | The Word report and the PowerPoint deck. |
 | `findings.csv`, `findings.json`, `run-summary.json`, `api-log.csv`, `checklist-coverage.csv` | The data behind the report. |
@@ -25,6 +25,18 @@ The folder is about 5.3 MB in 115 files: the 98 files the tool writes (about 2.8
 | `evidence\` | One CSV for each finding that has evidence. |
 
 [Output files](../../README.md#output-files) in the README describes every file.
+
+## Printing the sample
+
+Measured with the print-to-PDF of Microsoft Edge on the files of this folder, on Letter and on A4 paper:
+
+| Document | Letter | A4 | Why |
+|---|---|---|---|
+| `executive-overview.html` | 2 pages | 2 pages | The sample has 43 urgent or high-risk fixes, so the overview lists the first ten and says `Showing 10 of 43 urgent or high-risk fixes; the full list is in the roadmap of the full report`. With six fixes or fewer it prints on one page. |
+| `drift-report.html` | 6 pages | 6 pages | It prints the first 15 rows of a long table and says `Showing the first 15 of 107 changes`. |
+| `report.html`, **Print everything** (or Ctrl+P) | 112 pages | 108 pages | Every page of the report, each topic on its own sheet. The length varies with the tenant. |
+
+For leaders, print the executive overview. These numbers come from the sample as it is committed; measure again after you regenerate it.
 
 ## The made-up tenant
 
@@ -56,7 +68,7 @@ What it does, in order:
 1. Loads `Invoke-PPCSReview.ps1` the way the tests do (`PPCS_DOTSOURCE`), with the network replaced by a function that answers from routes the tool sets (and with an empty list for any other address). Nothing is sent anywhere, and nothing waits.
 2. Fixes the clock (`Get-Date` is replaced for the run, 2026-12-14 10:00 UTC for the latest run), so the dates, the days-since numbers and the state of each accepted risk are the same whenever you run it. Nothing is random: the generated names, owners and dates come from a small seeded generator, so two runs on the same computer give the same files, byte for byte (apart from the PowerShell version in `run-summary.json` and the name of the output folder that `drift-history.csv` lists). A computer in another time zone can differ in a few day counts, because PowerShell converts a date written with a `Z` to local time.
 3. Builds the estate of each run (people, environments, agents, usage, the inventory, the data policies as the governance API returns them), fills the state of the pages that need data of their own (next section) and writes the findings, then lets the script's own code do the rest: the accepted risks, the scores, the drift, the Word and PowerPoint files.
-4. Writes the latest run into `-OutRoot`, checks every file (also inside the Word and PowerPoint files) for a path of the computer that generated it, and prints a summary.
+4. Writes the latest run into `-OutRoot`, checks every file (also inside the Word and PowerPoint files) for a path of the computer that generated it and for a status name that the text repeats after the HTTP prefix (`HTTP 403 Forbidden - Forbidden`, which a real report never says, because the script writes the prefix itself), and prints a summary. The run fails when either check finds something.
 
 ## How the pages that need data of their own are filled
 
@@ -82,7 +94,7 @@ The README refers to these 16 files in this folder, taken from the pages of this
 
 | File | What it shows |
 |---|---|
-| `report-summary.png` | The Summary page of `report.html`: the verdict, the maturity band, the run outcome note and the first rows of the three columns (about 1010 px tall). |
+| `report-summary.png` | The Summary page of `report.html`: the verdict, the maturity band, the run outcome note and the first rows of the three columns (about 1000 px tall). |
 | `report-start-here.png`, `report-roadmap.png`, `report-scorecard.png` | The Start here table, the four columns of the Roadmap and the ranked Scorecard (the first screen of each page). |
 | `report-estate.png`, `report-environments.png`, `report-agents.png`, `report-policies.png`, `report-people.png`, `report-spend.png`, `report-usage.png` | The Explore pages: Estate, Environments, Agents, Data policies (scrolled to its summary strip, because the top of that page is an explanation), People and access, Spend and capacity and Usage. |
 | `report-findings.png`, `report-finding-detail.png` | All findings with its filters, and finding 9.1 opened with its evidence (the card only). |

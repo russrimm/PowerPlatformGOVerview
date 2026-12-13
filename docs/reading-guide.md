@@ -12,7 +12,7 @@ Before you rely on any page, check how complete the picture is: the RESULT block
 
 ## CIO, IT director or sponsor
 
-Open first: `executive-overview.html` (a short document that prints on about one or two pages) or the first slides of `report.pptx`, then the **Summary**: its door lists Decisions for you, Dates that matter, Since last run, Spend and capacity and Roadmap.
+Open first: `executive-overview.html` (a short document that prints on one or two pages) or the first slides of `report.pptx`, then the **Summary**: its door lists Decisions for you, Dates that matter, Since last run, Spend and capacity and Roadmap.
 
 | Question | Where |
 |---|---|
@@ -74,7 +74,7 @@ Open first: `checklist-coverage.csv`, **Manual checks** and **Accepted risks**. 
 | Who can read conversation transcripts, and how long are audit data, transcripts and backups kept? | **People and access** (Bot Transcript Viewer rows); findings 6.4 (audit), 6.5 (transcripts and who can read them), 6.9 (backups) and 14.1 (conversation audit logging) in **All findings** |
 | Which third parties can receive data (external connectors, public sites, MCP, webhooks)? | Findings 4.6, 8.6, 10.5, 11.5 and 16.6; **Estate** (connectors) |
 | Is there a repeatable review trail? | Keep the dated run folders side by side: `drift-report.html`, `drift-history.csv`, `drift-changes.csv`, **Since last run** |
-| Can I give an auditor a paper or PDF copy? | **Print everything** in `report.html` (every page, each topic on its own sheet and starting with a line that names the customer, the short tenant ID, the run and the script version); choose Save as PDF in the print dialog of Edge or Chrome for a file. Run with `-Redact` first when the copy leaves your organization. For a short copy, print `executive-overview.html` |
+| Can I give an auditor a paper or PDF copy? | **Print everything** in `report.html` (every page, each topic on its own sheet and starting with a line that names the customer, the short tenant ID, the run and the script version); choose Save as PDF in the print dialog of Edge or Chrome for a file. Run with `-Redact` first when the copy leaves your organization. For a short copy, print `executive-overview.html` (one or two pages) |
 | What are the limits of this review? | **Appendix** (Terms and numbers, Run parameters, Limitations, Data collection health), [What it does not check](../README.md#what-it-does-not-check) |
 
 Skip for now: Roadmap.
