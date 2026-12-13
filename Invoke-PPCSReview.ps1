@@ -15617,7 +15617,8 @@ body.exec section.panel+section.panel,body.drift section.panel+section.panel{pad
 @media (min-width:1101px){
 .xpair{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-7)}
 .xpair>:only-child{grid-column:1/-1}
-#top .fixlist{column-count:2;column-gap:var(--s-7)}#top .fixlist li{break-inside:avoid}
+.xpair .tablewrap,body.drift .tablewrap{overflow-x:auto}
+#top .fixlist{display:block;column-count:2;column-gap:var(--s-7)}#top .fixlist li{break-inside:avoid}
 .xpair .dates li{grid-template-columns:minmax(6rem,8rem) minmax(0,1fr)}.xpair .dates .dsrc{grid-column:2}
 .xpair .dec-strip li{grid-template-columns:7.5rem minmax(0,1fr)}.xpair .dec-strip .dc-who{grid-column:2}}
 .bnote strong,.bnote b{color:var(--ink)}
