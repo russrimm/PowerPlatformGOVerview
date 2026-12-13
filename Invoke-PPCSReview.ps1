@@ -11739,7 +11739,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .rcol{padding-top:var(--s-3);border-top:1px solid var(--line)}
 .rcol h3{margin:0;font-size:var(--t-base);font-weight:650}.rcol .when{margin-bottom:var(--s-3);color:var(--muted);font-size:var(--t-xs)}
 .rcol ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-3)}.rcol li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:start;font-size:var(--t-sm);line-height:1.4}
-.rcol li a{text-decoration:none;color:var(--ink);font-weight:600}.rcol li a:hover{text-decoration:underline}.rcol li .id{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs)}.rcol li .rt{margin-top:2px;color:var(--muted);font-size:var(--t-xs)}
+.rcol li a{text-decoration:none;color:var(--ink);font-weight:600}.rcol li a:hover{text-decoration:underline}.rcol li .id{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs)}.rcol li .rt{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-xs)}
 .rcol details summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600;margin-top:var(--s-3)}
 .tablewrap{position:relative;margin-top:var(--s-3);overflow-x:auto}
 @media (min-width:1101px){.tablewrap{overflow:visible}}
@@ -11791,7 +11791,7 @@ details.area>.why{margin:0 0 var(--s-3)}
 a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:none}a.perma:hover{color:var(--brand)}
 .f-body{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:minmax(0,1fr)}
 @media (max-width:900px){.f-body{grid-template-columns:minmax(0,1fr)}}
-.lbl{margin-bottom:2px;font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.lbl{margin-bottom:var(--s-1);font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .f-body p{margin:0 0 var(--s-1);max-width:72ch;overflow-wrap:anywhere}
 .f-meta{margin-top:var(--s-3);font-size:var(--t-xs);color:var(--muted)}
 .finding details{margin-top:var(--s-3)}.finding summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600}
@@ -11836,7 +11836,7 @@ dialog.about::backdrop{background:rgba(0,20,40,.55)}
 html.js .rpage{display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
 nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s-3);margin:var(--s-5) 0 var(--s-6)}
 html:not(.js) nav.pager{display:none}
-nav.pager a{display:flex;flex-direction:column;gap:2px;max-width:100%;padding:var(--s-2) var(--s-4);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--ink);text-decoration:none}
+nav.pager a{display:flex;flex-direction:column;gap:var(--s-1);max-width:100%;padding:var(--s-2) var(--s-4);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--ink);text-decoration:none}
 nav.pager a:hover{background:var(--soft)}
 nav.pager .k{font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 nav.pager .t{font-size:var(--t-base);font-weight:650}
@@ -14199,7 +14199,7 @@ function Get-HtmlAcceptedRisk {
                 'Approved by' = $_.ApprovedBy; Expires = (Format-ExceptionDate $_.Expires); Notes = (@($_.Notes) -join '; ')
             }
         })
-    if ($display.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>Exception register: every row in the file ($($display.Count))</summary>$(Format-HtmlTable -Rows $display -Columns @('Row', 'Finding', 'State', 'Reason', 'Owner', 'Approved by', 'Expires', 'Notes') -WideColumns @('Finding', 'Reason', 'Notes') -Limit 15 -MoreLabel 'rows')</details>") }
+    if ($display.Count -gt 0) { [void]$sb.Append("<details style='margin-top:var(--s-3)'><summary>Exception register: every row in the file ($($display.Count))</summary>$(Format-HtmlTable -Rows $display -Columns @('Row', 'Finding', 'State', 'Reason', 'Owner', 'Approved by', 'Expires', 'Notes') -WideColumns @('Finding', 'Reason', 'Notes') -Limit 15 -MoreLabel 'rows')</details>") }
     [void]$sb.Append('</section>')
     return $sb.ToString()
 }
@@ -15589,7 +15589,7 @@ function Get-HtmlAppendix {
     [void]$sb.Append("<h3>Files in this folder</h3>`n<div class='tablewrap'><table class='legendtbl'><tbody>`n$($fileRows -join "`n")`n</tbody></table></div>")
     $log = @($script:ApiLog | Sort-Object @{ Expression = { if ($_.Ok) { 1 } else { 0 } } }, Name | Select-Object Name, Method, Endpoint, Status, Ok, Rows, Ms, Error, RequestId)
     [void]$sb.Append("<h3>Related tools</h3>" + (Get-HtmlRelatedTool))
-    if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
+    if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:var(--s-3)'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
     [void]$sb.Append('</section>')
     return $sb.ToString()
 }
