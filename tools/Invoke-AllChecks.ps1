@@ -56,6 +56,8 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+# pwsh -File passes -Only RunGate,CoverageGaps as one string, so a comma list is split here (it works as an array in a session as well).
+$Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $repo = Split-Path -Parent $PSScriptRoot
 $scriptPath = Join-Path $repo 'Invoke-PPCSReview.ps1'
 $toolsDir = Join-Path $repo 'tools'
