@@ -320,6 +320,7 @@ $leftOut = @($cutRows | Where-Object { $null -eq $_.SystemAdministrators })
 $scanned = @($cutRows | Where-Object { $null -ne $_.SystemAdministrators })
 Assert-That ($cutRows.Count -eq 2 -and $leftOut.Count -eq 1 -and $null -eq $leftOut[0].OtherAdminOrBuildRoles -and $null -eq $leftOut[0].TeamsAndGroups -and $null -eq $leftOut[0].ApplicationUsers -and $null -eq $leftOut[0].Guests) 'An environment the Dataverse scan limit left out says Not read in every column.'
 Assert-That ($scanned.Count -eq 1 -and $null -ne $scanned[0].OtherAdminOrBuildRoles -and $null -ne $scanned[0].TeamsAndGroups -and $null -ne $scanned[0].ApplicationUsers -and $null -ne $scanned[0].Guests) 'The environment the scan limit let through has numbers in every column.'
+Assert-That ((Get-Source $mCut '6.1').Why -match 'Read in 1 of 2 environments: 1 is beyond the scan limit \(-MaxDataverseEnvironments\)\.') 'One environment beyond the scan limit is counted in the reason with the right verb.'
 
 # ---- 2: nothing is claimed that was not read
 Initialize-State
@@ -779,6 +780,31 @@ $pxP = Get-XmlText (Get-PptxSlideXml { Add-PptxPeopleSlide $mPeople })
 Assert-That ($pxP.Contains('showing 5 of 13')) 'The deck says that the table shows 5 of the 13 holders with the most places.'
 $txP2 = Get-XmlText (Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $m1 }) })
 Assert-That ($txP2 -notmatch 'Showing the 10 environments' -and $txP2 -notmatch 'with the most places, of') 'The Word report does not claim a cut when everything is listed.'
+
+# 9d: counts of one read as one
+Initialize-State
+$script:EnvMap = @{ $prod1.Id = $prod1 }
+Add-Finding -Id '2.1' -Title 'Global Administrator: active members' -Status Pass
+Add-Finding -Id '2.2' -Title 'Global Administrator: PIM just-in-time usage' -Status Info
+Add-EntraAccess -Role 'Global Administrator' -Active @() -Eligible @(@{ principalId = 'a5555555-5555-4555-8555-0000000000a1' })
+$mOne = Get-PeopleModel
+Assert-That ($mOne.Unnamed -eq 1 -and (Get-Ledger $mOne 'Standing').Basis -eq '1 account is PIM eligible') 'One PIM eligible account: "1 account is PIM eligible".'
+$htmlOne = (Get-HtmlPeople ([pscustomobject]@{ People = $mOne })); $docOne = Get-XmlText (Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $mOne }) })
+Assert-That ($htmlOne.Contains('1 account holds an Entra admin role only as PIM eligible.') -and $docOne.Contains('1 account holds an Entra admin role only as PIM eligible.') -and $htmlOne -notmatch '1 account hold ' -and $docOne -notmatch '1 account hold ') 'One account with no name: "1 account holds", on the page and in the Word report.'
+Add-EntraAccess -Role 'Global Administrator' -Active @() -Eligible @(@{ principalId = 'a5555555-5555-4555-8555-0000000000a2' }, @{ principalId = 'a5555555-5555-4555-8555-0000000000a3' })
+$mThree = Get-PeopleModel
+Assert-That ($mThree.Unnamed -eq 3 -and (Get-Ledger $mThree 'Standing').Basis -eq '3 accounts are PIM eligible' -and (Get-HtmlPeople ([pscustomobject]@{ People = $mThree })).Contains('3 accounts hold an Entra admin role only as PIM eligible.')) 'Three accounts with no name: "3 accounts hold", "3 accounts are PIM eligible".'
+# every count at one, in every text of the page, the Word report and the deck: no plural noun or plural verb after a 1
+$script:AgentView = @(New-AgentViewItem 1)
+$regOne = @(Get-AgentRiskRegister)
+$oneTexts = @(
+    ([regex]::Replace(([regex]::Replace($htmlOne, "<span class='regcount'[^>]*>[^<]*</span>", ' ')), '<[^>]+>', ' ')), $docOne, ([regex]::Replace(([regex]::Replace((Get-HtmlAgentBuild $regOne), "<span class='regcount'[^>]*>[^<]*</span>", ' ')), '<[^>]+>', ' ')), (Get-XmlText (Get-DocxPartXml { Get-DocxAgent ([pscustomobject]@{ AgentRisk = $regOne }) })),
+    (Get-XmlText (Get-PptxSlideXml { Add-PptxPeopleSlide ([pscustomobject]@{ People = $mOne }) })), (Get-XmlText (Get-PptxSlideXml { Add-PptxAgentSlide ([pscustomobject]@{ AgentRisk = $regOne }) }))
+)
+$singular = @('\b1 (accounts|people|environments|teams|agents|roles|rows|holders|groups|users|applications|guests|members|assignments|places)\b', '\b1 (?:of \d+ )?[A-Za-z]+ (?:are|hold|have)\b', '\b1 (?:are|hold|have)\b', '\b1 of \d+ agents report\b', '\b[01] of 1 agents\b')
+$bad = @(foreach ($t in $oneTexts) { foreach ($pat in $singular) { foreach ($m in [regex]::Matches($t, $pat)) { $m.Value } } })
+Assert-That ($bad.Count -eq 0) "No text should read a count of one as a plural (found: $(($bad | Select-Object -Unique) -join '; '))."
+Initialize-State
 
 # ---- 8: a large tenant
 $rows = if ($Full) { 100000 } else { 20000 }

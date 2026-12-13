@@ -7504,7 +7504,7 @@ function Get-AccessReadWhy {
         $left = $Total - $Read
         $detail = New-Object System.Collections.ArrayList
         if ($Scope.Refused -gt 0) { [void]$detail.Add("$($Scope.Refused) did not allow the read"); $left -= $Scope.Refused }
-        if ($Scope.Capped -gt 0) { [void]$detail.Add("$($Scope.Capped) are beyond the scan limit (-MaxDataverseEnvironments)"); $left -= $Scope.Capped }
+        if ($Scope.Capped -gt 0) { [void]$detail.Add("$($Scope.Capped) $(if ($Scope.Capped -eq 1) { 'is' } else { 'are' }) beyond the scan limit (-MaxDataverseEnvironments)"); $left -= $Scope.Capped }
         if ($left -gt 0) { [void]$detail.Add("$left could not be read") }
         $tail = ''
         if ($detail.Count -gt 0) { $tail = ': ' + ($detail -join ', ') }
@@ -7764,7 +7764,11 @@ function Get-PeopleModel {
     $adminState = ''
     if ($known.Over5) { if ($num.Over10 -gt 0) { $adminState = 'Needs action' } elseif ($num.Over5 -gt 0) { $adminState = 'Watch' } elseif (-not $partial.Over5) { $adminState = 'OK' } }
     $eligBasis = 'PIM eligible assignments not read'
-    if ($known.Eligible) { $eligBasis = (Format-AtLeast $num.Eligible $partial.Eligible) + ' accounts are PIM eligible' }
+    if ($known.Eligible) {
+        $eligWords = 'accounts are'
+        if ($num.Eligible -eq 1 -and -not $partial.Eligible) { $eligWords = 'account is' }
+        $eligBasis = (Format-AtLeast $num.Eligible $partial.Eligible) + " $eligWords PIM eligible"
+    }
     $overBasis = 'System Administrator counts not read'
     if ($known.Over5) { $overBasis = "$($num.Over10) with more than 10, of $(Get-PluralText $num.EnvironmentsRead 'environment') read" }
     $rowsDef = @(
@@ -7949,6 +7953,14 @@ function Get-PeopleHowText {
     param($Row)
     if ($Row.How -eq 'Via team' -and $Row.Team) { return "Via team: $($Row.Team)" }
     return [string]$Row.How
+}
+
+# The note about eligible accounts that have no name, for the page and the Word report: the verb follows the count, and the rest of the text holds for one account as well as for many.
+function Get-PeopleUnnamedText {
+    param([int]$Count)
+    $verb = 'hold'
+    if ($Count -eq 1) { $verb = 'holds' }
+    return "$(Get-PluralText $Count 'account') $verb an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the register shows an account without a name as one row for each role and does not count it as a person; privileged-access.csv lists every account ID."
 }
 
 # ---- Environments v2: what an environment shows in the admin center beyond its risk signals. Every value comes from a read the review already made; a field the services did not return is
@@ -14638,7 +14650,7 @@ function Get-HtmlPeople {
         [void]$sb.Append((Get-HtmlCallout -Kind warn -Title 'Not everything was read.' -Html "A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.<ul>$items</ul>$more"))
     }
     if ($p.Unnamed -gt 0) {
-        [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'Some accounts have no name.' -Html "$(Format-Html (Get-PluralText $p.Unnamed 'account')) hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the register shows them as one row for each role and they are not counted as people; privileged-access.csv lists every account ID."))
+        [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'Some accounts have no name.' -Html (Format-Html (Get-PeopleUnnamedText $p.Unnamed))))
     }
     $groups = foreach ($title in @($p.Ledger | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         @{ Title = $title; Rows = @($p.Ledger | Where-Object { $_.Group -eq $title } | ForEach-Object { @{ Label = $_.Label; Value = $_.Value; Basis = $_.Basis; State = $_.State; Definition = $_.Definition; Href = $_.Href } }) }
@@ -17521,7 +17533,7 @@ function Get-DocxPeople {
     foreach ($s in @($p.Sources | Where-Object { $_.State -ne 'Read' } | Select-Object -First 5)) {
         [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label "$($s.State)." -Text ("$($s.Label): " + $s.Why)))
     }
-    if ($p.Unnamed -gt 0) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Accounts with no name.' -Text "$(Get-PluralText $p.Unnamed 'account') hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so they are not counted as people; privileged-access.csv lists every account ID.")) }
+    if ($p.Unnamed -gt 0) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Accounts with no name.' -Text (Get-PeopleUnnamedText $p.Unnamed))) }
     $tone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass' }
     $ledger = @(foreach ($r in @($p.Ledger)) {
             $stateCell = ''
