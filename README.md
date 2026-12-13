@@ -45,7 +45,7 @@ RESULT  INCOMPLETE - 6 Critical or High checks could not be verified.
         Maturity: Developing (66%). Overall risk: Critical (8 urgent fixes and 11 high-risk fixes).
   ...
 FILES   .\contoso-review    (finished in 16 s)
-  report.html - open this first (Summary > Start here)
+  report.html - open this first (it opens on the Summary)
 ```
 
 ![The Summary page of the report for a sample tenant: the verdict in one sentence, the maturity band, the fixes that cannot wait and who does them](docs/sample-report/report-summary.png)
@@ -156,7 +156,7 @@ RESULT  INCOMPLETE - 6 Critical or High checks could not be verified.
     ... and 16 more Critical or High gaps in the report.
 ...
 FILES   .\PPCS-Review-20261212-213919    (finished in 16 s)
-  report.html - open this first (Summary > Start here)
+  report.html - open this first (it opens on the Summary)
   executive-overview.html - one page for leaders (overall risk: Critical)
   report.docx, report.pptx - the Word report and the PowerPoint deck, to edit and present
 ...
