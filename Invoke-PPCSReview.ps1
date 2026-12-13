@@ -13722,12 +13722,57 @@ function Get-DocxAgent {
     return $sb.ToString()
 }
 
-# The Word section of the People and access page (Stage 3c fills it). It returns nothing while the model is $null.
+# The Word section of the People and access page. It returns nothing while the model is $null.
 function Get-DocxPeople {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'People and access is the name of the section; the function builds that one section.')]
     param($M)
     if (-not $M.People) { return '' }
-    return ''
+    $p = $M.People
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'People and access' 1))
+    [void]$sb.Append((Get-DocxText 'Who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application, with each person counted once however many places they appear in. The HTML report has the same data as a searchable page; privileged-access.csv holds every row.' -Style 'Lead'))
+    foreach ($s in @($p.Sources | Where-Object { $_.State -ne 'Read' } | Select-Object -First 5)) {
+        [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label "$($s.State)." -Text ("$($s.Label): " + $s.Why)))
+    }
+    if ($p.Unnamed -gt 0) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Accounts with no name.' -Text "$(Get-PluralText $p.Unnamed 'account') hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so they are not counted as people; privileged-access.csv lists every account ID.")) }
+    $tone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass' }
+    $ledger = @(foreach ($r in @($p.Ledger)) {
+            $stateCell = ''
+            if ($r.State -and $tone.ContainsKey([string]$r.State)) { $stateCell = Get-DocxToneCell $tone[[string]$r.State] ([string]$r.State) }
+            , @(@{ Text = $r.Label; Bold = $true }, @{ Text = $r.Value; Align = 'right'; Bold = $true }, @{ Text = $r.Basis; Max = 120 }, $stateCell)
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 3500 }, @{ Title = 'Value'; Width = 1000; Align = 'right' }, @{ Title = 'Basis'; Width = 4000 }, @{ Title = 'State'; Width = 1580 }) -Rows $ledger -Caption 'People and access: the numbers' -Description 'Who holds privileged access, with the basis of each number. A plus sign after a number means at least; Not read means no source for it was read.'))
+    [void]$sb.Append((Get-DocxText 'A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.' -Style 'Small'))
+    if (@($p.Top).Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'People with the most access' 2))
+        $top = @($p.Top | ForEach-Object { [pscustomobject]@{ Who = $_.Person; Kind = $_.Kind; Places = $_.Scopes; Roles = $_.Roles; Where = $_.Place } })
+        [void]$sb.Append((Get-DocxDataTable -Rows $top -Columns @('Who', 'Kind', 'Places', 'Roles', 'Where') -MaxChars 70 -RightColumns @('Places') -WideColumns @('Roles', 'Where') -Caption 'People with the most access' -Description 'People, applications and groups that hold privileged access in more than one place; the tenant counts as one place and each environment as another.'))
+    }
+    if (@($p.EntraRoles).Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Tenant-wide Entra admin roles' 2))
+        $roles = @(foreach ($r in @($p.EntraRoles)) {
+                $nr = 'Not read'
+                , @(@{ Text = $r.Role; Bold = $true }, $(if ($null -ne $r.Standing) { [string]$r.Standing } else { $nr }), $(if ($null -ne $r.GroupsAndApplications) { [string]$r.GroupsAndApplications } else { $nr }), $(if ($null -ne $r.Eligible) { [string]$r.Eligible } else { $nr }))
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Role'; Width = 3800 }, @{ Title = 'Standing (people)'; Width = 2000; Align = 'right' }, @{ Title = 'Standing (groups, applications)'; Width = 2300; Align = 'right' }, @{ Title = 'PIM eligible (accounts)'; Width = 1980; Align = 'right' }) -Rows $roles -Caption 'Tenant-wide Entra admin roles' -Description 'For each tenant-wide admin role, who holds it all the time and which accounts are eligible through Privileged Identity Management.'))
+    }
+    [void]$sb.Append((Get-DocxHeading 'Who holds what' 2))
+    $rowsAll = @($p.ViewRows)
+    if ($rowsAll.Count -eq 0) { [void]$sb.Append((Get-DocxText 'No holder of a privileged role was found in what was read.' -Style 'Small')) }
+    else {
+        $view = @($rowsAll | Select-Object -First 40 | ForEach-Object { [pscustomobject]@{ Who = (Get-PeopleWhoText $_); Kind = $_.Kind; Where = $_.Place; Role = $_.Role; How = (Get-PeopleHowText $_) } })
+        $more = if ($rowsAll.Count -gt 40) { "Showing the first 40 of $($rowsAll.Count) rows. " } else { '' }
+        [void]$sb.Append((Get-DocxText "${more}The complete register is in privileged-access.csv." -Style 'Small' -KeepNext))
+        [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Who', 'Kind', 'Where', 'Role', 'How') -MaxChars 60 -Size 17 -Caption 'Who holds what' -Description 'One row for each person, application or team, place, role and way it is held.'))
+    }
+    $envs = @($p.EnvRows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; 'System Administrators' = $(if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { 'Not read' }); 'Other admin or build roles' = $_.OtherAdminOrBuildRoles; 'Teams and groups' = $_.TeamsAndGroups; 'Application users' = $_.ApplicationUsers; Guests = $_.Guests } })
+    if ($envs.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Environments by System Administrators' 2))
+        [void]$sb.Append((Get-DocxDataTable -Rows $envs -Columns @('Environment', 'Type', 'System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -MaxChars 50 -RightColumns @('System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -Caption 'Environments by System Administrators' -Description 'The ten environments with the most System Administrators, and who else holds an admin or build role there.'))
+    }
+    [void]$sb.Append((Get-DocxHeading 'What this section read' 3 -NoToc))
+    foreach ($s in @($p.Sources)) { [void]$sb.Append((Get-DocxText ("$($s.Label) (check $($s.Check)): $($s.State)." + $(if ($s.Why) { ' ' + $s.Why } else { '' })) -Style 'Small')) }
+    return $sb.ToString()
 }
 
 function Get-DocxEnvironment {
@@ -14937,10 +14982,43 @@ function Add-PptxAgentSlide {
     )
 }
 
-# The slide of the People and access page (Stage 3c fills it). It adds nothing while the model is $null.
+# The slide of the People and access page. It adds nothing while the model is $null.
 function Add-PptxPeopleSlide {
     param($M)
     if (-not $M.People) { return }
+    $p = $M.People
+    $oc = $script:OfficeColor
+    $tone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass' }
+    $labels = @{ People = 'People with privileged access'; Guests = 'Guests with a privileged role'; AppUsers = 'Application users with a role'; Over5 = 'Environments with over 5 System Administrators' }
+    $shapes = ''
+    $i = 0
+    foreach ($key in @('People', 'Guests', 'AppUsers', 'Over5')) {
+        $r = @($p.Ledger | Where-Object { $_.Key -eq $key })[0]
+        $t = 'Info'
+        if ($r.State -and $tone.ContainsKey([string]$r.State)) { $t = $tone[[string]$r.State] }
+        $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 1.45 -W 2.9 -H 1.15 -Value ([string]$r.Value) -Label $labels[$key] -Tone $t -ValueSize 28
+        $i++
+    }
+    $top = @($p.Top | Select-Object -First 5 | ForEach-Object { , @($_.Person, $_.Kind, @{ Text = $_.Scopes; Align = 'r' }, $_.Place, $_.Roles) })
+    if ($top.Count -gt 0) {
+        $shapes += Get-PptxShape -X 0.55 -Y 2.8 -W 12.23 -H 0.35 -Name 'Most access heading' -Paras (Get-PptxText 'People with the most access (places: the tenant is one, each environment another)' -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0
+        $shapes += Get-PptxTable -X 0.55 -Y 3.2 -Widths @(2.3, 1.2, 0.8, 4.0, 3.93) -Headers @('Who', 'Kind', 'Places', 'Where', 'Roles') -Rows $top -RowHeight 0.5 -Size 10.5 -Name 'People with the most access' -Descr 'The people, applications and groups that hold privileged access in the most places, with the places and roles.' -CellLines @(2, 1, 1, 2, 2)
+    }
+    else {
+        $none = if ($p.Known.People) { 'Nobody holds privileged access in more than one place in what was read.' } else { 'Not read: no source of people with privileged access was read in this run.' }
+        $shapes += Get-PptxShape -X 0.55 -Y 3.0 -W 12.23 -H 0.8 -Name 'Nothing to show' -Paras (Get-PptxText $none -Size 16 -Color $oc.Ink) -TextBox -Inset 0
+    }
+    $gaps = @($p.Sources | Where-Object { $_.State -ne 'Read' })
+    $foot = 'Everything this section follows was read.'
+    if ($gaps.Count -gt 0) { $foot = 'A + means at least. Not fully read: ' + ((@($gaps | Select-Object -First 3 | ForEach-Object { "$($_.Label) ($($_.State))" })) -join '; ') + $(if ($gaps.Count -gt 3) { " and $($gaps.Count - 3) more" } else { '' }) + '. The register is in privileged-access.csv.' }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.3 -W 12.23 -H 0.55 -Name 'What was read' -Paras (Get-PptxText $foot -Size 11 -Color $oc.Muted -Max 300) -TextBox -Inset 0
+    $peopleValue = @($p.Ledger | Where-Object { $_.Key -eq 'People' })[0].Value
+    Add-PptxSlide -Title 'People and access' -Shapes $shapes -Notes @(
+        "This slide answers who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application. People with privileged access: $peopleValue. Each person is counted once however many places they appear in.",
+        'The table ranks the people and applications that hold access in the most places. The tenant counts as one place and each environment as another, so one person who is an administrator in five environments and in Entra shows six places.',
+        $(if ($gaps.Count -gt 0) { 'Some sources were not read in full, so the numbers marked with a plus sign are a floor and a Not read is unknown, never zero.' } else { 'Every source was read, so the numbers are complete for the roles this review follows.' }),
+        'The full register, one row for each person, place and role, is privileged-access.csv, and the HTML report has it as a searchable page.'
+    )
 }
 
 function Add-PptxEnvironmentSlide {
