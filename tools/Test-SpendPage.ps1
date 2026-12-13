@@ -942,6 +942,75 @@ $expectedCuts = @(
 ) | Sort-Object
 Assert-That ((@($cuts | Sort-Object) -join ' ') -ceq ($expectedCuts -join ' ')) "Every Select-Object -First in the Spend functions is a cut that says so; a new one needs a note and a line in this list (found: $((@($cuts | Sort-Object)) -join ', '))."
 
+# ---- 12: one of a thing is written in the singular
+$one = {
+    $e = New-TestEnv 1 'Only environment' 'Production'
+    $script:EnvMap = @{ $e.Id = $e }
+    Set-Route 'environments/[^/]+/entitlements' @(@{ Body = @(@{ entitlementId = 'AI'; environmentId = 'x'; entitlement = @{ unit = 'Count'; capacity = @{ allocated = @{ value = 500 }; consumed = @{ value = 120 }; status = 'WithinCapacity' } } }) })
+    Set-CapacityRoute @((New-CapacityType Database 102400 51200))
+    Set-Route 'v1.0/subscribedSkus' @(@{ Body = @{ value = @(@{ skuId = 'f3333333-0000-4000-8000-000000000001'; skuPartNumber = 'ONLY_SKU'; capabilityStatus = 'Enabled'; appliesTo = 'User'; prepaidUnits = @{ enabled = 10; suspended = 0; warning = 0 }; consumedUnits = 3; servicePlans = @() }) } })
+    Set-Route 'licensing/billingPolicies\?' @(@{ Body = @{ value = @(@{ id = 'b3333333-3333-4333-8333-000000000001'; name = 'Only billing policy'; status = 'Enabled'; location = 'unitedstates'; lastModifiedOn = '2026-11-20T10:00:00Z'; billingInstrument = @{ subscriptionId = 'a3333333-3333-4333-8333-000000000009'; resourceGroup = 'rg-one' } }) } })
+    Set-Route 'billingPolicies/[^/]+/environments' @(@{ Body = @{ value = @(@{ billingPolicyId = 'x'; environmentId = 'e0000000-0000-4000-8000-000000000001' }) } })
+    Set-Route 'beta/copilot/costManagement/spendingPolicies$' @(@{ Body = @{ value = @(@{ id = 'sp1'; displayName = 'Only spending policy'; status = 'disabled'; '@odata.type' = '#microsoft.graph.allUsersSpendingPolicy'; billingMethods = 'payAsYouGo'; periodLimit = @{ '@odata.type' = '#microsoft.graph.copilotUnlimitedQuantity' }; perUserLimit = @{ '@odata.type' = '#microsoft.graph.copilotUnlimitedQuantity' }; lastModifiedDateTime = '2026-01-02T08:00:00Z' }) } })
+    Set-Route 'licensing/entitlements/MCSMessages/resources' @(@{ Body = @{ value = @(
+                    @{ resourceId = 'c0000000-0000-4000-8000-000000000001'; environmentId = 'e0000000-0000-4000-8000-000000000001'; unit = 'Credits'; consumed = 12; metadata = @{ Feature = 'Answers'; ProductName = 'Copilot Studio' } }
+                    @{ resourceId = 'c0000000-0000-4000-8000-000000000002'; environmentId = 'e0000000-0000-4000-8000-000000000001'; unit = 'Credits'; metadata = @{ Feature = 'Answers'; ProductName = 'Copilot Studio' } }) } })
+}
+Initialize-ReportState -Setup $one
+$ms = Get-SpendModel
+$ovRow = @($ms.Ledger[1].Rows)[0]
+Assert-That ($ms.Entitlement.Read -eq 1 -and @($ms.Entitlement.Credit).Count -eq 0 -and $ovRow.Basis -ceq 'The environment read returned no Copilot credit entitlement, so overage cannot be worked out.') "One environment with no credit entitlement should not read 'None of the 1 environments' (found '$($ovRow.Basis)')."
+$seatRow = @($ms.Ledger[2].Rows)[0]
+Assert-That ($seatRow.Basis -ceq 'The license SKU in the tenant does not include Microsoft 365 Copilot.') "One license SKU without Copilot should read in the singular (found '$($seatRow.Basis)')."
+$credRead = @($ms.Read | Where-Object { $_.Source -eq 'Copilot credit consumption' })[0]
+Assert-That ($credRead.Detail -match ' 1 row had no number and was not added\.') "One report row with no number should read '1 row had no number and was not added' (found '$($credRead.Detail)')."
+$dirS = Join-Path $root 'singular'
+New-Item -ItemType Directory -Force -Path $dirS | Out-Null
+$null = Write-Report -Dir $dirS -Started (Get-Date)
+$htmlS = Get-HtmlPlainText (Get-HtmlSpend @{ Spend = $ms })
+$docxS = Get-XmlText (Get-DocxSpend @{ Spend = $ms })
+# the text of the two Spend slides of the deck
+$pptxS = ''
+$zip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $dirS 'report.pptx'))
+try {
+    foreach ($entry in @($zip.Entries | Where-Object { $_.FullName -match '^ppt/slides/slide\d+\.xml$' })) {
+        $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+        $xml = $sr.ReadToEnd(); $sr.Dispose()
+        if ($xml.Contains('<a:t>Spend and capacity</a:t>') -or $xml.Contains('<a:t>Credits, seats and billing</a:t>')) { $pptxS += (Get-XmlText $xml) + "`n" }
+    }
+}
+finally { $zip.Dispose() }
+Assert-That ($htmlS.Contains('The environment read returned no Copilot credit entitlement.') -and $docxS.Contains('The environment read returned no Copilot credit entitlement.')) 'The page and Word should say that the one environment read returned no Copilot credit entitlement.'
+Assert-That ($pptxS.Contains('The license SKU does not include it.')) 'The deck should say that the one license SKU does not include Microsoft 365 Copilot.'
+$plural = '(?<![\d.,])1 (?:[a-z-]+ ){0,2}(?:environments|rows|policies|types|SKUs|links|subscriptions|licenses|items)\b|None of the 1 '
+foreach ($pair in @(@('the page', $htmlS), @('the Word section', $docxS), @('the slides', $pptxS))) {
+    $hit = [regex]::Matches($pair[1], $plural) | ForEach-Object { $_.Value }
+    Assert-That (@($hit).Count -eq 0) "In $($pair[0]) a count of one should be followed by a singular noun (found: $((@($hit) | Select-Object -First 3) -join ' | '))."
+}
+Assert-That ($htmlS.Length -gt 3000 -and $docxS.Length -gt 1500 -and $pptxS.Length -gt 500) 'The sweep above should have read the whole page, the Word section and both slides.'
+# every environment refused, a single one
+Initialize-Scenario
+$e1 = New-TestEnv 1 'Only environment' 'Production'
+$script:EnvMap = @{ $e1.Id = $e1 }
+Set-Route 'environments/[^/]+/entitlements' @(@{ Status = 403; Reason = 'Forbidden' })
+Invoke-Collect
+$m1 = Get-SpendModel
+Assert-That ($m1.Entitlement.State -eq 'Not read' -and $m1.Entitlement.Reason -ceq 'The environment did not answer (HTTP 403 x1).') "One environment that refused should read 'The environment did not answer (HTTP 403 x1).' (found '$($m1.Entitlement.Reason)')."
+# one of two refused
+Initialize-Scenario
+$e1 = New-TestEnv 1 'First environment' 'Production'
+$e2 = New-TestEnv 2 'Second environment' 'Production'
+$script:EnvMap = @{ $e1.Id = $e1; $e2.Id = $e2 }
+Set-Route 'environments/[^/]+/entitlements' @(@{ Body = @() })
+Set-Route 'environments/e0000000-0000-4000-8000-000000000002/entitlements' @(@{ Status = 403; Reason = 'Forbidden' })
+Invoke-Collect
+$m2 = Get-SpendModel
+$callout = @($m2.Callouts | Where-Object { $_.Title -eq 'Some environments did not answer.' })
+Assert-That ($callout.Count -eq 1 -and $callout[0].Text -match '^1 of the 2 environments scanned did not return its entitlements, so it is not in the environment counts\.') "One environment of two that refused should read in the singular (found '$($callout[0].Text)')."
+# one enabled policy whose details were not read
+$script:Spend.Policy = [pscustomobject]@{ Rows = @(); Truncated = $false; Enabled = 1; Read = 0 }
+Assert-That ((Get-SpendPolicyModel).Note -match 'read for only 0 of 1 enabled policy\b') "One enabled policy that was not read should be counted in the singular (found '$((Get-SpendPolicyModel).Note)')."
+
 # ---- 13: a large tenant: thousands of environments with entitlement rows, and a credit usage report of tens of thousands of rows
 $envCount = if ($Full) { 5000 } else { 2000 }
 $reportRows = if ($Full) { 200000 } else { 40000 }
