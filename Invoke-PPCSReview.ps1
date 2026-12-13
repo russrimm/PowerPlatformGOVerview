@@ -11911,10 +11911,10 @@ nav.top .tools[hidden]{display:none}
 .printid{display:none}
 .ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:2px var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
 .ghost:hover{background:var(--soft);border-color:var(--line)}
-.acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s-1)}
-.fixlist .acts{margin-top:var(--s-1)}
+.acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
+.fixlist .acts{margin-top:var(--s-2)}
 .ticketbox{display:block;width:100%;margin:var(--s-2) 0;padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-xs)/1.45 var(--font-mono)}
-.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:var(--s-1);font-weight:700}
+.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:6px;font-weight:700}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
 @media (prefers-contrast:more){
 :root{--line:#6f7d8f;--muted:#27384a;--na-line:#566376;--fail-line:#b42318;--warn-line:#8f4300;--pass-line:#05683f}
@@ -15870,7 +15870,7 @@ function Format-FixChartSvg {
 function Get-HtmlPageHero {
     param([string]$Title, $M, [string]$Lead = '')
     $customer = if ($CustomerName) { "$(Format-Html $CustomerName) &middot; " } else { '' }
-    $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page summarizes findings about the tenant and can name users, environments and agents. Share it only with people who need it.</div>" }
+    $conf = if ($script:Redaction.Active) { '<!--ppcs-redaction-banner-->' } else { "<div class='conf'>Confidential: this page names users, environments and agents from the tenant. Share it only with people who need it.</div>" }
     return "<header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> <span class='kd'>$($customer)Power Platform and Copilot Studio governance review</span></p><h1>$(Format-Html $Title)</h1>$(Get-HtmlHeroMeta $M $Lead)</div>$conf</div></header>"
 }
 
