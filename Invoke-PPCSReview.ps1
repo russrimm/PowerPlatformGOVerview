@@ -4028,6 +4028,7 @@ function Test-DataverseEnvironmentSecurity {
 function Test-Capacity {
     $src = 'api.powerplatform.com licensing/tenantCapacity'
     $r = Invoke-Api -Name 'Licensing: tenant capacity' -Uri "https://$PowerPlatformApiHost/licensing/tenantCapacity?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
+    $script:Spend.Capacity = $r
     if ($r.Ok) {
         $caps = @(Get-Prop $r.Data 'tenantCapacities' @())
         $ev = New-Object System.Collections.ArrayList
@@ -4058,6 +4059,8 @@ function Test-Capacity {
             -Recommendation 'Confirm budgets, caps and alerts exist for each linked Azure subscription (Azure Cost Management) and for Copilot Studio credits; caps are not readable through this API.'
     }
     else { Add-Unavailable '15.2' 'Billing policies' $b 'api.powerplatform.com licensing/billingPolicies' }
+    $script:Spend.Billing = $b
+    if ($b.Ok) { Read-BillingPolicyEnvironment -Policy @($b.Data) }
 }
 
 
@@ -4262,16 +4265,19 @@ function Get-CopilotCreditReport {
     $rows = if ($null -eq $d.Data) { @() } else { @($d.Data) }
     $items = New-Object System.Collections.ArrayList
     $n = 0
+    $agg = Initialize-CreditAggregate
     foreach ($r in $rows) {
         $n++
         $billed = 0.0; $free = 0.0
         $numeric = [double]::TryParse([string](Get-Prop $r 'BilledCredits' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$billed) -and [double]::TryParse([string](Get-Prop $r 'NonBilledCredits' ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$free)
         # A row without numeric credits is never read as zero: the whole file is refused.
         if (-not $numeric) { return (Get-CreditReportOutcome $false 200 "The report file does not have the documented shape: row $n has no numeric BilledCredits and NonBilledCredits, so no consumption was read." 'download' -From $from -To $to) }
+        Add-CreditAggregate -Aggregate $agg -Row $r -Billed $billed -NotBilled $free
         $rid = [string](Get-Prop $r 'ResourceID' '')
         if (-not $rid) { continue }
         [void]$items.Add([pscustomobject]@{ resourceId = $rid; environmentId = [string](Get-Prop $r 'EnvironmentID' ''); unit = 'Credits'; consumed = ($billed + $free); metadata = [pscustomobject]@{ Feature = [string](Get-Prop $r 'Feature' ''); ProductName = [string](Get-Prop $r 'Product' '') } })
     }
+    Save-CreditReport -Aggregate $agg -From $from -To $to
     return (Get-CreditReportOutcome $true 200 '' 'download' @($items | Sort-Object consumed -Descending) $from $to $n)
 }
 
@@ -4432,6 +4438,7 @@ function Test-Usage {
         Add-CreditConsumptionUnavailable -Insight $insight -Report $rep -ReportSkipped ((-not $script:RunCreditReport) -and ($insight.Status -eq 401 -or $insight.Status -eq 403 -or $insight.Status -eq 404)) -Source $srcC
         Add-Finding -Id '18.7' -Title 'Published agents with no consumption' -Status Unavailable -Source $srcC -Detail 'Consumption data was not available, so idle agents could not be determined. Fall back to Copilot Studio analytics or the PPAC Copilot Studio consumption report.'
     }
+    Save-CreditSource -Insight $insight -Report $rep -Item $items -From $from -To $to
 
     # ---- Flow runs
     if ($FlowRunSampleLimit -gt 0) {
@@ -5871,8 +5878,9 @@ function Test-CreditControls {
     foreach ($e in $targets) {
         Step-LoopProgress $progress
         $r = Invoke-Api -Name "Licensing: environment entitlements ($($e.Name))" -Uri "https://$PowerPlatformApiHost/licensing/environments/$($e.Id)/entitlements?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
-        if (-not $r.Ok) { $failed++; continue }
+        if (-not $r.Ok) { $failed++; Save-SpendEntitlement -Environment $e -Failure $r; continue }
         $list = if ($r.Data -is [array]) { @($r.Data) } else { @(Get-Prop $r.Data 'value' @($r.Data)) }
+        Save-SpendEntitlement -Environment $e -Row $list
         $m = @($list | Where-Object { [string](Get-Prop $_ 'entitlementId' '') -eq 'MCSMessages' } | Select-Object -First 1)
         if ($m.Count -eq 0) { continue }
         $cap = Get-Prop $m[0] 'entitlement.capacity'
@@ -5886,6 +5894,7 @@ function Test-CreditControls {
                 DrawsFromTenantPool = $tp; PayAsYouGo = $pg; Status = [string](Get-Prop $cap 'status' ''); Rules = (($rules | ForEach-Object { "$($_.ruleType)=$($_.enabled)" }) -join '; ')
             })
     }
+    Complete-SpendEntitlement -Total $allDv.Count -Scanned $targets.Count
     if ($rows.Count -eq 0) {
         Add-Finding -Id '15.2' -Title 'Copilot credit controls per environment' -Status Unavailable -Source $src -Detail "No MCSMessages entitlement returned ($failed call(s) failed). The environment entitlements endpoint may be unavailable for this tenant or role."
         return
@@ -6193,6 +6202,7 @@ function Test-CopilotLicense {
         $skus = @($r.Data | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['skuPartNumber'] })
         if ($skus.Count -eq 0) { $r = Get-ShapeFailure 'The service returned no subscribed SKUs.' }
     }
+    Save-SpendSku -Result $r -Sku $skus
     if (-not $r.Ok) {
         $adv = Get-CopilotReadAdvice $r 'LicenseAssignment.Read.All or Directory.Read.All'
         Add-Finding -Id '18.9' -Title $title -Status Unavailable -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
@@ -6210,6 +6220,7 @@ function Test-CopilotLicense {
                 Unassigned = [Math]::Max(0, $bought - $used); Suspended = [int](Get-Prop $s 'prepaidUnits.suspended' 0); Warning = [int](Get-Prop $s 'prepaidUnits.warning' 0)
             })
     }
+    Save-SpendCopilotSku -Row $rows
     if ($rows.Count -eq 0) {
         Add-Finding -Id '18.9' -Title $title -Status Info -Source $src -Value "None of the $($skus.Count) license SKU(s) in the tenant include the Microsoft 365 Copilot service plans" `
             -Detail 'A SKU counts when it includes the service plan M365_COPILOT_APPS, M365_COPILOT_TEAMS or M365_COPILOT_BUSINESS_CHAT, so bundles that include Microsoft 365 Copilot are found as well as the stand-alone license.'
@@ -6283,6 +6294,7 @@ function Add-CopilotPolicyFinding {
                 'Services (enabled)' = $svc; 'Groups assigned' = $grp; Modified = (Format-IsoDate (Get-Prop $p 'lastModifiedDateTime' ''))
             })
     }
+    Save-SpendPolicy -Policy $Policies -Detail $details -ListResult $ListResult -Enabled $enabled.Count -Read $readSet.Count
     $other = $Policies.Count - $enabled.Count
     $invValue = if ($Policies.Count -eq 0) { 'The service returned no spending policies' } else { "$(Format-AtLeast $Policies.Count ([bool]$ListResult.Truncated)) spending policy(ies): $($enabled.Count) enabled, $other not enforced (disabled, provisioning or failed)" }
     $invConf = if ($ListResult.Truncated) { 'Sample' } else { '' }
@@ -6435,6 +6447,7 @@ function Test-CopilotSpendingPolicy {
     }
     $br = Invoke-Api -Name 'Graph: Copilot tenant credit balance' -Uri "$base/getTenantCreditBalance" -Resource $res -NoServerRetry
     if ($br.Ok -and ($null -eq $br.Data -or $null -eq $br.Data.PSObject.Properties['billingMethodBalances'])) { $br = Get-ShapeFailure 'The answer has no billingMethodBalances property.' }
+    Save-SpendBalance -Result $br -ListResult $pr
     if (-not $pr.Ok -and -not $br.Ok) {
         $both = Get-CopilotReadAdvice $pr $allPerm
         $balAdv = Get-CopilotReadAdvice $br $balPerm
@@ -7706,7 +7719,361 @@ function Get-ExecutiveOverview {
     }
 }
 
-# ------------------------------------------------------------------ Spend and capacity page (Stage 3b fills this block): model, files, run-summary block and appendix file rows.
+# ------------------------------------------------------------------ Spend and capacity page (Stage 3b): model, files, run-summary block and appendix file rows.
+# What the collection steps download is kept in $script:Spend, so this page adds it up and explains it: Test-Capacity (tenant capacity, billing policies and, as an optional read, the
+# environments each policy covers), Test-CreditControls (every entitlement row of every environment), Get-CopilotCreditReport and Test-Usage (Copilot credit consumption),
+# Test-CopilotLicense (every license SKU and, as an optional read, the subscriptions behind them), Add-CopilotPolicyFinding and Test-CopilotSpendingPolicy (spending policies and the
+# credit balance). A null entry means the step did not run; an entry that holds a failed answer is shown as Not read with the status and message; a missing number is Not read, never
+# zero. The page adds no finding and changes no score, and it shows credits and capacity units only: no source this script reads returns a price.
+function Initialize-SpendState {
+    $script:Spend = [ordered]@{
+        Capacity = $null; Billing = $null; BillingEnvironment = $null; Entitlement = $null; CreditReport = $null; CreditInsight = $null; CreditRoute = $null
+        Sku = $null; CopilotSku = $null; Subscription = $null; PolicyList = $null; Policy = $null; Balance = $null; Files = @()
+    }
+}
+Initialize-SpendState
+
+# A number from an answer, or $null when it is missing or not a number (a missing number is Not read, never zero).
+function ConvertTo-SpendNumber {
+    param($Value)
+    if ($null -eq $Value -or $Value -is [bool] -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) { return $null }
+    $n = 0.0
+    if ($Value -is [double] -or $Value -is [int] -or $Value -is [long] -or $Value -is [decimal] -or $Value -is [single]) { $n = [double]$Value }
+    elseif (-not [double]::TryParse([string]$Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { return $null }
+    if ([double]::IsNaN($n) -or [double]::IsInfinity($n)) { return $null }
+    return $n
+}
+
+# A date from an answer as a UTC datetime, or $null (PowerShell 7 turns ISO timestamps into DateTime values, Windows PowerShell 5.1 leaves strings).
+function ConvertTo-SpendDate {
+    param($Value)
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    if ($Value -is [datetime]) { return $(if ($Value.Kind -eq [DateTimeKind]::Unspecified) { $Value } else { $Value.ToUniversalTime() }) }
+    if ($Value -is [datetimeoffset]) { return $Value.UtcDateTime }
+    $o = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$o)) { return $o.UtcDateTime }
+    return $null
+}
+
+# Optional read: the environments each pay-as-you-go billing policy covers. Microsoft Learn, Billing Policy Environment - List Billing Policy Environments
+# (https://learn.microsoft.com/en-us/rest/api/power-platform/licensing/billing-policy-environment/list-billing-policy-environments): GET licensing/billingPolicies/{id}/environments,
+# api-version 2024-10-01, answers { value: [ { billingPolicyId, environmentId } ], @odata.nextLink }. It uses the host and sign-in of the billing policy list. A refusal (401, 403, 404) or
+# a throttling answer is kept as Not read, one refusal of the kind stops the rest, and this adds no retry of its own (Invoke-Api -NoServerRetry).
+function Read-BillingPolicyEnvironment {
+    param($Policy)
+    $script:Spend.BillingEnvironment = $null
+    $valid = @($Policy | Where-Object { $_ -and [string](Get-Prop $_ 'id' '') -match '^[0-9A-Za-z-]{1,64}$' })
+    $targets = @($valid | Select-Object -First 100)
+    if ($targets.Count -eq 0) { return }
+    if (@($Policy).Count -gt $targets.Count) { Add-Limitation 'Spend and capacity' "The environments of $($targets.Count) of $(@($Policy).Count) billing policies were read (at most 100, and only policies with a plain ID), so the environments on pay-as-you-go are a floor." }
+    $answers = @{}
+    $stop = $null
+    $progress = Get-LoopProgress 'Billing policy environments' $targets.Count 'billing policy'
+    foreach ($bp in $targets) {
+        Step-LoopProgress $progress
+        $id = [string]$bp.id
+        if ($stop) { $answers[$id] = $stop; continue }
+        $r = Invoke-Api -Name "Licensing: billing policy environments ($id)" -Uri "https://$PowerPlatformApiHost/licensing/billingPolicies/$id/environments?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -NoServerRetry
+        $ids = @()
+        if ($r.Ok) {
+            $bad = @($r.Data | Where-Object { [string](Get-Prop $_ 'environmentId' '') -eq '' })
+            if ($bad.Count -gt 0) { $r = Get-ShapeFailure "$($bad.Count) item(s) in the answer have no environmentId." }
+            else { $ids = @($r.Data | ForEach-Object { ([string](Get-Prop $_ 'environmentId' '')).ToLower() }) }
+        }
+        elseif ([int]$r.Status -in @(401, 403, 429)) { $stop = $r }
+        $answers[$id] = [pscustomobject]@{ Ok = [bool]$r.Ok; Status = [int]$r.Status; Error = [string]$r.Error; Ids = $ids; Truncated = [bool]$r.Truncated }
+    }
+    $script:Spend.BillingEnvironment = $answers
+}
+
+# Keeps the entitlement rows of one environment (called from Test-CreditControls, which reads them for every Dataverse environment and used to keep only MCSMessages). A row is
+# shaped like EnvironmentEntitlementResponseModel (https://learn.microsoft.com/en-us/rest/api/power-platform/licensing/entitlement/get-many-environment-entitlements); a property that
+# is not in the answer stays $null (Not read). A tenant can have thousands of environments with a few dozen rows each, so a row is read with plain property access and loops, not
+# with a function call for each value.
+function Save-SpendEntitlement {
+    param($Environment, $Row, $Failure)
+    if ($null -eq $script:Spend.Entitlement) { $script:Spend.Entitlement = [pscustomobject]@{ Total = 0; Scanned = 0; Read = 0; Failed = 0; Failures = @{}; Rows = (New-Object System.Collections.ArrayList) } }
+    $st = $script:Spend.Entitlement
+    if ($Failure) {
+        $st.Failed++
+        $key = [string][int]$Failure.Status
+        $st.Failures[$key] = 1 + [int]$st.Failures[$key]
+        return
+    }
+    $st.Read++
+    $envId = [string]$Environment.Id
+    $envName = [string]$Environment.Name
+    $envType = [string]$Environment.Type
+    $rows = $st.Rows
+    foreach ($x in @($Row)) {
+        if ($null -eq $x) { continue }
+        $en = $x.entitlement
+        $cap = $null; $payGoRaw = $null
+        if ($null -ne $en) {
+            $cap = $en.capacity
+            if ($null -ne $en.payGo -and $null -ne $en.payGo.consumed) { $payGoRaw = $en.payGo.consumed.value }
+        }
+        $alloc = $null; $used = $null; $avail = $null; $consumption = ''; $status = ''; $rulesRaw = $null
+        if ($null -ne $cap) {
+            if ($null -ne $cap.allocated) { $alloc = $cap.allocated.value }
+            if ($null -ne $cap.consumed) { $used = $cap.consumed.value; $consumption = [string]$cap.consumed.consumptionType }
+            $avail = $cap.availableQuantity
+            $status = [string]$cap.status
+            $rulesRaw = $cap.enforcementRules
+        }
+        # Numbers: allocated, consumed, available, reclaimable bytes, recommendations and pay-as-you-go use. A value that is not a number stays empty.
+        $num = @($alloc, $used, $avail, $x.cleanupOpportunitySize, $x.recommendationCount, $payGoRaw)
+        for ($i = 0; $i -lt 6; $i++) {
+            $q = $num[$i]
+            if ($q -is [double]) { continue }
+            if ($q -is [int] -or $q -is [long]) { $num[$i] = [double]$q }
+            elseif ($null -ne $q) { $num[$i] = ConvertTo-SpendNumber $q }
+        }
+        $haveRules = ($null -ne $rulesRaw)
+        $pool = $null; $paygoRule = $null; $ruleText = $null
+        if ($haveRules) {
+            $pool = $false; $paygoRule = $false; $ruleText = ''
+            foreach ($rl in @($rulesRaw)) {
+                if ($null -eq $rl) { continue }
+                $rt = [string]$rl.ruleType
+                if ($ruleText) { $ruleText += '; ' }
+                $ruleText += "$rt=$($rl.enabled)"
+                if ($rt -eq 'TenantPool' -and [bool]$rl.enabled) { $pool = $true }
+                elseif ($rt -eq 'PayGo' -and [bool]$rl.enabled) { $paygoRule = $true }
+            }
+        }
+        $payGo = $null
+        if ($haveRules -or $null -ne $num[5]) { $payGo = ([bool]$paygoRule) -or ($null -ne $num[5] -and $num[5] -gt 0) }
+        $addons = ''
+        if ($null -ne $x.addons) {
+            foreach ($ad in @($x.addons)) {
+                if ($null -eq $ad) { continue }
+                if ($addons) { $addons += '; ' }
+                $addons += "$([string]$ad.addonType): $(Format-SpendNumber $ad.allocated 0 'not read')"
+            }
+        }
+        [void]$rows.Add([pscustomobject]@{
+                EnvironmentId = $envId; Environment = $envName; EnvironmentType = $envType; EntitlementId = [string]$x.entitlementId; Unit = [string]$en.unit
+                Allocated = $num[0]; Consumed = $num[1]; ConsumptionType = $consumption; Available = $num[2]; Status = $status
+                TenantPool = $pool; PayGo = $payGo; PayGoConsumed = $num[5]; Rules = $ruleText; Addons = $addons; CleanupBytes = $num[3]; Recommendations = $num[4]
+            })
+    }
+}
+
+# Closes the entitlement read: how many Dataverse environments there are and how many the step covered (the -MaxEntitlementEnvironments limit).
+function Complete-SpendEntitlement {
+    param([int]$Total, [int]$Scanned)
+    if ($null -eq $script:Spend.Entitlement) { $script:Spend.Entitlement = [pscustomobject]@{ Total = 0; Scanned = 0; Read = 0; Failed = 0; Failures = @{}; Rows = (New-Object System.Collections.ArrayList) } }
+    $script:Spend.Entitlement.Total = $Total
+    $script:Spend.Entitlement.Scanned = $Scanned
+}
+
+# The totals of a Copilot credit consumption source: one dictionary for each way the credits are split (environment, product, feature, channel, model and resource type), each
+# holding billed credits, not billed credits and the number of rows. The report file can have hundreds of thousands of rows, so it is added up row by row and not kept; a row costs
+# array and dictionary operations only. Totals are billed, not billed, rows, credits on rows with no resource ID and how many those rows are.
+function Initialize-CreditAggregate {
+    $dims = [ordered]@{}
+    foreach ($d in @('Environment', 'Product', 'Feature', 'Channel', 'Model', 'Resource type')) { $dims[$d] = @{} }
+    return [pscustomobject]@{ Dimension = $dims; Dicts = @($dims.Values); EnvironmentName = @{}; Totals = (New-Object 'double[]' 5); Unread = 0 }
+}
+
+function Add-CreditAggregate {
+    param($Aggregate, $Row, [double]$Billed, [double]$NotBilled)
+    $t = $Aggregate.Totals
+    $t[0] += $Billed
+    $t[1] += $NotBilled
+    $t[2] += 1
+    if (-not [string]$Row.ResourceID) { $t[3] += ($Billed + $NotBilled); $t[4] += 1 }
+    $envId = [string]$Row.EnvironmentID
+    $names = $Aggregate.EnvironmentName
+    if ($envId -and -not $names.ContainsKey($envId)) { $nm = [string]$Row.EnvironmentName; if ($nm) { $names[$envId] = $nm } }
+    $dc = $Aggregate.Dicts
+    $h = $dc[0]; $cell = $h[$envId]
+    if ($null -eq $cell) { $cell = New-Object 'double[]' 3; $h[$envId] = $cell }
+    $cell[0] += $Billed; $cell[1] += $NotBilled; $cell[2] += 1
+    $k = [string]$Row.Product; $h = $dc[1]; $cell = $h[$k]
+    if ($null -eq $cell) { $cell = New-Object 'double[]' 3; $h[$k] = $cell }
+    $cell[0] += $Billed; $cell[1] += $NotBilled; $cell[2] += 1
+    $k = [string]$Row.Feature; $h = $dc[2]; $cell = $h[$k]
+    if ($null -eq $cell) { $cell = New-Object 'double[]' 3; $h[$k] = $cell }
+    $cell[0] += $Billed; $cell[1] += $NotBilled; $cell[2] += 1
+    $k = [string]$Row.Channel; $h = $dc[3]; $cell = $h[$k]
+    if ($null -eq $cell) { $cell = New-Object 'double[]' 3; $h[$k] = $cell }
+    $cell[0] += $Billed; $cell[1] += $NotBilled; $cell[2] += 1
+    $k = [string]$Row.LLMModel; $h = $dc[4]; $cell = $h[$k]
+    if ($null -eq $cell) { $cell = New-Object 'double[]' 3; $h[$k] = $cell }
+    $cell[0] += $Billed; $cell[1] += $NotBilled; $cell[2] += 1
+    $k = [string]$Row.ResourceType; $h = $dc[5]; $cell = $h[$k]
+    if ($null -eq $cell) { $cell = New-Object 'double[]' 3; $h[$k] = $cell }
+    $cell[0] += $Billed; $cell[1] += $NotBilled; $cell[2] += 1
+}
+
+# The totals as plain objects, highest first: Source report (billed and not billed are separate) or insight (one number per row), the window, and one list for each dimension.
+function ConvertTo-CreditTotal {
+    param($Aggregate, [string]$Source, [string]$From, [string]$To)
+    $a = $Aggregate
+    $t = $a.Totals
+    $dims = [ordered]@{}
+    foreach ($d in $a.Dimension.Keys) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($k in $a.Dimension[$d].Keys) {
+            $c = $a.Dimension[$d][$k]
+            $name = $k
+            if ($d -eq 'Environment' -and $a.EnvironmentName.ContainsKey($k)) { $name = [string]$a.EnvironmentName[$k] }
+            [void]$list.Add([pscustomobject]@{ Key = $k; Name = $name; Billed = [math]::Round($c[0], 2); NotBilled = [math]::Round($c[1], 2); Credits = [math]::Round($c[0] + $c[1], 2); Rows = [int]$c[2] })
+        }
+        $dims[$d] = @($list | Sort-Object @{ Expression = 'Credits'; Descending = $true }, Name)
+    }
+    return [pscustomobject]@{
+        Source = $Source; From = $From; To = $To; Rows = [int]$t[2]; Split = ($Source -eq 'report'); Billed = [math]::Round($t[0], 2); NotBilled = [math]::Round($t[1], 2)
+        Total = [math]::Round($t[0] + $t[1], 2); Unattributed = [math]::Round($t[3], 2); UnattributedRows = [int]$t[4]; Unread = $a.Unread; Dimension = $dims
+    }
+}
+
+# Called by Get-CopilotCreditReport once the report file is read: the totals of all 18 columns it holds (Microsoft Learn, Tutorial: Download Copilot Credit usage reports
+# programmatically: ConsumptionDate, BillingPlatform, EnvironmentID, EnvironmentName, EnvironmentType, ResourceID, ResourceName, ResourceType, Product, HarnessType, ScenarioName,
+# Feature, Channel, KnowledgeSources, ToolUsed, LLMModel, BilledCredits and NonBilledCredits).
+function Save-CreditReport {
+    param($Aggregate, [string]$From, [string]$To)
+    $script:Spend.CreditReport = ConvertTo-CreditTotal -Aggregate $Aggregate -Source 'report' -From $From -To $To
+}
+
+# Called by Test-Usage after the credit consumption read: which route answered and what each refused route said, and, when only the older entitlement insight answered, its
+# totals (that call has no billed and not billed split and no channel or model).
+function Save-CreditSource {
+    param($Insight, $Report, $Item, [string]$From, [string]$To)
+    $fail = { param($x) if ($null -eq $x) { return $null } [pscustomobject]@{ Ok = [bool]$x.Ok; Status = [int]$x.Status; Error = [string]$x.Error; Stage = [string]$x.Stage } }
+    $script:Spend.CreditRoute = [pscustomobject]@{ Insight = (& $fail $Insight); Report = (& $fail $Report); ReportAllowed = [bool]$script:RunCreditReport }
+    if ($Report -and $Report.Ok) { return }
+    if ($Insight -and $Insight.Ok) {
+        $agg = Initialize-CreditAggregate
+        foreach ($i in @($Item)) {
+            if ($null -eq $i) { continue }
+            $n = ConvertTo-SpendNumber (Get-Prop $i 'consumed')
+            if ($null -eq $n) { $agg.Unread++; continue }
+            $row = [pscustomobject]@{ ResourceID = [string](Get-Prop $i 'resourceId' ''); EnvironmentID = [string](Get-Prop $i 'environmentId' ''); EnvironmentName = ''; Product = [string](Get-Prop $i 'metadata.ProductName' (Get-Prop $i 'metadata.productName' '')); Feature = [string](Get-Prop $i 'metadata.Feature' (Get-Prop $i 'metadata.feature' '')); Channel = ''; LLMModel = ''; ResourceType = '' }
+            Add-CreditAggregate -Aggregate $agg -Row $row -Billed $n -NotBilled 0.0
+        }
+        $script:Spend.CreditInsight = ConvertTo-CreditTotal -Aggregate $agg -Source 'insight' -From $From -To $To
+    }
+}
+
+# Keeps every SKU of the tenant (Test-CopilotLicense reads them all and used to keep only the Microsoft 365 Copilot ones).
+function Save-SpendSku {
+    param($Result, $Sku)
+    $rows = New-Object System.Collections.ArrayList
+    if ($Result.Ok) {
+        foreach ($s in @($Sku)) {
+            [void]$rows.Add([pscustomobject]@{
+                    SkuId = ([string](Get-Prop $s 'skuId' '')).ToLower(); Sku = [string]$s.skuPartNumber; Status = [string](Get-Prop $s 'capabilityStatus' ''); AppliesTo = [string](Get-Prop $s 'appliesTo' '')
+                    Purchased = (ConvertTo-SpendNumber (Get-Prop $s 'prepaidUnits.enabled')); Assigned = (ConvertTo-SpendNumber (Get-Prop $s 'consumedUnits'))
+                    Suspended = (ConvertTo-SpendNumber (Get-Prop $s 'prepaidUnits.suspended')); Warning = (ConvertTo-SpendNumber (Get-Prop $s 'prepaidUnits.warning')); LockedOut = (ConvertTo-SpendNumber (Get-Prop $s 'prepaidUnits.lockedOut'))
+                })
+        }
+    }
+    $script:Spend.Sku = [pscustomobject]@{ Ok = [bool]$Result.Ok; Status = [int]$Result.Status; Error = [string]$Result.Error; Rows = $rows.ToArray() }
+    if ($Result.Ok) { Read-SpendSubscription }
+}
+
+# The SKUs that finding 18.9 counted as Microsoft 365 Copilot (by service plan), so the page marks exactly those.
+function Save-SpendCopilotSku {
+    param($Row)
+    $script:Spend.CopilotSku = @($Row | ForEach-Object { [string]$_.SKU })
+}
+
+# Optional read: the subscriptions behind the SKUs, for their status, trial flag, next lifecycle date and license count. Microsoft Learn, List subscriptions
+# (https://learn.microsoft.com/en-us/graph/api/directory-list-subscriptions?view=graph-rest-1.0): GET https://graph.microsoft.com/v1.0/directory/subscriptions answers { value: [ companySubscription ] }
+# (https://learn.microsoft.com/en-us/graph/api/resources/companysubscription?view=graph-rest-1.0: skuId, skuPartNumber, status Enabled, Deleted, Suspended, Warning or LockedOut, isTrial,
+# nextLifecycleDateTime, totalLicenses). Delegated permission Organization.Read.All (least privileged) or Directory.Read.All, with Global Reader or Directory Readers. It uses the Graph host and
+# sign-in of the SKU read, runs only when that read worked, and a refusal or an answer that is not in that shape is Not read.
+function Read-SpendSubscription {
+    $res = "https://$GraphHost"
+    $r = Invoke-Api -Name 'Graph: directory subscriptions (license status, trial and next lifecycle dates)' -Uri "$res/v1.0/directory/subscriptions" -Resource $res -Paged -NoServerRetry
+    $rows = @()
+    if ($r.Ok) {
+        $bad = @($r.Data | Where-Object { $null -eq $_.PSObject.Properties['skuId'] -or $null -eq $_.PSObject.Properties['status'] })
+        if ($bad.Count -gt 0) { $r = Get-ShapeFailure "$($bad.Count) item(s) in the answer have no skuId or status." }
+        elseif (@($r.Data).Count -eq 0) { $r = Get-ShapeFailure 'The service returned no subscriptions.' }
+    }
+    if ($r.Ok) {
+        $rows = @($r.Data | ForEach-Object {
+                [pscustomobject]@{
+                    SkuId = ([string](Get-Prop $_ 'skuId' '')).ToLower(); Sku = [string](Get-Prop $_ 'skuPartNumber' ''); Status = [string](Get-Prop $_ 'status' '')
+                    IsTrial = $(if ($null -ne $_.PSObject.Properties['isTrial'] -and $null -ne $_.isTrial) { [bool]$_.isTrial } else { $null })
+                    NextLifecycle = (ConvertTo-SpendDate (Get-Prop $_ 'nextLifecycleDateTime')); TotalLicenses = (ConvertTo-SpendNumber (Get-Prop $_ 'totalLicenses'))
+                }
+            })
+    }
+    $script:Spend.Subscription = [pscustomobject]@{ Ok = [bool]$r.Ok; Status = [int]$r.Status; Error = [string]$r.Error; Rows = $rows }
+}
+
+# Keeps every spending policy with the same readings the findings use (billing method, limits, audience, services, groups and alerts).
+function Save-SpendPolicy {
+    param([object[]]$Policy, $Detail, $ListResult, [int]$Enabled, [int]$Read)
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($p in @($Policy | Sort-Object { [string]$_.displayName })) {
+        $bill = Get-CopilotBilling $p
+        $mon = Get-CopilotLimit (Get-Prop $p 'periodLimit' $null)
+        $usr = Get-CopilotLimit (Get-Prop $p 'perUserLimit' $null)
+        $d = $Detail[[string]$p.id]
+        $services = ''
+        $servicesNote = 'Not read (the policy is not enabled)'
+        $cowork = $null
+        $groups = $null
+        $alert = 'Not read (the policy is not enabled)'
+        if ($d) {
+            $sv = Get-CopilotServiceSetting $d.Services
+            if ($sv.Failure) { $servicesNote = if ([int]$sv.Failure.Status -eq 200) { 'Not read (unexpected answer)' } else { "Not read (HTTP $($sv.Failure.Status))" } }
+            else {
+                $servicesNote = ''
+                $services = (@($sv.Rows | Where-Object { [string]$_.state -eq 'enabled' } | ForEach-Object { [string]$_.serviceId }) -join ', ')
+                $cowork = @($sv.Rows | Where-Object { [string]$_.serviceId -eq 'cowork' -and [string]$_.state -eq 'enabled' }).Count -gt 0
+            }
+            if ($d.Groups -and $d.Groups.Ok) { $groups = @($d.Groups.Data | Where-Object { $null -ne $_ }).Count }
+            $alert = (Get-CopilotAlertState -Result $d.Alerts).Text
+        }
+        elseif ([string]$p.status -eq 'enabled') { $servicesNote = 'Not read (the read limit was reached)'; $alert = 'Not read (the read limit was reached)' }
+        [void]$rows.Add([pscustomobject]@{
+                Policy = [string]$p.displayName; PolicyId = [string]$p.id; Status = [string]$p.status; Audience = (Get-CopilotAudience $p); Billing = $bill.Text; PayAsYouGo = [bool]$bill.PayAsYouGo
+                MonthlyLimit = $mon.Value; MonthlyLimitKind = $mon.Kind; PerUserLimit = $usr.Value; PerUserLimitKind = $usr.Kind
+                Services = $services; ServicesNote = $servicesNote; Cowork = $cowork; Groups = $groups; Alerts = $alert; Modified = [string](Format-IsoDate (Get-Prop $p 'lastModifiedDateTime' ''))
+            })
+    }
+    $script:Spend.Policy = [pscustomobject]@{ Rows = $rows.ToArray(); Truncated = [bool]$ListResult.Truncated; Enabled = $Enabled; Read = $Read }
+}
+
+# Keeps the tenant credit balance (one row for each billing method) and whether the spending policy list answered.
+function Save-SpendBalance {
+    param($Result, $ListResult)
+    $rows = New-Object System.Collections.ArrayList
+    if ($Result.Ok) {
+        foreach ($b in @($Result.Data.billingMethodBalances | Where-Object { $null -ne $_ })) {
+            [void]$rows.Add([pscustomobject]@{
+                    BillingMethod = [string]$b.billingMethod; Purchased = (ConvertTo-SpendNumber $b.purchasedQuantity); Consumed = (ConvertTo-SpendNumber $b.consumedQuantity)
+                    Remaining = (ConvertTo-SpendNumber $b.remainingQuantity); Unit = [string]$b.unit; AsOf = [string](Format-IsoDate (Get-Prop $b 'dataStatus.lastModifiedDateTime' ''))
+                })
+        }
+    }
+    $script:Spend.Balance = [pscustomobject]@{ Ok = [bool]$Result.Ok; Status = [int]$Result.Status; Error = [string]$Result.Error; Rows = $rows.ToArray() }
+    $script:Spend.PolicyList = [pscustomobject]@{ Ok = [bool]$ListResult.Ok; Status = [int]$ListResult.Status; Error = [string]$ListResult.Error; Truncated = [bool]$ListResult.Truncated }
+}
+
+# "1,234" or "1,234.5": a number with thousands separators, or the text in $Empty when it is not read.
+function Format-SpendNumber {
+    param($Value, [int]$Decimals = 0, [string]$Empty = 'Not read')
+    $n = ConvertTo-SpendNumber $Value
+    if ($null -eq $n) { return $Empty }
+    return $n.ToString("N$Decimals", [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# "1,234" or "1,234.5": up to two decimals without trailing zeros, for a credit balance the service returns as a decimal number.
+function Format-SpendCredit {
+    param($Value)
+    $n = ConvertTo-SpendNumber $Value
+    if ($null -eq $n) { return 'Not read' }
+    return $n.ToString('#,##0.##', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Get-SpendModel { return $null }
 function Export-SpendFile { param([string]$Dir, $Model) return @() }
 function Get-SpendSummary { param($Model) return $null }
