@@ -7180,6 +7180,12 @@ function Get-AgentRiskRegister {
     return @($rows | Sort-Object @{ Expression = 'RiskScore'; Descending = $true }, @{ Expression = { if ($null -ne $_.Credits30d) { $_.Credits30d } else { -1 } }; Descending = $true }, Agent)
 }
 
+# ------------------------------------------------------------------ People and access page (Stage 3c fills this block): model, files, run-summary block and appendix file rows.
+function Get-PeopleModel { return $null }
+function Export-PeopleFile { param([string]$Dir, $Model) return @() }
+function Get-PeopleSummary { param($Model) return $null }
+function Get-PeopleFileRow { return @() }
+
 function Get-EnvironmentProfile {
     $envs = @($script:EnvMap.Values)
     if ($envs.Count -eq 0) { return @() }
@@ -7239,11 +7245,14 @@ function Get-EnvironmentProfile {
     return @($rows | Sort-Object @{ Expression = 'RiskScore'; Descending = $true }, Environment)
 }
 
-# The models of the pages that later stages add (Estate, People and access, Spend and capacity). Each returns $null until the page has data, and a page whose model is $null is
-# left out of the HTML report (no navigation entry), the Word report and the PowerPoint deck.
+# ------------------------------------------------------------------ Estate page (Stage 3a fills this block): model, files, run-summary block and appendix file rows.
+# The models of the pages that later stages add (Estate, People and access, Spend and capacity) return $null until the page has data, and a page whose model is $null is
+# left out of the HTML report (no navigation entry), the Word report and the PowerPoint deck. Export-*File returns the names of the files it wrote, Get-*Summary the block
+# for run-summary.json, Get-*FileRow the rows of the appendix table "Files in this folder".
 function Get-EstateModel { return $null }
-function Get-PeopleModel { return $null }
-function Get-SpendModel { return $null }
+function Export-EstateFile { param([string]$Dir, $Model) return @() }
+function Get-EstateSummary { param($Model) return $null }
+function Get-EstateFileRow { return @() }
 
 # ------------------------------------------------------------------ report model: data collection health, baseline comparison
 function Get-FailureCause {
@@ -7696,6 +7705,12 @@ function Get-ExecutiveOverview {
         Plan = [ordered]@{ Contain = @($Roadmap['Contain']).Count; Standardize = @($Roadmap['Standardize']).Count; Automate = @($Roadmap['Automate']).Count; Optimize = @($Roadmap['Optimize']).Count }
     }
 }
+
+# ------------------------------------------------------------------ Spend and capacity page (Stage 3b fills this block): model, files, run-summary block and appendix file rows.
+function Get-SpendModel { return $null }
+function Export-SpendFile { param([string]$Dir, $Model) return @() }
+function Get-SpendSummary { param($Model) return $null }
+function Get-SpendFileRow { return @() }
 
 # ------------------------------------------------------------------ report model: run history and tenant configuration drift
 # At the end of each run the script looks next to the output folder for earlier runs of the same tenant and combines their statistics with this run's.
@@ -10108,6 +10123,12 @@ function Write-Report {
     try { $exec = Get-ExecutiveOverview -Actions $actions -Overall $overall -Areas $areas -Roadmap $roadmap }
     catch { Add-Limitation 'Executive overview' "The executive overview could not be built, so it was left out: $($_.Exception.Message)" }
     $script:Executive = $exec
+    # The Estate, People and access, and Spend and capacity pages: each model is built here, before the exports and the drift snapshot, so the KPIs a model adds belong to this run.
+    # A model is $null when its data was not read, and the page is then left out of every format.
+    $estate = $null; $people = $null; $spend = $null
+    try { $estate = Get-EstateModel } catch { Add-Limitation 'Estate page' "The Estate page could not be built, so it was left out: $($_.Exception.Message)" }
+    try { $people = Get-PeopleModel } catch { Add-Limitation 'People and access page' "The People and access page could not be built, so it was left out: $($_.Exception.Message)" }
+    try { $spend = Get-SpendModel } catch { Add-Limitation 'Spend and capacity page' "The Spend and capacity page could not be built, so it was left out: $($_.Exception.Message)" }
 
     # ---- machine-readable exports (existing columns first, new columns appended)
     $props = @('Key', 'Id', 'Topic', 'TopicName', 'Title', 'Status', 'Severity', 'Value', 'Detail', 'Recommendation', 'Source', 'EvidenceCount', 'EvidenceFile') +
@@ -10157,6 +10178,11 @@ function Write-Report {
         try { $policyFiles = @(Export-PolicyCsv -Dir $Dir -Model $script:PolicyModel) }
         catch { Add-Limitation 'Data policies page' "The Data policies CSV files could not be written: $($_.Exception.Message)" }
     }
+    # The files of the Estate, Spend and capacity, and People and access pages (each function returns the names it wrote, nothing while its model is $null).
+    $lensFiles = New-Object System.Collections.ArrayList
+    try { foreach ($lf in @(Export-EstateFile -Dir $Dir -Model $estate)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'Estate page' "The Estate page files could not be written: $($_.Exception.Message)" }
+    try { foreach ($lf in @(Export-SpendFile -Dir $Dir -Model $spend)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'Spend and capacity page' "The Spend and capacity files could not be written: $($_.Exception.Message)" }
+    try { foreach ($lf in @(Export-PeopleFile -Dir $Dir -Model $people)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'People and access page' "The People and access file could not be written: $($_.Exception.Message)" }
 
     # ---- earlier runs of this tenant next to this folder: combine their statistics with this run's (the tenant configuration drift model)
     $script:DriftModel = $null
@@ -10192,7 +10218,7 @@ function Write-Report {
         Started = $Started; TenantLabel = $tenantLabel; Areas = $areas; Overall = $overall; StartHere = $startHere; Roadmap = $roadmap; Actions = $actions
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
         Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel
-        Estate = (Get-EstateModel); People = (Get-PeopleModel); Spend = (Get-SpendModel)
+        Estate = $estate; People = $people; Spend = $spend
     }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
@@ -10257,7 +10283,7 @@ function Write-Report {
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed }
         CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
         Coverage = @($script:CoverageRecords | ForEach-Object { [ordered]@{ Key = $_.Key; Step = $_.Step; Unit = $_.Unit; Scanned = $_.Scanned; Total = $_.Total; Cap = $_.Cap; Parameter = $_.Parameter; Truncated = $_.Truncated; WhatToDo = $_.WhatToDo } })
-        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }))
+        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }) + @($lensFiles))
         Parameters = [ordered]@{
             AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
@@ -10270,6 +10296,8 @@ function Write-Report {
         }
         Outcome = [ordered]@{ Class = $script:RunOutcome.Class; Reasons = @($script:RunOutcome.Reasons) }
     }
+    # The summary blocks of the Estate, Spend and capacity, and People and access pages (a page that was not built adds nothing).
+    foreach ($lens in @(@('Estate', (Get-EstateSummary $estate)), @('Spend', (Get-SpendSummary $spend)), @('People', (Get-PeopleSummary $people)))) { if ($null -ne $lens[1]) { $summary[$lens[0]] = $lens[1] } }
     $summaryOut = $summary
     if ($script:Redaction.Active) {
         $summaryOut = Protect-Object $summary
@@ -12931,6 +12959,13 @@ function Get-DocxUsage {
     return $sb.ToString()
 }
 
+# The Word section of the Spend and capacity page (Stage 3b fills it). It returns nothing while the model is $null.
+function Get-DocxSpend {
+    param($M)
+    if (-not $M.Spend) { return '' }
+    return ''
+}
+
 function Get-DocxAgent {
     param($M)
     $rows = @($M.AgentRisk)
@@ -12949,6 +12984,14 @@ function Get-DocxAgent {
     [void]$sb.Append((Get-DocxText "Points per signal are listed in each Signals line (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium. $more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Sign-in', 'Published', 'Rating', 'Score') -DetailColumn 'Signals' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Score') -Size 17 -Caption 'Agent risk register' -Description 'Agents sorted by risk score; the signals behind each score are listed under each agent.'))
     return $sb.ToString()
+}
+
+# The Word section of the People and access page (Stage 3c fills it). It returns nothing while the model is $null.
+function Get-DocxPeople {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'People and access is the name of the section; the function builds that one section.')]
+    param($M)
+    if (-not $M.People) { return '' }
+    return ''
 }
 
 function Get-DocxEnvironment {
@@ -12971,23 +13014,10 @@ function Get-DocxEnvironment {
     return $sb.ToString()
 }
 
-# The Word sections of the pages that later stages add. Each returns nothing while the model is $null, so the report has no section for it yet.
+# The Word section of the Estate page (Stage 3a fills it). It returns nothing while the model is $null, so the report has no section for it yet.
 function Get-DocxEstate {
     param($M)
     if (-not $M.Estate) { return '' }
-    return ''
-}
-
-function Get-DocxPeople {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'People and access is the name of the section; the function builds that one section.')]
-    param($M)
-    if (-not $M.People) { return '' }
-    return ''
-}
-
-function Get-DocxSpend {
-    param($M)
-    if (-not $M.Spend) { return '' }
     return ''
 }
 
@@ -13265,11 +13295,14 @@ function Get-ReportFileRow {
     [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
     [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
     if ($script:PolicyModel) { [void]$rows.Add(@('data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv, data-policy-effective-connectors.csv', 'The data behind the Data policies page: every data policy and advanced connector policy, the connectors and rules in them, where each is assigned, the policies that apply to each environment and the combined result for each policy set.')) }
+    foreach ($r in @(Get-EstateFileRow)) { [void]$rows.Add($r) }
     if ($script:HandoffEnabled) {
         [void]$rows.Add(@('owner-outreach.csv', 'One row per asset owner with the assets that need attention and the recommended action.'))
         [void]$rows.Add(@('workitems-azure-devops.csv, workitems-jira.csv', 'The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira.'))
     }
+    foreach ($r in @(Get-SpendFileRow)) { [void]$rows.Add($r) }
     [void]$rows.Add(@('usage-*.csv, evidence\*.csv', 'Full lists behind the usage tables and the evidence shown under each finding.'))
+    foreach ($r in @(Get-PeopleFileRow)) { [void]$rows.Add($r) }
     [void]$rows.Add(@('checklist-coverage.csv', 'Every checklist item with its coverage: automated, attempted but unavailable, or manual.'))
     if ($script:ExceptionsLoaded) { [void]$rows.Add(@('accepted-risks.csv', 'Every row of the exceptions file with its state, the findings it accepted, owner, approver and expiry.')) }
     [void]$rows.Add(@('run-summary.json, api-log.csv', 'Scores, KPIs, limitations and parameters for this run, and the log of every API call.'))
@@ -14138,6 +14171,12 @@ function Add-PptxUsageSlide {
     )
 }
 
+# The slide of the Spend and capacity page (Stage 3b fills it). It adds nothing while the model is $null.
+function Add-PptxSpendSlide {
+    param($M)
+    if (-not $M.Spend) { return }
+}
+
 function Add-PptxAgentSlide {
     param($M)
     $rows = @($M.AgentRisk)
@@ -14160,6 +14199,12 @@ function Add-PptxAgentSlide {
         $(if ($worst) { "The riskiest right now is $worst. The signals column shows exactly why, so you can challenge any score." } else { '' }),
         'Compounding is the key idea. An agent with no sign-in on an open channel that also uses maker credentials is much worse than any one of those alone.'
     )
+}
+
+# The slide of the People and access page (Stage 3c fills it). It adds nothing while the model is $null.
+function Add-PptxPeopleSlide {
+    param($M)
+    if (-not $M.People) { return }
 }
 
 function Add-PptxEnvironmentSlide {
@@ -14186,20 +14231,10 @@ function Add-PptxEnvironmentSlide {
     )
 }
 
-# The slides of the pages that later stages add. Each adds nothing while the model is $null, so the deck has no slide for it yet.
+# The slide of the Estate page (Stage 3a fills it). It adds nothing while the model is $null.
 function Add-PptxEstateSlide {
     param($M)
     if (-not $M.Estate) { return }
-}
-
-function Add-PptxPeopleSlide {
-    param($M)
-    if (-not $M.People) { return }
-}
-
-function Add-PptxSpendSlide {
-    param($M)
-    if (-not $M.Spend) { return }
 }
 
 function Get-PptxPolicyTone {
