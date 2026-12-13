@@ -560,7 +560,7 @@ $reg = @(Get-AgentRiskRegister)
 $rf = @($reg | Where-Object { $_.Agent -eq 'Agent 1' })[0]; $rs = @($reg | Where-Object { $_.Agent -eq 'Agent 2' })[0]; $rl = @($reg | Where-Object { $_.Agent -eq 'Agent 3' })[0]
 Assert-That ($rf.CreatedIn -eq 'Copilot Studio' -and $rf.Harness -eq 'Standard' -and $rf.Orchestration -eq 'Generative' -and $rf.Model -eq 'gpt-4.1' -and $rf.EntraAgentIdentity -eq 'Yes' -and $rf.Creator -eq 'Cora Creator') 'A fully reported agent shows what the inventory returned, and the creator by name.'
 Assert-That ($rf.Editors -eq '2 users, 0 groups' -and $rf.Viewers -eq '3 users, 1 group' -and $rf.ToolOperations -eq 41 -and $rf.Connectors -eq 7) 'Sharing is counted from the inventory, and the capability totals win over the listed items.'
-Assert-That ($rs.CreatedIn -eq 'Not reported' -and $rs.Harness -eq 'Not reported' -and $rs.Orchestration -eq 'Not reported' -and $rs.Model -eq 'Not reported' -and $rs.EntraAgentIdentity -eq 'No' -and $rs.Creator -eq 'Not reported' -and $rs.Editors -eq 'Not reported' -and $rs.Viewers -eq 'Not reported' -and $rs.ToolOperations -eq 'Not reported' -and $rs.Connectors -eq 'Not reported') 'An agent whose record lacks the fields says Not reported everywhere, and never 0 or a guess.'
+Assert-That ($rs.CreatedIn -eq 'Not reported' -and $rs.Harness -eq 'Not reported' -and $rs.Orchestration -eq 'Not reported' -and $rs.Model -eq 'Not reported' -and $rs.EntraAgentIdentity -eq 'Not reported' -and $rs.Creator -eq 'Not reported' -and $rs.Editors -eq 'Not reported' -and $rs.Viewers -eq 'Not reported' -and $rs.ToolOperations -eq 'Not reported' -and $rs.Connectors -eq 'Not reported') 'An agent whose record lacks the fields says Not reported everywhere (the Entra Agent ID too, which is a preview field), and never 0, No or a guess.'
 Assert-That ($rl.Viewers -eq 'Entire tenant' -and $rl.Connectors -eq 2 -and $rl.ToolOperations -eq 2 -and $rl.Editors -eq 'Not reported') 'Without capability totals the items the record lists are counted; a missing sharing block is Not reported.'
 # the score does not change when the new fields are removed
 $stripped = @($av | ForEach-Object { $c = $_.PSObject.Copy(); foreach ($p in 'Model', 'EntraAgentId', 'CreatedBy', 'CapabilityOperations', 'CapabilityConnectors', 'ConnectorsReported', 'ConnectorsListed', 'ViewersReported', 'EditorsReported') { $c.PSObject.Properties.Remove($p) }; $c })
@@ -635,6 +635,7 @@ $agentPage = Get-PageHtml $htmlE 'agents'
 Assert-That ($agentPage -match "id='agents-register'" -and $agentPage -match "id='agents-build'" -and $agentPage -match 'Agents by model' -and $agentPage -match 'Entra Agent ID') 'The Agents page keeps its register and adds how each agent is built and shared.'
 $er = Read-CsvCells (Join-Path $dirE 'environment-profile.csv'); $ar = Read-CsvCells (Join-Path $dirE 'agent-risk-register.csv')
 Assert-That (@($er.Rows[0].PSObject.Properties.Name).Count -eq $EnvProfileColumns.Count -and @($ar.Rows[0].PSObject.Properties.Name).Count -eq $AgentRiskColumns.Count) 'The CSV files carry the appended columns.'
+Assert-That (@($ar.Rows).Count -ge 1 -and @($ar.Rows | Where-Object { $_.EntraAgentIdentity -ne 'Not reported' }).Count -eq 0) 'The CSV file says Not reported, not No, for an agent that did not report an Entra Agent ID.'
 Assert-That (@($er.Cells | Where-Object { $_ -match '^[=+\-@\t\r]' -and $_ -notmatch '^-?\d+(\.\d+)?$' }).Count -eq 0 -and @($ar.Cells | Where-Object { $_ -match '^[=+\-@\t\r]' -and $_ -notmatch '^-?\d+(\.\d+)?$' }).Count -eq 0) 'No new CSV cell may start a formula.'
 $docxE = Get-OfficeXml (Join-Path $dirE 'report.docx'); $pptxE = Get-OfficeXml (Join-Path $dirE 'report.pptx')
 Assert-That ($docxE -match 'How the agents are built and shared' -and $docxE -match 'Who created each environment and how it is kept' -and $pptxE -match 'Agents by model' -and $pptxE -match 'Key management') 'The Word report and the deck carry the Agents and Environments additions.'
@@ -711,6 +712,36 @@ foreach ($tc in @(@{ Name = 'one environment with 1,500 teams that all hold a ro
     Assert-That ($secT -lt 12) "The member counts of $($tc.Name) should be found in seconds, not by scanning the list for every team (took $([Math]::Round($secT, 1)) s)."
 }
 Initialize-State
+
+# 9b: an agent that does not report its Entra Agent ID is Not reported, never No, and the sentences say how many report one
+function New-AgentViewItem {
+    param([int]$N, [string]$EntraId = '')
+    [pscustomobject]@{
+        Agent = "Agent $N"; Id = ('c0000000-0000-4000-8000-{0:D12}' -f $N); EnvironmentId = 'e0000000-0000-4000-8000-0000000000d1'; Environment = 'Agent Env'; Owner = ''; CreatedIn = 'Copilot Studio'; Harness = ''; Orchestration = ''
+        Auth = 'Microsoft Entra'; Channels = 'Teams'; LastPublished = '2026-01-01'; Created = '2025-01-01'; ViewerUsers = 1; ViewerGroups = 0; EntireTenant = $false; EditorUsers = 1; EditorGroups = 0; WebSearch = $false
+        Quarantined = $false; IsManagedSolution = $null; Ops = @(); Model = 'gpt-4.1'; EntraAgentId = $EntraId; CreatedBy = ''; CapabilityOperations = $null; CapabilityConnectors = $null; ConnectorsReported = $false; ConnectorsListed = 0
+        ViewersReported = $true; EditorsReported = $true
+    }
+}
+$script:AgentView = @(1..250 | ForEach-Object { New-AgentViewItem $_ })
+$reg250 = @(Get-AgentRiskRegister)
+Assert-That ($reg250.Count -eq 250 -and @($reg250 | Where-Object { $_.EntraAgentIdentity -ne 'Not reported' }).Count -eq 0) 'An agent whose record has no Entra Agent ID says Not reported in the register, not No.'
+$build250 = Get-HtmlAgentBuild $reg250
+Assert-That ($build250.Contains('0 of 250 agents report an Entra Agent ID.') -and -not $build250.Contains('have an Entra Agent ID')) 'The page says that none of 250 agents report an Entra Agent ID, not that none has one.'
+Assert-That ($build250 -match 'The inventory returned no value for [^<]*Entra Agent ID[^<]* for any agent\.') 'The page says when the inventory returned no Entra Agent ID for any agent.'
+$script:AgentView = @((New-AgentViewItem 1 'd0000000-0000-4000-8000-000000000001'), (New-AgentViewItem 2), (New-AgentViewItem 3))
+$reg3 = @(Get-AgentRiskRegister)
+$build3 = Get-HtmlAgentBuild $reg3
+Assert-That ($build3.Contains('1 of 3 agents reports an Entra Agent ID.') -and @($reg3 | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count -eq 1) 'One agent of three that reports an ID: the verb follows the count.'
+$script:AgentView = @(New-AgentViewItem 1 'd0000000-0000-4000-8000-000000000001')
+$reg1 = @(Get-AgentRiskRegister)
+Assert-That ((Get-HtmlAgentBuild $reg1).Contains('1 of 1 agent reports an Entra Agent ID.')) 'One agent of one: the noun and the verb are singular.'
+$dxA = Get-DocxPartXml { Get-DocxAgent ([pscustomobject]@{ AgentRisk = $reg250 }) }
+$txA = Get-XmlText $dxA
+Assert-That ($txA.Contains('0 of 250 agents report an Entra Agent ID.') -and -not $txA.Contains('have an Entra Agent ID')) 'The Word report says how many agents report an Entra Agent ID.'
+$pxA = Get-PptxSlideXml { Add-PptxAgentSlide ([pscustomobject]@{ AgentRisk = $reg250 }) }
+Assert-That ((Get-XmlText $pxA).Contains('0 of 250 agents report an Entra Agent ID.')) 'The deck says how many agents report an Entra Agent ID.'
+Assert-That ($KpiInfo['Agents with an Entra Agent ID'].Basis -match 'report one' -and $KpiInfo['Agents with an Entra Agent ID'].Basis -notmatch 'counts as without') 'The basis of the Entra Agent ID key number says that an agent that does not report one is not counted as without one.'
 
 # ---- 8: a large tenant
 $rows = if ($Full) { 100000 } else { 20000 }

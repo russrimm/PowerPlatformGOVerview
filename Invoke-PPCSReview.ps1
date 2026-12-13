@@ -7265,6 +7265,17 @@ function Get-AgentModelText {
     return ($shown -join '; ') + $rest
 }
 
+# How many agents report a Microsoft Entra Agent ID, as one sentence for the page, the Word report and the deck. The field is in preview, so an agent whose record does not return it is not
+# counted as one without an ID: the sentence says how many report one, and the verb follows the count.
+function Get-AgentEntraText {
+    param($Rows)
+    $all = @($Rows)
+    $n = @($all | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
+    $verb = 'report'
+    if ($n -eq 1) { $verb = 'reports' }
+    return "$n of $(Get-PluralText $all.Count 'agent') $verb an Entra Agent ID."
+}
+
 # Transparent additive scoring from signals the script already collected. Each signal is listed so the score can be challenged.
 function Get-AgentRiskRegister {
     $view = @($script:AgentView)
@@ -7323,7 +7334,7 @@ function Get-AgentRiskRegister {
             Published = $(if ($published) { 'Yes' } else { 'No' }); RiskScore = $score; Rating = $rating; Signals = (($sigs | ForEach-Object { $_.T }) -join '; ')
             Credits30d = $credits; OwnerId = $a.Owner; AgentId = $a.Id; EnvironmentId = $a.EnvironmentId
             CreatedIn = (Get-AgentReportedText $a.CreatedIn); Harness = (Get-AgentReportedText $a.Harness); Orchestration = (Get-AgentReportedText $a.Orchestration); Model = (Get-AgentReportedText $a.Model)
-            EntraAgentIdentity = $(if ($a.EntraAgentId) { 'Yes' } else { 'No' }); Creator = $(if ($a.CreatedBy) { Resolve-OwnerLabel $a.CreatedBy } else { 'Not reported' })
+            EntraAgentIdentity = $(if ($a.EntraAgentId) { 'Yes' } else { 'Not reported' }); Creator = $(if ($a.CreatedBy) { Resolve-OwnerLabel $a.CreatedBy } else { 'Not reported' })
             Editors = (Get-AgentShareText $a.EditorsReported $a.EditorUsers $a.EditorGroups); Viewers = (Get-AgentShareText $a.ViewersReported $a.ViewerUsers $a.ViewerGroups $a.EntireTenant)
             ToolOperations = (Get-AgentCountText $a.CapabilityOperations $a.ConnectorsReported @($a.Ops).Count); Connectors = (Get-AgentCountText $a.CapabilityConnectors $a.ConnectorsReported $a.ConnectorsListed)
         }
@@ -9178,7 +9189,7 @@ $KpiInfo = @{
         Definition = 'Agents that were published at least once, so people can reach them.' }
     'Agents (not published)' = @{ Group = 'Estate'; Label = 'Agents never published'; Basis = 'of {Agents} agents'; Page = 'agents'
         Definition = 'Agents that were never published (drafts).' }
-    'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents; an agent that does not report one counts as without'; Page = 'agents'
+    'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents report one; an agent that does not report it is not counted as without one'; Page = 'agents'
         Definition = 'Agents that report a Microsoft Entra Agent ID, an identity of their own that Conditional Access and access reviews can see. A preview field: an agent that does not report it may still have one.' }
     'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
         Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
@@ -14601,13 +14612,13 @@ function Get-HtmlAgentBuild {
     if ($rows.Count -eq 0) { return '' }
     $columns = @('Agent', 'Environment', 'CreatedIn', 'Harness', 'Orchestration', 'Model', 'EntraAgentIdentity', 'Creator', 'Editors', 'Viewers', 'ToolOperations', 'Connectors')
     $view = @($rows | Select-Object -First 100 | Select-Object -Property $columns)
-    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
-    $byModel = Get-HtmlCallout -Kind info -Title 'Agents by model.' -Html "$(Format-Html (Get-AgentModelText $rows)). $withId of $($rows.Count) agents have an Entra Agent ID."
-    $none = @($columns | Where-Object { $c = $_; $c -notin @('Agent', 'Environment', 'EntraAgentIdentity') -and @($rows | Where-Object { [string]$_.$c -and [string]$_.$c -ne 'Not reported' }).Count -eq 0 })
+    $labels = @{ EntraAgentIdentity = 'Entra Agent ID' }
+    $byModel = Get-HtmlCallout -Kind info -Title 'Agents by model.' -Html "$(Format-Html (Get-AgentModelText $rows)). $(Format-Html (Get-AgentEntraText $rows))"
+    $none = @($columns | Where-Object { $c = $_; $c -notin @('Agent', 'Environment') -and @($rows | Where-Object { [string]$_.$c -and [string]$_.$c -ne 'Not reported' }).Count -eq 0 })
     $gap = ''
-    if ($none.Count -gt 0) { $gap = "<p class='small'>The inventory returned no value for $(Format-Html ((@($none | ForEach-Object { Get-ColumnLabel $_ })) -join ', ')) for any agent.</p>" }
-    $tbl = Get-HtmlRegister -Id 'agents-build' -Rows $view -Columns $columns -Labels @{ EntraAgentIdentity = 'Entra Agent ID' } -Noun 'agents' -SearchLabel 'Search agent details' -Limit 15
-    return "<div class='sechead'><h3>How each agent is built and shared</h3></div><p class='small'>Fields the inventory returns about each agent. Several are in preview, and a field the inventory does not return says Not reported; it is never worked out from another field. Entra Agent ID says only whether the agent has one. Editors and Viewers count the users and groups the agent is shared with. Tool operations and Connectors are the totals the inventory reports.</p>$byModel$tbl$gap"
+    if ($none.Count -gt 0) { $gap = "<p class='small'>The inventory returned no value for $(Format-Html ((@($none | ForEach-Object { if ($labels.ContainsKey($_)) { $labels[$_] } else { Get-ColumnLabel $_ } })) -join ', ')) for any agent.</p>" }
+    $tbl = Get-HtmlRegister -Id 'agents-build' -Rows $view -Columns $columns -Labels $labels -Noun 'agents' -SearchLabel 'Search agent details' -Limit 15
+    return "<div class='sechead'><h3>How each agent is built and shared</h3></div><p class='small'>Fields the inventory returns about each agent. Several are in preview, and a field the inventory does not return says Not reported; it is never worked out from another field. Entra Agent ID says only whether the agent reports one; an agent that does not may still have one. Editors and Viewers count the users and groups the agent is shared with. Tool operations and Connectors are the totals the inventory reports.</p>$byModel$tbl$gap"
 }
 
 function Get-HtmlPeople {
@@ -17487,8 +17498,7 @@ function Get-DocxAgent {
     [void]$sb.Append((Get-DocxText "Points per signal are listed in each Signals line (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium. $more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Sign-in', 'Published', 'Rating', 'Score') -DetailColumn 'Signals' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Score') -Size 17 -Caption 'Agent risk register' -Description 'Agents sorted by risk score; the signals behind each score are listed under each agent.'))
     [void]$sb.Append((Get-DocxHeading 'How the agents are built and shared' 2))
-    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
-    [void]$sb.Append((Get-DocxText "Fields the inventory returns about each agent; several are in preview, and a field the inventory does not return says Not reported. Agents by model: $(Get-AgentModelText $rows). $withId of $($rows.Count) agents have an Entra Agent ID. The first 25 are shown; the rest are in agent-risk-register.csv." -Style 'Small' -KeepNext))
+    [void]$sb.Append((Get-DocxText "Fields the inventory returns about each agent; several are in preview, and a field the inventory does not return says Not reported. Agents by model: $(Get-AgentModelText $rows). $(Get-AgentEntraText $rows) The first 25 are shown; the rest are in agent-risk-register.csv." -Style 'Small' -KeepNext))
     $build = @($rows | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Agent = $_.Agent; 'Created in' = $_.CreatedIn; Model = $_.Model; 'Entra Agent ID' = $_.EntraAgentIdentity; Creator = $_.Creator; Editors = $_.Editors; Viewers = $_.Viewers; 'Tool operations' = $_.ToolOperations; Connectors = $_.Connectors } })
     [void]$sb.Append((Get-DocxDataTable -Rows $build -Columns @('Agent', 'Created in', 'Model', 'Entra Agent ID', 'Creator', 'Editors', 'Viewers', 'Tool operations', 'Connectors') -MaxChars 40 -RightColumns @('Tool operations', 'Connectors') -Size 16 -Caption 'How the agents are built and shared' -Description 'Where each agent was created, its model, whether it has an Entra Agent ID, who created it, who it is shared with, and how many tool operations and connectors it uses.'))
     return $sb.ToString()
@@ -19000,14 +19010,13 @@ function Add-PptxAgentSlide {
             , @($_.Agent, $_.Environment, $_.Authentication, @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Signals)
         })
     $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.9, 1.15, 0.95, 0.65, 5.68) -Headers @('Agent', 'Environment', 'Sign-in', 'Rating', 'Score', 'Signals') -Rows $top -RowHeight 0.66 -Size 10.5 -Name 'Highest-risk agents' -Descr 'The five agents with the highest risk score and the signals behind each score.' -CellLines @(2, 2, 1, 1, 1, 3)
-    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
-    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Agents by model' -Paras (Get-PptxText "Agents by model: $(Get-AgentModelText $rows). $withId of $($rows.Count) agents have an Entra Agent ID." -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
+    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Agents by model' -Paras (Get-PptxText "Agents by model: $(Get-AgentModelText $rows). $(Get-AgentEntraText $rows)" -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
     $worst = if ($rows.Count -gt 0) { [string]$rows[0].Agent } else { '' }
     Add-PptxSlide -Title 'Agent risk register' -Shapes $shapes -Notes @(
         "We scored all $($rows.Count) agents from the signals we could see: sign-in, channels, sharing, tool credentials, autonomy, knowledge and ownership.",
         $(if ($worst) { "The riskiest right now is $worst. The signals column shows exactly why, so you can challenge any score." } else { '' }),
         'Compounding is the key idea. An agent with no sign-in on an open channel that also uses maker credentials is much worse than any one of those alone.',
-        'The line under the table counts the agents by model and says how many have an Entra Agent ID. Fields the inventory does not return are Not reported in the register; none is worked out from another field.'
+        'The line under the table counts the agents by model and says how many report an Entra Agent ID. Fields the inventory does not return are Not reported in the register; none is worked out from another field.'
     )
 }
 
