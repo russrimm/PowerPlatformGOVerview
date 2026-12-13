@@ -43,7 +43,11 @@ jobs:
         shell: pwsh
         run: .\tools\Test-ReadmeCoverage.ps1
 
-      - name: The check tables are current
+      - name: The README says what the appendix says about each file
+        shell: pwsh
+        run: .\tools\Test-ReadmeFiles.ps1
+
+      - name: The check tables, the glossary and the counts are current
         shell: pwsh
         run: .\tools\Export-CheckTable.ps1 -Check
 
