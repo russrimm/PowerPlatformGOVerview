@@ -151,7 +151,7 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   <details>
   <summary>Details</summary>
 
-  The first-run form asks for the script version, the PowerShell edition and operating system, the `Coverage:` and RESULT lines of the console, whether `-Redact` was used and a redacted `api-log.csv`. The pull request template asks which `tools/Test-*.ps1` were run on which edition and for an `api-log.csv` made with `-Redact`.
+  The first-run form asks for the script version, the PowerShell edition and operating system, the `ERROR`, `Try` and `Details` lines or the block from `RESULT` to the end of the console (it holds the Not verified groups), whether `-Redact` was used and a redacted `api-log.csv`. The pull request template asks which `tools/Test-*.ps1` were run on which edition and for an `api-log.csv` made with `-Redact`.
 
   </details>
 - **`docs/glossary.md` holds every term of the report's glossary, and a second test keeps the README's list of files true to the script.**
