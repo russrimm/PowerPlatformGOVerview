@@ -1234,6 +1234,22 @@ function Add-EnvFact {
     $script:EnvFacts[$k][$Name] = $Value
 }
 
+# What the BAP environment read returns beyond the Dataverse URL and the governance settings: description, creator, dates, release channel, key management and the earliest
+# backup. Only a field the response carries is stored, so a field it left out stays Not read in the Environments profile, and a source that was not read stays empty, not zero.
+function Add-BapEnvironmentFact {
+    param($Environment)
+    $id = [string](Get-Prop $Environment 'name' '')
+    if (-not $id) { return }
+    Add-EnvFact $id 'BapRead' $true
+    foreach ($f in @(
+            @('Description', 'properties.description'), @('CreatorName', 'properties.createdBy.displayName'), @('BapCreated', 'properties.createdTime'), @('BapModified', 'properties.lastModifiedTime')
+            @('ReleaseChannel', 'properties.updateCadence.id'), @('KeyManagedBy', 'properties.protectionStatus.keyManagedBy'), @('BapBackupsFrom', 'properties.retentionDetails.backupsAvailableFromDateTime')
+        )) {
+        $v = Get-Prop $Environment $f[1] $null
+        if ($null -ne $v -and "$v" -ne '') { Add-EnvFact $id $f[0] $v }
+    }
+}
+
 # CSV cells that start with = + - @ (or a control character) can run as formulas when opened in a spreadsheet.
 # Names of apps, flows and agents are chosen by makers, so every exported string cell is neutralized.
 function ConvertTo-SafeCsvCell {
@@ -1818,6 +1834,8 @@ function Merge-Environments {
             DataverseId = ''; Retention = ''; Cmk = $false; Vnet = $false; ProtectionLevel = ''; AzureRegion = ''
             CreatedById = ''; CreatedByType = ''; AdminMode = ''; Apps = 0; Flows = 0; Agents = 0; Sites = 0; InMgmtApi = $false
         }
+        $createdBy = Get-Prop $r 'properties.createdBy' ''
+        if ($createdBy -is [string] -and $createdBy) { Add-EnvFact $id 'CreatedByInventory' $createdBy }
     }
     foreach ($e in (Get-OkRows $Inv.EnvMgmt)) {
         $id = ([string]$e.id).ToLower()
@@ -1838,6 +1856,8 @@ function Merge-Environments {
         $m.Url = [string](Get-Prop $e 'url' '')
         $m.DataverseId = [string](Get-Prop $e 'dataverseId' '')
         $m.Retention = [string](Get-Prop $e 'retentionDetails.retentionPeriod' '')
+        $backupFrom = Get-Prop $e 'retentionDetails.availableFromDateTime' $null
+        if ($null -ne $backupFrom -and "$backupFrom" -ne '') { Add-EnvFact $id 'BackupsFrom' $backupFrom }
         $m.ProtectionLevel = [string](Get-Prop $e 'protectionLevel' '')
         $m.AzureRegion = [string](Get-Prop $e 'azureRegion' '')
         $m.CreatedById = [string](Get-Prop $e 'createdBy.id' '')
@@ -1855,6 +1875,7 @@ function Merge-Environments {
         $bid = ([string](Get-Prop $b 'name' '')).ToLower()
         $burl = [string](Get-Prop $b 'properties.linkedEnvironmentMetadata.instanceUrl' '')
         if ($bid -and $burl -and $map.ContainsKey($bid) -and -not $map[$bid].Url) { $map[$bid].Url = $burl; $viaBap++ }
+        if ($bid -and $map.ContainsKey($bid)) { Add-BapEnvironmentFact $b }
     }
     if ($viaBap -gt 0) { Add-Limitation 'Dataverse' "The environment management API did not return Dataverse URLs for this sign-in, so $viaBap URL(s) were read from the BAP environment list instead. Details that only the environment management API returns, such as the security group, stay unknown." }
     return $map
@@ -2371,6 +2392,7 @@ function Test-ManagedEnvironmentConfiguration {
         foreach ($x in @($list.Data)) {
             $k = ([string](Get-Prop $x 'name' '')).ToLower()
             $gc = Get-Prop $x 'properties.governanceConfiguration' $null
+            if ($k) { Add-BapEnvironmentFact $x }
             if ($k -and $null -ne $gc) { $cfg[$k] = $gc }
         }
     }
@@ -2387,6 +2409,7 @@ function Test-ManagedEnvironmentConfiguration {
         Step-LoopProgress $progress
         $d = Invoke-Api -Name "BAP: environment ($($e.Name))" -Uri "https://$BapApiHost/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$($e.Id)?api-version=$bapVersion" -Resource $BapResource
         if (-not $d.Ok) { $last = $d; continue }
+        Add-BapEnvironmentFact $d.Data
         $gc = Get-Prop $d.Data 'properties.governanceConfiguration' $null
         if ($null -ne $gc) { $cfg[$e.Id] = $gc }
     }
@@ -7812,6 +7835,72 @@ function Get-PeopleHowText {
     return [string]$Row.How
 }
 
+# ---- Environments v2: what an environment shows in the admin center beyond its risk signals. Every value comes from a read the review already made; a field the services did not return is
+# Not read, and a value is never worked out from another one.
+function Get-EnvFact {
+    param($Facts, [string]$Name)
+    if ($null -ne $Facts -and $Facts.ContainsKey($Name)) { return $Facts[$Name] }
+    return $null
+}
+
+# Who created the environment: the name the owner lookup has for the creator's ID, else the name the BAP read returned, else the ID itself, else Not read.
+function Get-EnvCreatorText {
+    param($Env, $Facts)
+    $id = [string]$Env.CreatedById
+    if (-not $id) { $id = [string](Get-EnvFact $Facts 'CreatedByInventory') }
+    if ($id -and $script:OwnerNames.ContainsKey($id.ToLower())) { return [string]$script:OwnerNames[$id.ToLower()] }
+    $name = [string](Get-EnvFact $Facts 'CreatorName')
+    if ($name) { return $name }
+    if ($id) { return $id }
+    return 'Not read'
+}
+
+function Get-EnvDateText {
+    param($Primary, $Fallback)
+    foreach ($v in @($Primary, $Fallback)) {
+        $t = Format-IsoDate $v
+        if ($t) { return $t }
+    }
+    return 'Not read'
+}
+
+# The purpose text the admin center shows. It is free text, so a run with -Redact does not carry it (a name in it could not be found and replaced), and long text is cut.
+function Get-EnvDescriptionText {
+    param($Facts)
+    $d = [string](Get-EnvFact $Facts 'Description')
+    $d = ($d -replace '\s+', ' ').Trim()
+    if (-not $d) { return 'Not read' }
+    if ($script:Redaction.Active) { return 'Hidden by -Redact' }
+    if ($d.Length -gt 300) { $d = $d.Substring(0, 297) + '...' }
+    return $d
+}
+
+# Who holds the keys: the BAP protection status first, then the customer-managed key the environment management read reported. Microsoft-managed is never assumed.
+function Get-EnvKeyManagementText {
+    param($Env, $Facts)
+    $by = [string](Get-EnvFact $Facts 'KeyManagedBy')
+    if ($by -ieq 'Microsoft') { return 'Microsoft-managed' }
+    if ($by -ieq 'Customer') { return 'Customer-managed' }
+    if ($by) { return $by }
+    if ($Env.Cmk) { return 'Customer-managed' }
+    return 'Not read'
+}
+
+# The name of the group that limits who can use the environment, when a Dataverse team of that Microsoft Entra group was read there. The environment reads return only the group's
+# ID and this review makes no directory call for the name, so a group with no such team stays Not read.
+function Get-EnvSecurityGroupNameText {
+    param($Env)
+    if (-not $Env.DataverseId) { return 'n/a' }
+    $gid = ([string]$Env.SecurityGroupId).ToLower()
+    if (-not $gid) { return 'No security group' }
+    $snap = $script:DvTeams[([string]$Env.Id).ToLower()]
+    if ($null -ne $snap) {
+        $t = @($snap.Teams | Where-Object { ($_.Type -eq 2 -or $_.Type -eq 3) -and $_.Name -and ([string]$_.GroupId).ToLower() -eq $gid } | Select-Object -First 1)
+        if ($t.Count -gt 0) { return [string]$t[0].Name }
+    }
+    return 'Not read'
+}
+
 function Get-EnvironmentProfile {
     $envs = @($script:EnvMap.Values)
     if ($envs.Count -eq 0) { return @() }
@@ -7866,6 +7955,10 @@ function Get-EnvironmentProfile {
             DataverseAudit = $(if ($null -ne $facts -and $facts.ContainsKey('DvAudit')) { & $onOff $facts['DvAudit'] } else { 'n/a' })
             SystemAdmins = $(if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $facts['SysAdmins'] } else { $null })
             RiskScore = $score; Rating = $rating; Flags = (($flags | ForEach-Object { $_.T }) -join '; '); EnvironmentId = $e.Id
+            Creator = (Get-EnvCreatorText $e $facts); Created = (Get-EnvDateText $e.CreatedAt (Get-EnvFact $facts 'BapCreated')); LastModified = (Get-EnvDateText $e.LastModifiedAt (Get-EnvFact $facts 'BapModified'))
+            Description = (Get-EnvDescriptionText $facts); ReleaseChannel = $(if (Get-EnvFact $facts 'ReleaseChannel') { [string](Get-EnvFact $facts 'ReleaseChannel') } else { 'Not read' })
+            KeyManagement = (Get-EnvKeyManagementText $e $facts); EarliestBackup = (Get-EnvDateText (Get-EnvFact $facts 'BackupsFrom') (Get-EnvFact $facts 'BapBackupsFrom'))
+            SecurityGroupName = (Get-EnvSecurityGroupNameText $e); CreditsAllocated = $(if ($null -ne (Get-EnvFact $facts 'CreditAllocated')) { Get-EnvFact $facts 'CreditAllocated' } else { 'Not read' })
         }
     }
     return @($rows | Sort-Object @{ Expression = 'RiskScore'; Descending = $true }, Environment)
@@ -8361,7 +8454,7 @@ $DriftTables = @(
 )
 
 # The columns of environment-profile.csv and agent-risk-register.csv. The exports and the in-memory copy of this run (used for drift) both use these lists, so they always match.
-$EnvProfileColumns = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'Apps', 'Flows', 'Agents', 'Sites', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'RiskScore', 'Rating', 'Flags', 'EnvironmentId')
+$EnvProfileColumns = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'Apps', 'Flows', 'Agents', 'Sites', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'RiskScore', 'Rating', 'Flags', 'EnvironmentId', 'Creator', 'Created', 'LastModified', 'Description', 'ReleaseChannel', 'KeyManagement', 'EarliestBackup', 'SecurityGroupName', 'CreditsAllocated')
 $AgentRiskColumns = @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'RiskScore', 'Rating', 'Signals', 'Credits30d', 'OwnerId', 'AgentId', 'EnvironmentId', 'CreatedIn', 'Harness', 'Orchestration', 'Model', 'EntraAgentIdentity', 'Creator', 'Editors', 'Viewers', 'ToolOperations', 'Connectors')
 
 # Environments and agents come from the CSV exports, matched on their ID. Config lists the columns that count as configuration.
@@ -11648,19 +11741,99 @@ function Get-HtmlEnvironments {
     param($M)
     $rows = @($M.EnvProfile)
     if ($rows.Count -eq 0) { return '' }
-    # A setting that could not be read says Not read; it is never drawn as "n/a / n/a". The slashes are joined with no-break spaces so a short combined value stays on one line.
-    $nb = [string][char]0xA0
+    # A setting or detail that could not be read is left blank in the row data, so the table says Not read in that cell (with the reason) and hides a column that is empty for nearly every row.
+    $unread = { param($v) $s = [string]$v; if ($s -eq 'Not read') { '' } else { $s } }
+    $unreadNa = { param($v) $s = [string]$v; if ($s -eq 'Not read' -or $s -eq 'n/a') { '' } else { $s } }
+    $related = Get-EnvironmentRelatedLink $M
+    # Three registers, because fifteen columns do not fit a page: the risk signals (the register this page always had), what each environment holds and audits, and who made it and how it is kept.
     $view = @($rows | ForEach-Object {
-            $ca = [string]$_.ConversationAudit; $da = [string]$_.DataverseAudit
-            $audit = if (($ca -eq 'n/a' -or -not $ca) -and ($da -eq 'n/a' -or -not $da)) { '' } else { "$(if ($ca -eq 'n/a' -or -not $ca) { 'Not read' } else { $ca })$nb/$nb$(if ($da -eq 'n/a' -or -not $da) { 'Not read' } else { $da })" }
             [pscustomobject]@{
                 Environment = $_.Environment; Type = $_.Type; Managed = $_.Managed; 'Security group' = $_.SecurityGroup
-                Assets = "$($_.Apps)$nb/$nb$($_.Flows)$nb/$nb$($_.Agents)$nb/$nb$($_.Sites)"; Audit = $audit
-                Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags
+                Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags; Related = $related[([string]$_.EnvironmentId).ToLower()]
             }
         })
-    $tbl = Get-HtmlRegister -Id 'environments-register' -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk', 'Flags') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Risk' -NotRead @{ Audit = 'The audit settings could not be read for this environment (no Dataverse access, or the setting was not returned).'; Admins = 'The System Administrator count could not be read for this environment.' }
-    return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>Every environment on one line with the signals that decide its risk: management, security group, audit, admin count, assets and agent exposure. Sorted by risk; select a column heading to re-sort. Assets shows apps / flows / agents / sites. Audit shows Copilot Studio conversation audit logging / Dataverse auditing (Not read when the environment could not be read). Admins counts interactive System Administrators.</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.</p></section>"
+    $tbl = Get-HtmlRegister -Id 'environments-register' -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Admins', 'Rating', 'Risk', 'Flags', 'Related') -HtmlColumns @('Related') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Risk' -NotRead @{ Admins = 'The System Administrator count could not be read for this environment.' }
+    $held = @($rows | ForEach-Object {
+            [pscustomobject]@{
+                Environment = $_.Environment; Type = $_.Type; Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites
+                'Conversation audit' = (& $unreadNa $_.ConversationAudit); 'Dataverse audit' = (& $unreadNa $_.DataverseAudit); CreditsAllocated = (& $unread $_.CreditsAllocated)
+            }
+        })
+    $auditWhy = 'The audit settings could not be read for this environment (no Dataverse access, or the setting was not returned).'
+    $heldTable = Get-HtmlRegister -Id 'environments-assets' -Rows $held -Columns @('Environment', 'Type', 'Apps', 'Flows', 'Agents', 'Sites', 'Conversation audit', 'Dataverse audit', 'CreditsAllocated') -Labels @{ CreditsAllocated = 'Copilot credits allocated' } -Limit 20 -Noun 'environments' -SearchLabel 'Search assets and audit' -NotRead @{ 'Conversation audit' = $auditWhy; 'Dataverse audit' = $auditWhy; CreditsAllocated = 'The Copilot credit entitlement of this environment was not read (the check covers environments with Dataverse and honors -MaxEntitlementEnvironments).' }
+    $detail = @($rows | ForEach-Object {
+            [pscustomobject]@{
+                Environment = $_.Environment; Type = $_.Type; Creator = (& $unread $_.Creator); Created = (& $unread $_.Created); LastModified = (& $unread $_.LastModified); Description = (& $unread $_.Description)
+                ReleaseChannel = (& $unread $_.ReleaseChannel); KeyManagement = (& $unread $_.KeyManagement); EarliestBackup = (& $unread $_.EarliestBackup); SecurityGroupName = (& $unread $_.SecurityGroupName)
+            }
+        })
+    $dateWhy = 'The environment reads the review made did not return this date for this environment.'
+    $why = @{
+        Creator = 'The creator was not returned for this environment.'; Created = $dateWhy; LastModified = $dateWhy
+        Description = 'The environment has no description, or the Business Application Platform environment read, which returns it, was not available for this environment.'
+        ReleaseChannel = 'The release channel comes from the Business Application Platform environment read, which was not available for this environment.'
+        KeyManagement = 'Who manages the encryption key comes from the Business Application Platform environment read, which was not available for this environment, and the environment management read reported no customer-managed key.'
+        EarliestBackup = 'The earliest backup comes from the environment management read, which did not return it for this environment (environments without Dataverse have none).'
+        SecurityGroupName = 'The name is shown only when a Dataverse team of the security group was read in this environment. The environment reads return the group ID, and this review makes no directory call for its name.'
+    }
+    $detailTable = Get-HtmlRegister -Id 'environments-details' -Rows $detail -Columns @('Environment', 'Type', 'Creator', 'Created', 'LastModified', 'Description', 'ReleaseChannel', 'KeyManagement', 'EarliestBackup', 'SecurityGroupName') -Labels @{ SecurityGroupName = 'Security group name'; ReleaseChannel = 'Release channel'; KeyManagement = 'Key management'; EarliestBackup = 'Earliest backup' } -WideColumns @('Description') -Limit 20 -Noun 'environments' -SearchLabel 'Search environment details' -NotRead $why
+    $lead = 'Every environment with the signals that decide its risk: management, security group, admin count and agent exposure. Sorted by risk; select a column heading to re-sort. Admins counts interactive System Administrators (Not read when the environment could not be read). Related links to the environment on the Data policies page and to open findings whose evidence names it.'
+    $heldLead = 'What each environment holds (apps, flows, agents and Power Pages sites), whether Copilot Studio conversation audit logging and Dataverse auditing are on (Not read when the environment could not be read) and the Copilot credits allocated to it.'
+    $detailLead = 'Who created each environment and when, what it is for, who holds its keys and the earliest backup the service holds. Each value comes from an environment read the review already made; a value no read returned says Not read, and the review fills none in from other fields.'
+    return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>$(Format-Html $lead)</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. Findings are matched to an environment by its name, so two environments with the same name show the same findings. The full profile is in environment-profile.csv.</p><div class='sechead'><h3>What each environment holds and audits</h3></div><p class='small'>$(Format-Html $heldLead)</p>$heldTable<div class='sechead'><h3>Who created each environment and how it is kept</h3></div><p class='small'>$(Format-Html $detailLead)</p>$detailTable</section>"
+}
+
+# The links in the Related column of the Environments register, one cell of markup for each environment ID (lower case): the environment's row on the Data policies page and the open
+# findings (Fail or Warning) whose evidence has an Environment column with its name, the Fail ones first: one link for each check number, three at most. Only the numbers and anchors the report
+# wrote are used, never tenant text, and the titles are encoded.
+function Get-EnvironmentRelatedLink {
+    param($M)
+    $anchor = @{}
+    if ($M.Policies) { foreach ($pe in @($M.Policies.Environments)) { if ($pe.Anchor -match '^polenv-\d+$') { $anchor[([string]$pe.Id).ToLower()] = [string]$pe.Anchor } } }
+    $byName = @{}
+    foreach ($f in @($script:Findings)) {
+        $st = [string]$f.Status
+        if (($st -ne 'Fail' -and $st -ne 'Warning') -or [string]$f.Key -notmatch '^F\d+$') { continue }
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($row in @($f.Evidence)) {
+            if ($null -eq $row -or $row -is [string] -or $row -is [ValueType]) { continue }
+            $p = $row.PSObject.Properties['Environment']
+            if ($null -eq $p -or $p.Value -isnot [string] -or -not $p.Value) { continue }
+            if (-not $seen.Add($p.Value)) { continue }
+            if (-not $byName.ContainsKey($p.Value)) { $byName[$p.Value] = New-Object System.Collections.ArrayList }
+            [void]$byName[$p.Value].Add($f)
+        }
+    }
+    $out = @{}
+    foreach ($e in @($M.EnvProfile)) {
+        $id = ([string]$e.EnvironmentId).ToLower()
+        $parts = New-Object System.Collections.ArrayList
+        if ($anchor.ContainsKey($id)) { [void]$parts.Add("<a href='#$($anchor[$id])'>Data policies</a>") }
+        $list = @()
+        if ($byName.ContainsKey([string]$e.Environment)) { $list = @($byName[[string]$e.Environment] | Sort-Object @{ Expression = { if ([string]$_.Status -eq 'Fail') { 0 } else { 1 } } }, @{ Expression = { [string]$_.Key } }) }
+        $links = New-Object System.Collections.ArrayList
+        $shownIds = New-Object 'System.Collections.Generic.HashSet[string]'
+        $skipped = 0
+        foreach ($f in $list) {
+            # One link for each check number (the first finding of the check), so the narrow column stays short; the title is read aloud only, as text and never as an attribute: a title can hold text from the tenant.
+            $fid = [string]$f.Id
+            if ($shownIds.Contains($fid)) { continue }
+            if ($links.Count -ge 3) { $skipped++; [void]$shownIds.Add($fid); continue }
+            [void]$shownIds.Add($fid)
+            $short = [string]$f.Title
+            if ($short.Length -gt 60) { $short = $short.Substring(0, 57) + '...' }
+            [void]$links.Add("<a href='#f-$($f.Key)'>$(Format-Html $fid)<span class='sr'> $(Format-Html $short)</span></a>")
+        }
+        if ($links.Count -gt 0) {
+            $label = 'Checks'
+            if ($links.Count -eq 1 -and $skipped -eq 0) { $label = 'Check' }
+            $more = ''
+            if ($skipped -gt 0) { $more = " <span class='small'>and $skipped more</span>" }
+            [void]$parts.Add("$label $($links -join ', ')$more")
+        }
+        if ($parts.Count -gt 0) { $out[$id] = $parts -join '<br>' }
+    }
+    return $out
 }
 
 # The Estate, People and access, and Spend and capacity pages are filled in by later stages. Until a page has a model it returns an empty string, so it has no navigation entry and no page.
@@ -13863,6 +14036,10 @@ function Get-DocxEnvironment {
     $more = if ($rows.Count -gt 40) { " Showing the 40 highest of $($rows.Count)." } else { '' }
     [void]$sb.Append((Get-DocxText "Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.$more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk') -DetailColumn 'Flags' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Admins', 'Risk') -Size 17 -Caption 'Environment profile' -Description 'Environments sorted by risk; the flags behind each rating are listed under each environment.'))
+    [void]$sb.Append((Get-DocxHeading 'Who created each environment and how it is kept' 2))
+    [void]$sb.Append((Get-DocxText 'Each value comes from an environment read the review already made; a value no read returned says Not read. The description, security group name and credits allocated are in environment-profile.csv.' -Style 'Small' -KeepNext))
+    $kept = @($rows | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; Creator = $_.Creator; Created = $_.Created; 'Last modified' = $_.LastModified; 'Release channel' = $_.ReleaseChannel; 'Key management' = $_.KeyManagement; 'Earliest backup' = $_.EarliestBackup } })
+    [void]$sb.Append((Get-DocxDataTable -Rows $kept -Columns @('Environment', 'Type', 'Creator', 'Created', 'Last modified', 'Release channel', 'Key management', 'Earliest backup') -MaxChars 40 -Size 16 -Caption 'Who created each environment and how it is kept' -Description 'For each environment, who created it and when, when it was last modified, its release channel, who manages its key and the earliest backup the service holds.'))
     return $sb.ToString()
 }
 
@@ -15110,12 +15287,15 @@ function Add-PptxEnvironmentSlide {
             $t = $script:OfficeTone[[string]$_.Rating]; if (-not $t) { $t = $script:OfficeTone['Info'] }
             , @($_.Environment, $_.Type, $_.Managed, "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)", @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Flags)
         })
-    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.1, 0.85, 1.7, 0.95, 0.6, 5.13) -Headers @('Environment', 'Type', 'Managed', 'Assets (apps / flows / agents / sites)', 'Rating', 'Risk', 'Flags') -Rows $top -RowHeight 0.72 -Size 10.5 -Name 'Highest-risk environments' -Descr 'The five environments with the highest risk score and the flags behind each score. Assets shows apps, flows, agents and sites.' -CellLines @(2, 1, 1, 1, 1, 1, 3)
+    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.1, 0.85, 1.7, 0.95, 0.6, 5.13) -Headers @('Environment', 'Type', 'Managed', 'Assets (apps / flows / agents / sites)', 'Rating', 'Risk', 'Flags') -Rows $top -RowHeight 0.66 -Size 10.5 -Name 'Highest-risk environments' -Descr 'The five environments with the highest risk score and the flags behind each score. Assets shows apps, flows, agents and sites.' -CellLines @(2, 1, 1, 1, 1, 1, 3)
     $managed = @($rows | Where-Object { $_.Managed -eq 'Yes' }).Count
+    $keys = @($rows | Group-Object { if ($_.KeyManagement) { [string]$_.KeyManagement } else { 'Not read' } } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | ForEach-Object { "$($_.Name): $($_.Count)" })
+    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Key management' -Paras (Get-PptxText ("Key management: $($keys -join '; '). The creator, dates, release channel and earliest backup of every environment are in environment-profile.csv.") -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
     Add-PptxSlide -Title 'Environment profile' -Shapes $shapes -Notes @(
         "There are $($rows.Count) environments, and $managed of them are managed.",
         'Environments are the boundary for security and for the lifecycle, so this table is where weak separation shows up first.',
-        'Managed Environments are a recommendation, not a mandate, so an unmanaged environment is flagged for you to decide, not marked as a failure.'
+        'Managed Environments are a recommendation, not a mandate, so an unmanaged environment is flagged for you to decide, not marked as a failure.',
+        'The line under the table counts who manages the encryption key. Not read means no environment read returned it; the review never assumes Microsoft-managed.'
     )
 }
 
@@ -15531,6 +15711,7 @@ $script:RedactionColumns = @(
     @{ Name = 'Group'; Kind = 'Group' }
     @{ Name = 'SecurityGroup'; Kind = 'SecurityGroup' }
     @{ Name = 'Security group'; Kind = 'SecurityGroup' }
+    @{ Name = 'SecurityGroupName'; Kind = 'SecurityGroup' }
     @{ Name = 'Team'; Kind = 'Team' }
     @{ Name = 'BusinessUnit'; Kind = 'BusinessUnit' }
     @{ Name = 'ParentBusinessUnit'; Kind = 'BusinessUnit' }
@@ -15789,6 +15970,9 @@ function Register-RedactionSource {
         [void](Add-RedactionValue ([string]$e.SecurityGroupId) 'SecurityGroup')
         [void](Add-RedactionValue ([string]$e.GroupId) 'Group')
         [void](Add-RedactionValue ([string]$e.CreatedById) 'User')
+        # The creator's name from the BAP read and the creator ID from the inventory (Environments profile).
+        $fx = $script:EnvFacts[([string]$e.Id).ToLower()]
+        if ($null -ne $fx) { foreach ($cn in @($fx['CreatorName'], $fx['CreatedByInventory'])) { if ($cn) { [void](Add-RedactionUser ([string]$cn)) } } }
     }
     foreach ($g in @($envs | ForEach-Object { [string]$_.Group } | Where-Object { $_ } | Sort-Object -Unique)) { [void](Add-RedactionValue $g 'Group') }
     # ---- inventory: groups, agents, apps, flows and Power Pages sites
