@@ -146,6 +146,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   It needs PowerShell 7. It parses `Invoke-PPCSReview.ps1` on PowerShell 7 and Windows PowerShell 5.1 and every script in `tools/`, runs the lint, `tools/Export-CheckTable.ps1 -Check` and every `tools/Test-*.ps1`, prints one summary table and exits with 1 when anything fails. `-Quick` runs only the documentation checks (a few seconds), `-Only` selects tests by name, `-SkipLint` leaves out the lint and `-WindowsPowerShell` also runs every test on Windows PowerShell 5.1.
 
   </details>
+- **`tools/New-SampleReport.ps1` writes a sample report for a made-up tenant, Contoso Energy, in which every page and file has data.**
+
+  <details>
+  <summary>Details</summary>
+
+  It needs PowerShell 7, no tenant and no network. It loads `Invoke-PPCSReview.ps1` the way the tests do, fixes the clock (2026-12-14 for the latest run, 30 days between runs, after the day the dates on the Summary were checked), fills the state of a run from made-up data and calls `Write-Report`, so every page and file is written by the same code as in a real run. The findings use the IDs and titles of `docs/check-reference.csv`. The Estate page reads a made-up inventory (about 650 apps, flows, agents and Power Pages sites with owners, dates, sharing and connectors, and an owner lookup that includes a guest, a service account, a disabled and a deleted account), the Spend and capacity page reads what the script's own collection steps (`Test-Capacity`, `Test-CreditControls`, `Get-CopilotCreditReport`, `Test-CopilotLicense` and `Test-CopilotSpendingPolicy`) make of made-up answers from a mock network, and People and access reads the rows that the Entra and Dataverse checks hand over. Nothing is random (a seeded generator), so two runs on the same computer give the same files, `-Redact` checks the redaction against every page, and the tool fails when a file holds a path of the computer that generated it. It runs in one to two minutes. `docs/sample-report/README.md` describes it.
+
+  </details>
 - **Issue forms for a first-run problem and for a bug, and a pull request template that asks how the change was tested.**
 
   <details>
