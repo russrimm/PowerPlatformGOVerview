@@ -11185,13 +11185,71 @@ nav.top .navflat .links{flex:1 1 auto}
 .fixlist+.small{margin-top:var(--s-3)}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
 @media print{
-html.js .rpage{display:block!important}nav.pager{display:none!important}
-nav.top,.skip,.filters,.regbar,button.more,.tool,a.perma{display:none!important}
-html{font-size:87.5%}
-body{background:#fff;color:#000;font-size:10.5pt}.hero{background:#0b2a4a!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-section.panel{break-inside:auto}.acard,.rcol{break-inside:avoid}.finding{break-inside:auto}.f-top{break-after:avoid}
-table.data tr.xrow{display:table-row}table.data thead th{position:static}.tablewrap{overflow:visible}details.area>summary:before{display:none}
-*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+:root{--bg:#fff;--card:#fff;--ink:#000;--muted:#333;--line:#b9b9b9;--soft:#fff;--brand:#000;--focus:#000;--hero:#fff;--navh:0px;--fail:#a01a10;--warn:#7a3a00;--pass:#045c37;--na:#333;--na-line:#8a8a8a;--na-bg:#fff;--fail-bg:#fff;--warn-bg:#fff;--pass-bg:#fff;--fail-line:#a01a10;--warn-line:#7a3a00;--pass-line:#045c37;--fail-tint:#fff;--warn-tint:#fff;--high:#7a3a00;--med:#333;--low:#333;--crit:#fff;--crit-ink:#000;--s-3:8px;--s-4:10px;--s-5:12px;--s-6:14px;--s-7:18px;--s-8:24px}
+html{font-size:87.5%;scroll-behavior:auto}
+body{background:#fff;color:#000;font-size:var(--t-base);line-height:1.4}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.wrap,main.wrap{max-width:none;padding:0}
+.skip,nav.pager,.jsonly,.tools,.regq,button,dialog,.filters,.acts,.ticketbox,.jump,.hero .pill.cf,.avatar,.sr{display:none!important}
+nav.top{position:static;border:0;box-shadow:none;background:none}
+nav.top .navgroup,nav.top .links,.navmenu>summary{display:none!important}
+.navgroups{display:block;padding:0}.navside{margin:0;padding:0;border:0}.docs{display:block;font-size:var(--t-xs)}.docs .dlab{display:inline;margin-right:var(--s-2)}
+nav.top a.pg{display:inline;margin-right:var(--s-3);padding:0;border:0;font-weight:600;color:#000}nav.top a.pg:after{content:" (" attr(href) ")";font-weight:400}nav.top a.pg svg{display:none}
+body[data-print=page] nav.top,body[data-print=page] .hero{display:none!important}
+.hero{padding:0 0 var(--s-2);border-bottom:1.5pt solid #000;margin:0 0 var(--s-4);background:none;color:#000}
+.hero .wrap{display:block}
+.hero .sub,.hero .sub b,.hero .meta,.hero .meta b{color:#000}.hero .sub .kd{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal}
+.hero h1{margin:2pt 0;font-size:20pt;color:#000}
+.hero .tidx{display:inline}
+.hero .pill,.hero .pill.red{border:.5pt solid #000;background:none;color:#000}
+.hero .conf,.hero .conf.red{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal;margin:var(--s-2) 0 0;padding:3pt 6pt;border:.75pt solid #555;background:none;color:#000}
+.printid{display:block;margin:0 0 var(--s-3);padding:0 0 3pt;border-bottom:.75pt solid #777;font-size:var(--t-xs);color:#333}
+#pageStatus+.rpage .printid{display:none}
+body[data-print=page] #pageStatus+.rpage .printid{display:block}
+html.js .rpage,.rpage[hidden]{display:block!important;content-visibility:visible!important;break-before:page}
+#pageStatus+.rpage{break-before:auto}
+body[data-print=page] .rpage:not(.on){display:none!important}
+section.panel{margin:0 0 var(--s-4)}
+section.panel>h2{margin:0 0 var(--s-1);font-size:var(--t-lg)}
+.lead{max-width:none;margin:0 0 var(--s-3)}
+h3,.sechead{margin:var(--s-5) 0 var(--s-2)}
+h2,h3,h4,.lg-title,.sechead,.vkey{break-after:avoid}
+summary{list-style:none}summary::-webkit-details-marker{display:none}
+details.area>summary:before,details.marea>summary:before,details.fold>summary:before,details.pcard>summary:before{display:none}
+a{color:#000;text-decoration:none}
+.grid{gap:var(--s-3) var(--s-5)}.g2,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.vband{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:var(--s-4) var(--s-5);margin:var(--s-3) 0;padding:var(--s-3) 0}
+.vline{font-size:var(--t-lg)}
+.cols3{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}.cols3>.col+.col{padding:0 0 0 var(--s-4);border-left:1px solid var(--line);border-top:0}
+.road{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-5)}
+.folds{grid-template-columns:repeat(2,minmax(0,1fr))}.two{columns:2}
+.tiles{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}
+.f-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-1) var(--s-4)}.f-body.one{grid-template-columns:minmax(0,1fr)}
+.lgrow,.fixlist li,.door,.rcol,.acard,.callout,.note,.accnote,.empty,.mini,.tile,.band,.f-top,.dates li,.vband,.stack,.mbar,.legend,.box>h3,.f-body{break-inside:avoid}
+.lgrow{padding:var(--s-2) 0}.fixlist li{padding:var(--s-2) 0}
+.finding{margin:0 0 var(--s-2);padding-bottom:var(--s-1);border:.5pt solid #888;border-radius:0}
+.finding.st-Fail>.f-top,.finding.st-Warning>.f-top{background:none}
+.f-top{padding:var(--s-1) var(--s-2);border-bottom:.5pt solid #ccc;break-after:avoid}
+.finding>:not(.f-top){margin-left:var(--s-2);margin-right:var(--s-2)}
+.finding.flash{animation:none}
+.finding details{margin-top:var(--s-1)}
+.f-body p{margin:0 0 2pt}
+.chip{padding:0 4pt;border:.5pt solid #777}
+.sev-Critical,.r-Critical{border:1.25pt solid #000;color:#000;font-weight:800}
+.callout,.note,.accnote,.related,.disclaimer,.empty{border:.5pt solid #888;border-radius:0;padding:var(--s-1) var(--s-2)}
+.tablewrap{margin-top:var(--s-1);overflow:visible}
+table.data{font-size:var(--t-sm);line-height:1.3}
+table.data thead{display:table-header-group}
+table.data thead th{position:static;padding:2pt 4pt;border-bottom:1pt solid #000;background:none}
+table.data td{padding:2pt 4pt;border-bottom:.5pt solid #ccc;overflow-wrap:anywhere}
+table.data td:first-child,table.data th:first-child,table.data td.wide,table.data td.barcell{min-width:0;max-width:none}
+table.data tr{break-inside:avoid}
+table.data tr.xrow{display:table-row}
+table.data tbody tr:hover td{background:none}
+html.js table.sortable thead th:after{display:none}
+.finding table.data{font-size:var(--t-xs)}
+footer.page{width:auto;max-width:none;margin:var(--s-5) 0 0;padding:var(--s-3) 0 0;border-top:.5pt solid #777;break-inside:avoid}
+.aboutcard{margin:0}.aboutcard .about-body{gap:var(--s-2)}}
 '@
 }
 
@@ -11409,8 +11467,17 @@ var ad=$('#aboutDlg'),ab=$('#aboutBtn'),ac=$('#aboutClose');
 if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal();else ad.setAttribute('open','')});
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
 ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
-var pb=$('#printBtn');if(pb)pb.addEventListener('click',function(){window.print()});
-function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t);var c=$('.regcount',box);if(live&&c)live.textContent=c.textContent});regCount(t)}
+var pp=$('#printPageBtn'),pb=$('#printBtn');
+if(pp)pp.addEventListener('click',function(){printAs('page')});
+if(pb)pb.addEventListener('click',function(){printAs('all')});
+// A document that is one page (the executive overview, the drift report) has a single Print.
+if(!pages.length){if(pp)pp.hidden=true;if(pb)pb.textContent='Print'}
+function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
+// Keyboard: / goes to the search box of the page you are on (unless you are typing) and Escape clears a search box. Nothing else.
+function visibleSearch(){var all=$$('input[type=search]',curPage||document),i,s;for(i=0;i<all.length;i++){s=all[i];if(s.offsetParent!==null||(s.getClientRects&&s.getClientRects().length))return s}return null}
+document.addEventListener('keydown',function(e){var t=e.target,tag=t&&t.tagName,typing=!!t&&(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||t.isContentEditable);
+if(e.key==='/'&&!typing&&!e.ctrlKey&&!e.metaKey&&!e.altKey){var s=visibleSearch();if(s){e.preventDefault();s.focus();if(s.select)s.select()}return}
+if(e.key==='Escape'&&tag==='INPUT'&&t.type==='search'&&t.value){e.preventDefault();t.value='';t.dispatchEvent(new Event('input',{bubbles:true}))}});
 var nm=$('details.navmenu');
 if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
 $$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();markScrollers();window.addEventListener('resize',markScrollers);
@@ -12874,7 +12941,7 @@ function Write-Report {
         $sections = @($sections | Where-Object { $_.Html })
         [void]$sb.Append((Get-HtmlNav $m $sections))
         [void]$sb.Append("<main class='wrap' id='main' tabindex='-1'><div class='sr' id='pageStatus' role='status' aria-live='polite'></div>")
-        [void]$sb.Append((Get-HtmlPagedBody $sections))
+        [void]$sb.Append((Get-HtmlPagedBody $sections (Get-HtmlPrintId $m)))
         [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by GOVerview (Invoke-PPCSReview) v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
 
         $html = Join-Path $Dir 'report.html'
@@ -13010,7 +13077,7 @@ function Get-HtmlNavBar {
         $docLinks = (@($docs | ForEach-Object { "<a class='pg' href='$($_[0])' title='Opens another file in this folder'>$docIcon$(Format-Html $_[1])<span class='sr'> (opens another file)</span></a>" })) -join ''
         $docsHtml = "<div class='docs' role='group' aria-label='Related documents'><span class='dlab'>Related documents</span>$docLinks</div>"
     }
-    $tools = "<div class='tools'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printBtn'>Print</button></div>"
+    $tools = "<div class='tools jsonly'><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printPageBtn'>Print this page</button><button type='button' class='tool' id='printBtn'>Print everything</button></div>"
     $grouped = @($topics | Where-Object { @($_).Count -ge 3 -and [string]$_[2] })
     if ($grouped.Count -gt 0) {
         $groups = ''
@@ -13039,9 +13106,9 @@ function Get-HtmlNav {
     return (Get-HtmlNavBar $items)
 }
 
-# Wraps each section in its own page with Previous and Next links in the order of the navigation bar. The last page has no Next link.
+# Wraps each section in its own page with Previous and Next links in the order of the navigation bar. The last page has no Next link. -PrintId is the line that starts each page when it is printed.
 function Get-HtmlPagedBody {
-    param($Sections)
+    param($Sections, [string]$PrintId = '')
     $list = @($Sections)
     $sb = New-Object System.Text.StringBuilder
     for ($i = 0; $i -lt $list.Count; $i++) {
@@ -13049,7 +13116,7 @@ function Get-HtmlPagedBody {
         if ($i -gt 0) { $links += "<a class='pager-prev' rel='prev' href='#$($list[$i - 1].Id)'><span class='k'>Previous topic</span><span class='t'><span aria-hidden='true'>&larr; </span>$(Format-Html $list[$i - 1].Label)</span></a>" }
         if ($i -lt $list.Count - 1) { $links += "<a class='pager-next' rel='next' href='#$($list[$i + 1].Id)'><span class='k'>Next topic</span><span class='t'>$(Format-Html $list[$i + 1].Label)<span aria-hidden='true'> &rarr;</span></span></a>" }
         $pager = if ($links) { "<nav class='pager' aria-label='Previous and next topic'>$links</nav>" } else { '' }
-        [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$($list[$i].Html)$pager</div>")
+        [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$PrintId$($list[$i].Html)$pager</div>")
     }
     return $sb.ToString()
 }
