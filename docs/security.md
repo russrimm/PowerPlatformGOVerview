@@ -1,5 +1,22 @@
 # Security model
 
+## Is it safe to run this?
+
+A short answer for an administrator and their security team. The rest of this page is the evidence.
+
+| Question | Short answer |
+|---|---|
+| **What does it read?** | Configuration of your tenant, through Microsoft APIs, as the person who signs in: Power Platform (`api.powerplatform.com` and `api.bap.microsoft.com`), Microsoft Graph and the Dataverse URL of each environment. Every call is a read. A few read endpoints use POST because the service requires it: the inventory query, listing tenant settings, two Microsoft Graph lookups and, only when the older credit consumption call is refused, one Copilot Credit usage report request. |
+| **What does it never do?** | Create, change or delete anything in the tenant, install a module, ask for a password or a client secret (it has none), run a service or accept connections. |
+| **Where does it write?** | One folder: `-OutputPath`, or `PPCS-Review-<timestamp>` in the current directory. After Ctrl+C or an error that stops a run it adds `partial\` there, and after an error that is not a mistake in an input it writes `PPCS-error.log` (in that folder, or in the current folder). With `-RedactionMapPath` it writes the map file you name, outside the output folder. |
+| **Where are the tokens?** | In memory only. They are never written to a file, the API log or the console, and are sent only to the Microsoft hosts the run is set up for. |
+| **Which hosts does it contact?** | `login.microsoftonline.com`, `api.powerplatform.com`, `api.bap.microsoft.com`, `graph.microsoft.com` and your Dataverse URLs. With `-UseAdminModules`, the MSCommerce, MicrosoftTeams and Power Apps admin modules also contact their own Microsoft services. The report links to Microsoft Learn and two other sites but fetches nothing. |
+| **What access does it need?** | What the signed-in user can read: Power Platform Administrator for the Power Platform checks, Global Reader for the Microsoft Entra checks, and a role in each Dataverse environment (see [Access required](../README.md#access-required)). What it cannot read is reported as Not verified. Service principals are not supported. |
+| **What is sensitive afterwards?** | The run folder: names of users, environments, agents, apps and flows, owner accounts, and hosts that agents and flows call. Treat it as confidential and use `-Redact` for a copy that is safer to share. **The console and PowerShell transcripts are not redacted**: the console shows the account you signed in as, the tenant, your output folder, counts, times and the titles of the most urgent findings. |
+| **Can I trust the code?** | It is plain text, not code-signed, and no hash is published. Read it, or pin a commit you reviewed, before you run it in a production tenant, and download it from this repository only. |
+
+**What to tell your security team.** It runs on an administrator's workstation as that administrator, with delegated read permissions only. The default sign-in is a device code entered at `microsoft.com/devicelogin`, with the public Azure PowerShell client or your own app registration (`-ClientId`). Every call it makes is listed afterwards in `api-log.csv` (endpoint without its query string, status, request ID, error text). Activate the administrator role through PIM first, keep the output folder in a protected location and delete it when you no longer need it.
+
 This page describes how `Invoke-PPCSReview.ps1` handles sign-in, tenant data and the files it writes, what was reviewed, and what risk is left. It is a description of a review, not a guarantee: a review cannot prove that no risk remains. To report a problem, see [SECURITY.md](../SECURITY.md).
 
 ## What the script is
@@ -37,6 +54,8 @@ Everything goes into one folder: `-OutputPath`, or `PPCS-Review-<timestamp>` in 
 | `data-policies.csv`, `data-policy-connectors.csv`, `data-policy-rules.csv`, `data-policy-assignments.csv`, `environment-effective-policies.csv`, `data-policy-effective-connectors.csv` | The data behind the Data policies page: every data policy and advanced connector policy with who created and changed it, the connectors and rules in them (custom connector URL patterns and endpoint rules can name internal hosts), where each is assigned and the policies that apply to each environment | Policy, environment and environment group names, people, custom connector names and the hosts in URL patterns and endpoint rules |
 | `findings.csv`, `findings.json`, `findings-register.csv`, `evidence\*.csv`, `usage-*.csv`, `agent-risk-register.csv`, `environment-profile.csv`, `checklist-coverage.csv`, `accepted-risks.csv`, `drift-*.csv`, `run-summary.json` | The same data in machine-readable form | Same as above, plus owner display names and account IDs |
 | `owner-outreach.csv`, `workitems-azure-devops.csv`, `workitems-jira.csv` | Hand-off files | User principal names of owners |
+| `makers.csv`, `asset-register.csv`, `connector-usage.csv`, `privileged-access.csv`, `capacity.csv`, `credit-consumption.csv`, `licenses.csv`, `important-dates.csv`, `decisions.csv` | The data behind the Estate, People and access, Spend and capacity and Summary pages | Names and accounts of makers and privileged users (personal data), assets, environments, connectors, licenses and credit use |
+| `partial\` and `PPCS-error.log` | Only after Ctrl+C or an error: the API log and the findings so far, marked incomplete (`partial\`, redacted with `-Redact`), and the error with its call stack (`PPCS-error.log`, which goes through the same cleaning of tokens and signed addresses as the console) | Same as above |
 | `api-log.csv` | Every API call: endpoint path (no query string), status, request ID, error text | Environment and resource IDs in paths; error text from the service |
 | The redaction map (only with `-RedactionMapPath`, written **outside** the output folder) | Each pseudonym with the real value | It is the key to un-redact; keep it private |
 
@@ -74,6 +93,8 @@ See [Sharing a report safely](../README.md#sharing-a-report-safely) for the full
 
 ## What was reviewed
 
+**Historical record.** This section describes one review, of version 2.2.0 (the Git history had 77 revisions then, and it has more since). It does not claim that later versions were reviewed the same way, including the report pages, data files and console added after 2.2.0. To judge the version you run, read the code and run the tests (`tools\Test-Security.ps1` and the others, or all of them with `tools\Invoke-AllChecks.ps1`).
+
 Review of version 2.2.0 plus the changes in this pull request, by reading the code and running tests with made-up hostile data. It covered: sign-in and token handling; every `Invoke-WebRequest` and `Invoke-RestMethod` call and the hosts they reach; HTML, JavaScript and CSV output for injection from tenant text; query, command and path construction; file names and the output folder; redaction coverage; regular expressions applied to tenant text; the GitHub Actions workflow, tests and helper scripts; documentation instructions; the working tree and all 77 revisions of the Git history for secrets, tokens and personal data (none found); and the `.docx` and `.pptx` files (no macros, external links or personal metadata). The hostile-data tests run in CI (`tools\Test-Security.ps1`), and the generated pages were also loaded in Microsoft Edge to confirm that no script runs, that the Content-Security-Policy does not block the report's own script, and that paging, search, sorting and the Owner column still work.
 
 ## Residual risks and what is not verified
@@ -87,7 +108,7 @@ Review of version 2.2.0 plus the changes in this pull request, by reading the co
 - **Server-controlled waits.** A service that always answers `429` with a long `Retry-After` can slow a run (four retries per call, at most two minutes each).
 - **Outside-host check 8.6 is a heuristic.** Hosts are matched on whole domain labels against a list of Microsoft domains (commercial, US government and China clouds). Domains that Microsoft owns but anyone can host on, such as `azurewebsites.net`, `azure-api.net` and `azurefd.net`, still count as Microsoft, so a destination hosted there is not listed as outside. A Microsoft domain missing from the list is listed as outside, which is the safe direction.
 - **Supply chain.** The script is distributed as plain text from a Git repository without a signature. The one shared dependency is the public Azure PowerShell client ID used by default for device-code sign-in.
-- **Git history.** The sample report in `docs/sample-report` came from a real tenant and was redacted by hand. An earlier commit (`b8a15ed`) contains one agent name that resembles a customer name; it was removed from the current file, and the history was not rewritten.
+- **Git history.** The sample report that shipped up to version 2.2.x in `docs/sample-report` came from a real tenant and was redacted by hand. An earlier commit (`b8a15ed`) contains one agent name that resembles a customer name; it was removed from the current file, and the history was not rewritten. The sample that replaces it is generated from made-up data by `tools\New-SampleReport.ps1`.
 
 ## Tests
 
@@ -96,4 +117,5 @@ Review of version 2.2.0 plus the changes in this pull request, by reading the co
 .\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile   # also keep the generated pages so you can open them in a browser
 .\tools\Test-OfficeReports.ps1     # the Word report and the deck: hostile text, links, fields, relationships, -Redact (also scans inside the files)
 .\tools\Test-DataPolicyPage.ps1    # the Data policies page, its CSV files and Office sections: hostile text and URL patterns, CSP hashes, -Redact, large tenant
+.\tools\Invoke-AllChecks.ps1       # everything in CONTRIBUTING.md at once: parses, lint, the check tables and every tools\Test-*.ps1 (PowerShell 7)
 ```

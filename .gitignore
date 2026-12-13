@@ -6,3 +6,5 @@ PPCS-error.log
 # Files the README tells you to create next to the script: accepted risks (owner names, reasons) and the redaction map (the real names behind the pseudonyms).
 /exceptions*.csv
 /redaction-map*.csv
+# The work folder of tools/New-SampleReport.ps1 (it deletes the folder at the end; this only matters when a run was stopped).
+/docs/sample-report.work/

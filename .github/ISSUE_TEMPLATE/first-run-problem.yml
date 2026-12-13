@@ -1,0 +1,93 @@
+name: First run problem
+description: The first run stopped, said NOT RELIABLE or FAILED, or the report is empty or missing data.
+title: "First run: "
+labels:
+  - first-run
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Please look at [Troubleshooting](https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/troubleshooting.md) first: it starts with a decision tree for the usual first-run failures (no internet or a proxy, the wrong tenant, a missing or not activated role, an empty inventory, Not verified findings).
+
+        **Do not paste tenant data, tokens, passwords, SAS URLs or customer names.** The console holds counts, times and the script's own words, plus the account you signed in as and your output folder. Replace those two if you do not want to share them. Report a security problem privately, as [SECURITY.md](https://github.com/russrimm/PowerPlatformGOVerview/blob/main/SECURITY.md) says.
+  - type: input
+    id: version
+    attributes:
+      label: Script version
+      description: The first line the console printed (`Invoke-PPCSReview 2.3.0 - read-only review ...`). It is also at the top of `report.html` and in `run-summary.json` (`ScriptVersion`).
+      placeholder: "2.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: PowerShell edition
+      description: Run `$PSVersionTable.PSEdition` and `$PSVersionTable.PSVersion` to check.
+      options:
+        - PowerShell 7 (pwsh)
+        - Windows PowerShell 5.1
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Windows 11 23H2, macOS 14, Ubuntu 24.04
+    validations:
+      required: true
+  - type: dropdown
+    id: what
+    attributes:
+      label: What happened
+      options:
+        - The script stopped with ERROR
+        - The result says NOT RELIABLE
+        - The result says FAILED
+        - The result says INCOMPLETE
+        - The sign-in did not work
+        - The report is empty or has Not verified findings I cannot explain
+        - The run was slow or looked stuck
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: The command you ran
+      description: Parameters only. Replace your tenant, paths and IDs with placeholders.
+      placeholder: ".\\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -Profile Quick"
+    validations:
+      required: true
+  - type: textarea
+    id: console
+    attributes:
+      label: Console output
+      description: The `ERROR`, `Try` and `Details` lines, or the block from `RESULT` to the end (it holds the Not verified groups). Read it before you paste it.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: redact
+    attributes:
+      label: Did you run with -Redact?
+      description: Run again with `-Redact` if you want to attach files. `-Redact` replaces names, accounts, IDs and URLs in every file it writes.
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: apilog
+    attributes:
+      label: Redacted api-log.csv (only the rows around the failure)
+      description: From the output folder of a run with `-Redact` (`partial\` when the run stopped). Paste the failing rows, not the whole file, and read them first, because the file still names API paths and error text.
+      render: text
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed tenant data, tokens, passwords and customer names from everything above.
+          required: true
+        - label: I looked at docs/troubleshooting.md.
