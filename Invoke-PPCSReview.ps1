@@ -16024,8 +16024,23 @@ function Get-HtmlExecutive {
 
 # ---- tenant configuration drift
 # "Got worse" and "New problem" are drift; the Coverage kind lists changes in what could be verified, which are not.
+
+# The one sentence of the drift report: did the tenant get worse, improve, change or stay as it was since the previous run, said from the counts the report shows. Level picks the color of the
+# lead word in the verdict band (critical red, high amber, low green, moderate and none slate); the word is always written, so color is never the only signal.
+function Get-DriftVerdict {
+    param([int]$Worse, [int]$Better, [int]$Config, [string]$Since)
+    $was = if ($Better -eq 1) { 'was' } else { 'were' }
+    if ($Worse -gt 0 -and $Better -gt 0) { $text = "Mixed: $(Get-PluralText $Worse 'control') got worse and $Better improved or $was resolved since $Since."; $level = 'high' }
+    elseif ($Worse -gt 0) { $text = "Getting worse: $(Get-PluralText $Worse 'control') got worse since $Since."; $level = 'critical' }
+    elseif ($Better -gt 0) { $text = "Improving: $(Get-PluralText $Better 'control') improved or $was resolved since $Since, and none got worse."; $level = 'low' }
+    elseif ($Config -gt 0) { $text = "Changed: $(Get-PluralText $Config 'tenant configuration change') since $Since, and no control got better or worse."; $level = 'moderate' }
+    else { $text = "No drift: no control and no tenant configuration changed since $Since."; $level = 'none' }
+    if ($Config -gt 0 -and ($Worse -gt 0 -or $Better -gt 0)) { $text = $text.TrimEnd('.') + "; $(Get-PluralText $Config 'tenant configuration change') also showed up." }
+    return [pscustomobject]@{ Text = $text; Level = $level; Rated = $true; Label = $text.Substring(0, $text.IndexOf(':')) }
+}
+
 function Get-HtmlDriftGlance {
-    param($D)
+    param($D, $M)
     $cur = $D.Current
     $prev = $D.Previous
     $first = $D.First
@@ -16038,25 +16053,32 @@ function Get-HtmlDriftGlance {
     $envE = @($latest | Where-Object { $_.Kind -eq 'Environment' })
     $agE = @($latest | Where-Object { $_.Kind -eq 'Agent' })
     $count = { param($list, $what) @($list | Where-Object { $_.Change -eq $what }).Count }
-    $tiles = New-Object System.Collections.ArrayList
     $scoreNow = if ($null -ne $cur.Score) { "$($cur.Score)%" } else { 'n/a' }
-    [void]$tiles.Add(@($scoreNow, 'Maturity score', 'neutral', (Format-Delta $prev.Score $cur.Score 'up' ' points')))
-    [void]$tiles.Add(@($cur.Fix.UrgentOrHigh, 'Urgent and high-risk fixes', $(if ($cur.Fix.UrgentOrHigh -gt $prev.Fix.UrgentOrHigh) { 'bad' } elseif ($cur.Fix.UrgentOrHigh -lt $prev.Fix.UrgentOrHigh) { 'good' } else { 'neutral' }), (Format-Delta $prev.Fix.UrgentOrHigh $cur.Fix.UrgentOrHigh 'down')))
-    [void]$tiles.Add(@($worse, 'Controls that got worse', $(if ($worse -gt 0) { 'bad' } else { 'good' }), ''))
-    [void]$tiles.Add(@($better, 'Controls improved or resolved', $(if ($better -gt 0) { 'good' } else { 'neutral' }), ''))
-    [void]$tiles.Add(@($cfg, 'Tenant configuration changes', $(if ($cfg -gt 0) { 'warn' } else { 'good' }), ''))
-    [void]$tiles.Add(@("$(& $count $envE 'Added') / $(& $count $envE 'Removed') / $(& $count $envE 'Changed')", 'Environments added / removed / changed', $(if ($envE.Count -gt 0) { 'warn' } else { 'good' }), ''))
-    [void]$tiles.Add(@("$(& $count $agE 'Added') / $(& $count $agE 'Removed') / $(& $count $agE 'Changed')", 'Agents added / removed / changed', $(if ($agE.Count -gt 0) { 'warn' } else { 'good' }), ''))
-    $tileHtml = "<div class='tiles' aria-label='Changes since the previous run'>" + ((@($tiles | ForEach-Object { Format-Tile -ValueHtml (Format-Html $_[0]) -LabelHtml (Format-Html $_[1]) -Class $_[2] -ExtraHtml $_[3] })) -join '') + '</div>'
+    $sinceDate = Format-RunDate $prev.When -DateOnly
+    $moved = { param($Before, $Now, $Good, $Unit) $d = Format-Delta $Before $Now $Good $Unit; if ($d) { " $d$(Format-Html " since $sinceDate")" } else { '' } }
+    $fixState = if ($cur.Fix.UrgentOrHigh -gt $prev.Fix.UrgentOrHigh) { 'Needs action' } elseif ($cur.Fix.UrgentOrHigh -lt $prev.Fix.UrgentOrHigh) { 'OK' } else { '' }
+    $rows = @(
+        @{ Label = 'Maturity score'; Value = $scoreNow; BasisHtml = "$(Format-Html 'Share of tested controls fully met.')$(& $moved $prev.Score $cur.Score 'up' ' points')"; Href = '#trend' }
+        @{ Label = 'Urgent and high-risk fixes'; Value = "$($cur.Fix.UrgentOrHigh)"; BasisHtml = "$(Format-Html 'Critical and High severity gaps.')$(& $moved $prev.Fix.UrgentOrHigh $cur.Fix.UrgentOrHigh 'down' '')"; State = $fixState; Href = '#trend' }
+        @{ Label = 'Controls that got worse'; Value = "$worse"; Basis = 'Includes a control that moved from Info or Not verified into Warning or Fail.'; State = $(if ($worse -gt 0) { 'Needs action' } else { 'OK' }); Href = '#controls' }
+        @{ Label = 'Controls improved or resolved'; Value = "$better"; Basis = 'Controls that improved or are no longer a gap.'; State = $(if ($better -gt 0) { 'OK' } else { '' }); Href = '#controls' }
+        @{ Label = 'Tenant configuration changes'; Value = "$cfg"; Basis = 'Settings, data policies, admin role members, Conditional Access policies, environment groups and environment settings.'; State = $(if ($cfg -gt 0) { 'Watch' } else { 'OK' }); Href = '#config' }
+        @{ Label = 'Environments added / removed / changed'; Value = "$(& $count $envE 'Added') / $(& $count $envE 'Removed') / $(& $count $envE 'Changed')"; Basis = 'Compared on the environment ID.'; State = $(if ($envE.Count -gt 0) { 'Watch' } else { 'OK' }); Href = '#environments' }
+        @{ Label = 'Agents added / removed / changed'; Value = "$(& $count $agE 'Added') / $(& $count $agE 'Removed') / $(& $count $agE 'Changed')"; Basis = 'Compared on the agent ID.'; State = $(if ($agE.Count -gt 0) { 'Watch' } else { 'OK' }); Href = '#agents' }
+    )
+    $numbers = Get-HtmlLedger -Groups @(@{ Title = ''; Rows = $rows })
     $net = ''
     if ($D.Used -gt 1) {
         $fs = if ($null -ne $first.Score) { "$($first.Score)%" } else { 'not rated' }
-        $net = "<p>Since the first run ($(Format-Html (Format-RunDate $first.When -DateOnly))): maturity $fs to $scoreNow, urgent and high-risk fixes $($first.Fix.UrgentOrHigh) to $($cur.Fix.UrgentOrHigh), recommended fixes $($first.Fix.Fixes) to $($cur.Fix.Fixes).</p>"
+        $net = "<p class='bnote'>Since the first run ($(Format-Html (Format-RunDate $first.When -DateOnly))): maturity $fs to $scoreNow, urgent and high-risk fixes $($first.Fix.UrgentOrHigh) to $($cur.Fix.UrgentOrHigh), recommended fixes $($first.Fix.Fixes) to $($cur.Fix.Fixes).</p>"
     }
     $range = "$(Get-PluralText $D.Used 'earlier run') from $(Format-RunDate $first.When -DateOnly) to $(Format-RunDate $prev.When -DateOnly)"
     $covHtml = ''
     if (@($D.CoverageNotes).Count -gt 0) { $covHtml = "<div class='note covnote' role='note'><b>Coverage:</b><ul>" + ((@($D.CoverageNotes | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul></div>' }
-    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The tiles compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$covHtml$tileHtml$net</section>"
+    # The band is the Summary's own: this sentence on the left, the maturity scale with its change since the previous run on the right. Its link to the accepted risks points into the full report.
+    $verdict = Get-DriftVerdict -Worse $worse -Better $better -Config $cfg -Since $sinceDate
+    $band = (Get-HtmlBriefVerdict $M $verdict (Get-RunTrustNote $M.Overall) $null -Key 'Since the previous run' -NoMeaning).Replace("href='#accepted'", "href='report.html#accepted'")
+    return "<section class='panel' id='glance'><h2>Drift at a glance</h2><p class='lead'>This run compared with $(Format-Html $range) of this tenant. The numbers compare it with the previous run ($(Format-Html (Format-RunDate $prev.When))). Drift means a control that got worse, a new problem, or a change in the tenant's configuration.</p>$covHtml$band$numbers$net</section>"
 }
 
 function Get-HtmlDriftTrend {
@@ -16066,7 +16088,7 @@ function Get-HtmlDriftTrend {
     $scores = @($runs | ForEach-Object { $_.Score })
     $scoreChart = Format-LineChartSvg -Values $scores -Labels $labels -Title 'Maturity score per run' -Max 100 -Unit '%'
     $fixChart = Format-FixChartSvg -Runs $runs
-    $legend = "<ul class='legend' style='display:flex;gap:16px;flex-wrap:wrap;margin-top:6px'><li><i class='i-fail'></i> Urgent</li><li><i class='i-warn'></i> High risk</li><li><i class='i-na'></i> Other fixes</li></ul>"
+    $legend = "<ul class='legend row'><li><i class='i-fail'></i> Urgent</li><li><i class='i-warn'></i> High risk</li><li><i class='i-na'></i> Other fixes</li></ul>"
     $rows = @($D.History | ForEach-Object {
             [pscustomobject]@{
                 Run = $_.Run; Script = $_.ScriptVersion; 'Maturity %' = $_.Maturity; 'Risk level' = $_.RiskLevel; Urgent = $_.UrgentFixes; 'High risk' = $_.HighRiskFixes; 'Recommended fixes' = $_.RecommendedFixes
@@ -16075,7 +16097,7 @@ function Get-HtmlDriftTrend {
         })
     [array]::Reverse($rows)
     $tbl = Format-HtmlTable -Rows $rows -Columns @('Run', 'Script', 'Maturity %', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Fail', 'Warning', 'Pass', 'Not verified', 'API calls ok %', 'Scope', 'This run') -ChipColumns @('Risk level') -Class 'st' -Limit 12 -MoreLabel 'runs'
-    return "<section class='panel' id='trend'><h2>Trend across $($runs.Count) runs</h2><p class='lead'>The statistics of each run side by side. Each run is read from its own folder: run-summary.json and findings.json. The same table is in drift-history.csv.</p><div class='twocol'><div><h3 style='margin-top:0'>Maturity score</h3>$scoreChart</div><div><h3 style='margin-top:0'>Recommended fixes</h3>$fixChart$legend</div></div><h3>Run history</h3>$tbl</section>"
+    return "<section class='panel' id='trend'><h2>Trend across $($runs.Count) runs</h2><p class='lead'>The statistics of each run side by side. Each run is read from its own folder: run-summary.json and findings.json. The same table is in drift-history.csv.</p><div class='twocol'><div><h3 class='first'>Maturity score</h3>$scoreChart</div><div><h3 class='first'>Recommended fixes</h3>$fixChart$legend</div></div><h3>Run history</h3>$tbl</section>"
 }
 
 function Get-HtmlDriftControl {
@@ -16224,7 +16246,7 @@ function Get-HtmlDriftNote {
 function Get-HtmlDrift {
     param($M)
     $d = $M.Drift
-    $sections = (Get-HtmlDriftGlance $d) + (Get-HtmlDriftTrend $d) + (Get-HtmlDriftControl $d) + (Get-HtmlDriftConfig $d) +
+    $sections = (Get-HtmlDocHead -M $M -Title 'Tenant configuration drift' -Current 'drift-report.html') + (Get-HtmlDriftGlance $d $M) + (Get-HtmlDriftTrend $d) + (Get-HtmlDriftControl $d) + (Get-HtmlDriftConfig $d) +
     (Get-HtmlDriftEntity -D $d -Kind 'Environment' -Id 'environments' -Heading 'Environment changes' -Lead 'Environments that were added, removed or changed since the previous run: type, management, security group, retention, state, audit settings, System Administrator count and risk rating. Better or worse follows the change in the environment risk score.') +
     (Get-HtmlDriftEntity -D $d -Kind 'Agent' -Id 'agents' -Heading 'Agent changes' -Lead 'Copilot Studio agents that were added, removed or changed since the previous run: name, environment, owner, authentication, channels, publishing and risk rating. Better or worse follows the change in the agent risk score.') +
     (Get-HtmlDriftRecurring $d) + (Get-HtmlDriftKpi $d) + (Get-HtmlDriftArea $d) + (Get-HtmlDriftHistory $d) + (Get-HtmlDriftNote $d)
