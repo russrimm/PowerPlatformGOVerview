@@ -186,3 +186,7 @@ jobs:
       - name: The Data policies page, its CSV files and its Word and PowerPoint sections behave as expected (Windows PowerShell 5.1)
         shell: powershell
         run: .\tools\Test-DataPolicyPage.ps1
+
+      - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ConsoleExperience.ps1
