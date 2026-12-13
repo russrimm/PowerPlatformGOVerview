@@ -10875,7 +10875,6 @@ nav.top .links{display:flex;flex-wrap:wrap;gap:2px var(--s-1);padding:var(--s-2)
 nav.top .links a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
 nav.top .links a:hover{background:var(--soft);color:var(--ink)}
 nav.top .links a.on{background:var(--soft);color:var(--brand)}
-nav.top a:focus-visible,nav.top button:focus-visible,.navmenu>summary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 .navside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-left:auto}
 .docs{display:flex;align-items:center;gap:var(--s-2)}
 .docs .dlab{display:none;font-size:var(--t-xs);color:var(--muted)}
@@ -11102,7 +11101,6 @@ nav.pager .t{font-size:var(--t-base);font-weight:650}
 nav.pager a.pager-next{margin-left:auto;align-items:flex-end;text-align:right;background:var(--brand);border-color:var(--brand);color:#fff}
 nav.pager a.pager-next:hover{background:var(--ink);border-color:var(--ink)}
 nav.pager a.pager-next .k{color:inherit;opacity:.85}
-nav.pager a:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 @media (prefers-color-scheme:dark){nav.pager a.pager-next,nav.pager a.pager-next:hover{color:#06182b}}
 @media (max-width:720px){nav.pager a{padding:var(--s-2) var(--s-3)}}
 .legend-line{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);margin:0 0 var(--s-5);padding:0;list-style:none;font-size:var(--t-xs);color:var(--muted)}.legend-line li{display:inline-flex;align-items:baseline;gap:.4em}
@@ -11183,7 +11181,50 @@ main:focus{outline:none}
 nav.top .navflat{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4)}
 nav.top .navflat .links{flex:1 1 auto}
 .fixlist+.small{margin-top:var(--s-3)}
+:where(a,button,input,select,textarea,summary,[tabindex]):focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+table.data th:focus-visible{outline-offset:-3px}
+html:not(.js) .tools{display:none}
+.printid{display:none}
+.ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:2px var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
+.ghost:hover{background:var(--soft);border-color:var(--line)}
+.acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s-1)}
+.fixlist .acts{margin-top:var(--s-1)}
+.ticketbox{display:block;width:100%;margin:var(--s-2) 0;padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-xs)/1.45 var(--font-mono)}
+.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:var(--s-1);font-weight:700}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
+@media (prefers-contrast:more){
+:root{--line:#6f7d8f;--muted:#27384a;--na-line:#566376;--fail-line:#b42318;--warn-line:#8f4300;--pass-line:#05683f}
+a{text-decoration-thickness:2px}
+.chip,.ctag,.ghost{border-width:2px}
+.finding,.callout,.note,.accnote,.related,.disclaimer,.empty,.filters input,.filters select,.regbar input{border-width:2px}
+table.data td{border-bottom-color:var(--muted)}
+.band .bseg{opacity:.8}}
+@media (prefers-contrast:more) and (prefers-color-scheme:dark){:root{--line:#8da2bb;--muted:#d6e2f0;--na-line:#a8b8cc;--fail-line:#ff9a90;--warn-line:#ffbc66;--pass-line:#6fdca0}}
+@media (forced-colors:active){
+:root{--focus:Highlight}
+.chip,.ctag,.fid,.pill{border:1px solid CanvasText}
+.chip.s-Accepted,.chip.partial{border-style:dashed}
+.chip.sev-Critical,.chip.r-Critical{border-width:3px;font-weight:800}
+.navgroup.on>a.gl{border-bottom:3px solid Highlight}
+.navpages a.on,nav.top .links a.on{border:2px solid Highlight;font-weight:700}
+.chipbtn,.tool,.ghost,button.more,button.pbtn{border:1px solid ButtonText}
+.chipbtn[aria-pressed=true],#policies button.pbtn[aria-pressed=true]{border:2px solid Highlight;font-weight:800;forced-color-adjust:none;background:Highlight;color:HighlightText}
+nav.pager a.pager-next{border:2px solid ButtonText;font-weight:700}
+.finding,.acard,.callout,.note,.accnote,.related,.disclaimer,.empty{border:1px solid CanvasText}
+.f-top{border-bottom:1px solid CanvasText}
+table.data thead th{border-bottom:2px solid CanvasText}
+table.data td{border-bottom:1px solid GrayText}
+.mbar,.stack,.barcell .bar,.band .bhatch{border:1px solid CanvasText}
+.mbar i,.barcell .bar i{forced-color-adjust:none;background:Highlight}
+.mbar.nr,.band .bhatch{border-style:dashed}
+.stack i{forced-color-adjust:none}.stack .u{background:CanvasText}.stack .h{background:Highlight}.stack .m{background:GrayText}.stack .l{background:ButtonFace;box-shadow:inset 0 0 0 1px CanvasText}
+.legend i{forced-color-adjust:none;border:1px solid CanvasText}.i-fail{background:CanvasText}.i-warn{background:Highlight}.i-mod,.i-na,.i-acc{background:GrayText}.i-pass{background:LinkText}.i-info{background:ButtonFace}
+.ring{forced-color-adjust:none;border:2px solid CanvasText;background:conic-gradient(Highlight calc(var(--p)*1%),Canvas 0)}.ring:before{background:Canvas}.ring span{color:CanvasText}
+.band svg{forced-color-adjust:none}.band .bs1{fill:CanvasText}.band .bs2{fill:GrayText}.band .bs3,.band .bs4{fill:Highlight}.band .bseg{opacity:1}.band .bmark{fill:Canvas;stroke:CanvasText;stroke-width:1.5}
+svg.chart{forced-color-adjust:none}svg.chart .ln{stroke:Highlight}svg.chart .pt{fill:Canvas;stroke:Highlight}svg.chart .pt.now{fill:Highlight}svg.chart .gl{stroke:GrayText}svg.chart text{fill:CanvasText}svg.chart .bu{fill:CanvasText}svg.chart .bh{fill:Highlight}svg.chart .bo{fill:GrayText}
+.ts:before,.stx:before,.chip:before{forced-color-adjust:auto}
+.ticketbox{border:1px solid CanvasText}}
+@page{margin:12mm 12mm 14mm;@bottom-left{content:"GOVerview report - Confidential";font:8pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:8pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}}
 @media print{
 :root{--bg:#fff;--card:#fff;--ink:#000;--muted:#333;--line:#b9b9b9;--soft:#fff;--brand:#000;--focus:#000;--hero:#fff;--navh:0px;--fail:#a01a10;--warn:#7a3a00;--pass:#045c37;--na:#333;--na-line:#8a8a8a;--na-bg:#fff;--fail-bg:#fff;--warn-bg:#fff;--pass-bg:#fff;--fail-line:#a01a10;--warn-line:#7a3a00;--pass-line:#045c37;--fail-tint:#fff;--warn-tint:#fff;--high:#7a3a00;--med:#333;--low:#333;--crit:#fff;--crit-ink:#000;--s-3:8px;--s-4:10px;--s-5:12px;--s-6:14px;--s-7:18px;--s-8:24px}
 html{font-size:87.5%;scroll-behavior:auto}
@@ -11431,12 +11472,24 @@ function applyFilters(){var filtered=state.status!=='all'||state.sev!=='all'||st
 $$('.finding').forEach(function(f){var ok=(state.status==='all'||f.getAttribute('data-status')===state.status)&&(state.sev==='all'||f.getAttribute('data-sev')===state.sev)&&(state.area==='all'||f.getAttribute('data-area')===state.area)&&(state.owner==='all'||f.getAttribute('data-owner')===state.owner)&&(!state.q||f.textContent.toLowerCase().indexOf(state.q)>=0);f.hidden=!ok});
 $$('details.area').forEach(function(d){var n=$$('.finding:not([hidden])',d).length;d.hidden=n===0;var c=$('.vis',d);if(c)c.textContent=n;if(filtered&&n>0)d.open=true});
 var el=$('#visCount');if(el)el.textContent=$$('.finding:not([hidden])').length+' of '+$$('.finding').length+' findings shown'}
-$$('.chipbtn[data-k]').forEach(function(b){b.addEventListener('click',function(){var k=b.getAttribute('data-k');state[k]=b.getAttribute('data-v');$$('.chipbtn[data-k="'+k+'"]').forEach(function(x){x.classList.toggle('on',x===b)});applyFilters()})});
+// The filter chips are toggle buttons: one is pressed in each group, and the group is named for a screen reader.
+function pressed(x,on){x.classList.toggle('on',on);x.setAttribute('aria-pressed',on?'true':'false')}
+$$('.chipbtn[data-k]').forEach(function(b){pressed(b,b.classList.contains('on'));b.addEventListener('click',function(){var k=b.getAttribute('data-k');state[k]=b.getAttribute('data-v');$$('.chipbtn[data-k="'+k+'"]').forEach(function(x){pressed(x,x===b)});applyFilters()})});
+$$('.filters>div').forEach(function(g){var l=$('label',g);if(l&&$('.chipbtn',g)){g.setAttribute('role','group');g.setAttribute('aria-label',l.textContent.trim())}});
+$$('.pcount,#visCount').forEach(function(c){c.setAttribute('role','status')});
 var q=$('#q');if(q)q.addEventListener('input',function(){state.q=q.value.toLowerCase().trim();applyFilters()});
 var af=$('#areaFilter');if(af)af.addEventListener('change',function(){state.area=af.value;applyFilters()});
 var ex=$('#expandAll');if(ex)ex.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=true})});
 var co=$('#collapseAll');if(co)co.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=false})});
-var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){x.classList.toggle('on',x.getAttribute('data-v')==='all')});applyFilters()});
+var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){pressed(x,x.getAttribute('data-v')==='all')});applyFilters()});
+// Copy feedback: the button text changes for 1.6 seconds (its width is kept, so nothing shifts) and the status region announces the result.
+var announceN=0;
+function say(t){if(live)live.textContent=t+((announceN++&1)?'\u00a0':'')}
+function flash(b,t){if(b._r){clearTimeout(b._r)}else{b._o=b.textContent;var w=b.getBoundingClientRect?b.getBoundingClientRect().width:0;if(w)b.style.minWidth=w+'px'}
+b.textContent=t;b._r=setTimeout(function(){b.textContent=b._o;b.style.minWidth='';b._r=0},1600)}
+function legacyCopy(text){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);return ok}
+function copyText(text,done,fail){var legacy=function(){var ok=false;try{ok=legacyCopy(text)}catch(x){}if(ok)done();else fail()};
+if(navigator.clipboard&&navigator.clipboard.writeText){try{navigator.clipboard.writeText(text).then(done,legacy)}catch(x){legacy()}}else legacy()}
 $$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var href=a.getAttribute('href'),url=location.href.split('#')[0]+href;if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();
 function unavailable(){location.hash=href;
 // Route before announcing; the queued hashchange sees the same page and will not replace this message.
@@ -11452,7 +11505,7 @@ var pg=el&&el.closest('.rpage');
 if(!pg){if(h&&!first)return;pg=pages[0];el=null}
 var changed=showPage(pg);
 if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
-if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}}
+if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}else if(changed&&!first)focusOn($('h2',pg))}
 window.addEventListener('hashchange',function(){route(false)});
 try{route(true)}catch(x){if(paged){paged=false;pages.forEach(function(p){p.removeAttribute('hidden')});document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
 // Print: every details element is opened and every limited table is shown in full while the page prints, and the state the reader had is restored afterwards. Print this page and Print everything
@@ -11812,7 +11865,7 @@ function Get-HtmlRegister {
     $table = Format-HtmlTable -Rows $items -Columns $Columns -Class $Class -Limit $Limit -BarColumn $BarColumn -ChipColumns $ChipColumns -WideColumns $WideColumns -MoreLabel $Noun -HtmlColumns $HtmlColumns -Labels $Labels -NotRead $NotRead -SortedBy $SortedBy
     $key = $Id -replace '[^A-Za-z0-9_-]', ''
     $search = if ($items.Count -gt 15) { "<input type='search' class='regq jsonly' id='$key-q' placeholder='$(Format-Html $SearchLabel)' aria-label='$(Format-Html $SearchLabel)' autocomplete='off'>" } else { '' }
-    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
+    return "<div class='register' id='$key' data-noun='$(Format-Html $Noun)'><div class='regbar'>$search<span class='regcount' id='$key-n' role='status'>$($items.Count) $(Format-Html $Noun)</span></div>$table</div>"
 }
 
 # ------------------------------------------------------------------ Why it is recommended
@@ -14131,7 +14184,6 @@ details.pcard .pname{font-weight:650;font-size:var(--t-base);overflow-wrap:anywh
 details.pcard .pbody{padding:2px var(--s-4) var(--s-4)}
 #policies .pplain{margin:var(--s-1) 0 var(--s-3);max-width:72ch}
 #policies dl.pset{display:grid;grid-template-columns:minmax(9.5rem,14rem) 1fr;gap:var(--s-1) var(--s-4);margin:var(--s-2) 0;font-size:var(--t-sm)}#policies dl.pset dt{color:var(--muted);font-weight:600}#policies dl.pset dd{margin:0;overflow-wrap:anywhere}
-#policies .tablewrap[role=region]:focus{outline:2px solid var(--brand);outline-offset:1px}
 #policies td.num,#policies th.num{text-align:right}
 #policies .plegend{margin:var(--s-2) 0 var(--s-3);font-size:var(--t-xs)}#policies .plegend a{font-weight:600;text-decoration:none}
 #policies .pcallouts{display:grid;gap:var(--s-2);margin:var(--s-4) 0 var(--s-1)}#policies .pcallouts .note{margin:0}
