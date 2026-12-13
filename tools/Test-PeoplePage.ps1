@@ -565,6 +565,79 @@ Assert-That (@($er.Cells | Where-Object { $_ -match '^[=+\-@\t\r]' -and $_ -notm
 $docxE = Get-OfficeXml (Join-Path $dirE 'report.docx'); $pptxE = Get-OfficeXml (Join-Path $dirE 'report.pptx')
 Assert-That ($docxE -match 'How the agents are built and shared' -and $docxE -match 'Who created each environment and how it is kept' -and $pptxE -match 'Agents by model' -and $pptxE -match 'Key management') 'The Word report and the deck carry the Agents and Environments additions.'
 
+# ---- 9: long team lists, tables that are cut, an Entra Agent ID that was not reported, and counts of one
+# 9a: a team list is as long as a maker makes it. The member counts are found without scanning the list for every team, and the rows are the ones the scan made.
+function Get-AccessTeamRowReference {
+    # The algorithm as it was before the speed-up: the member count of every team is looked up in the whole list, before its roles are looked at.
+    $out = New-Object System.Collections.ArrayList
+    foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {
+        $snap = $script:DvTeams[$k]
+        if (-not $snap.PrivRead) { continue }
+        $env = $script:EnvMap[$k]
+        if (-not $env) { $env = [pscustomobject]@{ Id = $k; Name = $k; Type = '' } }
+        foreach ($t in @($snap.Teams | Sort-Object Name, Id)) {
+            $members = Get-TeamMemberText $snap $t.Id
+            foreach ($role in @($t.Roles | Sort-Object)) {
+                if (-not (Get-AccessLevel $role)) { continue }
+                $kind = 'Team'
+                if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
+                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role ([string]$role) -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
+            }
+        }
+    }
+    return @($out)
+}
+function New-TeamObject {
+    param([string]$Id, [string]$Name, [int]$Type, [string[]]$Roles, $Count, [bool]$Capped)
+    [pscustomobject]@{ Id = $Id; Name = $Name; Type = $Type; IsDefault = $false; GroupId = ''; Roles = $Roles; MemberCount = $Count; MemberCountCapped = $Capped }
+}
+# Teams of every shape the rows depend on, or a plain list in which one team in $RoleEvery holds a role this page follows.
+function Add-TeamSnapshot {
+    param([int]$EnvNo, [int]$TeamCount, [int]$RoleEvery = 1, [switch]$Mixed)
+    $eid = ('e0000000-0000-4000-8000-{0:D12}' -f (5000 + $EnvNo))
+    $script:EnvMap[$eid] = [pscustomobject]@{ Id = $eid; Name = "Team Env $EnvNo"; Type = $(if ($EnvNo % 3 -eq 0) { 'Sandbox' } else { 'Production' }) }
+    $list = New-Object System.Collections.ArrayList
+    for ($i = 1; $i -le $TeamCount; $i++) {
+        $tid = ('{0:x8}-0000-4000-8000-{1:D12}' -f $EnvNo, $i)
+        if ($Mixed) {
+            # followed and unfollowed roles, roles out of order, no roles, groups, a count that was not read, a count that was cut, an upper-case ID
+            $roles = switch ($i % 7) { 0 { @('System Administrator', 'Basic User', 'Bot Transcript Viewer') } 1 { @('Environment Maker') } 2 { @('Basic User') } 3 { @() } 4 { @('System Customizer', 'Environment Maker') } 5 { @('Bot Contributor') } default { @('Delegate', 'System Administrator') } }
+            $count = $(if ($i % 11 -eq 0) { $null } else { $i * 3 })
+            $id2 = $(if ($i % 13 -eq 0) { $tid.ToUpper() } else { $tid })
+            [void]$list.Add((New-TeamObject $id2 "Team $(if ($i % 5 -eq 0) { 'b' } else { 'a' }) $i" ($i % 4) $roles $count ($i % 17 -eq 0)))
+        }
+        else {
+            [void]$list.Add((New-TeamObject $tid "Team $i" 0 $(if ($i % $RoleEvery -eq 0) { @('Environment Maker') } else { @('Basic User') }) $i ($i % 97 -eq 0)))
+        }
+    }
+    if ($Mixed) {
+        # an ID that two teams share (the first one gives the count) and a team with no ID
+        [void]$list.Add((New-TeamObject ('{0:x8}-0000-4000-8000-{1:D12}' -f $EnvNo, 1) 'Duplicate of one' 0 @('Environment Maker') 999 $false))
+        [void]$list.Add((New-TeamObject '' 'No ID' 0 @('System Administrator') 5 $false))
+    }
+    $script:DvTeams[$eid] = [pscustomobject]@{ EnvId = $eid; Read = $true; PrivRead = $true; HasMembershipType = $true; Teams = @($list); TeamsCapped = $false; AccessTeams = 0; AccessTeamsCapped = $false; CountsRead = $true; GuestState = 'Read'; GuestTeams = @{}; GuestsCapped = $false; Problems = @() }
+}
+Initialize-State
+foreach ($n in 1..3) { Add-TeamSnapshot $n 40 -Mixed }
+$script:DvTeams['e9999999-0000-4000-8000-000000000001'] = [pscustomobject]@{ EnvId = 'x'; Read = $false; PrivRead = $false; Teams = @((New-TeamObject 'aaaaaaaa-0000-4000-8000-000000000001' 'Never read' 0 @('System Administrator') 1 $false)) }
+$script:DvTeams['e8888888-0000-4000-8000-000000000001'] = [pscustomobject]@{ EnvId = 'y'; Read = $true; PrivRead = $true; Teams = @((New-TeamObject 'bbbbbbbb-0000-4000-8000-000000000001' 'Unknown environment' 2 @('Environment Maker') 4 $false)) }
+$teamRows = @(Get-AccessTeamRow)
+$teamRef = @(Get-AccessTeamRowReference)
+Assert-That ($teamRows.Count -gt 100 -and $teamRows.Count -eq $teamRef.Count -and (ConvertTo-Json -InputObject $teamRows -Depth 5 -Compress) -eq (ConvertTo-Json -InputObject $teamRef -Depth 5 -Compress)) "The team rows are exactly the rows the scan of the whole list made, for every shape of team (found $($teamRows.Count), expected $($teamRef.Count))."
+Assert-That (@($teamRows | Where-Object { $_.Principal -eq 'Never read' }).Count -eq 0 -and @($teamRows | Where-Object { $_.Principal -eq 'Unknown environment' -and $_.Env -eq 'e8888888-0000-4000-8000-000000000001' -and $_.Members -eq '4' }).Count -eq 1) 'A team list whose roles were not read gives no rows, and an environment the run does not know is named by its ID.'
+foreach ($tc in @(@{ Name = 'one environment with 1,500 teams that all hold a role'; Env = 1; Teams = 1500; Every = 1; Probe = 'Team 97'; Members = '97+' }, @{ Name = '10 environments with 500 teams each, one in ten holding a role'; Env = 10; Teams = 500; Every = 10; Probe = 'Team 100'; Members = '100' })) {
+    Initialize-State
+    foreach ($n in 1..$tc.Env) { Add-TeamSnapshot $n $tc.Teams $tc.Every }
+    $swT = [System.Diagnostics.Stopwatch]::StartNew()
+    $bigTeamRows = @(Get-AccessTeamRow)
+    $secT = $swT.Elapsed.TotalSeconds
+    $wantRows = [int]($tc.Env * [Math]::Ceiling($tc.Teams / $tc.Every))
+    $probe = @($bigTeamRows | Where-Object { $_.Principal -eq $tc.Probe })
+    Assert-That ($bigTeamRows.Count -eq $wantRows -and $probe.Count -ge 1 -and $probe[0].Members -eq $tc.Members) "The team rows of $($tc.Name) should be all there (found $($bigTeamRows.Count), expected $wantRows), with each member count and the cut ones marked."
+    Assert-That ($secT -lt 12) "The member counts of $($tc.Name) should be found in seconds, not by scanning the list for every team (took $([Math]::Round($secT, 1)) s)."
+}
+Initialize-State
+
 # ---- 8: a large tenant
 $rows = if ($Full) { 100000 } else { 20000 }
 Initialize-State

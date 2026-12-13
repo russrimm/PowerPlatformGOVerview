@@ -4903,13 +4903,19 @@ function Get-DataverseTeamMember {
 }
 
 # The member count of a team as text: the number (with + when the service cut the count at 5,000), or Not read.
+function Get-TeamMemberCountText {
+    param($Team)
+    if ($null -eq $Team -or $null -eq $Team.MemberCount) { return 'Not read' }
+    if ($Team.MemberCountCapped) { return "$($Team.MemberCount)+" }
+    return [string]$Team.MemberCount
+}
+
+# The member count of the team with this ID in a snapshot, as text. It scans the whole team list, so a caller that has many teams to look up builds its own index of the list instead (Get-AccessTeamRow).
 function Get-TeamMemberText {
     param($Snapshot, [string]$TeamId)
     if ($null -eq $Snapshot -or -not $TeamId) { return 'Not read' }
     $t = @($Snapshot.Teams | Where-Object { $_.Id -eq $TeamId.ToLower() }) | Select-Object -First 1
-    if ($null -eq $t -or $null -eq $t.MemberCount) { return 'Not read' }
-    if ($t.MemberCountCapped) { return "$($t.MemberCount)+" }
-    return [string]$t.MemberCount
+    return (Get-TeamMemberCountText $t)
 }
 
 # The enabled people who hold one of the given roles through a team (every member of every team that holds the role). Read says the roles of the
@@ -7412,7 +7418,9 @@ function Add-ApplicationUserAccess {
     }
 }
 
-# The teams that hold an admin, build or transcript role, from the shared team read. A team is one row for each role it holds, with its member count.
+# The teams that hold an admin, build or transcript role, from the shared team read. A team is one row for each role it holds, with its member count. The count comes from an index of
+# the snapshot (built once for each environment) and only for a team that holds a role this page follows: a team list can be long (a maker who owns a developer environment decides how
+# many teams it has), and a scan of the whole list for the count of every team takes the square of that number.
 function Get-AccessTeamRow {
     $out = New-Object System.Collections.ArrayList
     foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {
@@ -7420,13 +7428,26 @@ function Get-AccessTeamRow {
         if (-not $snap.PrivRead) { continue }
         $env = $script:EnvMap[$k]
         if (-not $env) { $env = [pscustomobject]@{ Id = $k; Name = $k; Type = '' } }
+        # The first team of each ID, which is the one a lookup by ID has always found.
+        $byId = @{}
+        foreach ($x in @($snap.Teams)) { $xid = [string]$x.Id; if ($xid -and -not $byId.ContainsKey($xid)) { $byId[$xid] = $x } }
         foreach ($t in @($snap.Teams | Sort-Object Name, Id)) {
-            $members = Get-TeamMemberText $snap $t.Id
-            foreach ($role in @($t.Roles | Sort-Object)) {
-                if (-not (Get-AccessLevel $role)) { continue }
-                $kind = 'Team'
-                if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
-                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role ([string]$role) -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
+            # The roles this page follows, in the order the register has always listed them (a team that holds one role needs no sort).
+            $roles = @($t.Roles)
+            if ($roles.Count -gt 1) { $roles = @($roles | Sort-Object) }
+            $held = $null
+            foreach ($role in $roles) {
+                $rn = [string]$role
+                $level = $script:AccessLevelOf[$rn]
+                if ($null -eq $level) { $level = Get-AccessLevel $rn; $script:AccessLevelOf[$rn] = $level }
+                if ($level) { if ($null -eq $held) { $held = New-Object System.Collections.ArrayList }; [void]$held.Add($rn) }
+            }
+            if ($null -eq $held) { continue }
+            $members = Get-TeamMemberCountText $byId[([string]$t.Id).ToLower()]
+            $kind = 'Team'
+            if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
+            foreach ($rn in $held) {
+                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role $rn -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
             }
         }
     }
