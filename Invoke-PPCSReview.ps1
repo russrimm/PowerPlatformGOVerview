@@ -7257,10 +7257,701 @@ function Get-EnvironmentProfile {
 # The models of the pages that later stages add (Estate, People and access, Spend and capacity) return $null until the page has data, and a page whose model is $null is
 # left out of the HTML report (no navigation entry), the Word report and the PowerPoint deck. Export-*File returns the names of the files it wrote, Get-*Summary the block
 # for run-summary.json, Get-*FileRow the rows of the appendix table "Files in this folder".
-function Get-EstateModel { return $null }
-function Export-EstateFile { param([string]$Dir, $Model) return @() }
-function Get-EstateSummary { param($Model) return $null }
-function Get-EstateFileRow { return @() }
+function Get-EstateModel {
+    if (-not $script:Inventory) { return $null }
+    $reason = if ($SkipEntra) { 'the review ran with -SkipEntra' } elseif ($AuthMethod -eq 'Token') { 'the review used -AuthMethod Token, which cannot call Microsoft Graph' } elseif ($script:OwnerLookupFailed) { 'the Microsoft Graph call that looks up owners failed, see api-log.csv' } else { 'the owner lookup did not run' }
+    $info = $script:OwnerInfo
+    $owners = [pscustomobject]@{ Ran = ([bool]$info.Ran -and -not $script:OwnerLookupFailed); Names = $script:OwnerNames; Upns = $script:OwnerUpns; State = $script:OwnerState; Checked = $info.Checked; Apps = $info.Apps; Reason = $reason }
+    $model = ConvertTo-EstateModel -Inventory $script:Inventory -EnvMap $script:EnvMap -Owners $owners -PolicyModel $script:PolicyModel -Usage $script:Usage -AgentCredits $script:AgentCredits -AppReach $script:AppReach -StaleAfter $StaleDays
+    # Makers is the one KPI this page adds: the distinct owners of at least one asset. It joins this run's drift snapshot only when apps, flows and agents were all read,
+    # because a count from part of the inventory would read as a change in the tenant.
+    if ($model -and $model.Makers.KpiReady) { $script:Kpi['Makers'] = $model.Makers.Total }
+    return $model
+}
+
+# Writes rows (arrays of text in the order of the columns) to a CSV file one line at a time, so 100,000 rows never sit in one string. The cells are quoted, formulas are
+# neutralized and -Redact is applied exactly as Write-PolicyCsv and Export-SafeCsv do. FreeText names the columns that can hold text a maker chose (they get the redaction,
+# which is remembered per value because the same environment and owner repeat on every row); NotRead names the columns where an empty cell says Not read. Plain names the
+# columns whose text the script wrote itself (fixed words, numbers and dates), which need no escaping: they are only quoted, and every other column is escaped, so a column
+# that is not listed anywhere is safe by default.
+function Write-EstateCsv {
+    param([string]$Path, [string[]]$Columns, $Rows, [string[]]$FreeText = @(), [string[]]$NotRead = @(), [string[]]$Plain = @())
+    $redact = [bool]$script:Redaction.Active
+    $nl = [Environment]::NewLine
+    $width = $Columns.Count
+    $isFree = New-Object 'bool[]' $width
+    $isPlain = New-Object 'bool[]' $width
+    $blank = New-Object 'string[]' $width
+    for ($i = 0; $i -lt $width; $i++) {
+        $isFree[$i] = [bool]($FreeText -contains $Columns[$i])
+        $isPlain[$i] = [bool]($Plain -contains $Columns[$i])
+        $blank[$i] = $(if ($NotRead -contains $Columns[$i]) { '"Not read"' } else { '""' })
+    }
+    # A cell that starts with one of these is read as a formula by a spreadsheet, so it gets a leading apostrophe; a quote is doubled. The operator tests the common cell
+    # without a method call, which is several times faster than IndexOf and Replace on every cell in PowerShell 7.
+    $formulaStart = "=+-@`t`r"
+    $needsEscape = '^[=+\-@\t\r]|"'
+    $memo = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+    $cells = New-Object 'string[]' $width
+    $writer = New-Object System.IO.StreamWriter($Path, $false, (New-Object System.Text.UTF8Encoding($true)), 65536)
+    try {
+        $writer.Write('"' + ($Columns -join '","') + '"' + $nl)
+        foreach ($row in $Rows) {
+            for ($i = 0; $i -lt $width; $i++) {
+                $v = $row[$i]
+                if (-not $v) { $cells[$i] = $blank[$i]; continue }
+                if (-not $isPlain[$i]) {
+                    if ($redact -and $isFree[$i]) {
+                        $hit = $null
+                        if ($memo.TryGetValue($v, [ref]$hit)) { $v = $hit } else { $plain = $v; $v = Protect-Text $v; $memo[$plain] = $v }
+                    }
+                    if ($v -match $needsEscape) {
+                        if ($formulaStart.IndexOf($v[0]) -ge 0) { $v = "'" + $v }
+                        $v = $v.Replace('"', '""')
+                    }
+                }
+                $cells[$i] = '"' + $v + '"'
+            }
+            $writer.WriteLine([string]::Join(',', $cells))
+        }
+    }
+    finally { $writer.Dispose() }
+}
+
+# Writes makers.csv, asset-register.csv (every asset) and connector-usage.csv and returns their names. Empty lists write no file. HTML-only runs write them too.
+function Export-EstateFile {
+    param([string]$Dir, $Model)
+    $script:EstateFiles = @()
+    if (-not $Model) { return @() }
+    $files = New-Object System.Collections.ArrayList
+    if ($Model.Assets.Total -gt 0) {
+        Write-EstateCsv -Path (Join-Path $Dir 'asset-register.csv') -Columns $Model.Assets.Column -Rows $Model.Assets.Rows -FreeText @('Name', 'Environment', 'Owner', 'CreatedBy', 'LastModifiedBy', 'AssetId', 'OwnerId', 'EnvironmentId') -NotRead @('Created', 'CreatedBy', 'LastChange', 'LastModifiedBy', 'SharedWith', 'Connectors') `
+            -Plain @('Type', 'Subtype', 'OwnerStatus', 'Created', 'LastChange', 'LastChangeBasis', 'SharedWith', 'Connectors', 'Flags')
+        [void]$files.Add('asset-register.csv')
+    }
+    if ($Model.Makers.Total -gt 0) {
+        $rows = New-Object 'System.Collections.Generic.List[string[]]'
+        foreach ($x in $Model.Makers.Rows) { [void]$rows.Add([string[]]@($x.Maker, $x.Status, [string]$x.Apps, [string]$x.Flows, [string]$x.Agents, [string]$x.Sites, [string]$x.Total, [string]$x.Environments, $x.LastChange, $x.MakerId)) }
+        Write-EstateCsv -Path (Join-Path $Dir 'makers.csv') -Columns @('Maker', 'Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'LastChange', 'MakerId') -Rows $rows -FreeText @('Maker', 'MakerId') -NotRead @('LastChange') -Plain @('Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'LastChange')
+        [void]$files.Add('makers.csv')
+    }
+    if ($Model.Connectors.Total -gt 0) {
+        $rows = New-Object 'System.Collections.Generic.List[string[]]'
+        foreach ($x in $Model.Connectors.Rows) { [void]$rows.Add([string[]]@($x.Connector, $x.ConnectorId, $x.Tier, $x.Publisher, $x.Release, [string]$x.Assets, [string]$x.Apps, [string]$x.Flows, [string]$x.Agents, [string]$x.Owners, [string]$x.Environments, $x.PolicyClass, $x.Notes)) }
+        Write-EstateCsv -Path (Join-Path $Dir 'connector-usage.csv') -Columns @('Connector', 'ConnectorId', 'Tier', 'Publisher', 'Release', 'Assets', 'Apps', 'Flows', 'Agents', 'Owners', 'Environments', 'DataPolicyClass', 'Notes') -Rows $rows -FreeText @('Connector', 'ConnectorId', 'Publisher') -NotRead @('Publisher', 'Release') -Plain @('Assets', 'Apps', 'Flows', 'Agents', 'Owners', 'Environments', 'DataPolicyClass', 'Notes')
+        [void]$files.Add('connector-usage.csv')
+    }
+    $script:EstateFiles = $files.ToArray()
+    return $files.ToArray()
+}
+
+# The block of run-summary.json: counts and read states only, never a name. A count of something that was not read is null here, never 0.
+function Get-EstateSummary {
+    param($Model)
+    if (-not $Model) { return $null }
+    $read = [ordered]@{}
+    foreach ($s in $Model.Inventory.Values) { $read[$s.Key] = $(if ($s.Ok) { 'Read' } else { 'Not read' }) }
+    $inventory = $Model.Inventory
+    $cn = $Model.Connectors
+    $tiers = ($cn.Read -and $cn.CatalogRead)
+    return [ordered]@{
+        Environments = $Model.Environments.Total; Makers = $Model.Makers.Total
+        Assets = [ordered]@{
+            Total = $Model.Assets.Total; Apps = $(if ($inventory['Apps'].Ok) { $Model.Assets.Apps }); Flows = $(if ($inventory['Flows'].Ok) { $Model.Assets.Flows })
+            Agents = $(if ($inventory['Agents'].Ok) { $Model.Assets.Agents }); Sites = $(if ($inventory['Sites'].Ok) { $Model.Assets.Sites }); WithFlags = $Model.Assets.Flagged; WithoutOwner = $Model.Assets.NoOwner
+        }
+        ConnectorsInUse = [ordered]@{
+            Total = $(if ($cn.Read) { $cn.Total }); Standard = $(if ($tiers) { $cn.Standard }); Premium = $(if ($tiers) { $cn.Premium }); Custom = $(if ($tiers) { $cn.Custom }); Deprecated = $(if ($tiers) { $cn.Deprecated })
+        }
+        InventoryRead = $read; OwnerLookup = $Model.Makers.Lookup; ConnectorCatalogRead = $cn.CatalogRead; DataPoliciesRead = $cn.PolicyRead
+        AssetsOnPage = @($Model.Assets.Html).Count; Files = @($script:EstateFiles)
+    }
+}
+
+# The row of the appendix table "Files in this folder" (name and purpose), once the files were written.
+function Get-EstateFileRow {
+    if (@($script:EstateFiles).Count -eq 0) { return @() }
+    return , @((@($script:EstateFiles) -join ', '), 'The data behind the Estate page: every maker with what they own, every app, flow, agent and Power Pages site with its owner, dates, sharing, connectors and flags (the page lists the first 500), and every connector in use with its tier, data policy class and the assets, owners and environments that use it.')
+}
+
+# Names the Estate files hold that the rest of the run does not register for -Redact (the pattern of Register-PolicyRedaction): the accounts that created or last changed an
+# asset, and a connector that is not in the connector catalog, because its name is chosen by a maker. Owners, assets and environments are registered from the inventory.
+function Register-EstateRedaction {
+    $inv = $script:Inventory
+    if (-not $inv) { return }
+    $catalog = Get-EstateCatalog (Get-Prop $inv 'Connectors')
+    $ctl = $script:PolicyCtlRegex
+    # The page and the files show a name without its control characters, which is not the text the rest of the run registered, so that text is registered too, with the same pseudonym.
+    $clean = {
+        param([string]$raw, [string]$kind)
+        if ($raw.Length -lt 3 -or -not $ctl.IsMatch($raw)) { return }
+        $first = if ($kind -eq 'User') { Add-RedactionUser $raw } else { Add-RedactionValue $raw $kind }
+        $text = ConvertTo-PolicyText $raw 0
+        if ($null -eq $first -or $text.Length -lt 3) { return }
+        if ($kind -eq 'User') { [void](Add-RedactionUser $text $first.Number) } else { [void](Add-RedactionValue $text $kind $first.Number) }
+    }
+    $people = New-Object 'System.Collections.Generic.HashSet[string]'
+    $custom = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($spec in @(@('Apps', 'App'), @('Flows', 'Flow'), @('Agents', 'Agent'), @('Sites', 'Site'))) {
+        foreach ($r in @(Get-OkRows (Get-Prop $inv $spec[0]))) {
+            $p = $r.properties
+            if ($null -eq $p) { continue }
+            & $clean ([string]$p.displayName) $spec[1]
+            foreach ($who in @($p.createdBy, $p.lastModifiedBy)) { $s = [string]$who; if ($s) { [void]$people.Add($s) } }
+            if ($catalog.PSBase.Count -eq 0 -or $null -eq $p.powerPlatformConnectors) { continue }
+            foreach ($c in $p.powerPlatformConnectors) {
+                $id = ([string]$c.connectorId).Trim()
+                if (-not $id) { continue }
+                $k = $id.ToLowerInvariant()
+                $slash = $k.LastIndexOf('/')
+                if ($slash -ge 0) { $k = $k.Substring($slash + 1) }
+                if (-not $catalog.ContainsKey($k)) { [void]$custom.Add($id); [void]$custom.Add($k) }
+            }
+        }
+    }
+    foreach ($e in @($script:EnvMap.Values)) { & $clean ([string]$e.Name) 'Environment' }
+    foreach ($n in @($script:OwnerNames.Values)) { & $clean ([string]$n) 'User' }
+    foreach ($s in @($people | Sort-Object)) { [void](Add-RedactionValue $s 'User') }
+    foreach ($s in @($custom | Sort-Object)) { [void](Add-RedactionValue $s 'Item') }
+}
+
+# What the Estate page is built from: the inventory this run already downloaded (apps, flows, agents, Power Pages sites and the connector catalog), the owner lookup and
+# the data policy model. It makes no call, adds no finding and changes no score. One model feeds the HTML page, the CSV files, the Word report and the PowerPoint deck, so a
+# number is never computed twice (the same pattern as ConvertTo-PolicyModel). The asset register can hold 100,000 rows, so an asset is one array of text and the CSV file is
+# written one line at a time; the page lists the first Html rows and says how many there are.
+$script:EstateFiles = @()
+$script:EstateCap = @{ Text = 300; Connector = 120; Html = 500 }
+$script:EstateAssetColumn = @('Type', 'Subtype', 'Name', 'Environment', 'EnvironmentType', 'Owner', 'OwnerStatus', 'Created', 'CreatedBy', 'LastChange', 'LastChangeBasis', 'LastModifiedBy', 'SharedWith', 'Connectors', 'Flags', 'AssetId', 'OwnerId', 'EnvironmentId')
+$script:EstateLimit = @(
+    'A built-in action is not a connector. A flow that calls an outside service with the HTTP action shows no connector for that call.'
+    'A connector used as a data source (SharePoint, Dataverse, SQL Server, Excel Online) is listed, but it reports no operations, so the page counts it as used and cannot say which operations.'
+    'Code apps, App Builder apps and Power Pages sites do not report connectors, and model-driven apps rarely do, so their Connectors cell says Not read.'
+    'The inventory lists the connectors an asset is built with, not its connections, so it cannot say whose credentials a connection uses.'
+    'The inventory does not mark custom connectors. A connector that is not in the connector catalog is counted as custom.'
+    'A maker is an owner account. One person with two accounts counts twice, and a person who built an asset that someone else now owns is not counted.'
+)
+
+# An inventory date as yyyy-MM-dd, or '' when the record has none or holds a placeholder such as 0001-01-01. PowerShell 7 hands back a DateTime for an ISO value and
+# Windows PowerShell 5.1 a string, so both are read.
+function ConvertTo-EstateDate {
+    param($Value)
+    if ($Value -is [string]) {
+        if ($Value -match '^(?:199\d|2\d{3})-\d{2}-\d{2}') { return $Value.Substring(0, 10) }
+        return ''
+    }
+    if ($Value -is [datetime]) {
+        $d = if ($Value.Kind -eq [DateTimeKind]::Unspecified) { $Value } else { $Value.ToUniversalTime() }
+        if ($d.Year -lt 1990) { return '' }
+        return $d.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    return ''
+}
+
+# Whole days from a yyyy-MM-dd date to the given day.
+function Get-EstateDayCount {
+    param([string]$Date, [datetime]$Today)
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($Date, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$d)) { return [int][Math]::Floor(($Today.Date - $d).TotalDays) }
+    return 0
+}
+
+function Format-EstateNumber {
+    param($Value)
+    return ([long]$Value).ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# The name to show for an account ID: the friendly name the owner lookup found (without its "(disabled)" suffix, because the status says so), or the ID itself.
+function Get-EstateLabel {
+    param([string]$Id, $Names, [int]$Max)
+    $s = $Id.Trim()
+    $name = $null
+    if ($null -ne $Names) { $name = $Names[$s.ToLowerInvariant()] }
+    $t = if ($name) { ([string]$name) -replace '\s*\(disabled\)$', '' } else { $s }
+    return (ConvertTo-PolicyText $t $Max)
+}
+
+# What the owner lookup says about one owner. Not read: the lookup did not run. Unknown: it ran but did not cover this account (the disabled-account check reads at most 500
+# users, and the lookup only asks about the owners of apps, flows and agents), so the account is never called Active on no evidence. A guest has #EXT# in its user principal name.
+function Get-EstateOwnerState {
+    param([string]$OwnerId, $Owners)
+    if (-not $OwnerId) { return 'No owner' }
+    if (-not $Owners.Ran) { return 'Not read' }
+    $k = $OwnerId.ToLowerInvariant()
+    $st = [string]$Owners.State[$k]
+    if ($st -eq 'Deleted' -or $st -eq 'Disabled') { return $st }
+    $upn = [string]$Owners.Upns[$k]
+    if ($upn.IndexOf('#EXT#', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return 'Guest' }
+    if ($Owners.Apps.ContainsKey($k)) { return 'Application' }
+    if ($Owners.Checked.ContainsKey($k)) { return 'Active' }
+    return 'Unknown'
+}
+
+# The connector catalog by connector key (the last part of the ID, in lower case). Empty when the catalog was not read.
+function Get-EstateCatalog {
+    param($Result)
+    $cat = @{}
+    foreach ($c in @(Get-OkRows $Result)) {
+        $k = ([string](Get-Prop $c 'connectorId' '')).Trim().ToLowerInvariant()
+        $slash = $k.LastIndexOf('/')
+        if ($slash -ge 0) { $k = $k.Substring($slash + 1) }
+        if (-not $k) { continue }
+        $cat[$k] = [pscustomobject]@{
+            Key = $k; Name = [string](Get-Prop $c 'displayName' ''); Publisher = [string](Get-Prop $c 'publisher' ''); Tier = [string](Get-Prop $c 'tier' '')
+            Deprecated = ((Get-Prop $c 'isDeprecated' $false) -eq $true); Release = [string](Get-Prop $c 'releaseTag' '')
+        }
+    }
+    return $cat
+}
+
+# The data policies the model read, indexed for a lookup of one connector in one environment.
+function Get-EstatePolicyIndex {
+    param($PolicyModel)
+    $ix = [pscustomobject]@{ Classic = $false; Envs = @{}; Classes = @{}; Allowed = @{} }
+    if (-not $PolicyModel) { return $ix }
+    $ix.Classic = ([string]$PolicyModel.ClassicState -eq 'Read')
+    foreach ($e in @($PolicyModel.Environments)) { if ($e.Key) { $ix.Envs[[string]$e.Key] = $e } }
+    foreach ($p in @($PolicyModel.Policies)) {
+        $m = @{}
+        foreach ($c in @($p.Connectors)) { $m[[string]$c.Key] = [string]$c.Class }
+        $ix.Classes[[int]$p.N] = $m
+    }
+    foreach ($a in @($PolicyModel.Acps)) {
+        $s = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($c in @($a.Allowed)) { [void]$s.Add([string]$c.Key) }
+        $ix.Allowed[[int]$a.N] = $s
+    }
+    return $ix
+}
+
+# What the policies that apply to one environment do with one connector: Blocked (any applicable policy blocks it, the documented rule), Business, Non-business, Allowed
+# (an advanced connector policy lists it), Varies (the policies disagree), No policy (none applies there) or Not read. A connector a policy does not list takes the default
+# group of that policy; an advanced connector policy blocks a catalog connector it does not allow, as the Data policies page does.
+function Get-EstateEnvClass {
+    param($Index, [string]$EnvKey, [string]$Key, [bool]$InCatalog)
+    if (-not $Index.Classic) { return 'Not read' }
+    $e = $Index.Envs[$EnvKey]
+    if ($null -eq $e) { return 'Not read' }
+    $policies = @($e.DataPolicies)
+    $acp = $e.Acp
+    if ($policies.Count -eq 0 -and -not $acp) { if ($e.StatusKind -eq 'none') { return 'No policy' } else { return 'Not read' } }
+    $classes = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($p in $policies) {
+        $m = $Index.Classes[[int]$p.N]
+        $cl = if ($null -ne $m -and $m.ContainsKey($Key)) { [string]$m[$Key] } else { [string]$p.Default }
+        if ($cl) { [void]$classes.Add($cl) }
+    }
+    if ($acp -and $InCatalog) {
+        $allowed = $Index.Allowed[[int]$acp.N]
+        if ($null -ne $allowed -and -not $allowed.Contains($Key)) { [void]$classes.Add('Blocked') }
+        elseif ($policies.Count -eq 0) { [void]$classes.Add('Allowed') }
+    }
+    if ($classes.Contains('Blocked')) { return 'Blocked' }
+    if ($classes.Count -eq 0) { return 'Not read' }
+    if ($classes.Count -gt 1) { return 'Varies' }
+    return @($classes)[0]
+}
+
+# The assets the usage lists name as not used, so the register can flag them. Advisor (apps and sites) and the flow run sample name an asset by name and environment, not by
+# ID, so an asset is matched on both and the page says how many listed assets were matched. Agents are matched by ID: a published agent with no Copilot credit use.
+function Get-EstateUsageIndex {
+    param($Usage, [System.Collections.IDictionary]$AgentCredits)
+    $ix = [pscustomobject]@{ Apps = $null; Sites = $null; Flows = $null; Agents = $false; Credits = $AgentCredits; Listed = @{ Apps = 0; Sites = 0; Flows = 0; Agents = 0 }; Matched = @{ Apps = 0; Sites = 0; Flows = 0; Agents = 0 } }
+    if ($null -eq $Usage) { return $ix }
+    foreach ($spec in @(@('UnusedApps', 'Apps', 'Name'), @('UnusedSites', 'Sites', 'Name'), @('UnusedFlows', 'Flows', 'Flow'))) {
+        if (-not $Usage.Contains($spec[0])) { continue }
+        $set = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($row in @($Usage[$spec[0]].Rows)) {
+            [void]$set.Add(('{0}|{1}' -f ([string]$row.Environment).ToLowerInvariant(), ([string]$row.($spec[2])).ToLowerInvariant()))
+            $ix.Listed[$spec[1]]++
+        }
+        $ix.($spec[1]) = $set
+    }
+    if ($Usage.Contains('UnusedAgents')) { $ix.Agents = $true; $ix.Listed.Agents = @($Usage['UnusedAgents'].Rows).Count }
+    return $ix
+}
+
+# The Estate model: what the inventory holds, who owns it and which connectors it uses. Inventory is the hashtable Get-Inventory returns (Apps, Flows, Agents, Sites and Connectors
+# results), Owners the owner lookup (Ran, Names, Upns, State, Checked, Apps, Reason), PolicyModel the model of the Data policies page, Usage the usage lists, AgentCredits the
+# credit consumption by agent ID and AppReach the apps the admin apps API returned with their sharing counts. It returns $null when no inventory source was read, because the
+# page would have nothing honest to say. A source that was not read is named, and a cell that could not be read is empty here and Not read in every output.
+function ConvertTo-EstateModel {
+    param($Inventory, $EnvMap, $Owners, $PolicyModel, $Usage, [System.Collections.IDictionary]$AgentCredits, $AppReach, [int]$StaleAfter = 365, [datetime]$Today = (Get-Date))
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $cap = $script:EstateCap
+    $ctl = $script:PolicyCtlRegex
+    if ($null -eq $EnvMap) { $EnvMap = @{} }
+    if ($null -eq $Owners) { $Owners = [pscustomobject]@{ Ran = $false; Names = @{}; Upns = @{}; State = @{}; Checked = @{}; Apps = @{}; Reason = 'the owner lookup did not run' } }
+    $ownerReason = [string]$Owners.Reason
+    if (-not $ownerReason) { $ownerReason = 'the owner lookup did not run' }
+    $day = $Today.Date
+    $staleCut = $day.AddDays(-$StaleAfter).ToString('yyyy-MM-dd', $inv)
+    $draftCut = $day.AddDays(-90).ToString('yyyy-MM-dd', $inv)
+
+    # ---- what the inventory returned
+    $kinds = @(
+        @{ Key = 'Apps'; Type = 'App'; Noun = 'app'; Plural = 'apps' }, @{ Key = 'Flows'; Type = 'Flow'; Noun = 'flow'; Plural = 'flows' }
+        @{ Key = 'Agents'; Type = 'Agent'; Noun = 'agent'; Plural = 'agents' }, @{ Key = 'Sites'; Type = 'Site'; Noun = 'Power Pages site'; Plural = 'Power Pages sites' }
+    )
+    $state = [ordered]@{}
+    $anyRead = $false
+    $assetTotal = 0
+    foreach ($k in $kinds) {
+        $r = Get-Prop $Inventory $k.Key
+        $ok = [bool]($r -and $r.Ok)
+        $rows = @(if ($ok) { $r.Data })
+        $state[$k.Key] = [pscustomobject]@{ Key = $k.Key; Type = $k.Type; Noun = $k.Noun; Plural = $k.Plural; Ok = $ok; Count = $rows.Count; Truncated = [bool]($ok -and $r.Truncated); Status = $(if ($r -and -not $ok) { [int]$r.Status } else { 0 }); Rows = $rows }
+        if ($ok) { $anyRead = $true; $assetTotal += $rows.Count }
+    }
+    $envList = @($EnvMap.Values)
+    if (-not $anyRead -or ($assetTotal -eq 0 -and $envList.Count -eq 0)) { return $null }
+
+    # ---- environments: the name and type behind an environment ID
+    $envLabel = @{}
+    $envType = @{}
+    $byType = @{}
+    foreach ($e in $envList) {
+        $key = ([string]$e.Id).ToLowerInvariant()
+        $nm = ConvertTo-PolicyText $e.Name $cap.Text
+        $envLabel[$key] = $(if ($nm) { $nm } else { [string]$e.Id })
+        $envType[$key] = [string]$e.Type
+        $t = [string]$e.Type
+        if (-not $t) { $t = 'Other' }
+        $byType[$t] = 1 + [int]$byType[$t]
+    }
+    $typeOrder = @('Production', 'Sandbox', 'Developer', 'Default', 'Trial', 'Teams')
+    $typeRows = @(foreach ($t in @($typeOrder + @($byType.Keys | Where-Object { $typeOrder -notcontains $_ } | Sort-Object))) { if ($byType.ContainsKey($t)) { [pscustomobject]@{ Type = $t; Count = $byType[$t] } } })
+
+    # ---- what the connector catalog, the data policies and the usage lists add
+    $catalog = Get-EstateCatalog (Get-Prop $Inventory 'Connectors')
+    $catalogRead = ($catalog.PSBase.Count -gt 0)
+    $policyIx = Get-EstatePolicyIndex $PolicyModel
+    $usageIx = Get-EstateUsageIndex $Usage $AgentCredits
+    $reachById = $null
+    if ($null -ne $AppReach) {
+        $reachById = @{}
+        foreach ($row in @($AppReach.Rows)) { if ($row.AppId) { $reachById[([string]$row.AppId).ToLowerInvariant()] = $row } }
+    }
+    $typeInfo = @{
+        'microsoft.powerapps/canvasapps' = @('Canvas app', $true); 'microsoft.powerapps/modeldrivenapps' = @('Model-driven app', $true); 'microsoft.powerapps/codeapps' = @('Code app', $false)
+        'microsoft.powerapps/apps' = @('App', $false); 'microsoft.powerautomate/cloudflows' = @('Cloud flow', $true); 'microsoft.powerautomate/agentflows' = @('Agent flow', $true)
+        'microsoft.powerautomate/m365agentflows' = @('Workflow agent flow', $true)
+    }
+
+    # ---- one pass over every asset: the register row, the maker and the connectors
+    # This loop runs once for each of up to 100,000 assets, so it avoids what is slow in PowerShell: no function call or method call where an operator does the same
+    # (a hashtable is case-insensitive, so an ID is not lowercased), no generic collection method and no New-Object. A row is one array of text.
+    $assetRows = [string[][]]::new($assetTotal)
+    $sortKeys = [string[]]::new($assetTotal)
+    $seq = 0
+    $makers = @{}
+    $conn = @{}
+    $labelOf = @{}
+    $statusOf = @{}
+    $ctlPattern = $ctl.ToString()
+    $dayCount = @{}
+    $shareText = @{}
+    $noOwner = 0; $flagged = 0; $sharedRead = 0; $sharedNeeded = 0
+    foreach ($kind in $kinds) {
+        $st = $state[$kind.Key]
+        if (-not $st.Ok) { continue }
+        $type = $kind.Type
+        foreach ($r in $st.Rows) {
+            $p = $r.properties
+            if ($null -eq $p) { $p = [pscustomobject]@{} }
+            $id = [string]$r.name
+            $name = [string]$p.displayName
+            if ($name.Length -eq 0) { $name = $id }
+            if ($name.Length -gt 300 -or $name -match $ctlPattern) { $name = ConvertTo-PolicyText $name $cap.Text }
+            $envRaw = [string]$p.environmentId
+            $envName = $envLabel[$envRaw]
+            if ($null -eq $envName) { $envName = $envRaw }
+            $ownerRaw = [string]$p.ownerId
+            $ownerName = ''
+            $ownerStatus = 'No owner'
+            if ($ownerRaw.Length -gt 0) {
+                $ownerName = $labelOf[$ownerRaw]
+                if ($null -eq $ownerName) { $ownerName = Get-EstateLabel $ownerRaw $Owners.Names $cap.Text; $labelOf[$ownerRaw] = $ownerName }
+                $ownerStatus = $statusOf[$ownerRaw]
+                if ($null -eq $ownerStatus) { $ownerStatus = Get-EstateOwnerState $ownerRaw $Owners; $statusOf[$ownerRaw] = $ownerStatus }
+            }
+            else { $noOwner++ }
+            $created = ''
+            $v = $p.createdAt
+            if ($null -ne $v) { $created = ConvertTo-EstateDate $v }
+            $createdBy = ''
+            $v = [string]$p.createdBy
+            if ($v.Length -gt 0) {
+                $createdBy = $labelOf[$v]
+                if ($null -eq $createdBy) { $createdBy = Get-EstateLabel $v $Owners.Names $cap.Text; $labelOf[$v] = $createdBy }
+            }
+            $subtype = ''; $emits = $true; $lastChange = ''; $basis = ''; $modBy = ''; $shared = ''
+            $flags = @()
+            if ($ownerRaw.Length -eq 0) { $flags += 'No owner reported' }
+            elseif ($ownerStatus -eq 'Deleted') { $flags += 'Owner deleted' }
+            elseif ($ownerStatus -eq 'Disabled') { $flags += 'Owner disabled' }
+            if ($p.isQuarantined -eq $true) { $flags += 'Quarantined' }
+            $unused = $false
+            if ($type -eq 'Agent') {
+                $subtype = if (([string]$p.createdIn) -match 'Agent Builder') { 'Agent Builder agent' } else { 'Copilot Studio agent' }
+                $har = [string]$p.harness
+                $emits = ($har.Length -eq 0 -or $har -match '^(Standard|Microsoft Copilot)')
+                $published = ''
+                $v = $p.lastPublishedAt
+                if ($null -ne $v) { $published = ConvertTo-EstateDate $v }
+                $lastChange = $published
+                $basis = 'Published'
+                $sv = $p.sharedWithViewers
+                $sharedNeeded++
+                if ($null -ne $sv -and ($null -ne $sv.userCount -or $null -ne $sv.groupCount -or $null -ne $sv.entireTenant)) {
+                    $sharedRead++
+                    if ($sv.entireTenant -eq $true) { $shared = 'Entire tenant' }
+                    else {
+                        $sk = "$($sv.userCount)|$($sv.groupCount)"
+                        $shared = $shareText[$sk]
+                        if ($null -eq $shared) { $shared = "$(Get-PluralText ([int]$sv.userCount) 'user'), $(Get-PluralText ([int]$sv.groupCount) 'group')"; $shareText[$sk] = $shared }
+                    }
+                }
+                if ($published.Length -gt 0) {
+                    if ($published -lt $staleCut) {
+                        $dd = $dayCount[$published]
+                        if ($null -eq $dd) { $dd = Get-EstateDayCount $published $day; $dayCount[$published] = $dd }
+                        $flags += "Not published for $dd days"
+                    }
+                    if ($usageIx.Agents -and $null -ne $usageIx.Credits -and -not $usageIx.Credits.ContainsKey($id.ToLowerInvariant())) { $unused = $true; $usageIx.Matched.Agents++ }
+                }
+                elseif ($created.Length -gt 0 -and $created -lt $draftCut) { $flags += 'Never published' }
+            }
+            elseif ($type -eq 'Site') {
+                $subtype = 'Power Pages site'
+                $emits = $false
+                $v = $p.lastModifiedAt
+                if ($null -ne $v) { $lastChange = ConvertTo-EstateDate $v }
+                $basis = 'Modified'
+                $aa = $p.anonymousAccessAllowed
+                if ($aa -eq $true) { $shared = 'Anonymous visitors allowed' } elseif ($aa -eq $false) { $shared = 'Signed-in users only' }
+                if ($lastChange.Length -gt 0 -and $lastChange -lt $staleCut) {
+                    $dd = $dayCount[$lastChange]
+                    if ($null -eq $dd) { $dd = Get-EstateDayCount $lastChange $day; $dayCount[$lastChange] = $dd }
+                    $flags += "Not modified for $dd days"
+                }
+                if ($null -ne $usageIx.Sites -and ($usageIx.Sites.Contains("$($envName.ToLowerInvariant())|$($name.ToLowerInvariant())") -or $usageIx.Sites.Contains("$($envRaw.ToLowerInvariant())|$($name.ToLowerInvariant())"))) { $unused = $true; $usageIx.Matched.Sites++ }
+            }
+            else {
+                $ti = $typeInfo[[string]$r.type]
+                if ($null -ne $ti) { $subtype = $ti[0]; $emits = $ti[1] } else { $subtype = $type }
+                if ($type -eq 'App') {
+                    $sub = [string]$p.subType
+                    if ($sub -eq 'microsoftApp') { $subtype = 'Managed app'; $emits = $true } elseif ($sub -eq 'appBuilderApp') { $subtype = 'App Builder app' }
+                }
+                $v = $p.lastModifiedAt
+                if ($null -ne $v) { $lastChange = ConvertTo-EstateDate $v }
+                $basis = 'Modified'
+                $v = [string]$p.lastModifiedBy
+                if ($v.Length -gt 0) {
+                    $modBy = $labelOf[$v]
+                    if ($null -eq $modBy) { $modBy = Get-EstateLabel $v $Owners.Names $cap.Text; $labelOf[$v] = $modBy }
+                }
+                if ($type -eq 'App' -and $null -ne $reachById) {
+                    $sharedNeeded++
+                    $reach = $reachById[$id]
+                    if ($null -ne $reach) {
+                        $sharedRead++
+                        $sk = "$($reach.SharedUsers)|$($reach.SharedGroups)"
+                        $shared = $shareText[$sk]
+                        if ($null -eq $shared) { $shared = "$(Get-PluralText ([int]$reach.SharedUsers) 'user'), $(Get-PluralText ([int]$reach.SharedGroups) 'group')"; $shareText[$sk] = $shared }
+                    }
+                }
+                if ($lastChange.Length -gt 0 -and $lastChange -lt $staleCut) {
+                    $dd = $dayCount[$lastChange]
+                    if ($null -eq $dd) { $dd = Get-EstateDayCount $lastChange $day; $dayCount[$lastChange] = $dd }
+                    $flags += "Not modified for $dd days"
+                }
+                $set = if ($type -eq 'App') { $usageIx.Apps } else { $usageIx.Flows }
+                if ($null -ne $set -and ($set.Contains("$($envName.ToLowerInvariant())|$($name.ToLowerInvariant())") -or $set.Contains("$($envRaw.ToLowerInvariant())|$($name.ToLowerInvariant())"))) { $unused = $true; if ($type -eq 'App') { $usageIx.Matched.Apps++ } else { $usageIx.Matched.Flows++ } }
+            }
+            if ($unused) { $flags += 'Not used' }
+
+            # the connectors this asset lists, once each (Last is the number of the last asset that counted the connector)
+            $count = 0
+            $cn = $p.powerPlatformConnectors
+            if ($null -ne $cn) {
+                foreach ($c in $cn) {
+                    $cid = [string]$c.connectorId
+                    if ($cid.Length -eq 0) { continue }
+                    $ckey = $cid.Trim()
+                    $sl = $ckey.LastIndexOf('/')
+                    if ($sl -ge 0) { $ckey = $ckey.Substring($sl + 1) }
+                    if ($ckey.Length -eq 0) { continue }
+                    $a = $conn[$ckey]
+                    if ($null -eq $a) {
+                        $a = [pscustomobject]@{ Key = $ckey.ToLowerInvariant(); Id = (ConvertTo-PolicyText $cid $cap.Connector); Assets = 0; Apps = 0; Flows = 0; Agents = 0; Owners = @{}; Envs = @{}; Last = -1 }
+                        $conn[$ckey] = $a
+                    }
+                    if ($a.Last -eq $seq) { continue }
+                    $a.Last = $seq
+                    $a.Assets++
+                    if ($type -eq 'App') { $a.Apps++ } elseif ($type -eq 'Flow') { $a.Flows++ } else { $a.Agents++ }
+                    if ($ownerRaw.Length -gt 0) { $a.Owners[$ownerRaw] = $true }
+                    $a.Envs[$envRaw] = $true
+                    $count++
+                }
+            }
+            $connText = ''
+            if ($count -gt 0) { $connText = [string]$count } elseif ($emits) { $connText = '0' }
+
+            # the maker
+            if ($ownerRaw.Length -gt 0) {
+                $m = $makers[$ownerRaw]
+                if ($null -eq $m) { $m = [pscustomobject]@{ Id = $ownerRaw; Apps = 0; Flows = 0; Agents = 0; Sites = 0; Total = 0; Envs = @{}; Last = '' }; $makers[$ownerRaw] = $m }
+                if ($type -eq 'App') { $m.Apps++ } elseif ($type -eq 'Flow') { $m.Flows++ } elseif ($type -eq 'Agent') { $m.Agents++ } else { $m.Sites++ }
+                $m.Total++
+                $m.Envs[$envRaw] = $true
+                if ($created -gt $m.Last) { $m.Last = $created }
+                if ($lastChange -gt $m.Last) { $m.Last = $lastChange }
+            }
+
+            $row = [string[]]::new(18)
+            $row[0] = $type; $row[1] = $subtype; $row[2] = $name; $row[3] = $envName; $row[4] = [string]$envType[$envRaw]; $row[5] = $ownerName; $row[6] = $ownerStatus
+            $row[7] = $created; $row[8] = $createdBy; $row[9] = $lastChange; $row[10] = $basis; $row[11] = $modBy; $row[12] = $shared; $row[13] = $connText
+            $flagCount = $flags.Count
+            $row[14] = $(if ($flagCount -gt 0) { [string]::Join('; ', $flags) } else { '' }); $row[15] = $id; $row[16] = $ownerRaw; $row[17] = $envRaw
+            if ($flagCount -gt 0) { $flagged++ }
+            $assetRows[$seq] = $row
+            $sortKeys[$seq] = "$(if ($flagCount -gt 8) { 0 } else { 9 - $flagCount })|$type|$envName|$name|$id"
+            $seq++
+        }
+    }
+    [Array]::Sort($sortKeys, $assetRows, [System.StringComparer]::OrdinalIgnoreCase)
+    $htmlCount = [Math]::Min($cap.Html, $assetRows.Count)
+    $assetHtml = @(for ($i = 0; $i -lt $htmlCount; $i++) {
+            $x = $assetRows[$i]
+            [pscustomobject]@{ Type = $(if ($x[1]) { $x[1] } else { $x[0] }); Name = $x[2]; Environment = $x[3]; Owner = $(if ($x[16]) { $x[5] } else { 'No owner reported' }); Created = $x[7]; LastChange = $x[9]; SharedWith = $x[12]; Connectors = $x[13]; Flags = $x[14] }
+        })
+
+    # ---- makers
+    $statusCount = [ordered]@{ Active = 0; Disabled = 0; Deleted = 0; Guest = 0; Application = 0; Unknown = 0; 'Not read' = 0 }
+    $makerAll = @(foreach ($m in $makers.PSBase.Values) {
+            $mk = ([string]$m.Id).ToLowerInvariant()
+            $ms = [string]$statusOf[$mk]
+            if ($statusCount.Contains($ms)) { $statusCount[$ms]++ }
+            [pscustomobject]@{ Maker = [string]$labelOf[$mk]; Status = $ms; Apps = $m.Apps; Flows = $m.Flows; Agents = $m.Agents; Sites = $m.Sites; Total = $m.Total; Environments = $m.Envs.PSBase.Count; LastChange = $m.Last; MakerId = [string]$m.Id }
+        })
+    $makerRows = @($makerAll | Sort-Object @{ Expression = 'Total'; Descending = $true }, Maker, MakerId)
+    $lookupState = if (-not $Owners.Ran) { 'Not read' } elseif ($statusCount['Unknown'] -gt 0 -or $statusCount['Not read'] -gt 0) { 'Partly read' } else { 'Read' }
+    $kpiReady = ($state['Apps'].Ok -and $state['Flows'].Ok -and $state['Agents'].Ok)
+
+    # ---- connectors
+    $custom = 0; $standard = 0; $premium = 0; $deprecated = 0; $preview = 0; $otherTier = 0
+    $policyKeyOf = @{}
+    $connAll = @(foreach ($a in $conn.PSBase.Values) {
+            $cat = $catalog[$a.Key]
+            $notes = New-Object 'System.Collections.Generic.List[string]'
+            $tier = 'Not read'; $publisher = ''; $release = ''; $display = $a.Id
+            if ($null -ne $cat) {
+                if ($cat.Name) { $display = ConvertTo-PolicyText $cat.Name $cap.Connector }
+                $publisher = ConvertTo-PolicyText $cat.Publisher $cap.Connector
+                $release = ConvertTo-PolicyText $cat.Release 40
+                if ($cat.Tier) { $tier = ConvertTo-PolicyText $cat.Tier 40 }
+                if ($cat.Deprecated) { $deprecated++; $notes.Add('Deprecated') }
+                if ($release -match '(?i)preview') { $preview++; $notes.Add('Preview') }
+                if ($tier -eq 'Standard') { $standard++ } elseif ($tier -eq 'Premium') { $premium++ } elseif ($tier -ne 'Not read') { $otherTier++ }
+            }
+            elseif ($catalogRead) { $tier = 'Custom'; $custom++; $notes.Add('Not in the connector catalog, so counted as custom') }
+            $classes = New-Object 'System.Collections.Generic.HashSet[string]'
+            $blockedIn = 0
+            # PSBase: an ID that a maker chose cannot take the place of the Count or Keys member of the table
+            foreach ($e in $a.Envs.PSBase.Keys) {
+                $pk = $policyKeyOf[$e]
+                if ($null -eq $pk) { $pk = Get-PolicyEnvKey $e; $policyKeyOf[$e] = $pk }
+                $cl = Get-EstateEnvClass $policyIx $pk $a.Key ($null -ne $cat)
+                [void]$classes.Add($cl)
+                if ($cl -eq 'Blocked') { $blockedIn++ }
+            }
+            $policyClass = if ($classes.Count -eq 0) { 'Not read' } elseif ($classes.Count -eq 1) { @($classes)[0] } else { 'Varies' }
+            if ($policyClass -eq 'Varies' -and $blockedIn -gt 0) { $notes.Add("Blocked in $blockedIn of $(Get-PluralText $a.Envs.PSBase.Count 'environment')") }
+            [pscustomobject]@{
+                Connector = $display; ConnectorId = $a.Id; Tier = $tier; Publisher = $publisher; Release = $release; Assets = $a.Assets; Apps = $a.Apps; Flows = $a.Flows; Agents = $a.Agents
+                Owners = $a.Owners.PSBase.Count; Environments = $a.Envs.PSBase.Count; PolicyClass = $policyClass; Notes = [string]::Join('; ', $notes)
+            }
+        })
+    $connRows = @($connAll | Sort-Object @{ Expression = 'Assets'; Descending = $true }, Connector, ConnectorId)
+
+    # ---- the numbers the page leads with, in one place so every output says the same
+    $unreadList = @($state.Values | Where-Object { -not $_.Ok })
+    $cappedList = @($state.Values | Where-Object { $_.Truncated })
+    $inventoryState = if ($unreadList.Count -eq 0 -and $cappedList.Count -eq 0) { 'Read' } else { 'Partly read' }
+    $countText = {
+        param($s)
+        $t = "$(Format-EstateNumber $s.Count) $(if ($s.Count -eq 1) { $s.Noun } else { $s.Plural })"
+        if ($s.Truncated) { $t += ' (the inventory reached its row cap, so this is a minimum)' }
+        $t
+    }
+    $assetBits = @(foreach ($s in $state.Values) { if ($s.Ok) { & $countText $s } else { "$($s.Plural) not read" } })
+    $typeText = (@($typeRows | ForEach-Object { "$($_.Count) $(if ($_.Type -eq 'Teams') { 'Dataverse for Teams' } else { $_.Type.ToLowerInvariant() })" }) -join ', ')
+    $ledger = New-Object System.Collections.ArrayList
+    [void]$ledger.Add([pscustomobject]@{ Key = 'Environments'; Label = 'Environments'; Value = $(if ($envList.Count -gt 0) { Format-EstateNumber $envList.Count } else { 'Not read' }); Basis = $(if ($envList.Count -gt 0) { $typeText } else { 'The environment list was not read.' }); State = ''; Tone = $(if ($envList.Count -gt 0) { 'Info' } else { 'Unavailable' })
+            Definition = 'Every environment the inventory returned, by environment type.' })
+    $makerBasis = 'owner accounts of at least one asset'
+    if ($noOwner -gt 0) { $makerBasis += "; $(Get-PluralText $noOwner 'asset') report$(if ($noOwner -eq 1) { 's' }) no owner" }
+    if ($lookupState -eq 'Not read') { $makerBasis += "; names and status not read ($ownerReason)" }
+    elseif ($lookupState -eq 'Partly read') { $makerBasis += "; status unknown for $(Get-PluralText ($statusCount['Unknown'] + $statusCount['Not read']) 'maker')" }
+    if ($unreadList.Count -gt 0) { $makerBasis += "; $(($unreadList | ForEach-Object { $_.Plural }) -join ', ') not read" }
+    [void]$ledger.Add([pscustomobject]@{ Key = 'Makers'; Label = 'Makers'; Value = (Format-EstateNumber $makerRows.Count); Basis = $makerBasis
+            State = $(if ($lookupState -ne 'Read' -or $unreadList.Count -gt 0 -or $cappedList.Count -gt 0) { 'Watch' } else { '' }); Tone = $(if ($lookupState -ne 'Read' -or $unreadList.Count -gt 0 -or $cappedList.Count -gt 0) { 'Warning' } else { 'Info' })
+            Definition = 'Distinct owner accounts that own at least one app, flow, agent or Power Pages site in the inventory. An asset with no owner reported is not counted, and one person with two accounts counts twice. The Makers number in the Summary is the same count.' })
+    [void]$ledger.Add([pscustomobject]@{ Key = 'Assets'; Label = 'Assets'; Value = (Format-EstateNumber $assetRows.Count); Basis = ($assetBits -join ', ')
+            State = $(if ($inventoryState -ne 'Read') { 'Watch' } else { '' }); Tone = $(if ($inventoryState -ne 'Read') { 'Warning' } else { 'Info' })
+            Definition = 'Apps (canvas, model-driven, code and managed), flows (cloud, agent and workflow agent), agents and Power Pages sites in the inventory. Each one is a row in the asset register.' })
+    $connRead = ($state['Apps'].Ok -or $state['Flows'].Ok -or $state['Agents'].Ok)
+    $connBasis = if (-not $connRead) { 'Apps, flows and agents were not read.' }
+    elseif (-not $catalogRead) { 'Tier, publisher and deprecation were not read (the connector catalog returned nothing).' }
+    else { "$standard standard, $premium premium, $custom custom, $deprecated deprecated" }
+    [void]$ledger.Add([pscustomobject]@{ Key = 'Connectors'; Label = 'Connectors in use'; Value = $(if ($connRead) { Format-EstateNumber $connRows.Count } else { 'Not read' }); Basis = $connBasis
+            State = $(if (-not $catalogRead -or -not $connRead -or $unreadList.Count -gt 0) { 'Watch' } else { '' }); Tone = $(if (-not $connRead) { 'Unavailable' } elseif (-not $catalogRead -or $unreadList.Count -gt 0) { 'Warning' } else { 'Info' })
+            Definition = 'Distinct connectors that at least one app, flow or agent lists. Standard, Premium and Deprecated come from the connector catalog. A connector that is not in the catalog is counted as custom.' })
+
+    # ---- what the page read, source by source
+    $sources = New-Object System.Collections.ArrayList
+    $unreadText = @($unreadList | ForEach-Object { "$($_.Plural) were not read ($(if ($_.Status -gt 0) { "HTTP $($_.Status)" } else { 'no answer' }))" })
+    [void]$sources.Add([pscustomobject]@{ Name = 'Inventory'; State = $inventoryState; Text = "Power Platform inventory (api.powerplatform.com resource query): $(@($state.Values | Where-Object { $_.Ok } | ForEach-Object { & $countText $_ }) -join ', ')$(if ($unreadText.Count -gt 0) { '; ' + ($unreadText -join '; ') })." })
+    $statusText = (@($statusCount.Keys | Where-Object { $statusCount[$_] -gt 0 -and $_ -ne 'Unknown' -and $_ -ne 'Not read' } | ForEach-Object { "$($statusCount[$_]) $($_.ToLowerInvariant())" }) -join ', ')
+    $ownerText = if (-not $Owners.Ran) { "Not read: $ownerReason. Makers show their account ID and no status." }
+    elseif ($statusCount['Unknown'] -eq 0 -and $statusCount['Not read'] -eq 0) { "Microsoft Graph owner lookup: every maker has a status ($statusText). The check for disabled accounts reads at most 500 user accounts." }
+    else { "Microsoft Graph owner lookup: $(Format-EstateNumber ($makerRows.Count - $statusCount['Unknown'] - $statusCount['Not read'])) of $(Get-PluralText $makerRows.Count 'maker') have a known status ($statusText). The check for disabled accounts reads at most 500 user accounts and only asks about the owners of apps, flows and agents, so $(Get-PluralText ($statusCount['Unknown'] + $statusCount['Not read']) 'maker') show$(if (($statusCount['Unknown'] + $statusCount['Not read']) -eq 1) { 's' }) Unknown." }
+    [void]$sources.Add([pscustomobject]@{ Name = 'Owners'; State = $lookupState; Text = $ownerText })
+    [void]$sources.Add([pscustomobject]@{ Name = 'Connector catalog'; State = $(if ($catalogRead) { 'Read' } else { 'Not read' }); Text = $(if ($catalogRead) { "$(Format-EstateNumber $catalog.PSBase.Count) connectors in the catalog (tier, publisher, release stage and deprecation)." } else { 'The connector catalog returned nothing, so tier, publisher, deprecation and preview are not shown and no connector is called custom.' }) })
+    $dpState = if (-not $PolicyModel) { 'Not read' } elseif ($policyIx.Classic) { 'Read' } else { 'Not read' }
+    [void]$sources.Add([pscustomobject]@{ Name = 'Data policies'; State = $dpState; Text = $(if ($dpState -eq 'Read') { "Data policy class comes from the data policies the Data policies page read ($(Get-PluralText (@($PolicyModel.Policies).Count) 'policy' 'policies'), $(Get-PluralText (@($PolicyModel.Acps).Count) 'advanced connector policy' 'advanced connector policies'))." } else { 'The data policies were not read, so the data policy class of every connector is Not read.' }) })
+    $usageBits = New-Object System.Collections.ArrayList
+    foreach ($spec in @(@('Apps', 'apps (Advisor)'), @('Sites', 'sites (Advisor)'), @('Flows', 'flows (run sample)'), @('Agents', 'agents (Copilot credit use)'))) {
+        $listed = [int]$usageIx.Listed[$spec[0]]
+        $isRead = if ($spec[0] -eq 'Agents') { $usageIx.Agents } else { $null -ne $usageIx.($spec[0]) }
+        [void]$usageBits.Add($(if ($isRead) { "$($spec[1]): $listed listed, $([int]$usageIx.Matched[$spec[0]]) matched to an asset" } else { "$($spec[1]): not read" }))
+    }
+    $usageAny = ($null -ne $usageIx.Apps -or $null -ne $usageIx.Sites -or $null -ne $usageIx.Flows -or $usageIx.Agents)
+    $usageAll = ($null -ne $usageIx.Apps -and $null -ne $usageIx.Sites -and $null -ne $usageIx.Flows -and $usageIx.Agents)
+    [void]$sources.Add([pscustomobject]@{ Name = 'Not used flag'; State = $(if ($usageAll) { 'Read' } elseif ($usageAny) { 'Partly read' } else { 'Not read' }); Text = "The Usage lists: $($usageBits -join '; '). Advisor covers managed environments only and the flow run sample covers part of the flows, so an asset without the flag is not proven to be in use." })
+    [void]$sources.Add([pscustomobject]@{ Name = 'Sharing'; State = $(if ($sharedNeeded -gt 0 -and $sharedRead -eq $sharedNeeded) { 'Read' } elseif ($sharedRead -gt 0) { 'Partly read' } else { 'Not read' })
+            Text = "Shared with is read for agents (inventory, preview fields) and apps (admin apps API) and says who can use the asset: $(Format-EstateNumber $sharedRead) of $(Format-EstateNumber $sharedNeeded) agents and apps report it. For flows it is not read, and for sites it says whether anonymous visitors are allowed." })
+
+    return [pscustomobject]@{
+        Environments = [pscustomobject]@{ Total = $envList.Count; ByType = $typeRows }
+        Inventory = $state; InventoryState = $inventoryState
+        Assets = [pscustomobject]@{
+            Total = $assetRows.Count; Apps = $state['Apps'].Count; Flows = $state['Flows'].Count; Agents = $state['Agents'].Count; Sites = $state['Sites'].Count; Flagged = $flagged; NoOwner = $noOwner
+            Column = $script:EstateAssetColumn; Rows = $assetRows; Html = $assetHtml
+        }
+        Makers = [pscustomobject]@{
+            Total = $makerRows.Count; Rows = $makerRows; Html = @($makerRows | Select-Object -First $cap.Html); Status = $statusCount; Lookup = $lookupState; LookupReason = $ownerReason; KpiReady = $kpiReady
+            Basis = 'Distinct owner accounts that own at least one app, flow, agent or Power Pages site in the inventory. An asset with no owner reported is not counted, and one person with two accounts counts twice.'
+        }
+        Connectors = [pscustomobject]@{
+            Total = $connRows.Count; Standard = $standard; Premium = $premium; Custom = $custom; Deprecated = $deprecated; Preview = $preview; Other = $otherTier; CatalogRead = $catalogRead; PolicyRead = $policyIx.Classic; Read = $connRead
+            Rows = $connRows; Html = @($connRows | Select-Object -First $cap.Html)
+        }
+        Ledger = $ledger.ToArray(); Sources = $sources.ToArray(); Limits = @($script:EstateLimit); Today = $day; StaleAfter = $StaleAfter
+    }
+}
 
 # ------------------------------------------------------------------ report model: data collection health, baseline comparison
 function Get-FailureCause {
@@ -8655,6 +9346,8 @@ dl.lg{margin:0}
 .regbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-top:var(--s-3)}.regbar input{width:30rem;max-width:100%;text-overflow:ellipsis}
 .regcount,.hidcols{font-size:var(--t-xs);color:var(--muted)}.hidcols{margin:var(--s-2) 0 0}
 .empty{max-width:68ch;margin:var(--s-3) 0;padding:var(--s-3) var(--s-4);border:1px dashed var(--na-line);border-radius:var(--r-panel);color:var(--muted);font-size:var(--t-sm)}.empty b{display:block;color:var(--ink);font-weight:600}.empty .next{margin:var(--s-1) 0 0}
+details.howto{margin:var(--s-4) 0 var(--s-5)}details.howto>summary{cursor:pointer;font-weight:650}details.howto ul,.callout ul{margin:var(--s-2) 0 0;padding-left:var(--s-5)}details.howto li,.callout li{max-width:72ch;margin:var(--s-1) 0}
+.readnote{margin:var(--s-6) 0 0;padding-top:var(--s-3);border-top:1px solid var(--line)}.readnote>h3{margin:0 0 var(--s-2);font-size:var(--t-base)}.readnote>ul{margin:0 0 var(--s-3);padding-left:var(--s-5);max-width:80ch;font-size:var(--t-sm)}.readnote li{margin:var(--s-2) 0}.nw{white-space:nowrap}
 .band{max-width:40rem}.band svg{display:block;width:100%;height:14px}.band.compact svg{height:10px}
 .band .bnames{display:grid;grid-template-columns:40fr 30fr 20fr 10fr;margin-bottom:var(--s-1);font-size:var(--t-xs);color:var(--muted)}.band .bnames span:last-child{text-align:right}
 .band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
@@ -9802,6 +10495,7 @@ function Get-OwnerRoute {
 # Which owner to contact: the owner lookup in Test-Owners fills OwnerNames, OwnerUpns and OwnerState (Deleted or Disabled).
 $script:OwnerUpns = @{}
 $script:OwnerState = @{}
+$script:OwnerInfo = @{ Ran = $false; Checked = @{}; Apps = @{} }
 $script:OwnerCandidates = @()
 $script:HandoffEnabled = -not $SkipHandoff
 
@@ -10495,7 +11189,6 @@ function Get-HtmlPagedBody {
         $pager = if ($links) { "<nav class='pager' aria-label='Previous and next topic'>$links</nav>" } else { '' }
         [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$($list[$i].Html)$pager</div>")
     }
-$script:OwnerInfo = @{ Ran = $false; Checked = @{}; Apps = @{} }
     return $sb.ToString()
 }
 
@@ -10871,10 +11564,142 @@ function Get-HtmlEnvironments {
 }
 
 # The Estate, People and access, and Spend and capacity pages are filled in by later stages. Until a page has a model it returns an empty string, so it has no navigation entry and no page.
+# A link to a finding, only when this run produced it (the owner checks do not run with -SkipEntra, for example).
+function Get-EstateFindingLink {
+    param([string]$Id, [string]$TitlePattern = '')
+    $hit = @($script:Findings | Where-Object { $_.Id -eq $Id -and (-not $TitlePattern -or ([string]$_.Title) -match $TitlePattern) } | Select-Object -First 1)
+    if ($hit.Count -gt 0) { return "<a href='#f-$($hit[0].Key)'>$(Format-Html $Id)</a>" }
+    return ''
+}
+
+# A cell that is empty because the inventory did not return the value: the word Not read with the reason, in the same muted italics as an empty cell of a register.
+# -NoWrap keeps a date or a count on one line.
+function Get-EstateCellHtml {
+    param([string]$Text, [string]$Reason, [switch]$NoWrap)
+    if ($Text) { if ($NoWrap) { return "<span class='nw'>$(Format-Html $Text)</span>" } else { return (Format-Html $Text) } }
+    return "<i class='small' title='$(Format-Html $Reason)'>Not read</i>"
+}
+
+# An owner status as the register shows it: plain text for Active, a chip (a glyph and the word) for everything that needs a second look.
+function Get-EstateStatusHtml {
+    param([string]$Status)
+    switch ($Status) {
+        'Disabled' { return (Format-StatusChip -Status 'Warning' -Label 'Disabled') }
+        'Deleted' { return (Format-StatusChip -Status 'Warning' -Label 'Deleted') }
+        'Guest' { return (Format-StatusChip -Status 'Info' -Label 'Guest') }
+        'Application' { return (Format-StatusChip -Status 'Info' -Label 'Application') }
+        'Unknown' { return (Format-StatusChip -Status 'Unavailable' -Label 'Unknown') }
+        'Not read' { return (Format-StatusChip -Status 'Unavailable' -Label 'Not read') }
+        default { return (Format-Html $Status) }
+    }
+}
+
+# The data policy class of a connector as the register shows it.
+function Get-EstateClassHtml {
+    param([string]$Class, [string]$Detail = '')
+    $more = if ($Detail) { " <span class='small'>$(Format-Html $Detail)</span>" } else { '' }
+    switch ($Class) {
+        'Blocked' { return (Format-StatusChip -Status 'Fail' -Label 'Blocked') + $more }
+        'Varies' { return (Format-StatusChip -Status 'Warning' -Label 'Varies') + $more }
+        'No policy' { return (Format-StatusChip -Status 'Warning' -Label 'No policy') + $more }
+        'Not read' { return (Format-StatusChip -Status 'Unavailable' -Label 'Not read') + $more }
+        default { return (Format-Html $Class) + $more }
+    }
+}
+
 function Get-HtmlEstate {
     param($M)
     if (-not $M.Estate) { return '' }
-    return ''
+    $e = $M.Estate
+    $mk = $e.Makers; $cn = $e.Connectors; $as = $e.Assets
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='estate'><h2>Estate: assets, makers and connectors</h2><p class='lead'>What do we have, who builds it, and what does it connect to: the apps, flows, agents and Power Pages sites the inventory returned, the people who own them and the connectors they use.</p>")
+    # ---- the numbers
+    $href = @{ Environments = $(if (@($M.EnvProfile | Where-Object { $null -ne $_ }).Count -gt 0) { '#environments' } else { '' }); Makers = '#estate-makers'; Assets = '#estate-assets'; Connectors = '#estate-connectors' }
+    $ledgerRows = @(foreach ($l in $e.Ledger) { @{ Label = $l.Label; Value = $l.Value; Basis = $l.Basis; State = $l.State; Definition = $l.Definition; Href = $href[$l.Key] } })
+    [void]$sb.Append((Get-HtmlLedger -Groups @(@{ Title = ''; Rows = $ledgerRows })))
+    $warn = @($e.Sources | Where-Object { ($_.Name -eq 'Inventory' -or $_.Name -eq 'Owners') -and $_.State -ne 'Read' })
+    if ($warn.Count -gt 0) {
+        [void]$sb.Append("<div class='grid'>")
+        foreach ($w in $warn) { [void]$sb.Append((Get-HtmlCallout -Kind warn -Title "$($w.Name): $($w.State.ToLowerInvariant())." -Html (Format-Html $w.Text))) }
+        [void]$sb.Append('</div>')
+    }
+    # ---- how to read it
+    $stale = [int]$e.StaleAfter
+    [void]$sb.Append("<details class='callout k-info howto'><summary>How to read this page</summary><ul>")
+    [void]$sb.Append("<li><b>Maker</b> means the owner account of an app, flow, agent or Power Pages site. <b>Status</b> comes from the Microsoft Graph owner lookup: Active (found and enabled), Disabled, Deleted (no such account), Guest (an external user), Application (a service principal), Unknown (the lookup did not cover the account) or Not read (the lookup did not run).</li>")
+    [void]$sb.Append("<li><b>Flags</b> in the asset register: No owner reported; Owner deleted or disabled; Quarantined; Not modified for N days (older than $stale days); Not published for N days (an agent last published more than $stale days ago); Never published (an agent older than 90 days that was never published); Not used (the Usage lists name it as unused). An asset without a flag is not proven to be in use or healthy.</li>")
+    [void]$sb.Append('<li><b>Last change</b> is the last modified date for apps, flows and sites and the last published date for agents, because the agent inventory has no modified date. <b>Not read</b> means the inventory record has no such field; preview fields can be empty.</li>')
+    [void]$sb.Append("<li><b>Connectors</b>: Tier comes from the connector catalog, and Premium is a connector tier, not a statement about who needs which license. <b>Data policy class</b> is what your data policies do with the connector in the environments where assets use it; Varies means it differs between environments.</li>")
+    [void]$sb.Append('<li>Nothing on this page is scored and it adds no finding. Counts are what the inventory returned, not a judgment.</li></ul></details>')
+
+    # ---- makers
+    [void]$sb.Append("<h3 id='estate-makers'>Makers</h3>")
+    if ($mk.Total -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'No asset in the inventory has an owner.' -Next 'Assets without an owner are listed in the asset register as No owner reported.')) }
+    else {
+        $orphan = Get-EstateFindingLink '5.8'
+        $orphanText = if ($orphan) { " Deleted or disabled owners are also finding $orphan." } else { '' }
+        [void]$sb.Append("<p class='small'>Everyone who owns at least one app, flow, agent or Power Pages site, most assets first.$orphanText</p>")
+        $reason = 'None of this maker''s assets reports a created, modified or published date.'
+        $view = @($mk.Html | ForEach-Object { [pscustomobject]@{ Maker = $_.Maker; Status = (Get-EstateStatusHtml $_.Status); Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites; Total = $_.Total; Environments = $_.Environments; LastChange = (Get-EstateCellHtml $_.LastChange $reason -NoWrap) } })
+        [void]$sb.Append((Get-HtmlRegister -Id 'estate-makers-reg' -Rows $view -Columns @('Maker', 'Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'LastChange') -Limit 25 -BarColumn 'Total' -HtmlColumns @('Status', 'LastChange') -Noun 'makers' -SearchLabel 'Search makers' -SortedBy 'Total'))
+        $fmt = { param($n) Format-EstateNumber $n }
+        $more = if ($mk.Total -gt @($mk.Html).Count) { "This page lists the $(& $fmt @($mk.Html).Count) makers with the most assets of $(& $fmt $mk.Total); search covers those rows. makers.csv has all of them." } else { "All $(& $fmt $mk.Total) makers are listed here and in makers.csv." }
+        [void]$sb.Append("<p class='small'>$(Format-Html $more) Maker is the account name when the owner lookup found it, otherwise the account ID.</p>")
+    }
+
+    # ---- assets
+    [void]$sb.Append("<h3 id='estate-assets'>Assets</h3>")
+    if ($as.Total -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'The inventory returned no app, flow, agent or Power Pages site.' -Next 'If you expected assets, check the Inventory line under What this page read and the role of the account that ran the review.')) }
+    else {
+        [void]$sb.Append("<p class='small'>Every app, flow, agent and Power Pages site, with the assets that carry the most flags first (open How to read this page for the flags).</p>")
+        $view = @($as.Html | ForEach-Object {
+                [pscustomobject]@{
+                    Type = $_.Type; Name = $_.Name; Environment = $_.Environment; Owner = $_.Owner; Created = (Get-EstateCellHtml $_.Created 'The inventory record has no creation date.' -NoWrap); LastChange = (Get-EstateCellHtml $_.LastChange 'The inventory record has no modified or published date.' -NoWrap)
+                    SharedWith = (Get-EstateCellHtml $_.SharedWith 'Sharing is read for agents and apps only; the inventory has no sharing data for this asset.' -NoWrap); Connectors = (Get-EstateCellHtml $_.Connectors 'This type of asset does not report its connectors.')
+                    Flags = $(if ($_.Flags) { Format-Html $_.Flags } else { "<span class='small'>None</span>" })
+                }
+            })
+        [void]$sb.Append((Get-HtmlRegister -Id 'estate-assets-reg' -Rows $view -Columns @('Type', 'Name', 'Environment', 'Owner', 'Created', 'LastChange', 'SharedWith', 'Connectors', 'Flags') -Limit 100 -WideColumns @('Name', 'Flags') -HtmlColumns @('Created', 'LastChange', 'SharedWith', 'Connectors', 'Flags') -Noun 'assets' -SearchLabel 'Search assets'))
+        $listed = @($as.Html).Count
+        $more = if ($as.Total -gt $listed) { "This page lists the first $(Format-EstateNumber $listed) of $(Format-EstateNumber $as.Total) assets, flagged ones first; search covers those rows. asset-register.csv has every asset, with who created and last changed it and the IDs." } else { "All $(Format-EstateNumber $as.Total) assets are listed here and in asset-register.csv, which also has who created and last changed each one and the IDs." }
+        [void]$sb.Append("<p class='small'>$(Format-Html $more) $(Format-EstateNumber $as.Flagged) $(if ($as.Flagged -eq 1) { 'has' } else { 'have' }) at least one flag.</p>")
+    }
+
+    # ---- connectors
+    [void]$sb.Append("<h3 id='estate-connectors'>Connectors</h3>")
+    if ($cn.Total -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'No app, flow or agent in the inventory lists a connector.' -Next 'Read What this map cannot see below: some assets do not report connectors at all.')) }
+    else {
+        $policyLink = if (@($M.Policies | Where-Object { $null -ne $_ }).Count -gt 0) { " The Data policies page (<a href='#policies'>Data policies</a>) shows each policy and the connector matrix." } else { '' }
+        $custom = Get-EstateFindingLink '4.6' 'non-Microsoft or custom connectors'
+        $deprecated = Get-EstateFindingLink '17.6'
+        $links = @(@($custom | Where-Object { $_ } | ForEach-Object { "custom and third-party connectors are finding $_" }) + @($deprecated | Where-Object { $_ } | ForEach-Object { "deprecated connectors are finding $_" }))
+        $linkText = if ($links.Count -gt 0) { ' In the findings, ' + ($links -join ' and ') + '.' } else { '' }
+        [void]$sb.Append("<p class='small'>Every connector that at least one app, flow or agent lists, most assets first.$policyLink$linkText</p>")
+        $view = @($cn.Html | ForEach-Object {
+                $tier = Format-Html $_.Tier
+                if ($_.Tier -eq 'Not read') { $tier = Get-EstateCellHtml '' 'The connector catalog returned nothing for this connector.' }
+                if ($_.Notes -match 'Deprecated') { $tier += ' ' + (Format-StatusChip -Status 'Warning' -Label 'Deprecated') }
+                if ($_.Notes -match 'Preview') { $tier += ' ' + (Format-StatusChip -Status 'Info' -Label 'Preview') }
+                $detail = if ($_.Notes -match '(Blocked in \d+ of \d+ environments?)') { $Matches[1] } else { '' }
+                [pscustomobject]@{ Connector = $_.Connector; Tier = $tier; Publisher = (Get-EstateCellHtml $_.Publisher 'The connector catalog has no publisher for this connector.'); Assets = $_.Assets; Owners = $_.Owners; Environments = $_.Environments; PolicyClass = (Get-EstateClassHtml $_.PolicyClass $detail) }
+            })
+        [void]$sb.Append((Get-HtmlRegister -Id 'estate-connectors-reg' -Rows $view -Columns @('Connector', 'Tier', 'Publisher', 'Assets', 'Owners', 'Environments', 'PolicyClass') -Labels @{ PolicyClass = 'Data policy class' } -Limit 25 -BarColumn 'Assets' -HtmlColumns @('Tier', 'Publisher', 'PolicyClass') -Noun 'connectors' -SearchLabel 'Search connectors' -SortedBy 'Assets'))
+        $listed = @($cn.Html).Count
+        $more = if ($cn.Total -gt $listed) { "This page lists the $(Format-EstateNumber $listed) connectors with the most assets of $(Format-EstateNumber $cn.Total); search covers those rows. connector-usage.csv has all of them." } else { "All $(Format-EstateNumber $cn.Total) connectors are listed here and in connector-usage.csv." }
+        [void]$sb.Append("<p class='small'>$(Format-Html $more)</p>")
+    }
+    $limitItems = (@($e.Limits | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '')
+    [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'What this page cannot see.' -Html "<ul>$limitItems</ul>"))
+
+    # ---- what was read
+    $items = @(foreach ($s in $e.Sources) {
+            $chip = switch ($s.State) { 'Read' { Format-StatusChip -Status 'Pass' -Label 'Read' } 'Partly read' { Format-StatusChip -Status 'Warning' -Label 'Partly read' } default { Format-StatusChip -Status 'Unavailable' -Label 'Not read' } }
+            "<li>$chip <b>$(Format-Html $s.Name).</b> $(Format-Html $s.Text)</li>"
+        })
+    [void]$sb.Append("<div class='readnote' id='estate-read'><h3>What this page read</h3><ul>$($items -join '')</ul>")
+    [void]$sb.Append("<div class='learn'><span class='lbl'>Microsoft Learn</span><ul><li><a href='https://learn.microsoft.com/en-us/power-platform/admin/inventory-schema' target='_blank' rel='noopener noreferrer'>Power Platform inventory schema<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens Microsoft Learn in a new tab)</span></a></li></ul></div></div></section>")
+    return $sb.ToString()
 }
 
 # ------------------------------------------------------------------ Data policies page (report.html)
@@ -13023,11 +13848,52 @@ function Get-DocxEnvironment {
     return $sb.ToString()
 }
 
-# The Word section of the Estate page (Stage 3a fills it). It returns nothing while the model is $null, so the report has no section for it yet.
+# The Word section of the Estate page: the numbers, the ten makers with the most assets, the ten connectors used by the most assets and what the page read. The full lists are
+# in makers.csv, asset-register.csv and connector-usage.csv. It returns nothing while the model is $null, so the report has no section for it.
 function Get-DocxEstate {
     param($M)
     if (-not $M.Estate) { return '' }
-    return ''
+    $e = $M.Estate
+    $mk = $e.Makers; $cn = $e.Connectors
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Estate: assets, makers and connectors' 1))
+    [void]$sb.Append((Get-DocxText 'What do we have, who builds it, and what does it connect to: the apps, flows, agents and Power Pages sites the inventory returned, the people who own them and the connectors they use. Nothing in this section is scored.' -Style 'Lead'))
+    $watch = (@($e.Ledger | Where-Object { $_.State -eq 'Watch' }).Count -gt 0)
+    $rows = @(foreach ($l in $e.Ledger) {
+            $cells = @(@{ Text = $l.Label; Bold = $true }, @{ Text = $l.Value; Bold = $true; Align = 'right' }, @{ Text = $l.Basis; Max = 260 })
+            if ($watch) { $cells += $(if ($l.State -eq 'Watch') { Get-DocxToneCell 'Warning' 'Watch' } else { '' }) }
+            , $cells
+        })
+    $columns = @(@{ Title = 'Number'; Width = 1800 }, @{ Title = 'Value'; Width = 1100; Align = 'right' }, @{ Title = 'Basis'; Width = $(if ($watch) { 6200 } else { 7180 }) })
+    if ($watch) { $columns += @{ Title = 'State'; Width = 980 } }
+    [void]$sb.Append((Get-DocxTable -Columns $columns -Rows $rows -Caption 'Estate in numbers' -Description 'Environments, makers, assets and connectors in use, each with what it counts.'))
+    foreach ($s in @($e.Sources | Where-Object { ($_.Name -eq 'Inventory' -or $_.Name -eq 'Owners') -and $_.State -ne 'Read' })) { [void]$sb.Append((Get-DocxNote -Text $s.Text -Tone 'Warning' -Label "$($s.Name) $($s.State.ToLowerInvariant())." )) }
+
+    [void]$sb.Append((Get-DocxHeading "Makers (the $(Format-EstateNumber ([Math]::Min(10, $mk.Total))) with the most assets, of $(Format-EstateNumber $mk.Total))" 2))
+    if ($mk.Total -eq 0) { [void]$sb.Append((Get-DocxText 'No asset in the inventory has an owner.' -Style 'Small')) }
+    else {
+        [void]$sb.Append((Get-DocxText 'A maker is the owner account of an app, flow, agent or Power Pages site. Status comes from the Microsoft Graph owner lookup: Active, Disabled, Deleted, Guest, Application, Unknown (the lookup did not cover the account) or Not read (the lookup did not run).' -Style 'Small' -KeepNext))
+        $view = @($mk.Rows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Maker = $_.Maker; Status = $_.Status; Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites; Total = $_.Total; Environments = $_.Environments; 'Last change' = $(if ($_.LastChange) { $_.LastChange } else { 'Not read' }) } })
+        [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Maker', 'Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'Last change') -MaxChars 40 -RightColumns @('Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments') -Size 17 -Caption 'Makers with the most assets' -Description 'The ten owner accounts with the most assets, with their status and the date of their last change.'))
+        [void]$sb.Append((Get-DocxText "Every maker is in makers.csv ($(Format-EstateNumber $mk.Total) rows)." -Style 'Small'))
+    }
+
+    [void]$sb.Append((Get-DocxHeading "Assets ($(Format-EstateNumber $e.Assets.Total))" 2))
+    [void]$sb.Append((Get-DocxText "Every app, flow, agent and Power Pages site is a row in asset-register.csv, with its owner, who created and last changed it, when, who it is shared with, how many connectors it lists and its flags (no owner reported, owner deleted or disabled, quarantined, not modified or published for a long time, never published, not used). $(Format-EstateNumber $e.Assets.Flagged) assets have at least one flag." -Style 'Small'))
+
+    [void]$sb.Append((Get-DocxHeading "Connectors (the $(Format-EstateNumber ([Math]::Min(10, $cn.Total))) used by the most assets, of $(Format-EstateNumber $cn.Total))" 2))
+    if ($cn.Total -eq 0) { [void]$sb.Append((Get-DocxText 'No app, flow or agent in the inventory lists a connector.' -Style 'Small')) }
+    else {
+        [void]$sb.Append((Get-DocxText 'Tier comes from the connector catalog; Premium is a connector tier, not a statement about who needs which license. Data policy class is what your data policies do with the connector in the environments where assets use it; Varies means it differs between environments.' -Style 'Small' -KeepNext))
+        $view = @($cn.Rows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Connector = $_.Connector; Tier = $_.Tier; Publisher = $(if ($_.Publisher) { $_.Publisher } else { 'Not read' }); Assets = $_.Assets; Owners = $_.Owners; Environments = $_.Environments; 'Data policy class' = $_.PolicyClass; Notes = $_.Notes } })
+        [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Connector', 'Tier', 'Publisher', 'Assets', 'Owners', 'Environments', 'Data policy class') -DetailColumn 'Notes' -MaxChars 40 -RightColumns @('Assets', 'Owners', 'Environments') -Size 17 -Caption 'Connectors used by the most assets' -Description 'The ten connectors that the most apps, flows and agents list, with their tier, publisher and data policy class.'))
+        [void]$sb.Append((Get-DocxText "Every connector is in connector-usage.csv ($(Format-EstateNumber $cn.Total) rows)." -Style 'Small'))
+    }
+
+    [void]$sb.Append((Get-DocxHeading 'What this section read and cannot see' 2))
+    foreach ($s in $e.Sources) { [void]$sb.Append((Get-DocxText "$($s.Name): $($s.State.ToLowerInvariant()). $($s.Text)" -Style 'ListBullet' -Num 1)) }
+    foreach ($t in $e.Limits) { [void]$sb.Append((Get-DocxText $t -Style 'ListBullet' -Num 1)) }
+    return $sb.ToString()
 }
 
 function Get-DocxPolicyTone {
@@ -14240,10 +15106,37 @@ function Add-PptxEnvironmentSlide {
     )
 }
 
-# The slide of the Estate page (Stage 3a fills it). It adds nothing while the model is $null.
+# The slide of the Estate page: the four numbers with their basis, the ten makers with the most assets and the ten connectors used by the most assets. It adds nothing while the model is $null.
 function Add-PptxEstateSlide {
     param($M)
     if (-not $M.Estate) { return }
+    $e = $M.Estate
+    $oc = $script:OfficeColor
+    $shapes = ''
+    $i = 0
+    foreach ($l in $e.Ledger) {
+        $x = 0.55 + $i * 3.07
+        $shapes += Get-PptxTile -X $x -Y 1.45 -W 2.9 -H 1.1 -Value ([string]$l.Value) -Label $l.Label -Tone $l.Tone -ValueSize 28
+        $shapes += Get-PptxShape -X $x -Y 2.6 -W 2.9 -H 0.62 -Name 'Basis' -Paras (Get-PptxText $l.Basis -Size 10 -Color $oc.Muted -Max (Get-PptxCharLimit 2.9 10 3)) -TextBox -Inset 0.02
+        $i++
+    }
+    $makerRows = @($e.Makers.Rows | Select-Object -First 10 | ForEach-Object { , @($_.Maker, $_.Status, @{ Text = $_.Total; Align = 'r' }, @{ Text = $_.Environments; Align = 'r' }, $(if ($_.LastChange) { $_.LastChange } else { 'Not read' })) })
+    if ($makerRows.Count -gt 0) {
+        $shapes += Get-PptxTable -X 0.55 -Y 3.3 -Widths @(1.95, 0.95, 0.7, 1.25, 1.05) -Headers @('Maker', 'Status', 'Assets', 'Environments', 'Last change') -Rows $makerRows -RowHeight 0.31 -Size 10 -Name 'Makers with the most assets' -Descr 'The ten owner accounts with the most assets, with their status, number of environments and last change.' -CellLines @(1, 1, 1, 1, 1)
+    }
+    else { $shapes += Get-PptxShape -X 0.55 -Y 3.3 -W 5.8 -H 0.4 -Name 'No makers' -Paras (Get-PptxText 'No asset in the inventory has an owner.' -Size 12 -Color $oc.Muted) -TextBox -Inset 0 }
+    $connRows = @($e.Connectors.Rows | Select-Object -First 10 | ForEach-Object { , @($_.Connector, $_.Tier, @{ Text = $_.Assets; Align = 'r' }, $_.PolicyClass) })
+    if ($connRows.Count -gt 0) {
+        $shapes += Get-PptxTable -X 6.6 -Y 3.3 -Widths @(2.7, 1.1, 0.8, 1.46) -Headers @('Connector', 'Tier', 'Assets', 'Data policy class') -Rows $connRows -RowHeight 0.31 -Size 10 -Name 'Connectors used by the most assets' -Descr 'The ten connectors that the most apps, flows and agents list, with their tier and data policy class.' -CellLines @(1, 1, 1, 1)
+    }
+    else { $shapes += Get-PptxShape -X 6.6 -Y 3.3 -W 5.6 -H 0.4 -Name 'No connectors' -Paras (Get-PptxText 'No app, flow or agent in the inventory lists a connector.' -Size 12 -Color $oc.Muted) -TextBox -Inset 0 }
+    $partial = @($e.Sources | Where-Object { ($_.Name -eq 'Inventory' -or $_.Name -eq 'Owners') -and $_.State -ne 'Read' } | ForEach-Object { "$($_.Name) $($_.State.ToLowerInvariant())" })
+    Add-PptxSlide -Title 'Estate: assets, makers and connectors' -Shapes $shapes -Notes @(
+        "The inventory returned $(Format-EstateNumber $e.Assets.Total) assets (apps, flows, agents and Power Pages sites), owned by $(Format-EstateNumber $e.Makers.Total) makers, across $(Format-EstateNumber $e.Environments.Total) environments. $(Format-EstateNumber $e.Connectors.Total) connectors are in use.",
+        'A maker is the owner account of an asset. Status comes from Microsoft Graph, and Unknown or Not read means the lookup did not cover that account. The connector table shows how your data policies classify each connector in the environments where it is used.',
+        $(if ($partial.Count -gt 0) { "Not everything was read: $($partial -join '; '). The report says what is missing." } else { '' }),
+        'Nothing on this slide is scored. The full lists are in makers.csv, asset-register.csv and connector-usage.csv, and the HTML report has the searchable page.'
+    )
 }
 
 function Get-PptxPolicyTone {
@@ -14670,7 +15563,7 @@ $script:RedactionColumns = @(
     @{ Name = 'HttpHosts'; Kind = 'Host'; Split = $true }
     @{ Name = 'ExternalHosts'; Kind = 'Host'; Split = $true }
 )
-$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator')
+$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator', 'Maker', 'LastModifiedBy')
 
 # Catch-all patterns, tried on every string: SharePoint sites (host and path), Dataverse and Dynamics hosts, tenant domains,
 # Power Pages portals, environment- and tenant-specific Power Platform API hosts, email addresses and GUIDs.
@@ -14947,6 +15840,7 @@ function Register-RedactionSource {
     foreach ($u in @($script:Usage.Values)) { foreach ($row in @($u.Rows)) { Register-RedactionRow $row } }
     foreach ($row in @($script:DeepAgentRows)) { Register-RedactionRow $row }
     foreach ($row in @($script:OrphanedAssets)) { Register-RedactionRow $row }
+    Register-EstateRedaction
     # The tenant name (for example the contoso in contoso.onmicrosoft.com) goes last so a more specific kind, such as an environment with that name, wins.
     foreach ($label in $tenantLabels) { [void](Add-RedactionValue $label 'Tenant') }
     # ---- local paths that show in limitations and run parameters
