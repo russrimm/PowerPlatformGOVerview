@@ -466,6 +466,7 @@ try {
     Assert-That ($sum -match "<ul class='legend-line' aria-label='What the status words mean'>" -and $sum -match "<ul class='legend'>" -and $sum -notmatch "class='tiles'" -and $sum -notmatch "class='ring'") 'The Summary should keep the status key and the per-status counts, and the old tiles and ring are gone.'
     Assert-That ($sum -notmatch '<script|onclick=|onerror=|onload=') 'The Summary should work without JavaScript and hold no script or handler.'
     Assert-That ($sum -match 'Dates that matter' -and ([regex]::Matches($sum, "<li class='(upcoming|passed)'>")).Count -eq 6) 'The dates strip should show the next 180 days and the last 30 (six rows on 4 Dec 2026: three coming, three passed, with the accepted risk).'
+    Assert-That ($sum.IndexOf("<li class='upcoming'>") -ge 0 -and $sum.IndexOf("<li class='upcoming'>") -lt $sum.IndexOf("<li class='passed'>") -and $sum.LastIndexOf("<li class='upcoming'>") -lt $sum.IndexOf("<li class='passed'>")) 'What is coming should be listed before what already took effect.'
     Assert-That ($sum -match "<a href='https://learn\.microsoft\.com/en-us/power-platform/important-changes-coming#[a-z-]+' target='_blank' rel='noopener noreferrer'>Microsoft Learn" -and $plain -match 'Checked 2026-12-\d\d') 'Each Microsoft date should link to Microsoft Learn and say when it was checked.'
     Assert-That ($plain -match 'In your tenant: 1 of your 4 environments is an unmanaged developer environment') 'The dates should count your own environments.'
     Assert-That ($plain -match 'The accepted risk for check 4\.3 expires' -and $plain -match 'Your exceptions file') 'The expiry of an accepted risk should be a dated row.'
@@ -552,9 +553,18 @@ try {
     Reset-BriefState
     Add-BriefState; Add-BriefFinding -Decision
     $script:RunDrift = $false
-    $html = [System.IO.File]::ReadAllText((Write-TestReport -Dir (Join-Path $root 'nodrift') -Formats @('Html')))
+    $dirNoDrift = Join-Path $root 'nodrift'
+    $html = [System.IO.File]::ReadAllText((Write-TestReport -Dir $dirNoDrift -Formats @('Html')))
     $sum = Get-SummarySection $html
     Assert-That ($sum -match "<p class='small vdelta'>Change since the last run is not tracked \(-SkipDrift\)\.</p>" -and $sum -notmatch 'dchip') 'With -SkipDrift the Summary should say the change is not tracked.'
+    Assert-That ((Test-Path -LiteralPath (Join-Path $dirNoDrift 'important-dates.csv')) -and (Test-Path -LiteralPath (Join-Path $dirNoDrift 'decisions.csv')) -and -not (Test-Path -LiteralPath (Join-Path $dirNoDrift 'report.docx')) -and -not (Test-Path -LiteralPath (Join-Path $dirNoDrift 'report.pptx'))) '-Format Html should write the two CSV files and no Office file.'
+    $dirDocx = Join-Path $root 'docx-only'
+    $none = Write-TestReport -Dir $dirDocx -Formats @('Docx')
+    Assert-That ($null -eq $none -and -not (Test-Path -LiteralPath (Join-Path $dirDocx 'report.html')) -and (Test-Path -LiteralPath (Join-Path $dirDocx 'report.docx')) -and (Test-Path -LiteralPath (Join-Path $dirDocx 'important-dates.csv')) -and (Test-Path -LiteralPath (Join-Path $dirDocx 'decisions.csv'))) '-Format Docx should still write the two CSV files and no HTML.'
+    $docxOnly = Get-VisibleText (Join-Path $dirDocx 'report.docx')
+    Assert-That ($docxOnly -match 'Dates that matter' -and $docxOnly -match 'Decisions for you' -and $docxOnly -match 'important-dates\.csv') 'A Word-only run should still hold the dates and the decisions and name the CSV files.'
+    $sumJson = Get-Content -LiteralPath (Join-Path $dirDocx 'run-summary.json') -Raw | ConvertFrom-Json
+    Assert-That (@($sumJson.ReportFiles) -contains 'important-dates.csv' -and @($sumJson.ReportFiles) -contains 'decisions.csv' -and @($sumJson.ReportFiles) -notcontains 'report.html') 'run-summary.json should list the CSV files whatever the format.'
     $script:RunDrift = $true
     try { $html = [System.IO.File]::ReadAllText((Write-TestReport -Dir (Join-Path $root 'first\PPCS-Review-20261204-150000') -Formats @('Html'))) } finally { $script:RunDrift = $false }
     $sum = Get-SummarySection $html
@@ -564,7 +574,7 @@ try {
     $variants = @(
         @{ Name = 'notrated'; Setup = { Add-Finding -Id '9.4' -Title 'Agents with no authentication' -Status Fail -Severity Critical -Value '2 agents' -Recommendation 'Require sign-in.'; foreach ($t in 1..3) { Add-Finding -Id "$t.1" -Title "Area $t check" -Status Pass } }; Class = 'INCOMPLETE'; Verdict = '^Not rated: only 4 automated checks returned a result'; Note = 'Incomplete\.' }
         @{ Name = 'notreliable'; Setup = { Add-BriefFinding -Decision; $script:EmptyInventory = $true }; Class = 'NOT RELIABLE'; Verdict = '^Not rated: the inventory was empty, so most checks had nothing to look at\.$'; Note = 'Not reliable\.' }
-        @{ Name = 'incomplete'; Setup = { Add-BriefFinding -Decision -Unverified }; Class = 'INCOMPLETE'; Verdict = '^Critical risk: 2 urgent fixes cannot wait'; Note = 'Incomplete\.' }
+        @{ Name = 'incomplete'; Setup = { Add-BriefFinding -Decision -Unverified; Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Unit 'environment' -Scanned 10 -Total 60 -Cap 10 -Parameter 'MaxDataverseEnvironments' 6>$null }; Class = 'INCOMPLETE'; Verdict = '^Critical risk: 2 urgent fixes cannot wait'; Note = 'Incomplete\.' }
         @{ Name = 'empty'; Setup = { }; Class = 'INCOMPLETE'; Verdict = '^Not rated: only 0 automated checks returned a result'; Note = 'Incomplete\.' }
     )
     foreach ($v in $variants) {
@@ -606,6 +616,9 @@ try {
         }
         if ($v.Name -eq 'incomplete') {
             Assert-That ($sum -match "aria-label='Maturity \d+ percent" -and $plain -match 'The real risk could be higher until those checks are verified') "$label`: an incomplete run keeps its score and says the real risk could be higher."
+            $at = $sum.IndexOf("<div class='note covnote'")
+            Assert-That ($at -gt $sum.IndexOf("class='vband'") -and $at -lt $sum.IndexOf("<ul class='legend-line'") -and $plain -match 'Dataverse checks covered 10 of 60 environments') "$label`: the scan limit notice should follow the verdict, not come before it."
+            Assert-That ($docText -match 'Coverage\. Dataverse checks covered 10 of 60 environments' -and $deckSummary.Text -match 'Coverage\. Dataverse checks covered 10 of 60 environments') "$label`: the Word report and the deck should carry the scan limit notice."
         }
         if ($v.Name -eq 'empty') {
             Assert-That ($plain -match 'No optional decision was evaluated in this run' -and $plain -match 'No governance number was counted in this run' -and -not (Test-Path -LiteralPath (Join-Path $dir 'decisions.csv'))) "$label`: an empty tenant should say what is missing instead of drawing empty tables."

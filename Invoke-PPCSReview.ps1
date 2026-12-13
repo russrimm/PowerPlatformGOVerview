@@ -7816,9 +7816,9 @@ function Get-KpiBasisText {
 # The state rule of a KPI in words, for the Terms and numbers section.
 function Get-KpiRuleText {
     param([string]$Name)
-    if (-not $KpiRules.ContainsKey($Name)) { return 'No state: context only.' }
+    if (-not $KpiRules.ContainsKey($Name)) { return 'Context only; it carries no state word.' }
     $r = $KpiRules[$Name]
-    if ($r.Info -or $r.Dir -eq 'info') { return 'No state: optional, so each customer decides.' }
+    if ($r.Info -or $r.Dir -eq 'info') { return 'Optional, so each customer decides; it carries no state word.' }
     switch ($r.Dir) {
         'zero' { return 'Needs action when above zero.' }
         'zerowarn' { return 'Watch when above zero.' }
@@ -7826,7 +7826,7 @@ function Get-KpiRuleText {
         'low' { return "OK up to $($r.Good) percent, Watch up to $($r.Warn) percent, Needs action above." }
         'rate' { return "Watch when above zero; Needs action from $($r.Bad) percent of the group it is out of." }
     }
-    return 'No state: context only.'
+    return 'Context only; it carries no state word.'
 }
 
 # One row for each number of the dictionary ($KpiInfo), in group order and then by label: the Terms and numbers section of the HTML report and of the Word report read these rows.
@@ -11446,8 +11446,9 @@ function Get-HtmlSummary {
     if ($pg.Count -gt 0) { $pageNote = "<p class='small bnote alsoin'>Also in this folder: " + ((@($pg | ForEach-Object { $note = if ($_.File -eq 'executive-overview.html') { ' (a short page for leadership)' } else { ' (what changed since earlier runs)' }; "<a href='$($_.File)'>$(Format-Html $_.Label)</a>$note" })) -join ' &middot; ') + '.</p>' }
     $statusKey = Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') })
     return @"
-<section class='panel' id='summary'><h2>Summary</h2><p class='lead'>How we are doing, what to do first and who does it. The rest of this report is the evidence behind it.</p>$(Get-HtmlCoverageNotice)
+<section class='panel' id='summary'><h2>Summary</h2><p class='lead'>How we are doing, what to do first and who does it. The rest of this report is the evidence behind it.</p>
 $(Get-HtmlBriefVerdict $M $verdict $trust $fix)
+$(Get-HtmlCoverageNotice)
 $statusKey
 $(Get-HtmlBriefColumn $M $verdict $fix)
 $(Get-HtmlBriefDoor $pages)
