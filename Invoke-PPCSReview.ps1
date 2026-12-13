@@ -10961,7 +10961,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .why{margin:0 0 var(--s-2);max-width:72ch;font-size:var(--t-sm);color:var(--muted)}.why b{color:var(--ink)}
 .route{font-size:var(--t-xs);color:var(--muted)}.route b{color:var(--ink)}
 .fixlist .rt{margin-top:var(--s-2);font-size:var(--t-xs);color:var(--muted)}.fixlist .rt b{font-weight:650;color:var(--ink)}
-.chip{display:inline-flex;align-items:center;gap:.4em;padding:1px var(--s-2);border:1px solid var(--line);border-radius:999px;font-size:var(--t-xs);font-weight:650;line-height:1.5;white-space:nowrap;color:var(--ink)}
+.chip{display:inline-flex;align-items:center;gap:.4em;padding:0 var(--s-2);border:1px solid var(--line);border-radius:999px;font-size:var(--t-xs);font-weight:650;line-height:1.6;white-space:nowrap;color:var(--ink)}
 .chip.s-Fail,.stx.s-Fail{color:var(--fail)}.chip.s-Warning,.stx.s-Warning{color:var(--warn)}.chip.s-Pass,.stx.s-Pass{color:var(--pass)}
 .chip.s-Info,.chip.s-Unavailable,.chip.s-Manual,.chip.s-Accepted,.stx.s-Info,.stx.s-Unavailable,.stx.s-Manual,.stx.s-Accepted{color:var(--na)}
 .chip.s-Fail{background:var(--fail-bg);border-color:var(--fail-line)}.chip.s-Warning{background:var(--warn-bg);border-color:var(--warn-line)}.chip.s-Pass{background:var(--pass-bg);border-color:var(--pass-line)}
@@ -11018,7 +11018,7 @@ html.js table.data tr.xrow{display:none}html.js table.data.filtered tr.xrow{disp
 table.data td.barcell{min-width:9.5rem}.barcell .bar{display:inline-block;width:70px;height:8px;margin-right:var(--s-2);border-radius:4px;background:var(--line);vertical-align:middle}.barcell .bar i{display:block;height:8px;border-radius:4px;background:var(--c-na)}
 button.more{margin:var(--s-2) 0 0;padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
 html:not(.js) button.more{display:none}
-.chipbtn,.tool{margin:2px;padding:5px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--ink);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
+.chipbtn,.tool{margin:var(--s-1);padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--ink);font:600 var(--t-xs)/1.5 var(--font-ui);cursor:pointer}
 .chipbtn:hover,.tool:hover,button.more:hover{background:var(--soft)}
 .chipbtn.on{background:var(--brand);color:#fff;border-color:var(--brand)}
 @media (prefers-color-scheme:dark){.chipbtn.on{color:#06182b}}
@@ -11043,8 +11043,8 @@ details.area>.why{margin:0 0 var(--s-3)}
 .f-top{display:flex;gap:var(--s-2) var(--s-3);align-items:center;flex-wrap:wrap;padding:var(--s-3) var(--s-4);border-radius:calc(var(--r-panel) - 1px) calc(var(--r-panel) - 1px) 0 0}
 .finding.st-Fail>.f-top{background:var(--fail-tint)}.finding.st-Warning>.f-top{background:var(--warn-tint)}
 .f-top .ft{flex:1;min-width:12rem;margin:0;font-size:var(--t-base);font-weight:650}
-.fid{padding:3px var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
-.ctag{padding:1px var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs)}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
+.fid{padding:var(--s-1) var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
+.ctag{padding:0 var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs);line-height:1.6}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
 a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:none}a.perma:hover{color:var(--brand)}
 .f-body{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:minmax(0,1fr)}
 @media (max-width:900px){.f-body{grid-template-columns:minmax(0,1fr)}}
@@ -11079,7 +11079,7 @@ footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) a
 .about-role{margin-bottom:var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 .about-links{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-4);font-size:var(--t-sm)}
 .panel p.small a{font-weight:600;text-decoration:none}.panel p.small a:hover{text-decoration:underline}
-.alink{display:inline-flex;align-items:center;gap:6px;color:var(--brand);text-decoration:none;font-weight:600}.alink:hover{text-decoration:underline}
+.alink{display:inline-flex;align-items:center;gap:var(--s-2);color:var(--brand);text-decoration:none;font-weight:600}.alink:hover{text-decoration:underline}
 .aboutcard{margin:0 0 var(--s-5);text-align:left}
 .aboutcard .about-body{grid-template-columns:minmax(15rem,22rem) minmax(0,1fr);gap:var(--s-3) var(--s-7);align-items:start}
 .aboutcard .about-id{grid-row:1/span 2}
@@ -13996,11 +13996,11 @@ function Get-PolicyHtml {
 function Get-PolicyCss {
     return @'
 #policies .jump{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:0 0 var(--s-4)}
-#policies .jump a{display:inline-block;padding:5px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);text-decoration:none;font-weight:600;font-size:var(--t-xs);color:var(--brand)}
+#policies .jump a{display:inline-block;padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);text-decoration:none;font-weight:600;font-size:var(--t-xs);color:var(--brand)}
 #policies .jump a:hover{background:var(--soft)}
 #policies h3.psec{margin:var(--s-7) 0 var(--s-1);font-size:var(--t-md)}#policies h4{margin:var(--s-4) 0 var(--s-2);font-family:var(--font-ui);font-size:var(--t-base);font-weight:650}
 #policies .pexplain ol{margin:var(--s-2) 0 0;padding-left:var(--s-5)}#policies .pexplain li{margin:var(--s-2) 0;max-width:72ch}
-#policies .cls{display:inline-block;padding:1px var(--s-2);border-radius:var(--r-ctl);font-weight:650;font-size:var(--t-xs);white-space:nowrap}
+#policies .cls{display:inline-block;padding:0 var(--s-2);border-radius:var(--r-ctl);font-weight:650;font-size:var(--t-xs);line-height:1.6;white-space:nowrap}
 #policies .cb{background:var(--soft);color:var(--brand)}#policies .cn{background:var(--na-bg);color:var(--na)}#policies .cx{background:var(--fail-bg);color:var(--fail)}
 #policies .ca,#policies .ma{background:var(--pass-bg);color:var(--pass)}#policies .cs,#policies .mx{background:var(--warn-bg);color:var(--warn)}
 #policies td.cb,#policies td.cn,#policies td.cx,#policies td.ca,#policies td.cs,#policies td.ma,#policies td.mx{font-weight:600;white-space:nowrap}
@@ -14010,22 +14010,22 @@ function Get-PolicyCss {
 #policies tr[data-none="1"]>td,#policies tr[data-none="1"]>th{background:var(--warn-bg)}
 #policies .ptools{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-4);align-items:center;margin:var(--s-2) 0}
 #policies .ptools label{margin-right:var(--s-1);font-size:var(--t-xs);color:var(--muted);font-weight:600}
-#policies .ptools input[type=search],#policies .ptools select{max-width:100%;padding:6px var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}
+#policies .ptools input[type=search],#policies .ptools select{max-width:100%;padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}
 #policies .ptools input[type=search]{min-width:14rem}
-#policies button.pbtn{padding:5px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
+#policies button.pbtn{padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--brand);font:600 var(--t-xs)/1.5 var(--font-ui);cursor:pointer}
 #policies button.pbtn:hover{background:var(--soft)}
 #policies button.pbtn[aria-pressed=true]{background:var(--brand);color:#fff;border-color:var(--brand)}
 #policies .pcount{margin:var(--s-1) 0 var(--s-2);font-size:var(--t-xs);color:var(--muted)}
-#policies fieldset.cmp{margin:0;padding:6px var(--s-3);border:1px solid var(--line);border-radius:var(--r-panel)}#policies fieldset.cmp legend{padding:0 var(--s-1);font-size:var(--t-xs);color:var(--muted);font-weight:600}
+#policies fieldset.cmp{margin:0;padding:var(--s-2) var(--s-3);border:1px solid var(--line);border-radius:var(--r-panel)}#policies fieldset.cmp legend{padding:0 var(--s-1);font-size:var(--t-xs);color:var(--muted);font-weight:600}
 details.pcard{margin:0 0 var(--s-3);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card)}details.pcard[hidden]{display:none}
 details.pcard>summary{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-3);align-items:center;padding:var(--s-3) var(--s-4);border-radius:var(--r-panel);list-style:none;cursor:pointer}
 details.pcard>summary::-webkit-details-marker{display:none}
 details.pcard>summary:before{content:"\25B8";color:var(--muted)}details.pcard[open]>summary:before{transform:rotate(90deg)}
 details.pcard>summary:hover{background:var(--soft)}
-details.pcard .plab{display:inline-grid;place-items:center;min-width:2rem;height:1.625rem;padding:0 6px;border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--soft);color:var(--ink);font-weight:700;font-size:var(--t-xs)}
+details.pcard .plab{display:inline-grid;place-items:center;min-width:2rem;height:1.625rem;padding:0 var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--soft);color:var(--ink);font-weight:700;font-size:var(--t-xs)}
 @media (prefers-color-scheme:dark){#policies button.pbtn[aria-pressed=true]{color:#06182b}}
 details.pcard .pname{font-weight:650;font-size:var(--t-base);overflow-wrap:anywhere}details.pcard .pmeta{font-size:var(--t-xs);color:var(--muted)}
-details.pcard .pbody{padding:2px var(--s-4) var(--s-4)}
+details.pcard .pbody{padding:var(--s-1) var(--s-4) var(--s-4)}
 #policies .pplain{margin:var(--s-1) 0 var(--s-3);max-width:72ch}
 #policies dl.pset{display:grid;grid-template-columns:minmax(9.5rem,14rem) 1fr;gap:var(--s-1) var(--s-4);margin:var(--s-2) 0;font-size:var(--t-sm)}#policies dl.pset dt{color:var(--muted);font-weight:600}#policies dl.pset dd{margin:0;overflow-wrap:anywhere}
 #policies .tablewrap[role=region]:focus{outline:2px solid var(--brand);outline-offset:1px}
@@ -14473,14 +14473,14 @@ function Get-HtmlAppendix {
 <tr><td><span class="chip s-Info">Info</span></td><td>Not scored</td><td>Context or inventory. It does not change the score.</td></tr>
 <tr><td><span class="chip s-Unavailable">Not verified</span></td><td>Not verified</td><td>The data could not be read (permissions, preview endpoint or the tenant lacks the feature). Treat it as unknown, never as a pass.</td></tr>
 <tr><td><span class="chip s-Accepted">Accepted risk</span></td><td>Not scored</td><td>A Fail or Warning the customer accepted in the exceptions file (-ExceptionsPath). It is left out of the score, Fix these first and the roadmap, and stays listed under Accepted risks until it expires.</td></tr>
-</tbody></table>
+</tbody></table></div>
 <h3>Severity, confidence and scoring</h3>
 <div class="tablewrap"><table class="legendtbl"><tbody>
 <tr><th>Severity</th><td>The checklist's default priority: the severity if the check is a gap. Adjust it with likelihood and impact for the customer (an unauthenticated agent that only reads public content ranks below one that reaches HR data). Severity is shown only on items that need action or verification.</td></tr>
 <tr><th>Confidence</th><td><b>Configuration</b>: read directly from the service. <b>Sample</b>: covers only part of the tenant because of a scan cap or sampling (see Scope and confidence). <b>Pattern match</b> (Heuristic in the CSV and JSON files): pattern-based detection such as secret scanning or write-like tool names, so verify before reporting. <b>Not verified</b>: could not be read.</td></tr>
 <tr><th>Score</th><td>Points divided by twice the number of scored checks (Pass 2, Warning 1, Fail 0). Bands: below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading. An area or the overall result is held at Developing while it has a Critical gap. Accepted risks are not scored and do not count as open gaps.</td></tr>
 <tr><th>Risk ratings</th><td>Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.</td></tr>
-</tbody></table>
+</tbody></table></div>
 '@)
     [void]$sb.Append((Get-HtmlTermsAndNumber))
     $hostRows = @($h.Hosts | Select-Object @{ n = 'Service'; e = { $_.Host } }, Calls, Succeeded, Failed, @{ n = 'Success rate'; e = { "$($_.SuccessRate)%" } })
