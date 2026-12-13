@@ -9,8 +9,8 @@
       2. every page except the first links to the previous page, every page except the last links to the next page in navigation order,
          and the last page has no Next link;
       3. every in-page link (finding links, area links, section links) points to an element that is inside one of the pages;
-      4. the pages are hidden only when JavaScript is running (the page stays stacked without it), printing shows every page and hides
-         the Previous and Next links, and the page respects reduced motion;
+      4. the pages are hidden only when JavaScript is running (the page stays stacked without it), an inactive page is hidden until found (never display:none, so
+         Ctrl+F reaches it), printing shows every page and hides the Previous and Next links, and the page respects reduced motion;
       5. the script in the report has valid syntax (when Node.js is installed);
       6. a report written with redaction on keeps the same pages.
     It exits with code 1 when anything is wrong. It runs in CI.
@@ -147,12 +147,13 @@ try {
     Assert-That ($html -notmatch "pager-next' rel='next' href='[^#]") 'The Next link should never leave the report (the other report files are not part of the page order).'
 
     Assert-That ($html -match [regex]::Escape("<script>document.documentElement.className+=' js'</script>")) 'The head should mark the page as JavaScript-enabled before the first paint.'
-    Assert-That ($html.Contains('html.js .rpage{display:none}') -and $html.Contains('html.js .rpage.on{display:block}')) 'Pages should be hidden only when the js class is set.'
-    Assert-That ($html -notmatch '(?<!html\.js )\.rpage\{display:none') 'A page should never be hidden without the js class.'
+    Assert-That ($html.Contains('html.js .rpage:not(.on):not([hidden]){display:none}') -and $html.Contains('html.js .rpage.on{display:block}')) 'Pages should be hidden by the stylesheet only when the js class is set, and only until the script has marked an inactive page hidden until found (a page that is display:none cannot be found with Ctrl+F).'
+    $screenCss = [regex]::Replace($html, '(?s)@media print\{.*?\}\}', '')
+    Assert-That ($screenCss -notmatch '(?<!html\.js )\.rpage(:not\([^)]*\))*\{display:none') 'A page should never be hidden without the js class.'
     Assert-That ($html.Contains('html:not(.js) nav.pager{display:none}')) 'Without JavaScript the Previous and Next links should be hidden.'
     $print = [regex]::Match($html, '(?s)@media print\{.*?\}\}').Value
-    Assert-That ($print.Contains('html.js .rpage{display:block!important}')) 'Printing should show every page.'
-    Assert-That ($print.Contains('nav.pager{display:none!important}') -and $print.Contains('nav.top,')) 'Printing should hide the navigation bar and the Previous and Next links.'
+    Assert-That ($print.Contains('html.js .rpage,.rpage[hidden]{display:block!important;content-visibility:visible!important;break-before:page}')) 'Printing should show every page, also a page that is hidden until found, and start each on a new sheet.'
+    Assert-That ($print.Contains('.skip,nav.pager,.jsonly,.tools,') -and $print.Contains('nav.top .navgroup')) 'Printing should hide the navigation bar and the Previous and Next links.'
     Assert-That ($html -match '@media \(prefers-reduced-motion:reduce\)\{html\{scroll-behavior:auto\}') 'The report should turn smooth scrolling off for reduced motion.'
     Assert-That ($html.Contains("aria-current") -and $html.Contains("id='pageStatus' role='status' aria-live='polite'")) 'The active link should get aria-current and a polite status region should announce the page.'
     Assert-That ($html.Contains("<nav class='top' aria-label='Report sections'>")) 'The navigation bar should be a labelled landmark.'
