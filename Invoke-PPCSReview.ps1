@@ -8042,7 +8042,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .ts.none{color:var(--muted)}.ts.none:before{content:"\25CB";content:"\25CB" / ""}
 .delta{font-size:var(--t-xs);font-weight:600}.delta.up{color:var(--pass)}.delta.down{color:var(--fail)}
 .fixlist{display:grid;margin:0;padding:0;list-style:none}
-.fixlist li{display:grid;grid-template-columns:2rem 1fr;gap:var(--s-3);padding:var(--s-4) 0;border-top:1px solid var(--line)}
+.fixlist li{display:grid;grid-template-columns:2rem minmax(0,1fr);gap:var(--s-3);padding:var(--s-4) 0;border-top:1px solid var(--line)}
 .fixlist li:last-child{border-bottom:1px solid var(--line)}
 .fixlist .n{display:grid;place-items:center;width:2rem;height:2rem;border:1px solid var(--na-line);border-radius:50%;font-size:var(--t-xs);font-weight:650;color:var(--muted)}
 .fixlist .t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);font-weight:650}.fixlist .t .stx{min-width:4.6rem}
@@ -8083,8 +8083,8 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .acard .counts{font-size:var(--t-xs);color:var(--muted)}.acard p{margin:0;font-size:var(--t-xs);color:var(--muted)}
 .acard .state{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);margin-top:auto;font-size:var(--t-xs)}
 .acard a.go{font-size:var(--t-xs);font-weight:600;text-decoration:none}
-.road{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--s-5)}
-@media (max-width:1100px){.road{grid-template-columns:1fr 1fr}}@media (max-width:720px){.road{grid-template-columns:1fr}}
+.road{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s-5)}
+@media (max-width:1100px){.road{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:720px){.road{grid-template-columns:minmax(0,1fr)}}
 .rcol{padding-top:var(--s-3);border-top:1px solid var(--line)}
 .rcol h3{margin:0;font-size:var(--t-base);font-weight:650}.rcol .when{margin-bottom:var(--s-3);color:var(--muted);font-size:var(--t-xs)}
 .rcol ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-3)}.rcol li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:start;font-size:var(--t-sm);line-height:1.4}
@@ -8136,13 +8136,13 @@ details.area>.why{margin:0 0 var(--s-3)}
 .fid{padding:3px var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
 .ctag{padding:1px var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs)}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
 a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:none}a.perma:hover{color:var(--brand)}
-.f-body{display:grid;grid-template-columns:1.1fr 1fr;gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:1fr}
-@media (max-width:900px){.f-body{grid-template-columns:1fr}}
+.f-body{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:minmax(0,1fr)}
+@media (max-width:900px){.f-body{grid-template-columns:minmax(0,1fr)}}
 .lbl{margin-bottom:2px;font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-.f-body p{margin:0 0 var(--s-1);max-width:72ch}
+.f-body p{margin:0 0 var(--s-1);max-width:72ch;overflow-wrap:anywhere}
 .f-meta{margin-top:var(--s-3);font-size:var(--t-xs);color:var(--muted)}
 .finding details{margin-top:var(--s-3)}.finding summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600}
-.ctl dl{margin:var(--s-2) 0 0;display:grid;grid-template-columns:9.5rem 1fr;gap:var(--s-1) var(--s-4);font-size:var(--t-xs)}.ctl dt{color:var(--muted);font-weight:600}.ctl dd{margin:0}
+.ctl dl{margin:var(--s-2) 0 0;display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:var(--s-1) var(--s-4);font-size:var(--t-xs)}.ctl dt{color:var(--muted);font-weight:600}.ctl dd{margin:0}
 .callout,.note,.accnote,.related,.disclaimer{padding:var(--s-3) var(--s-4);border:1px solid var(--na-line);border-radius:var(--r-panel);background:var(--soft);color:var(--ink);font-size:var(--t-sm);line-height:1.5;text-align:left}
 .callout .ct{margin-right:var(--s-2);font-weight:650;color:var(--muted)}
 .callout.k-warn,.note{background:var(--warn-bg);border-color:var(--warn-line)}.callout.k-warn .ct,.note>b:first-child{color:var(--warn)}
@@ -8375,6 +8375,9 @@ function onScroll(){var y=window.scrollY+110,cur=secs[0];secs.forEach(function(s
 var pages=$$('.rpage'),paged=false,curPage=null,baseTitle=document.title,live=$('#pageStatus');
 function jump(el,block,instant){var r=document.documentElement,p=r.style.scrollBehavior;if(instant)r.style.scrollBehavior='auto';el.scrollIntoView({block:block});r.style.scrollBehavior=p}
 function setPad(){var n=$('nav.top'),h=n&&getComputedStyle(n).position==='sticky'?n.offsetHeight:0,s=document.documentElement.style;s.scrollPaddingTop=(h?h+8:8)+'px';if(s.setProperty)s.setProperty('--navh',h+'px')}
+var seenLabel={};
+function scrollLabel(w){var c=$('caption',w),f=w.closest?w.closest('.finding'):null,b=w.closest?w.closest('.box,details,section'):null,h=f?$('.ft',f):(b?$('h2,h3,h4,summary',b):null),t=(c?c.textContent:(h?h.textContent:'Table')).replace(/\s+/g,' ').trim().slice(0,80),n=(seenLabel[t]=(seenLabel[t]||0)+1);return t+(n>1?' ('+n+')':'')+', scrolls sideways'}
+function markScrollers(){$$('.tablewrap').forEach(function(w){if(w.hasAttribute('tabindex')||w.scrollWidth<=w.clientWidth+1)return;w.setAttribute('tabindex','0');w.setAttribute('role','region');if(!w.hasAttribute('aria-label'))w.setAttribute('aria-label',scrollLabel(w))})}
 function showPage(pg){if(pg===curPage)return false;
 var key=pg.getAttribute('data-page'),label=key;
 pages.forEach(function(p){p.classList.toggle('on',p===pg)});curPage=pg;
@@ -8382,6 +8385,7 @@ links.forEach(function(a){var on=a.getAttribute('href')==='#'+key;a.classList.to
 $$('.navgroup').forEach(function(g){var on=!!$('.navpages a.on',g),gl=$('a.gl',g);g.classList.toggle('on',on);if(gl){gl.classList.toggle('on',on);if(on)gl.setAttribute('aria-current','true');else gl.removeAttribute('aria-current')}});
 var mc=$('.navmenu .cur');if(mc)mc.textContent=label;
 if(paged)setPad();
+markScrollers();
 document.title=label+' - '+baseTitle;
 if(live)live.textContent=label+', topic '+(pages.indexOf(pg)+1)+' of '+pages.length;
 return true}
@@ -8439,7 +8443,7 @@ var pb=$('#printBtn');if(pb)pb.addEventListener('click',function(){window.print(
 function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t);var c=$('.regcount',box);if(live&&c)live.textContent=c.textContent});regCount(t)}
 var nm=$('details.navmenu');
 if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
-$$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();
+$$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();markScrollers();window.addEventListener('resize',markScrollers);
 })();
 '@
 }
@@ -10974,8 +10978,8 @@ function Get-InsightCss {
 .dr-worse{background:var(--fail-bg);border-color:var(--fail-line);color:var(--fail)}.dr-better{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}.dr-neutral{background:var(--na-bg);border-color:var(--na-line);color:var(--na)}
 .dl{font-weight:650;white-space:nowrap}.dl.good{color:var(--pass)}.dl.bad{color:var(--fail)}.dl.flat{color:var(--muted);font-weight:500}
 .tile .dl{display:block;margin-top:var(--s-1);font-size:var(--t-xs)}
-.twocol{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-5);align-items:start}
-@media (max-width:900px){.twocol{grid-template-columns:1fr}}
+.twocol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-5);align-items:start}
+@media (max-width:900px){.twocol{grid-template-columns:minmax(0,1fr)}}
 td.hm{text-align:center;font-weight:650;min-width:56px}
 .hm-atrisk{background:var(--fail-bg);color:var(--fail)}.hm-developing{background:var(--warn-bg);color:var(--warn)}.hm-established{background:var(--soft);color:var(--pass)}.hm-leading{background:var(--pass-bg);color:var(--pass)}.hm-none{background:var(--na-bg);color:var(--na)}
 svg.chart{width:100%;height:auto;max-width:720px;display:block}
@@ -10992,7 +10996,7 @@ details.sub{margin:var(--s-3) 0}details.sub>summary{cursor:pointer;font-weight:6
 body.exec section.panel{break-inside:avoid;padding:12px 14px;margin:0 0 10px}
 body.exec .riskhero{grid-template-columns:190px 1fr 110px;gap:14px}
 body.exec .riskbadge{padding:10px}body.exec .riskbadge .v{font-size:28px}
-body.exec .twocol,body.drift .twocol{grid-template-columns:1fr 1fr}
+body.exec .twocol,body.drift .twocol{grid-template-columns:repeat(2,minmax(0,1fr))}
 body.exec .tiles{grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px}
 body.exec .diffgrid{grid-template-columns:repeat(4,1fr);gap:8px}
 body.exec .fixlist li{padding:7px 0}
@@ -11412,7 +11416,7 @@ function Get-HtmlDriftArea {
     $showLabels = @(Get-RunLabel $show)
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<section class='panel' id='areas'><h2>Maturity by assessment area</h2><p class='lead'>The score of each of the 18 areas in the most recent $($show.Count) runs, colored by maturity band (below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading). A blank cell means the area had no scored checks in that run.</p>")
-    [void]$sb.Append("<div class='tablewrap'><table class='data'><thead><tr><th scope='col'>Area</th>")
+    [void]$sb.Append("<div class='tablewrap' role='region' aria-label='Maturity by area and run' tabindex='0'><table class='data'><thead><tr><th scope='col'>Area</th>")
     foreach ($l in $showLabels) { [void]$sb.Append("<th scope='col'>$(Format-Html $l)</th>") }
     [void]$sb.Append("<th scope='col'>Change</th><th scope='col'>Since first run</th></tr></thead><tbody>")
     foreach ($a in @($D.Areas)) {
