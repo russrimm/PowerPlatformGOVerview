@@ -8099,7 +8099,7 @@ table.data td{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);
 table.data td:first-child,table.data th:first-child{min-width:8.5rem}
 table.data th.num,table.data td.num{text-align:right}
 html.js table.sortable thead th{cursor:pointer}
-html.js table.sortable thead th:after{content:"\2195";margin-left:var(--s-1);font-size:.85em;opacity:.45}
+html.js table.sortable thead th:after{content:"\2195";margin-left:var(--s-1);opacity:.45}
 html.js table.sortable thead th[aria-sort=ascending]:after{content:"\2191";opacity:1}html.js table.sortable thead th[aria-sort=descending]:after{content:"\2193";opacity:1}
 table.data td.wide{min-width:16rem;max-width:38rem;overflow-wrap:anywhere}
 table.data.narrow{max-width:760px}
@@ -10996,7 +10996,7 @@ details.sub{margin:var(--s-3) 0}details.sub>summary{cursor:pointer;font-weight:6
 @media print{
 body.exec section.panel{break-inside:avoid;padding:12px 14px;margin:0 0 10px}
 body.exec .riskhero{grid-template-columns:190px 1fr 110px;gap:14px}
-body.exec .riskbadge{padding:10px}body.exec .riskbadge .v{font-size:28px}
+body.exec .riskbadge{padding:10px}body.exec .riskbadge .v{font-size:var(--t-lg)}
 body.exec .twocol,body.drift .twocol{grid-template-columns:repeat(2,minmax(0,1fr))}
 body.exec .tiles{grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px}
 body.exec .diffgrid{grid-template-columns:repeat(4,1fr);gap:8px}

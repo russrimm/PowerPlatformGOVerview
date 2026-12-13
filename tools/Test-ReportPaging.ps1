@@ -205,8 +205,8 @@ try {
         }
     }
     Assert-That ($stripes.Count -eq 0) "No rule should draw a side or top stripe wider than 1px (found $($stripes -join ' | '))."
-    $small = @([regex]::Matches($css, 'font-size:\s*([\d.]+)(px|rem|em)') | Where-Object { $_.Groups[2].Value -eq 'px' -or [double]$_.Groups[1].Value -lt 0.8125 } | ForEach-Object { $_.Value })
-    Assert-That ($small.Count -eq 0) "No text should be smaller than 13 px or sized in px (found $($small -join ', '))."
+    $small = @([regex]::Matches($css, 'font-size:\s*([\d.]+)(px|rem|em)\b') | Where-Object { $_.Groups[2].Value -eq 'px' -or ($_.Groups[2].Value -eq 'rem' -and [double]$_.Groups[1].Value -lt 0.8125) -or ($_.Groups[2].Value -eq 'em' -and [double]$_.Groups[1].Value -lt 1) } | ForEach-Object { $_.Value })
+    Assert-That ($small.Count -eq 0) "No text should be smaller than 13 px, sized in px or shrunk with an em (found $($small -join ', '))."
     $rawHeaders = @([regex]::Matches($html, '<th[^>]*>([^<]*)</th>') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -cmatch '[a-z][A-Z]' } | Select-Object -Unique)
     Assert-That ($rawHeaders.Count -eq 0) "No table header should show a raw property name (found $($rawHeaders -join ', '))."
 
