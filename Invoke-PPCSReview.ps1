@@ -12282,7 +12282,8 @@ function Get-HtmlStatusLine {
 
 # A KPI ledger: groups of rows with a label, a value, the basis the value is measured against, a state word and optionally a definition. It replaces a grid of identical tiles.
 # Groups is a list of @{ Title = ''; Rows = @(@{ Label = ''; Value = ''; Basis = ''; State = 'Needs action' (or Watch, OK, No rule); Definition = ''; Href = '#anchor' }) }.
-# Every text is encoded here; a link is written only for an in-page anchor made of letters, digits, dash and underscore.
+# Every text is encoded here; a link is written only for an in-page anchor made of letters, digits, dash and underscore. BasisHtml, when a row has it, is markup the caller has already
+# encoded (a change with an arrow, for example) and replaces Basis.
 function Get-HtmlLedger {
     param($Groups)
     $stateClass = @{ 'Needs action' = 'bad'; 'Watch' = 'warn'; 'OK' = 'good'; 'No rule' = 'none' }
@@ -12298,8 +12299,9 @@ function Get-HtmlLedger {
             if ($r.Href -and [string]$r.Href -match '^#[A-Za-z0-9_-]+$') { $label = "<a href='$($r.Href)'>$label</a>" }
             $st = [string]$r.State
             $stateHtml = if ($stateClass.ContainsKey($st)) { "<i class='ts $($stateClass[$st])'>$(Format-Html $st)</i>" } else { '' }
+            $basisHtml = if ($r.BasisHtml) { [string]$r.BasisHtml } else { Format-Html $r.Basis }
             $def = if ($r.Definition) { "<dd class='def'><details><summary>What this counts</summary>$(Format-Html $r.Definition)</details></dd>" } else { '' }
-            [void]$sb.Append("<div class='lgrow'><dt>$label</dt><dd class='v'>$(Format-Html $r.Value)</dd><dd class='basis'>$(Format-Html $r.Basis)</dd><dd class='state'>$stateHtml</dd>$def</div>")
+            [void]$sb.Append("<div class='lgrow'><dt>$label</dt><dd class='v'>$(Format-Html $r.Value)</dd><dd class='basis'>$basisHtml</dd><dd class='state'>$stateHtml</dd>$def</div>")
         }
         [void]$sb.Append('</dl>')
     }
@@ -13781,16 +13783,17 @@ function Get-HtmlCoverageNotice {
 # and the key numbers; what is working, what could not be seen and the scope of the review are folded away. Every number is the one the Word report and the deck show, and every text is
 # encoded here. Each part reads only the model and tolerates a part that is missing.
 
-# The verdict band: the sentence that answers "how are we doing" and the maturity scale, side by side and named as two different instruments (Overall risk, Maturity).
+# The verdict band: the sentence that answers "how are we doing" and the maturity scale, side by side and named as two different instruments (Overall risk, Maturity). The drift report gives
+# its own key (-Key, plain text) and sentence and leaves the meaning of the risk level out (-NoMeaning).
 function Get-HtmlBriefVerdict {
-    param($M, $Verdict, $Trust, $Fix)
+    param($M, $Verdict, $Trust, $Fix, [string]$Key = '', [switch]$NoMeaning)
     $o = $M.Overall
     $blocked = [bool]($Trust -and $Trust.Class -in @('NOT RELIABLE', 'FAILED'))
     $text = [string]$Verdict.Text
     $cut = $text.IndexOf(': ')
     $line = if ($cut -gt 0) { "<span class='vlvl'>$(Format-Html $text.Substring(0, $cut + 1))</span> $(Format-Html $text.Substring($cut + 2))" } else { Format-Html $text }
     $meaning = ''
-    if ($Verdict.Rated -and $Fix -and $RiskMeaning.ContainsKey([string]$Fix.Level)) { $meaning = "<p class='vmean'>$(Format-Html $RiskMeaning[[string]$Fix.Level])</p>" }
+    if (-not $NoMeaning -and $Verdict.Rated -and $Fix -and $RiskMeaning.ContainsKey([string]$Fix.Level)) { $meaning = "<p class='vmean'>$(Format-Html $RiskMeaning[[string]$Fix.Level])</p>" }
     $trustHtml = if ($Trust) { Get-HtmlCallout -Kind warn -Title $Trust.Label -Html (Format-Html $Trust.Text) } else { '' }
     $score = if ($o -and $o.Rated -and -not $blocked) { $o.Score } else { $null }
     $capNote = ''
@@ -13821,9 +13824,9 @@ function Get-HtmlBriefVerdict {
         $accLink = if ($script:ExceptionsLoaded) { "; see <a href='#accepted'>Accepted risks</a>" } else { '' }
         $accepted = "<p class='vcap'>$(Get-PluralText $o.Accepted 'accepted risk')$accSev $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score$accLink.</p>"
     }
-    $riskTerm = "<span class='term' title='The worst open gap sets the level: Critical, High, Moderate or Low. It is separate from maturity.'>Overall risk</span>"
+    $riskTerm = if ($Key) { Format-Html $Key } else { "<span class='term' title='The worst open gap sets the level: Critical, High, Moderate or Low. It is separate from maturity.'>Overall risk</span>" }
     $matTerm = "<span class='term' title='The share of tested controls that are fully met, counting a partly met control as half. It is not a compliance score.'>Maturity</span>"
-    return "<div class='vband'><div class='vtext lv-$($Verdict.Level)'><p class='vkey'>$riskTerm</p><p class='vline'>$line</p>$meaning$trustHtml</div><div class='vscale'><p class='vkey'>$matTerm</p>$scoreLine$bandHtml$delta<p class='vcap'>Share of tested controls fully met (partly met counts half); not a compliance score.$capNote</p>$accepted</div></div>"
+    return "<div class='vband'><div class='vtext lv-$($Verdict.Level)'><p class='vkey'>$riskTerm</p><p class='vline'>$line</p>$meaning$trustHtml</div><div class='vscale'><p class='vkey'>$matTerm</p>$scoreLine$bandHtml$delta<p class='vcap vform'>Share of tested controls fully met (partly met counts half); not a compliance score.$capNote</p>$accepted</div></div>"
 }
 
 # The three columns: how are we doing (four numbers with their basis), what do I do (the five fixes that come first) and who does it (the owner role by effort grid for the urgent and high-risk fixes).
@@ -13905,13 +13908,16 @@ function Get-HtmlBriefDoor {
 }
 
 # "Dates that matter": the dated changes in the next 180 days and in the last 30, each with what it hits, how many of your own environments it hits and the Microsoft Learn page it comes from.
+# -Max keeps the first dates only (the executive overview shows a strip and links to the rest); -NoHeading leaves the h3 out, for a page that writes its own heading.
 function Get-HtmlBriefDate {
-    param($M)
+    param($M, [int]$Max = 0, [switch]$NoHeading)
     $rows = if ($null -ne $M.Dates) { @($M.Dates) } else { @(Get-ImportantDateRow -Started $M.Started) }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $items = ''
     # What is coming first, soonest first; what already took effect in the last 30 days after it.
     $shown = @(@($rows | Where-Object { $_.State -eq 'Upcoming' } | Sort-Object Date) + @($rows | Where-Object { $_.State -eq 'Passed' } | Sort-Object Date -Descending))
+    $more = 0
+    if ($Max -gt 0 -and $shown.Count -gt $Max) { $more = $shown.Count - $Max; $shown = @($shown | Select-Object -First $Max) }
     foreach ($r in $shown) {
         $when = [string]$r.When
         $rel = if ($r.State -eq 'Passed') { "Passed $when" } else { $when.Substring(0, 1).ToUpperInvariant() + $when.Substring(1) }
@@ -13920,20 +13926,25 @@ function Get-HtmlBriefDate {
         elseif ($r.Kind -eq 'Accepted risk') { $src = 'Your exceptions file' }
         $mine = if ($r.InYourTenant) { " <b>In your tenant:</b> $(Format-Html $r.InYourTenant)" } else { '' }
         $note = if ($r.Note) { "<p class='small'>$(Format-Html $r.Note)</p>" } else { '' }
-        $items += "<li class='$(if ($r.State -eq 'Passed') { 'passed' } else { 'upcoming' })'><div class='dwhen'><b>$(Format-Html $r.Date.ToString('d MMM yyyy', $inv))</b><span>$(Format-Html $rel)</span></div><div class='dwhat'><p>$(Format-Html $r.Event)</p><p class='small'>$(Format-Html $r.Hits)$mine</p>$note</div><div class='dsrc'>$src</div></li>"
+        $items += "<li class='$(if ($r.State -eq 'Passed') { 'passed' } else { 'upcoming' })'><div class='dwhen'><b>$(Format-Html $r.Date.ToString('d MMM yyyy', $inv))</b><span>$(Format-Html $rel)</span></div><div class='dwhat'><p>$(Format-Html $r.Event)</p><p class='small'><span class='dhits'>$(Format-Html $r.Hits)</span>$mine</p>$note</div><div class='dsrc'>$src</div></li>"
     }
     $csv = if (@($script:BriefFiles) -contains 'important-dates.csv') { ' Every date, including later ones, is in important-dates.csv.' } else { '' }
-    $head = "<h3 id='brief-dates'>Dates that matter</h3><p class='small bnote'>Dated changes that hit the environments we read: the next 180 days and the last 30. Microsoft dates come from Microsoft Learn and can move, so confirm a date on the linked page before you plan around it.$csv</p>"
-    if ($items) { return $head + "<ol class='dates'>$items</ol>" }
+    $title = if ($NoHeading) { '' } else { "<h3 id='brief-dates'>Dates that matter</h3>" }
+    $head = "$title<p class='small bnote intro'>Dated changes that hit the environments we read: the next 180 days and the last 30. Microsoft dates come from Microsoft Learn and can move, so confirm a date on the linked page before you plan around it.$csv</p>"
+    if ($items) {
+        $tail = if ($more -gt 0) { "<p class='small bnote'>$(Get-PluralText $more 'more date') $(if ($more -eq 1) { 'is' } else { 'are' }) in the <a href='report.html#brief-dates'>Summary of the full report</a>.</p>" } else { '' }
+        return $head + "<ol class='dates'>$items</ol>" + $tail
+    }
     if ($null -eq $M.Started -and $rows.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'The run date is not known, so no dated change is listed.') }
     return $head + (Get-HtmlEmpty -Reason 'No dated change affects the environments we read in the next 180 days.' -Next 'Nothing in the last 30 days passed either. The dates that are further away are listed in important-dates.csv.')
 }
 
 # "Decisions for you": the optional choices the review already evaluates, with where the tenant stands. The first six show; the register discloses the rest. They are information and change no score.
+# -Max shows a short list of the decisions that still ask something (not adopted, to review, not read) instead of the register, with a link to the rest; -NoHeading leaves the h3 out.
 function Get-HtmlBriefDecision {
-    param($M)
+    param($M, [int]$Max = 0, [switch]$NoHeading)
     $rows = if ($null -ne $M.Decisions) { @($M.Decisions) } else { @(Get-DecisionRow) }
-    $head = "<h3 id='brief-decisions'>Decisions for you</h3>"
+    $head = if ($NoHeading) { '' } else { "<h3 id='brief-decisions'>Decisions for you</h3>" }
     if ($rows.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'No optional decision was evaluated in this run.' -Next 'The checks behind these decisions need reads that were skipped or refused; What we could not see says which.') }
     $by = @{ 'Adopted' = 0; 'Not adopted' = 0; 'To review' = 0; 'Not read' = 0 }
     foreach ($r in $rows) { $by[[string]$r.State] = 1 + [int]$by[[string]$r.State] }
@@ -13943,13 +13954,21 @@ function Get-HtmlBriefDecision {
         'Adopted' = "<span class='stx s-Pass'>Adopted</span>"; 'Not adopted' = "<span class='stx s-Info'>Not adopted</span>"
         'To review' = "<span class='stx s-Manual'>To review</span>"; 'Not read' = "<span class='stx s-Unavailable'>Not read</span>"
     }
+    $intro = "<p class='small bnote intro'>Optional choices that each customer makes: $(Format-Html $tally). Microsoft documents them, none of them is a gap, and none changes the score or the fix lists.$csv</p>"
+    if ($Max -gt 0) {
+        $open = @($rows | Where-Object { [string]$_.State -ne 'Adopted' })
+        if ($open.Count -eq 0) { return $head + $intro + (Get-HtmlEmpty -Reason 'Every decision we could read is adopted.') }
+        $list = ((@($open | Select-Object -First $Max | ForEach-Object { "<li>$($word[[string]$_.State])<span class='dc-what'>$(Format-Html $_.Decision)</span><span class='dc-who'>$(Format-Html $_.Owner)</span></li>" })) -join '')
+        $left = $open.Count - [math]::Min($Max, $open.Count)
+        $tail = if ($left -gt 0) { "<p class='small bnote'>$(Get-PluralText $left 'more decision') $(if ($left -eq 1) { 'is' } else { 'are' }) in the <a href='report.html#brief-decisions'>Summary of the full report</a>.</p>" } else { '' }
+        return $head + $intro + "<ul class='dec-strip'>$list</ul>" + $tail
+    }
     $view = @($rows | ForEach-Object {
             [pscustomobject]@{
                 Decision = $_.Decision; 'Where we stand' = $word[[string]$_.State]; 'What we read' = $_.Found; 'Suggested owner' = $_.Owner; Effort = $_.Effort
                 Check = "<a href='#f-$(Format-Html $_.Key)'>$(Format-Html $_.CheckId)</a>"
             }
         })
-    $intro = "<p class='small bnote'>Optional choices that each customer makes: $(Format-Html $tally). Microsoft documents them, none of them is a gap, and none changes the score or the fix lists.$csv</p>"
     return $head + $intro + (Get-HtmlRegister -Id 'decisions-register' -Rows $view -Columns @('Decision', 'Where we stand', 'What we read', 'Suggested owner', 'Effort', 'Check') -HtmlColumns @('Where we stand', 'Check') -WideColumns @('Decision', 'What we read') -Limit 6 -Noun 'decisions' -SearchLabel 'Search decisions')
 }
 
