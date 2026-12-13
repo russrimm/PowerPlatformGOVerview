@@ -43,7 +43,8 @@
     Includes a usage lens: highest-used and not-used apps, flows, agents and sites, using Advisor usage
     recommendations, Copilot credit consumption (entitlement insight), flow runs and app sharing counts.
 
-    The HTML report follows the assessment framework: executive summary with maturity band, the "start here"
+    The HTML report follows the assessment framework: an answer-first Summary (the verdict in one sentence, the maturity band, what to fix and who does it, the dated Microsoft changes
+    that matter and the optional decisions that are yours), the "start here"
     checks, a 30/60/90-day roadmap, a scorecard by area, the usage lens, an agent risk register, an
     environment profile, every finding with evidence, the checklist items that still need a manual review and
     a data-quality appendix that explains what could not be read and why. Use -BaselinePath to add a
@@ -60,6 +61,14 @@
     environment and how each policy treats each connector. ACPs are read with one optional extra call on the Power Platform API host
     (governance/ruleBasedPolicies and its assignments); the page adds no finding and changes no score.
 
+    Three more pages answer what IT as a whole asks, each with a matching Word section, PowerPoint slide and CSV files: Estate (the apps, flows, agents and Power Pages
+    sites, their makers and the connectors they use: makers.csv, asset-register.csv, connector-usage.csv), People and access (who can administer or change production,
+    directly, through a team, as a standing or PIM eligible Entra role, or as an application: privileged-access.csv) and Spend and capacity (capacity by type, Copilot
+    credits by environment, product and feature, license SKUs, billing and spending policies, in credits and capacity units, never prices: capacity.csv,
+    credit-consumption.csv, environment-entitlements.csv, licenses.csv, billing-policies.csv). The Summary also writes important-dates.csv (the dated Microsoft changes that
+    hit your environments) and decisions.csv (the optional settings each customer decides on). These pages only explain what the checks already read: they add no finding,
+    change no score, and anything that could not be read says Not read, never 0.
+
     Primary data source : Power Platform API (https://api.powerplatform.com)
         - Inventory (Resource Query)            apps, flows, agents, sites, environments, connectors
         - Environment Management                environments, settings, environment groups, backups
@@ -72,7 +81,8 @@
         - Microsoft Graph                       admin roles, PIM, Conditional Access, owner lookup, Microsoft 365 Copilot admin
                                                   settings (cloud policies, Teams limited mode, enhanced personalization),
                                                   Copilot Credits spending policies and credit balance (the Cowork access
-                                                  control), the agent catalog and Copilot licenses
+                                                  control), the agent catalog, Copilot licenses and the license SKUs and
+                                                  subscriptions behind them
         - PowerShell modules (opt-in)           -UseAdminModules: MSCommerce self-service purchase policy, the Copilot
                                                   policies of Teams meetings and calls and, only when the BAP data policy
                                                   endpoints do not answer, Get-DlpPolicy from the Power Apps admin module
@@ -220,7 +230,7 @@
     With Critical, High, Medium or Low the script exits with code 2 when the review found at least one open gap (a Fail or Warning that is not an
     accepted risk) of that severity or higher, and with code 3 when it found none but could not rate the tenant (fewer than 10 scored checks, so
     "no gaps" would mean nothing). It exits with 0 otherwise. An unhandled error still exits with 1. The console and run-summary.json (Gate) say which
-    findings counted. Not verified findings never fail the gate; see the Coverage lines and Appendix > Getting more coverage for them. A scan limit that
+    findings counted. Not verified findings never fail the gate; see the Not verified list at the end of the console output and Appendix > Getting more coverage for them. A scan limit that
     cut a step short (for example -MaxDataverseEnvironments 10) is a coverage gap, not a gap in the tenant, so it does not change the exit code either:
     the gate judges only what was scanned, and the console says so (Gate note). Every report and data file is written before the script exits.
 
