@@ -16156,7 +16156,7 @@ body.drift section.panel{break-inside:auto}
 body.drift section.panel>.lead{display:none}body.drift #glance>.lead{display:block}
 body.drift table.data tr.xrow{display:none}
 body.drift table.data[data-limit] tbody tr:nth-child(n+<<rows>>){display:none}
-body.drift td.wide{min-width:0}
+body.drift td.wide{min-width:4.5rem}
 body.drift #trend .tablewrap{break-inside:avoid}
 body.drift .tablewrap:not(:has(tbody tr:nth-child(n+9))){break-inside:avoid}
 body.drift table.data tr,body.exec table.data tr,body.exec .dates li,body.exec .dec-strip li{break-inside:avoid}}
