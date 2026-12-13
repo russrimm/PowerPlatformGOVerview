@@ -25,6 +25,15 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
   </details>
 
+- **The Scorecard is one ranked list with a sort control, the executive overview and the drift report are documents with a verdict, a map of the three files and a print layout of their own, and no page scrolls sideways at 320 px.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A ranked Scorecard, two documents that print, and pages that fit a narrow screen.** The Scorecard is one list with a row for each of the 18 areas, lowest score first and an area with no score last: its place on the shared 0 to 100 scale, its score and band, how many checks fail, are partly met, pass, could not be verified or are context only (and how many are accepted risks), the biggest open gap (the first of Fix these first, linked to its finding) and the suggested owner, with the score of each section under the list. With JavaScript a **Sort by** control orders the rows by score, name or area order and announces the order; without it the rows read in rank order. The executive overview and the drift report open with the Summary's verdict band and a title block with the run date and a map of the three documents, show the dates and decisions strips of the Summary instead of the old tile grids, and have a print layout of their own: the executive overview prints on one Letter or A4 page when it has six fixes or fewer and on two pages at most, and the drift report prints compactly. An area with no score is a solid muted bar that says Not scored (the hatched pattern is gone), the findings filters, the Environments register and the Appendix tables no longer make the page scroll sideways at 320 px, and the small spacings of the stylesheet sit on the 4 px scale. Scores, findings, severities, finding IDs, CSV columns and exit codes are unchanged. `tools/Test-InsightPages.ps1` tests it on PowerShell 7 and runs in CI.
+
+  </details>
+
 - **A Spend and capacity page shows whether the tenant is close to running out of capacity or credits, where credit use comes from and which license seats sit idle, with `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv` and `billing-policies.csv`.**
 
   <details>
@@ -219,7 +228,7 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   <details>
   <summary>Details</summary>
 
-  **Report state fixes.** A Scorecard area with no score shows a hatched bar and links to its manual checks; a Summary meter, a credit or audit cell that could not be read says `not read` (a 0 / 0 meter no longer draws a full bar); the Usage "Highest used" lists are replaced by one line when every count is zero or blank; a Pass that left part of the data unread is a hollow chip; and counts read `1 gap`, `3 gaps` instead of `gap(s)`. The Data policies tile, column and filter for connectors that policies treat differently use one definition (the policies that apply to the same environments disagree), also in the Word report. `tools/Test-OutputFastPaths.ps1` now exercises its table options (it passed them positionally, so it never did) and checks the new table behaviors and that every report helper encodes tenant text.
+  **Report state fixes.** A Scorecard area with no score shows a solid bar that says Not scored and links to its manual checks; a Summary meter, a credit or audit cell that could not be read says `not read` (a 0 / 0 meter no longer draws a full bar); the Usage "Highest used" lists are replaced by one line when every count is zero or blank; a Pass that left part of the data unread is a hollow chip; and counts read `1 gap`, `3 gaps` instead of `gap(s)`. The Data policies tile, column and filter for connectors that policies treat differently use one definition (the policies that apply to the same environments disagree), also in the Word report. `tools/Test-OutputFastPaths.ps1` now exercises its table options (it passed them positionally, so it never did) and checks the new table behaviors and that every report helper encodes tenant text.
 
   </details>
 - **The README is a front door, and the per-check reference moved to `docs/checks.md`.**

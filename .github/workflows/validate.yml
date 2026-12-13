@@ -206,3 +206,7 @@ jobs:
       - name: The Summary leads with the verdict, dates and decisions, and the Word report and the deck say the same (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-SummaryBrief.ps1
+
+      - name: The Scorecard is one ranked list, and the executive overview and the drift report are documents that print and reflow (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-InsightPages.ps1
