@@ -307,6 +307,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   **`-Redact` and an unread connector catalog.** The ID of a custom connector holds the name its maker chose (for example `shared_contoso-5fhr-5fpayroll-...`). The Estate page registered a connector for `-Redact` only when it was not in the connector catalog, so when the catalog read failed or returned nothing, no connector was registered and the IDs of custom connectors were written as they are in `connector-usage.csv`, the Estate page, `report.docx` and `report.pptx`, while the check after writing still said it passed. The run now registers every connector ID on an asset when the catalog is unread, and the text the page shows for it (without control characters), so every connector shows as a pseudonym and the Connector catalog line says why. With the catalog read nothing changes. `tools/Test-EstatePage.ps1` covers a failed and an empty catalog, every file of the run, and that the check after writing can find a connector ID.
 
   </details>
+- **People page: an environment that no step could read says Not read, not 0, and a long list of teams no longer takes minutes.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Follow-ups to the People and access page and to the Agents and Environments additions.** In the environment table of the People page, an environment that refused the read, or that the Dataverse scan limit left out, showed 0 for other admin or build roles, teams and groups, application users and guests; each column now says Not read unless the step that fills it read that environment (Guests is a floor, such as `0+`, when only one of its two steps did). The member counts of teams were looked up in the whole team list for every team, so an environment with thousands of teams (a maker decides how many a developer environment has) took minutes; they now come from an index, with the same rows. A table that is cut now says so wherever it is cut: the agent build register on the Agents page, and the tables of the Word report and the deck that list only the first rows (`Showing the first 25 of 30 environments`). An agent that does not report its Microsoft Entra Agent ID is Not reported, not No, in the register and in `agent-risk-register.csv`, and the sentence says how many agents report one. A count of one reads as one (`1 account holds`, `1 account is PIM eligible`, `1 is beyond the scan limit`).
+
+  </details>
 - **A rejected token and a missing role get different advice, and the console no longer shows HTTP 200 as a cause or writes `finding(s)`.**
 
   <details>

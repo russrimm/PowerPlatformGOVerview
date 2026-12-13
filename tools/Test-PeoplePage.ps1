@@ -107,6 +107,7 @@ $dvData = @{
         AppUsers = @((New-DvUser 'Pipeline SP' '' 'f0000000-0000-4000-8000-000000000001' -Roles @('System Administrator')))
     }
 }
+$dvFail = @{}
 function Get-MockBody {
     param([string]$U)
     if ($U -match 'graph\.microsoft\.com/v1\.0/roleManagement/directory/roleAssignments') {
@@ -131,7 +132,7 @@ function Get-MockBody {
     $d = $dvData[$n]
     if ($U -match '/organizations\?') { return @{ value = @(@{ name = "org$n"; isauditenabled = $true; isuseraccessauditenabled = $true; isreadauditenabled = $false; auditretentionperiodv2 = -1 }) } }
     if ($U -match '/roles\?.*Bot Transcript Viewer') { return @{ value = @(@{ name = 'Bot Transcript Viewer'; systemuserroles_association = @($d.Viewers); teamroles_association = @($d.ViewerTeams) }) } }
-    if ($U -match "/roles\?.*name eq 'Environment Maker'") { return @{ value = $d.AccessRoles } }
+    if ($U -match "/roles\?.*name eq 'Environment Maker'") { if ($dvFail["$n|access"]) { return 403 }; return @{ value = $d.AccessRoles } }
     if ($U -match "/roles\?.*filter=name eq 'System Administrator'&") { return @{ value = @(@{ name = 'System Administrator'; systemuserroles_association = @($d.SysAdmins) }) } }
     if ($U -match '/teams\?.*teamroles_association/any') { return @{ value = @($d.Teams) } }
     if ($U -match '/teams\?.*teamtype ne 1') { return @{ value = @($d.Teams) } }
@@ -139,7 +140,7 @@ function Get-MockBody {
     if ($U -match 'teams\(([0-9a-f-]+)\)/teammembership_association') { return @{ value = @($d.Members[$Matches[1]]) } }
     if ($U -match 'teammemberships\?fetchXml') { return @{ value = @($d.Counts) } }
     if ($U -match 'systemusers\?.*EXT') { return @{ value = @($d.Guests) } }
-    if ($U -match 'systemusers\?.*applicationid ne null') { return @{ value = @($d.AppUsers) } }
+    if ($U -match 'systemusers\?.*applicationid ne null') { if ($dvFail["$n|appusers"]) { return 403 }; return @{ value = @($d.AppUsers) } }
     return '{"value":[]}'
 }
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
@@ -166,8 +167,13 @@ function Initialize-State {
     $script:Findings.Clear(); $script:Limitations.Clear(); $script:ApiLog.Clear(); $script:Usage.Clear(); $script:Kpi.Clear(); $script:EnvFacts = @{}; $script:EnvMap = @{}
     $script:OwnerNames.Clear(); $script:OwnerUpns.Clear(); $script:CoverageRecords.Clear(); $script:AgentView = @(); $script:DeepAgentRows = @(); $script:AgentAccess = @{}; $script:OrphanedAssets = @(); $script:AgentCredits = @{}
     $script:PolicyModel = $null; $script:Inventory = $null; $script:DataPolicyResult = $null; $script:AdminPrincipalIds = @{}
-    $script:AccessRows.Clear(); $script:AccessSource = @{}; $script:AccessLevelOf = @{}; $script:PeopleModel = $null; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}
+    $script:AccessRows.Clear(); $script:AccessSource = @{}; $script:AccessEnvRead = @{}; $script:AccessLevelOf = @{}; $script:PeopleModel = $null; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}
     $script:Redaction.Active = $false
+}
+# Records that steps read an environment, as the real steps do while they run (for state a test builds without running them).
+function Set-EnvRead {
+    param($Env, [string[]]$Source)
+    foreach ($s in $Source) { $script:AccessEnvRead["$s|$(([string]$Env.Id).ToLower())"] = $true }
 }
 function New-Result { param($Rows) [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @($Rows); Truncated = $false } }
 function Get-Ledger { param($Model, [string]$Key) @($Model.Ledger | Where-Object { $_.Key -eq $Key })[0] }
@@ -196,6 +202,30 @@ function Get-PageHtml {
     $j = $Html.IndexOf("<div class='rpage'", $i + 10)
     if ($j -lt 0) { $j = $Html.Length }
     return $Html.Substring($i, $j - $i)
+}
+# The Word and PowerPoint parts the real functions build, without writing a file.
+function Get-DocxPartXml {
+    param([scriptblock]$Build)
+    $script:DocxLinks = [ordered]@{}
+    $script:DocxState = @{ Height = 0.0; Pages = 0; Bookmark = 0; Toc = (New-Object System.Collections.ArrayList); Tables = 0; Mute = $false; RowLines = 1; ExtraHeight = 0 }
+    return [string](& $Build)
+}
+function Get-PptxSlideXml {
+    param([scriptblock]$Build)
+    $script:PptxDeck = @{ Slides = (New-Object System.Collections.ArrayList); Info = [pscustomobject]@{ Title = 'Test deck' } }
+    Initialize-PptxSlide
+    & $Build
+    return [string]$script:PptxDeck.Slides[0].Xml
+}
+# The text of an Office part, with the markup removed.
+function Get-XmlText {
+    param([string]$Xml)
+    return (@([regex]::Matches($Xml, '<(?:w|a):t(?: [^>]*)?>([^<]*)</(?:w|a):t>') | ForEach-Object { [System.Net.WebUtility]::HtmlDecode($_.Groups[1].Value) }) -join ' ')
+}
+# The table rows of a Word part whose text matches a pattern, as the text of each row's cells.
+function Get-DocxRowText {
+    param([string]$Xml, [string]$Pattern)
+    return @([regex]::Matches($Xml, '<w:tr>.*?</w:tr>', 'Singleline') | ForEach-Object { Get-XmlText $_.Value } | Where-Object { $_ -match $Pattern })
 }
 
 # ---- 1: the real steps hand the right holders to the model
@@ -247,6 +277,51 @@ Assert-That ($script:Findings.Count -gt 0 -and @($script:Findings | Where-Object
 $summary = Get-PeopleSummary $m1
 Assert-That ($summary.PrivilegedPeople -eq 6 -and $summary.Rows -eq @($m1.Rows).Count -and $summary.Sources['Entra admin roles: standing assignments'] -eq 'Partly read' -and ($summary.Files -contains 'privileged-access.csv')) 'The run summary block should hold the numbers, the source states and the file.'
 
+# ---- 1b: an environment that was not read says Not read in the environment table, never 0 (the model holds null; the page and the Word report print Not read)
+$envOf = { param($model, $name) @($model.EnvRows | Where-Object { $_.Environment -eq $name })[0] }
+$er1 = & $envOf $m1 'Prod One'; $er2 = & $envOf $m1 'Sand Two'; $er3 = & $envOf $m1 'Prod Three'
+Assert-That ($null -ne $er3 -and $null -eq $er3.SystemAdministrators -and $null -eq $er3.OtherAdminOrBuildRoles -and $null -eq $er3.TeamsAndGroups -and $null -eq $er3.ApplicationUsers -and $null -eq $er3.Guests) 'An environment that refused the read says Not read in every column of the environment table (null in the model), never 0.'
+Assert-That ($er1.SystemAdministrators -eq 3 -and $er1.OtherAdminOrBuildRoles -eq 4 -and $er1.TeamsAndGroups -eq 2 -and $er1.ApplicationUsers -eq 2 -and $er1.Guests -eq 1) 'An environment that was read keeps its counts.'
+Assert-That ($er2.SystemAdministrators -eq 1 -and $er2.OtherAdminOrBuildRoles -eq 0 -and $er2.TeamsAndGroups -eq 0 -and $er2.ApplicationUsers -eq 1 -and $er2.Guests -eq 0) 'An environment that was read and has no such holder says 0, because it was read.'
+$pHtml = Get-HtmlPeople ([pscustomobject]@{ People = $m1 })
+$envTable = [regex]::Match($pHtml, "id='people-environments'.*?</table>", 'Singleline').Value
+$rowHtml = { param($name) [regex]::Match($envTable, "<tr[^>]*><td>$name</td>.*?</tr>", 'Singleline').Value }
+Assert-That (@([regex]::Matches((& $rowHtml 'Prod Three'), "<td class='nr' title='[^']+'>Not read</td>")).Count -eq 5 -and @([regex]::Matches((& $rowHtml 'Prod One'), "class='nr'")).Count -eq 0 -and @([regex]::Matches((& $rowHtml 'Sand Two'), "class='nr'")).Count -eq 0) 'The page prints Not read, with the reason, in all five columns of an environment that was not read, and in none of an environment that was read.'
+$dx = Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $m1 }) }
+$w3 = @(Get-DocxRowText $dx '^Prod Three Production '); $w2 = @(Get-DocxRowText $dx '^Sand Two Sandbox ')
+Assert-That ($w3.Count -eq 1 -and @([regex]::Matches($w3[0], 'Not read')).Count -eq 5 -and $w2.Count -eq 1 -and $w2[0] -notmatch 'Not read') 'The Word report prints Not read in all five columns of an environment that was not read, and 0 where an environment was read and has no such holder.'
+
+# ---- 1c: an environment that only some steps read says Not read in the columns the others fill, and a floor where two steps fill one column
+Initialize-State
+foreach ($e in @($prod1, $sand2)) { $script:EnvMap[$e.Id] = $e }
+$dvFail['1|access'] = $true; $dvFail['2|appusers'] = $true
+$envMap = $script:EnvMap
+Test-Dataverse -EnvMap $envMap
+Test-DataverseAccess -EnvMap $envMap
+Test-DataverseApplicationUser -EnvMap $envMap
+$dvFail.Clear()
+$mPart = Get-PeopleModel
+$pp1 = & $envOf $mPart 'Prod One'; $pp2 = & $envOf $mPart 'Sand Two'
+Assert-That ($null -eq $pp1.OtherAdminOrBuildRoles -and $pp1.Guests -eq '0+' -and $pp1.SystemAdministrators -eq 3 -and $pp1.TeamsAndGroups -eq 2 -and $pp1.ApplicationUsers -eq 2) 'Prod One: the maker roles were refused, so Other roles says Not read and Guests is a floor (the System Administrators were read), while the other columns keep their numbers.'
+Assert-That ($null -eq $pp2.ApplicationUsers -and $pp2.OtherAdminOrBuildRoles -eq 0 -and $pp2.Guests -eq 0 -and $pp2.SystemAdministrators -eq 1 -and $pp2.TeamsAndGroups -eq 0) 'Sand Two: the application users were refused, so Application users says Not read (not 0) while the other columns keep their numbers.'
+
+# ---- 1d: an environment the Dataverse scan limit left out was read by no step
+Initialize-State
+foreach ($e in @($prod1, $sand2)) { $script:EnvMap[$e.Id] = $e }
+$envMap = $script:EnvMap
+$MaxDataverseEnvironments = 1
+Test-Dataverse -EnvMap $envMap
+Test-DataverseAccess -EnvMap $envMap
+Test-DataverseApplicationUser -EnvMap $envMap
+$MaxDataverseEnvironments = 0
+$mCut = Get-PeopleModel
+$cutRows = @($mCut.EnvRows)
+$leftOut = @($cutRows | Where-Object { $null -eq $_.SystemAdministrators })
+$scanned = @($cutRows | Where-Object { $null -ne $_.SystemAdministrators })
+Assert-That ($cutRows.Count -eq 2 -and $leftOut.Count -eq 1 -and $null -eq $leftOut[0].OtherAdminOrBuildRoles -and $null -eq $leftOut[0].TeamsAndGroups -and $null -eq $leftOut[0].ApplicationUsers -and $null -eq $leftOut[0].Guests) 'An environment the Dataverse scan limit left out says Not read in every column.'
+Assert-That ($scanned.Count -eq 1 -and $null -ne $scanned[0].OtherAdminOrBuildRoles -and $null -ne $scanned[0].TeamsAndGroups -and $null -ne $scanned[0].ApplicationUsers -and $null -ne $scanned[0].Guests) 'The environment the scan limit let through has numbers in every column.'
+Assert-That ((Get-Source $mCut '6.1').Why -match 'Read in 1 of 2 environments: 1 is beyond the scan limit \(-MaxDataverseEnvironments\)\.') 'One environment beyond the scan limit is counted in the reason with the right verb.'
+
 # ---- 2: nothing is claimed that was not read
 Initialize-State
 Assert-That ($null -eq (Get-PeopleModel)) 'With no source attempted there is no People model and so no page.'
@@ -294,7 +369,7 @@ function Initialize-ReportState {
     $ev3 = New-Env 'e0000000-0000-4000-8000-0000000000a3' "Plain $emoji env" 'Developer'
     $ev4 = New-Env 'e0000000-0000-4000-8000-0000000000a4' ('Long ' + ('LONGTEXT' * 400)) 'Trial'
     foreach ($e in @($ev1, $ev2, $ev3, $ev4)) { $script:EnvMap[$e.Id] = $e }
-    foreach ($e in @($ev1, $ev2, $ev3, $ev4)) { Add-EnvFact $e.Id 'SysAdmins' 2 }
+    foreach ($e in @($ev1, $ev2, $ev3, $ev4)) { Add-EnvFact $e.Id 'SysAdmins' 2; Set-EnvRead $e '3.3', '5.4' }
     Add-Finding -Id '2.1' -Title 'Global Administrator: active members' -Status Warning -Evidence @([pscustomobject]@{ Role = 'Global Administrator'; User = 'mallory@evil.example'; Environment = $names.Env })
     Add-Finding -Id '2.2' -Title 'Global Administrator: PIM just-in-time usage' -Status Info
     foreach ($id in '6.1', '3.3', '5.4', '6.5') { Add-Finding -Id $id -Title "People check $id" -Status Info }
@@ -486,7 +561,7 @@ $reg = @(Get-AgentRiskRegister)
 $rf = @($reg | Where-Object { $_.Agent -eq 'Agent 1' })[0]; $rs = @($reg | Where-Object { $_.Agent -eq 'Agent 2' })[0]; $rl = @($reg | Where-Object { $_.Agent -eq 'Agent 3' })[0]
 Assert-That ($rf.CreatedIn -eq 'Copilot Studio' -and $rf.Harness -eq 'Standard' -and $rf.Orchestration -eq 'Generative' -and $rf.Model -eq 'gpt-4.1' -and $rf.EntraAgentIdentity -eq 'Yes' -and $rf.Creator -eq 'Cora Creator') 'A fully reported agent shows what the inventory returned, and the creator by name.'
 Assert-That ($rf.Editors -eq '2 users, 0 groups' -and $rf.Viewers -eq '3 users, 1 group' -and $rf.ToolOperations -eq 41 -and $rf.Connectors -eq 7) 'Sharing is counted from the inventory, and the capability totals win over the listed items.'
-Assert-That ($rs.CreatedIn -eq 'Not reported' -and $rs.Harness -eq 'Not reported' -and $rs.Orchestration -eq 'Not reported' -and $rs.Model -eq 'Not reported' -and $rs.EntraAgentIdentity -eq 'No' -and $rs.Creator -eq 'Not reported' -and $rs.Editors -eq 'Not reported' -and $rs.Viewers -eq 'Not reported' -and $rs.ToolOperations -eq 'Not reported' -and $rs.Connectors -eq 'Not reported') 'An agent whose record lacks the fields says Not reported everywhere, and never 0 or a guess.'
+Assert-That ($rs.CreatedIn -eq 'Not reported' -and $rs.Harness -eq 'Not reported' -and $rs.Orchestration -eq 'Not reported' -and $rs.Model -eq 'Not reported' -and $rs.EntraAgentIdentity -eq 'Not reported' -and $rs.Creator -eq 'Not reported' -and $rs.Editors -eq 'Not reported' -and $rs.Viewers -eq 'Not reported' -and $rs.ToolOperations -eq 'Not reported' -and $rs.Connectors -eq 'Not reported') 'An agent whose record lacks the fields says Not reported everywhere (the Entra Agent ID too, which is a preview field), and never 0, No or a guess.'
 Assert-That ($rl.Viewers -eq 'Entire tenant' -and $rl.Connectors -eq 2 -and $rl.ToolOperations -eq 2 -and $rl.Editors -eq 'Not reported') 'Without capability totals the items the record lists are counted; a missing sharing block is Not reported.'
 # the score does not change when the new fields are removed
 $stripped = @($av | ForEach-Object { $c = $_.PSObject.Copy(); foreach ($p in 'Model', 'EntraAgentId', 'CreatedBy', 'CapabilityOperations', 'CapabilityConnectors', 'ConnectorsReported', 'ConnectorsListed', 'ViewersReported', 'EditorsReported') { $c.PSObject.Properties.Remove($p) }; $c })
@@ -561,9 +636,175 @@ $agentPage = Get-PageHtml $htmlE 'agents'
 Assert-That ($agentPage -match "id='agents-register'" -and $agentPage -match "id='agents-build'" -and $agentPage -match 'Agents by model' -and $agentPage -match 'Entra Agent ID') 'The Agents page keeps its register and adds how each agent is built and shared.'
 $er = Read-CsvCells (Join-Path $dirE 'environment-profile.csv'); $ar = Read-CsvCells (Join-Path $dirE 'agent-risk-register.csv')
 Assert-That (@($er.Rows[0].PSObject.Properties.Name).Count -eq $EnvProfileColumns.Count -and @($ar.Rows[0].PSObject.Properties.Name).Count -eq $AgentRiskColumns.Count) 'The CSV files carry the appended columns.'
+Assert-That (@($ar.Rows).Count -ge 1 -and @($ar.Rows | Where-Object { $_.EntraAgentIdentity -ne 'Not reported' }).Count -eq 0) 'The CSV file says Not reported, not No, for an agent that did not report an Entra Agent ID.'
 Assert-That (@($er.Cells | Where-Object { $_ -match '^[=+\-@\t\r]' -and $_ -notmatch '^-?\d+(\.\d+)?$' }).Count -eq 0 -and @($ar.Cells | Where-Object { $_ -match '^[=+\-@\t\r]' -and $_ -notmatch '^-?\d+(\.\d+)?$' }).Count -eq 0) 'No new CSV cell may start a formula.'
 $docxE = Get-OfficeXml (Join-Path $dirE 'report.docx'); $pptxE = Get-OfficeXml (Join-Path $dirE 'report.pptx')
 Assert-That ($docxE -match 'How the agents are built and shared' -and $docxE -match 'Who created each environment and how it is kept' -and $pptxE -match 'Agents by model' -and $pptxE -match 'Key management') 'The Word report and the deck carry the Agents and Environments additions.'
+
+# ---- 9: long team lists, tables that are cut, an Entra Agent ID that was not reported, and counts of one
+# 9a: a team list is as long as a maker makes it. The member counts are found without scanning the list for every team, and the rows are the ones the scan made.
+function Get-AccessTeamRowReference {
+    # The algorithm as it was before the speed-up: the member count of every team is looked up in the whole list, before its roles are looked at.
+    $out = New-Object System.Collections.ArrayList
+    foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {
+        $snap = $script:DvTeams[$k]
+        if (-not $snap.PrivRead) { continue }
+        $env = $script:EnvMap[$k]
+        if (-not $env) { $env = [pscustomobject]@{ Id = $k; Name = $k; Type = '' } }
+        foreach ($t in @($snap.Teams | Sort-Object Name, Id)) {
+            $members = Get-TeamMemberText $snap $t.Id
+            foreach ($role in @($t.Roles | Sort-Object)) {
+                if (-not (Get-AccessLevel $role)) { continue }
+                $kind = 'Team'
+                if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
+                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role ([string]$role) -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
+            }
+        }
+    }
+    return @($out)
+}
+function New-TeamObject {
+    param([string]$Id, [string]$Name, [int]$Type, [string[]]$Roles, $Count, [bool]$Capped)
+    [pscustomobject]@{ Id = $Id; Name = $Name; Type = $Type; IsDefault = $false; GroupId = ''; Roles = $Roles; MemberCount = $Count; MemberCountCapped = $Capped }
+}
+# Teams of every shape the rows depend on, or a plain list in which one team in $RoleEvery holds a role this page follows.
+function Add-TeamSnapshot {
+    param([int]$EnvNo, [int]$TeamCount, [int]$RoleEvery = 1, [switch]$Mixed)
+    $eid = ('e0000000-0000-4000-8000-{0:D12}' -f (5000 + $EnvNo))
+    $script:EnvMap[$eid] = [pscustomobject]@{ Id = $eid; Name = "Team Env $EnvNo"; Type = $(if ($EnvNo % 3 -eq 0) { 'Sandbox' } else { 'Production' }) }
+    $list = New-Object System.Collections.ArrayList
+    for ($i = 1; $i -le $TeamCount; $i++) {
+        $tid = ('{0:x8}-0000-4000-8000-{1:D12}' -f $EnvNo, $i)
+        if ($Mixed) {
+            # followed and unfollowed roles, roles out of order, no roles, groups, a count that was not read, a count that was cut, an upper-case ID
+            $roles = switch ($i % 7) { 0 { @('System Administrator', 'Basic User', 'Bot Transcript Viewer') } 1 { @('Environment Maker') } 2 { @('Basic User') } 3 { @() } 4 { @('System Customizer', 'Environment Maker') } 5 { @('Bot Contributor') } default { @('Delegate', 'System Administrator') } }
+            $count = $(if ($i % 11 -eq 0) { $null } else { $i * 3 })
+            $id2 = $(if ($i % 13 -eq 0) { $tid.ToUpper() } else { $tid })
+            [void]$list.Add((New-TeamObject $id2 "Team $(if ($i % 5 -eq 0) { 'b' } else { 'a' }) $i" ($i % 4) $roles $count ($i % 17 -eq 0)))
+        }
+        else {
+            [void]$list.Add((New-TeamObject $tid "Team $i" 0 $(if ($i % $RoleEvery -eq 0) { @('Environment Maker') } else { @('Basic User') }) $i ($i % 97 -eq 0)))
+        }
+    }
+    if ($Mixed) {
+        # an ID that two teams share (the first one gives the count) and a team with no ID
+        [void]$list.Add((New-TeamObject ('{0:x8}-0000-4000-8000-{1:D12}' -f $EnvNo, 1) 'Duplicate of one' 0 @('Environment Maker') 999 $false))
+        [void]$list.Add((New-TeamObject '' 'No ID' 0 @('System Administrator') 5 $false))
+    }
+    $script:DvTeams[$eid] = [pscustomobject]@{ EnvId = $eid; Read = $true; PrivRead = $true; HasMembershipType = $true; Teams = @($list); TeamsCapped = $false; AccessTeams = 0; AccessTeamsCapped = $false; CountsRead = $true; GuestState = 'Read'; GuestTeams = @{}; GuestsCapped = $false; Problems = @() }
+}
+Initialize-State
+foreach ($n in 1..3) { Add-TeamSnapshot $n 40 -Mixed }
+$script:DvTeams['e9999999-0000-4000-8000-000000000001'] = [pscustomobject]@{ EnvId = 'x'; Read = $false; PrivRead = $false; Teams = @((New-TeamObject 'aaaaaaaa-0000-4000-8000-000000000001' 'Never read' 0 @('System Administrator') 1 $false)) }
+$script:DvTeams['e8888888-0000-4000-8000-000000000001'] = [pscustomobject]@{ EnvId = 'y'; Read = $true; PrivRead = $true; Teams = @((New-TeamObject 'bbbbbbbb-0000-4000-8000-000000000001' 'Unknown environment' 2 @('Environment Maker') 4 $false)) }
+$teamRows = @(Get-AccessTeamRow)
+$teamRef = @(Get-AccessTeamRowReference)
+Assert-That ($teamRows.Count -gt 100 -and $teamRows.Count -eq $teamRef.Count -and (ConvertTo-Json -InputObject $teamRows -Depth 5 -Compress) -eq (ConvertTo-Json -InputObject $teamRef -Depth 5 -Compress)) "The team rows are exactly the rows the scan of the whole list made, for every shape of team (found $($teamRows.Count), expected $($teamRef.Count))."
+Assert-That (@($teamRows | Where-Object { $_.Principal -eq 'Never read' }).Count -eq 0 -and @($teamRows | Where-Object { $_.Principal -eq 'Unknown environment' -and $_.Env -eq 'e8888888-0000-4000-8000-000000000001' -and $_.Members -eq '4' }).Count -eq 1) 'A team list whose roles were not read gives no rows, and an environment the run does not know is named by its ID.'
+foreach ($tc in @(@{ Name = 'one environment with 1,500 teams that all hold a role'; Env = 1; Teams = 1500; Every = 1; Probe = 'Team 97'; Members = '97+' }, @{ Name = '10 environments with 500 teams each, one in ten holding a role'; Env = 10; Teams = 500; Every = 10; Probe = 'Team 100'; Members = '100' })) {
+    Initialize-State
+    foreach ($n in 1..$tc.Env) { Add-TeamSnapshot $n $tc.Teams $tc.Every }
+    $swT = [System.Diagnostics.Stopwatch]::StartNew()
+    $bigTeamRows = @(Get-AccessTeamRow)
+    $secT = $swT.Elapsed.TotalSeconds
+    $wantRows = [int]($tc.Env * [Math]::Ceiling($tc.Teams / $tc.Every))
+    $probe = @($bigTeamRows | Where-Object { $_.Principal -eq $tc.Probe })
+    Assert-That ($bigTeamRows.Count -eq $wantRows -and $probe.Count -ge 1 -and $probe[0].Members -eq $tc.Members) "The team rows of $($tc.Name) should be all there (found $($bigTeamRows.Count), expected $wantRows), with each member count and the cut ones marked."
+    Assert-That ($secT -lt 12) "The member counts of $($tc.Name) should be found in seconds, not by scanning the list for every team (took $([Math]::Round($secT, 1)) s)."
+}
+Initialize-State
+
+# 9b: an agent that does not report its Entra Agent ID is Not reported, never No, and the sentences say how many report one
+function New-AgentViewItem {
+    param([int]$N, [string]$EntraId = '')
+    [pscustomobject]@{
+        Agent = "Agent $N"; Id = ('c0000000-0000-4000-8000-{0:D12}' -f $N); EnvironmentId = 'e0000000-0000-4000-8000-0000000000d1'; Environment = 'Agent Env'; Owner = ''; CreatedIn = 'Copilot Studio'; Harness = ''; Orchestration = ''
+        Auth = 'Microsoft Entra'; Channels = 'Teams'; LastPublished = '2026-01-01'; Created = '2025-01-01'; ViewerUsers = 1; ViewerGroups = 0; EntireTenant = $false; EditorUsers = 1; EditorGroups = 0; WebSearch = $false
+        Quarantined = $false; IsManagedSolution = $null; Ops = @(); Model = 'gpt-4.1'; EntraAgentId = $EntraId; CreatedBy = ''; CapabilityOperations = $null; CapabilityConnectors = $null; ConnectorsReported = $false; ConnectorsListed = 0
+        ViewersReported = $true; EditorsReported = $true
+    }
+}
+$script:AgentView = @(1..250 | ForEach-Object { New-AgentViewItem $_ })
+$reg250 = @(Get-AgentRiskRegister)
+Assert-That ($reg250.Count -eq 250 -and @($reg250 | Where-Object { $_.EntraAgentIdentity -ne 'Not reported' }).Count -eq 0) 'An agent whose record has no Entra Agent ID says Not reported in the register, not No.'
+$build250 = Get-HtmlAgentBuild $reg250
+Assert-That ($build250.Contains('0 of 250 agents report an Entra Agent ID.') -and -not $build250.Contains('have an Entra Agent ID')) 'The page says that none of 250 agents report an Entra Agent ID, not that none has one.'
+Assert-That ($build250 -match 'The inventory returned no value for [^<]*Entra Agent ID[^<]* for any agent\.') 'The page says when the inventory returned no Entra Agent ID for any agent.'
+$script:AgentView = @((New-AgentViewItem 1 'd0000000-0000-4000-8000-000000000001'), (New-AgentViewItem 2), (New-AgentViewItem 3))
+$reg3 = @(Get-AgentRiskRegister)
+$build3 = Get-HtmlAgentBuild $reg3
+Assert-That ($build3.Contains('1 of 3 agents reports an Entra Agent ID.') -and @($reg3 | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count -eq 1) 'One agent of three that reports an ID: the verb follows the count.'
+$script:AgentView = @(New-AgentViewItem 1 'd0000000-0000-4000-8000-000000000001')
+$reg1 = @(Get-AgentRiskRegister)
+Assert-That ((Get-HtmlAgentBuild $reg1).Contains('1 of 1 agent reports an Entra Agent ID.')) 'One agent of one: the noun and the verb are singular.'
+$dxA = Get-DocxPartXml { Get-DocxAgent ([pscustomobject]@{ AgentRisk = $reg250 }) }
+$txA = Get-XmlText $dxA
+Assert-That ($txA.Contains('0 of 250 agents report an Entra Agent ID.') -and -not $txA.Contains('have an Entra Agent ID')) 'The Word report says how many agents report an Entra Agent ID.'
+$pxA = Get-PptxSlideXml { Add-PptxAgentSlide ([pscustomobject]@{ AgentRisk = $reg250 }) }
+Assert-That ((Get-XmlText $pxA).Contains('0 of 250 agents report an Entra Agent ID.')) 'The deck says how many agents report an Entra Agent ID.'
+Assert-That ($KpiInfo['Agents with an Entra Agent ID'].Basis -match 'report one' -and $KpiInfo['Agents with an Entra Agent ID'].Basis -notmatch 'counts as without') 'The basis of the Entra Agent ID key number says that an agent that does not report one is not counted as without one.'
+
+# 9c: a table that is cut says so, in the page, the Word report and the deck
+Assert-That ($build250.Contains('Showing the 100 highest of 250 agents; the full register is in agent-risk-register.csv.')) 'The build register of the Agents page says it holds the 100 highest of the 250 agents, and where the full register is.'
+$reg30 = @($reg250 | Select-Object -First 30)
+$build30 = Get-HtmlAgentBuild $reg30
+Assert-That ($build30.Contains('The full register is in agent-risk-register.csv.') -and -not $build30.Contains('Showing the 100')) 'A register that is not cut does not say that it is.'
+Assert-That ($txA.Contains('Showing the first 25 of 250 agents; the rest are in agent-risk-register.csv.')) 'The Word report says that it lists the first 25 of 250 agents.'
+$txA10 = Get-XmlText (Get-DocxPartXml { Get-DocxAgent ([pscustomobject]@{ AgentRisk = @($reg250 | Select-Object -First 10) }) })
+Assert-That ($txA10.Contains('Fields the inventory returns about each agent') -and $txA10 -notmatch 'first 25|Showing the first') 'The Word report does not claim a cut when all 10 agents are listed.'
+Assert-That ((Get-XmlText $pxA).Contains('Showing the 5 highest-risk of 250 agents.')) 'The deck says that the table shows the 5 highest-risk of 250 agents.'
+Initialize-State
+$envs30 = @(1..30 | ForEach-Object { New-Env ('e0000000-0000-4000-8000-{0:D12}' -f (7000 + $_)) ('Profile Env {0:D2}' -f $_) 'Production' })
+foreach ($e in $envs30) { $script:EnvMap[$e.Id] = $e }
+$prof30 = @(Get-EnvironmentProfile)
+Assert-That ($prof30.Count -eq 30) 'The profile has one row for each of the 30 environments.'
+$txE = Get-XmlText (Get-DocxPartXml { Get-DocxEnvironment ([pscustomobject]@{ EnvProfile = $prof30 }) })
+Assert-That ($txE.Contains('Showing the first 25 of 30 environments (highest risk first); environment-profile.csv has all of them.')) 'The Word report says that the table of who created each environment lists the first 25 of 30.'
+$txE10 = Get-XmlText (Get-DocxPartXml { Get-DocxEnvironment ([pscustomobject]@{ EnvProfile = @($prof30 | Select-Object -First 10) }) })
+Assert-That ($txE10.Contains('Who created each environment and how it is kept') -and $txE10 -notmatch 'Showing the first 25') 'The Word report does not claim a cut when all 10 environments are listed.'
+$pxE = Get-PptxSlideXml { Add-PptxEnvironmentSlide ([pscustomobject]@{ EnvProfile = $prof30 }) }
+Assert-That ((Get-XmlText $pxE).Contains('Showing the 5 highest-risk of 30 environments.')) 'The deck says that the table shows the 5 highest-risk of 30 environments.'
+# the People page: more environments and more holders than a table of the Word report or the deck shows
+Initialize-State
+$cutEnvs = @(1..12 | ForEach-Object { New-Env ('e0000000-0000-4000-8000-{0:D12}' -f (3000 + $_)) ('Cut Env {0:D2}' -f $_) 'Production' -Host1 "cut$_" })
+foreach ($e in $cutEnvs) { $script:EnvMap[$e.Id] = $e; Add-EnvFact $e.Id 'SysAdmins' (20 - [int]$e.Name.Substring(8)); Set-EnvRead $e '3.3', '5.4'; Add-AccessRow '6.1' $e 'Solo Admin' 'solo@contoso.test' 'User' 'System Administrator' 'Direct' }
+foreach ($p in 1..12) { foreach ($e in @($cutEnvs[0], $cutEnvs[1])) { Add-AccessRow '6.1' $e "Person $p" "person$p@contoso.test" 'User' 'System Administrator' 'Direct' } }
+foreach ($id in '6.1', '3.3', '5.4') { Add-AccessSource $id -Read 12 -Total 12 }
+$mCutP = Get-PeopleModel
+Assert-That ($mCutP.TopTotal -eq 13 -and @($mCutP.Top).Count -eq 10 -and @($mCutP.EnvRows).Count -eq 12) 'The model keeps the 10 people with the most places and says that there are 13.'
+$mPeople = [pscustomobject]@{ People = $mCutP }
+Assert-That ((Get-HtmlPeople $mPeople).Contains('Showing the 10 with the most places, of 13.')) 'The People page says that it shows the 10 people with the most places, of 13.'
+$txP = Get-XmlText (Get-DocxPartXml { Get-DocxPeople $mPeople })
+Assert-That ($txP.Contains('Showing the 10 with the most places, of 13.') -and $txP.Contains('Showing the 10 environments with the most System Administrators, of 12.')) 'The Word report says that it lists 10 of the 13 holders with the most places and 10 of the 12 environments.'
+$pxP = Get-XmlText (Get-PptxSlideXml { Add-PptxPeopleSlide $mPeople })
+Assert-That ($pxP.Contains('showing 5 of 13')) 'The deck says that the table shows 5 of the 13 holders with the most places.'
+$txP2 = Get-XmlText (Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $m1 }) })
+Assert-That ($txP2 -notmatch 'Showing the 10 environments' -and $txP2 -notmatch 'with the most places, of') 'The Word report does not claim a cut when everything is listed.'
+
+# 9d: counts of one read as one
+Initialize-State
+$script:EnvMap = @{ $prod1.Id = $prod1 }
+Add-Finding -Id '2.1' -Title 'Global Administrator: active members' -Status Pass
+Add-Finding -Id '2.2' -Title 'Global Administrator: PIM just-in-time usage' -Status Info
+Add-EntraAccess -Role 'Global Administrator' -Active @() -Eligible @(@{ principalId = 'a5555555-5555-4555-8555-0000000000a1' })
+$mOne = Get-PeopleModel
+Assert-That ($mOne.Unnamed -eq 1 -and (Get-Ledger $mOne 'Standing').Basis -eq '1 account is PIM eligible') 'One PIM eligible account: "1 account is PIM eligible".'
+$htmlOne = (Get-HtmlPeople ([pscustomobject]@{ People = $mOne })); $docOne = Get-XmlText (Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $mOne }) })
+Assert-That ($htmlOne.Contains('1 account holds an Entra admin role only as PIM eligible.') -and $docOne.Contains('1 account holds an Entra admin role only as PIM eligible.') -and $htmlOne -notmatch '1 account hold ' -and $docOne -notmatch '1 account hold ') 'One account with no name: "1 account holds", on the page and in the Word report.'
+Add-EntraAccess -Role 'Global Administrator' -Active @() -Eligible @(@{ principalId = 'a5555555-5555-4555-8555-0000000000a2' }, @{ principalId = 'a5555555-5555-4555-8555-0000000000a3' })
+$mThree = Get-PeopleModel
+Assert-That ($mThree.Unnamed -eq 3 -and (Get-Ledger $mThree 'Standing').Basis -eq '3 accounts are PIM eligible' -and (Get-HtmlPeople ([pscustomobject]@{ People = $mThree })).Contains('3 accounts hold an Entra admin role only as PIM eligible.')) 'Three accounts with no name: "3 accounts hold", "3 accounts are PIM eligible".'
+# every count at one, in every text of the page, the Word report and the deck: no plural noun or plural verb after a 1
+$script:AgentView = @(New-AgentViewItem 1)
+$regOne = @(Get-AgentRiskRegister)
+$oneTexts = @(
+    ([regex]::Replace(([regex]::Replace($htmlOne, "<span class='regcount'[^>]*>[^<]*</span>", ' ')), '<[^>]+>', ' ')), $docOne, ([regex]::Replace(([regex]::Replace((Get-HtmlAgentBuild $regOne), "<span class='regcount'[^>]*>[^<]*</span>", ' ')), '<[^>]+>', ' ')), (Get-XmlText (Get-DocxPartXml { Get-DocxAgent ([pscustomobject]@{ AgentRisk = $regOne }) })),
+    (Get-XmlText (Get-PptxSlideXml { Add-PptxPeopleSlide ([pscustomobject]@{ People = $mOne }) })), (Get-XmlText (Get-PptxSlideXml { Add-PptxAgentSlide ([pscustomobject]@{ AgentRisk = $regOne }) }))
+)
+$singular = @('\b1 (accounts|people|environments|teams|agents|roles|rows|holders|groups|users|applications|guests|members|assignments|places)\b', '\b1 (?:of \d+ )?[A-Za-z]+ (?:are|hold|have)\b', '\b1 (?:are|hold|have)\b', '\b1 of \d+ agents report\b', '\b[01] of 1 agents\b')
+$bad = @(foreach ($t in $oneTexts) { foreach ($pat in $singular) { foreach ($m in [regex]::Matches($t, $pat)) { $m.Value } } })
+Assert-That ($bad.Count -eq 0) "No text should read a count of one as a plural (found: $(($bad | Select-Object -Unique) -join '; '))."
+Initialize-State
 
 # ---- 8: a large tenant
 $rows = if ($Full) { 100000 } else { 20000 }
