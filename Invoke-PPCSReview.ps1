@@ -11709,7 +11709,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .sc-key{margin:0;max-width:68ch;font-size:var(--t-xs);color:var(--muted)}
 .sc-tools{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-2) var(--s-5);margin:var(--s-6) 0 var(--s-3)}.sc-tools .sc-h{margin:0}
 .sc-sort{display:none;flex-wrap:wrap;align-items:center}@media screen{.sc-sort{display:flex}}.sc-sort .k{margin-right:var(--s-1);font-size:var(--t-xs);font-weight:650;color:var(--muted)}
-.scledger{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(5,4.25rem)}.scledger.sc-acc{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(6,4.25rem)}
+.scledger{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(5,4.75rem)}.scledger.sc-acc{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(6,4.75rem)}
 .sc-head{display:none}
 .sc-list{margin:0;padding:0;list-style:none}
 .sc-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2) var(--s-4);padding:var(--s-4) 0;border-top:1px solid var(--line);break-inside:avoid}.sc-row:last-child{border-bottom:1px solid var(--line)}
@@ -11728,7 +11728,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 @media (min-width:1101px){
 .sc-w{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .sc-head{display:grid;grid-template-columns:var(--sc-cols);column-gap:var(--s-3);align-items:end;padding:var(--s-2) 0;border-bottom:2px solid var(--ink);font-size:var(--t-xs);font-weight:650;color:var(--muted)}
-.sc-hscale{position:relative;display:block;padding-bottom:var(--s-4)}.sc-ticks i{position:absolute;bottom:0;transform:translateX(-50%);font-style:normal;font-weight:500}
+.sc-hscale{position:relative;display:block;padding-bottom:var(--s-4)}.sc-ticks i{position:absolute;bottom:0;transform:translateX(-50%);font-style:normal;font-weight:500}.sc-head .stx{display:block;line-height:1.25}
 .sc-row{grid-template-columns:var(--sc-cols);column-gap:var(--s-3);align-items:center}
 .sc-meter{grid-column:2;grid-row:1}
 .sc-score{grid-column:3;grid-row:1;align-items:flex-start;text-align:left}
@@ -14238,7 +14238,7 @@ function Get-HtmlScorecard {
             $g = $open[0]
             $route = Get-OwnerRoute $g
             $more = if ($open.Count -gt 1) { " and $(Get-PluralText ($open.Count - 1) 'more open gap')" } else { '' }
-            $gap = "<a href='#f-$($g.Key)'>$(Format-Html $g.Title)</a> ($(Format-StatusText ([string]$g.Status)), $(Format-Html $g.Severity) severity)$more."
+            $gap = "<a href='#f-$($g.Key)'>$(Format-Html $g.Title)</a> <span class='nw'>($(Format-StatusText ([string]$g.Status)), $(Format-Html $g.Severity) severity)</span>$more."
         }
         elseif ($scored -and $nv -gt 0) { $gap = "none found; $(Get-PluralText $nv 'check') could not be verified, so treat $(if ($nv -eq 1) { 'it' } else { 'them' }) as unknown." }
         elseif ($scored -and [int]$a.Accepted -gt 0) { $gap = "none open; $(Get-PluralText ([int]$a.Accepted) 'accepted risk') $(if ([int]$a.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score." }
@@ -14276,11 +14276,11 @@ function Get-HtmlScorecard {
             $secScore = Get-MaturityScore $secF
             $secBand = Get-MaturityBand $secScore @($secF | Where-Object { $_.Status -eq 'Fail' -and $_.Severity -eq 'Critical' }).Count
             $span = if ($as.Count -gt 1) { "areas $(($topics | Measure-Object -Minimum).Minimum) to $(($topics | Measure-Object -Maximum).Maximum)" } else { "area $($topics[0])" }
-            @{ Label = $sec; Value = $(if ($null -ne $secScore) { "$secScore%" } else { 'No score' }); Basis = "$(if ($null -ne $secScore) { "$($secBand.Name); " })$(Get-PluralText $as.Count 'area') ($span)" }
+            @{ Label = $sec; Value = $(if ($null -ne $secScore) { "$secScore%" } else { 'No score' }); Basis = "$(if ($null -ne $secScore) { "$($secBand.Name); " })$span" }
         })
     $key = "<p class='sc-key'>Maturity is the share of tested controls that are fully met, with a partly met control counting half. Bands: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above.</p>"
-    $html = "<section class='panel' id='scorecard'><h2>Scorecard by assessment area</h2><p class='lead'>Each area is scored from its automated checks and placed in a maturity band, lowest score first. Areas with a Critical gap are held at Developing. Select an area to see its findings.</p><p class='sc-tally'><b>$(Get-PluralText $areas.Count 'area'):</b> $tallyText</p>$key"
-    $html += "<div class='sc-tools'><h3 class='sc-h'>Areas, lowest score first</h3>$sort</div><span class='sr' id='sc-status' role='status' aria-live='polite'></span><div class='scledger$(if ($acc) { ' sc-acc' })'>$head<ol class='sc-list' id='sc-list'>$($rows.ToString())</ol></div>"
+    $html = "<section class='panel' id='scorecard'><h2>Scorecard by assessment area</h2><p class='lead'>Each area is scored from its automated checks and placed in a maturity band. The list starts with the lowest score, and areas with a Critical gap are held at Developing. Select an area to see its findings.</p><p class='sc-tally'><b>$(Get-PluralText $areas.Count 'area'):</b> $tallyText</p>$key"
+    $html += "<div class='sc-tools'><h3 class='sc-h'>Areas</h3>$sort</div><span class='sr' id='sc-status' role='status' aria-live='polite'></span><div class='scledger$(if ($acc) { ' sc-acc' })'>$head<ol class='sc-list' id='sc-list'>$($rows.ToString())</ol></div>"
     $html += "<h3 class='sc-h'>By section</h3><p class='small'>The score of all the checks in a section, not an average of its areas.</p>" + (Get-HtmlLedger -Groups @(@{ Title = ''; Rows = $secRows }))
     return $html + '</section>'
 }
