@@ -131,6 +131,19 @@ function Get-Maker { param($Model, [string]$Name) @($Model.Makers.Rows | Where-O
 function Get-Connector { param($Model, [string]$Id) @($Model.Connectors.Rows | Where-Object { $_.ConnectorId -eq $Id })[0] }
 function Get-Ledger { param($Model, [string]$Key) @($Model.Ledger | Where-Object { $_.Key -eq $Key })[0] }
 function Get-Source { param($Model, [string]$Name) @($Model.Sources | Where-Object { $_.Name -eq $Name })[0] }
+# The text of one cell of a register of the page, found by the register ID, the name in the row and the start of the column heading.
+function Get-RegisterCell {
+    param([string]$Html, [string]$RegisterId, [string]$RowName, [string]$Column)
+    $reg = [regex]::Match($Html, "(?s)<div class='register' id='$RegisterId'.*?</table>").Value
+    $head = [regex]::Match($reg, '(?s)<thead>.*?</thead>').Value
+    $titles = @([regex]::Matches($head, '(?s)<th\b[^>]*>(.*?)</th>') | ForEach-Object { ([regex]::Replace($_.Groups[1].Value, '<[^>]*>', '')).Trim() })
+    $at = -1
+    for ($i = 0; $i -lt $titles.Count; $i++) { if ($titles[$i] -like "$Column*") { $at = $i; break } }
+    $row = [regex]::Match($reg, "(?s)<tr\b[^>]*>(?:(?!</tr>).)*?>$([regex]::Escape($RowName))<(?:(?!</tr>).)*?</tr>").Value
+    $cells = @([regex]::Matches($row, '(?s)<td\b[^>]*>(.*?)</td>') | ForEach-Object { ([System.Net.WebUtility]::HtmlDecode(([regex]::Replace($_.Groups[1].Value, '<[^>]*>', '')))).Trim() })
+    if ($at -lt 0 -or $at -ge $cells.Count) { return $null }
+    return $cells[$at]
+}
 $col = @{}
 for ($i = 0; $i -lt $script:EstateAssetColumn.Count; $i++) { $col[$script:EstateAssetColumn[$i]] = $i }
 
@@ -220,6 +233,38 @@ for ($i = 1; $i -lt $flagCounts.Count; $i++) { if ($flagCounts[$i] -gt $flagCoun
 Assert-That ($sortedDown -and $m.Assets.Rows[0][$col.Name] -eq 'Code App' -and $m.Assets.Rows[1][$col.Name] -eq 'Old App' -and $m.Assets.Flagged -eq @($flagCounts | Where-Object { $_ -gt 0 }).Count) 'Assets with the most flags come first, unflagged assets last, and the page counts the flagged ones.'
 # an ISO date string, a DateTime, a placeholder and a bad value
 Assert-That ((ConvertTo-EstateDate ([datetime]'2025-03-04T05:06:07Z')) -eq '2025-03-04' -and (ConvertTo-EstateDate '2025-03-04T05:06:07Z') -eq '2025-03-04' -and (ConvertTo-EstateDate '0001-01-01T00:00:00Z') -eq '' -and (ConvertTo-EstateDate 'soon') -eq '' -and (ConvertTo-EstateDate $null) -eq '') 'Dates should read from a DateTime and from text, and placeholders and junk should be empty (Not read).'
+
+# the Connectors cell: the number of connectors the inventory lists for the asset (an empty list is 0); a type that always reports them (a canvas app, a flow) says 0 when it returns no list;
+# a type that does not report them, or rarely does (a code app, an App Builder app, a model-driven app, a Power Pages site), says Not read, because no list is not the same as no connector
+$cnInv = New-BaseInventory
+$cnInv.Apps = New-Result @(
+    (New-Asset 'md-1' 'microsoft.powerapps/modeldrivenapps' @{ displayName = 'MD no list'; environmentId = $e1; ownerId = $u1 })
+    (New-Asset 'md-2' 'microsoft.powerapps/modeldrivenapps' @{ displayName = 'MD empty list'; environmentId = $e1; ownerId = $u1; powerPlatformConnectors = @() })
+    (New-Asset 'md-3' 'microsoft.powerapps/modeldrivenapps' @{ displayName = 'MD two'; environmentId = $e1; ownerId = $u1; powerPlatformConnectors = (New-Conn @('shared_sharepointonline', 'shared_sql')) })
+    (New-Asset 'cv-1' 'microsoft.powerapps/canvasapps' @{ displayName = 'Canvas no list'; environmentId = $e1; ownerId = $u1 })
+    (New-Asset 'cv-2' 'microsoft.powerapps/canvasapps' @{ displayName = 'Canvas empty list'; environmentId = $e1; ownerId = $u1; powerPlatformConnectors = @() })
+    (New-Asset 'cd-1' 'microsoft.powerapps/codeapps' @{ displayName = 'Code no list'; environmentId = $e1; ownerId = $u1 })
+    (New-Asset 'ab-1' 'microsoft.powerapps/apps' @{ displayName = 'Builder no list'; environmentId = $e1; ownerId = $u1; subType = 'appBuilderApp' })
+)
+$cnInv.Flows = New-Result @((New-Asset 'fl-1' 'microsoft.powerautomate/cloudflows' @{ displayName = 'Flow no list'; environmentId = $e1; ownerId = $u1 }))
+$mc = ConvertTo-EstateModel -Inventory $cnInv -EnvMap (New-BaseEnvMap) -Owners (New-BaseOwners) -PolicyModel $null -Usage @{} -AgentCredits @{} -AppReach $null -Today $today
+$cnWant = [ordered]@{ 'MD no list' = ''; 'MD empty list' = '0'; 'MD two' = '2'; 'Canvas no list' = '0'; 'Canvas empty list' = '0'; 'Code no list' = ''; 'Builder no list' = ''; 'Flow no list' = '0'; 'Portal' = '' }
+foreach ($n in $cnWant.Keys) { Assert-That ((Get-Row $mc $n)[$col.Connectors] -eq $cnWant[$n]) "Connectors of '$n': expected '$($cnWant[$n])' ('' is Not read), found '$((Get-Row $mc $n)[$col.Connectors])'." }
+$dirCn = Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-estate-cn-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dirCn | Out-Null
+[void](Export-EstateFile -Dir $dirCn -Model $mc)
+$cnCsv = @(Import-Csv -LiteralPath (Join-Path $dirCn 'asset-register.csv'))
+$cnPage = Get-HtmlEstate @{ Estate = $mc; EnvProfile = @(); Policies = $null }
+foreach ($n in $cnWant.Keys) {
+    $wantText = if ($cnWant[$n] -eq '') { 'Not read' } else { $cnWant[$n] }
+    Assert-That (@($cnCsv | Where-Object { $_.Name -eq $n })[0].Connectors -eq $wantText) "asset-register.csv, Connectors of '$n': expected '$wantText'."
+    Assert-That ((Get-RegisterCell $cnPage 'estate-assets-reg' $n 'Connectors') -eq $wantText) "The page, Connectors of '$n': expected '$wantText' (found '$(Get-RegisterCell $cnPage 'estate-assets-reg' $n 'Connectors')')."
+}
+Remove-Item -LiteralPath $dirCn -Recurse -Force -ErrorAction SilentlyContinue
+# the text says what the cells do: these types say Not read unless the inventory returned a list, and an empty list is 0
+$cnLimit = (@($mc.Limits) -join ' ')
+Assert-That ($cnLimit -match 'model-driven apps rarely' -and $cnLimit -match 'Not read unless the inventory returned a list' -and $cnLimit -match 'empty list is 0') 'The limitation text should say that a model-driven app, a code app, an App Builder app and a site say Not read unless the inventory returned a list, and that an empty list is 0.'
+Assert-That ($cnPage -match 'Not read unless the inventory returned a list') 'The page should carry the limitation text.'
 
 # ---- 2: nothing is claimed that was not read
 $status = { param($model, $name) (Get-Row $model $name)[$col.OwnerStatus] }
@@ -490,6 +535,7 @@ Assert-That ($docxXml -notmatch ('LONGTEXT' * 100) -and $pptxXml -notmatch ('LON
 Assert-That ($docxXml -notmatch '(?i)Target="https://[^"]*(evil)' -and $pptxXml -notmatch '(?i)Target="https://[^"]*(evil)') 'A name from the tenant should never become a link in an Office file.'
 $docxNotRun = Get-DocxEstate @{ Estate = $notRun }
 Assert-That ($docxNotRun -match 'Owners not read\.' -and $docxNotRun -notmatch '<w:t[^>]*>Active</w:t>' -and $docxNotRun -notmatch '(?i)\b0 (disabled|deleted)') 'With no owner lookup the Word section says Not read as well, and never shows Active or a count of 0 disabled owners.'
+Assert-That ((Get-DocxEstate @{ Estate = $mc }) -match 'Not read unless the inventory returned a list') 'The Word section should carry the same limitation text about the Connectors cell as the page.'
 $zip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $dir 'report.pptx'))
 try {
     $slide = $null

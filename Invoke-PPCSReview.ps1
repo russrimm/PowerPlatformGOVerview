@@ -8204,7 +8204,7 @@ $script:EstateAssetColumn = @('Type', 'Subtype', 'Name', 'Environment', 'Environ
 $script:EstateLimit = @(
     'A built-in action is not a connector. A flow that calls an outside service with the HTTP action shows no connector for that call.'
     'A connector used as a data source (SharePoint, Dataverse, SQL Server, Excel Online) is listed, but it reports no operations, so the page counts it as used and cannot say which operations.'
-    'Code apps, App Builder apps and Power Pages sites do not report connectors, and model-driven apps rarely do, so their Connectors cell says Not read.'
+    'Code apps, App Builder apps and Power Pages sites do not report connectors, and model-driven apps rarely do (the inventory records a connector on the canvas page embedded in a model-driven app, not on the app). The Connectors cell of these assets says Not read unless the inventory returned a list for the asset; an empty list is 0.'
     'The inventory lists the connectors an asset is built with, not its connections, so it cannot say whose credentials a connection uses.'
     'The inventory does not mark custom connectors. A connector that is not in the connector catalog is counted as custom.'
     'A maker is an owner account. One person with two accounts counts twice, and a person who built an asset that someone else now owns is not counted.'
@@ -8410,8 +8410,10 @@ function ConvertTo-EstateModel {
         $reachById = @{}
         foreach ($row in @($AppReach.Rows)) { if ($row.AppId) { $reachById[([string]$row.AppId).ToLowerInvariant()] = $row } }
     }
+    # The second value says whether the type always reports its connectors, so that no list means none (a canvas app, a flow). For the others no list means Not read: a code app and an App Builder
+    # app do not report connectors, and a model-driven app rarely does (the inventory records a connector on the canvas page embedded in the app, not on the app).
     $typeInfo = @{
-        'microsoft.powerapps/canvasapps' = @('Canvas app', $true); 'microsoft.powerapps/modeldrivenapps' = @('Model-driven app', $true); 'microsoft.powerapps/codeapps' = @('Code app', $false)
+        'microsoft.powerapps/canvasapps' = @('Canvas app', $true); 'microsoft.powerapps/modeldrivenapps' = @('Model-driven app', $false); 'microsoft.powerapps/codeapps' = @('Code app', $false)
         'microsoft.powerapps/apps' = @('App', $false); 'microsoft.powerautomate/cloudflows' = @('Cloud flow', $true); 'microsoft.powerautomate/agentflows' = @('Agent flow', $true)
         'microsoft.powerautomate/m365agentflows' = @('Workflow agent flow', $true)
     }
@@ -8576,7 +8578,8 @@ function ConvertTo-EstateModel {
                 }
             }
             $connText = ''
-            if ($count -gt 0) { $connText = [string]$count } elseif ($emits) { $connText = '0' }
+            # A list the inventory returned, even an empty one, is what the asset says: 0 means it lists none. With no list, 0 only for a type that always reports its connectors.
+            if ($count -gt 0) { $connText = [string]$count } elseif ($null -ne $cn -or $emits) { $connText = '0' }
 
             # the maker
             if ($ownerRaw.Length -gt 0) {
@@ -14905,6 +14908,7 @@ function Get-HtmlEstate {
     [void]$sb.Append("<li><b>Flags</b> in the asset register: No owner reported; Owner deleted or disabled; Quarantined; Not modified for N days (older than $stale days); Not published for N days (an agent last published more than $stale days ago); Never published (an agent older than 90 days that was never published); Not used (the Usage lists name it as unused). An asset without a flag is not proven to be in use or healthy.</li>")
     [void]$sb.Append('<li><b>Last change</b> is the last modified date for apps, flows and sites and the last published date for agents, because the agent inventory has no modified date. <b>Not read</b> means the inventory record has no such field; preview fields can be empty.</li>')
     [void]$sb.Append("<li><b>Connectors</b>: Tier comes from the connector catalog, and Premium is a connector tier, not a statement about who needs which license. <b>Data policy class</b> is what your data policies do with the connector in the environments where assets use it; Varies means it differs between environments.</li>")
+    [void]$sb.Append('<li>In the asset register, <b>Connectors</b> is the number of distinct connectors an asset lists, and 0 means it lists none (a canvas app, a flow or an agent that returns no list counts as 0). <b>Not read</b> means the inventory returned no list for an asset of a type that does not report connectors: code apps, App Builder apps, model-driven apps, Power Pages sites and agents on other harnesses.</li>')
     [void]$sb.Append('<li>Nothing on this page is scored and it adds no finding. Counts are what the inventory returned, not a judgment.</li></ul></details>')
 
     # ---- makers
@@ -14930,7 +14934,7 @@ function Get-HtmlEstate {
         $view = @($as.Html | ForEach-Object {
                 [pscustomobject]@{
                     Type = $_.Type; Name = $_.Name; Environment = $_.Environment; Owner = $_.Owner; Created = (Get-EstateCellHtml $_.Created 'The inventory record has no creation date.' -NoWrap); LastChange = (Get-EstateCellHtml $_.LastChange 'The inventory record has no modified or published date.' -NoWrap)
-                    SharedWith = (Get-EstateCellHtml $_.SharedWith 'Sharing is read for agents and apps only; the inventory has no sharing data for this asset.' -NoWrap); Connectors = (Get-EstateCellHtml $_.Connectors 'This type of asset does not report its connectors.')
+                    SharedWith = (Get-EstateCellHtml $_.SharedWith 'Sharing is read for agents and apps only; the inventory has no sharing data for this asset.' -NoWrap); Connectors = (Get-EstateCellHtml $_.Connectors 'The inventory returned no connector list for this asset, and this type of asset does not usually report one.')
                     Flags = $(if ($_.Flags) { Format-Html $_.Flags } else { "<span class='small'>None</span>" })
                 }
             })
