@@ -11062,7 +11062,7 @@ a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:
 .scope ul{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.scope li{margin:var(--s-1) 0}
 .meter{display:grid;gap:var(--s-3)}.meter .row{display:grid;grid-template-columns:minmax(0,11rem) 1fr 4.5rem;gap:var(--s-3);align-items:center;font-size:var(--t-xs)}.meter .row b{text-align:right}
 .mbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.mbar i{display:block;height:100%;background:var(--muted)}
-.mbar.nr{border:1px dashed var(--na-line);background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}
+.mbar.nr{border:1px dashed var(--na-line);background:var(--na-bg)}
 .two{columns:2;column-gap:var(--s-6)}@media (max-width:900px){.two{columns:1}}
 .legendtbl{width:100%;border-collapse:collapse;font-size:var(--t-sm)}.legendtbl td,.legendtbl th{padding:var(--s-2) var(--s-3);border-top:1px solid var(--line);vertical-align:top;text-align:left;overflow-wrap:anywhere}.legendtbl .chip{white-space:normal}
 .diffgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:var(--s-5);margin-bottom:var(--s-4)}
@@ -11122,7 +11122,7 @@ details.howto{margin:var(--s-4) 0 var(--s-5)}details.howto>summary{cursor:pointe
 .band .bnames{display:grid;grid-template-columns:40fr 30fr 20fr 10fr;margin-bottom:var(--s-1);font-size:var(--t-xs);color:var(--muted)}.band .bnames span:last-child{text-align:right}
 .band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
 .band .bs1{fill:var(--c-fail)}.band .bs2{fill:var(--c-warn)}.band .bs3,.band .bs4{fill:var(--c-pass)}.band .bseg{opacity:.35}.band .bmark{fill:var(--ink)}.band .bgap{stroke:var(--bg);stroke-width:.8}
-.band .bhatch{height:14px;border:1px dashed var(--na-line);border-radius:3px;background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}.band.compact .bhatch{height:10px}
+.band .bnone{display:flex;align-items:center;justify-content:center;min-height:var(--s-5);border:1px solid var(--na-line);border-radius:3px;background:var(--na-bg);color:var(--na);font-size:var(--t-xs);font-weight:650;line-height:1}.band.compact .bnone{min-height:0;height:10px;font-size:0}
 .vband{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:var(--s-5) var(--s-7);align-items:start;margin:var(--s-5) 0 var(--s-4);padding:var(--s-5) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .vkey{margin:0 0 var(--s-2);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .vkey .term{border-bottom:1px dotted var(--muted);cursor:help}
@@ -11558,13 +11558,14 @@ function Get-HtmlLedger {
 }
 
 # The banded maturity scale: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above, with ticks at 40, 70 and 90 and a marker at the score. It is an inline SVG
-# with an accessible name; the band names and tick numbers are text, so the meaning never rests on color. A null score draws a hatched bar that says it is not scored.
+# with an accessible name; the band names and tick numbers are text, so the meaning never rests on color. A null score draws a solid muted bar that says Not scored.
+# -Brief leaves the sentence that lists the bands out of the accessible name, for a list that shows many bands under one key.
 function Get-HtmlBand {
-    param($Score, [switch]$Compact, [string]$Label = 'Maturity')
+    param($Score, [switch]$Compact, [switch]$Brief, [string]$Label = 'Maturity')
     $cls = if ($Compact) { 'band compact' } else { 'band' }
     $levels = 'At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above'
     if ($null -eq $Score -or "$Score" -eq '') {
-        return "<div class='$cls none' role='img' aria-label='$(Format-Html $Label): not scored, no automated check returned a result. Bands: $levels.'><div class='bhatch'></div></div>"
+        return "<div class='$cls none' role='img' aria-label='$(Format-Html $Label): not scored, no automated check returned a result.$keyText'><div class='bnone'>Not scored</div></div>"
     }
     $s = [math]::Max(0, [math]::Min(100, [int]$Score))
     $name = if ($s -lt 40) { 'At risk' } elseif ($s -lt 70) { 'Developing' } elseif ($s -lt 90) { 'Established' } else { 'Leading' }
@@ -11576,7 +11577,7 @@ function Get-HtmlBand {
         $ticks = "<div class='bticks' aria-hidden='true'><span style='left:40%'>40</span><span style='left:70%'>70</span><span style='left:90%'>90</span></div>"
     }
     else { $ticks = '' }
-    return "<div class='$cls' role='img' aria-label='$(Format-Html $Label) $s percent, $name. Bands: $levels.'>$names$svg$ticks</div>"
+    return "<div class='$cls' role='img' aria-label='$(Format-Html $Label) $s percent, $name.$keyText'>$names$svg$ticks</div>"
 }
 
 function Format-DonutSvg {
@@ -11589,6 +11590,7 @@ function Format-DonutSvg {
     $offset = 0.0
     foreach ($s in $map.Keys) {
         $n = [int]$Counts[$s]
+    $keyText = if ($Brief) { '' } else { " Bands: $levels." }
         if ($n -le 0 -or $Total -le 0) { continue }
         $len = [math]::Round($circ * $n / $Total, 2)
         $gap = [math]::Round($circ - $len, 2)
