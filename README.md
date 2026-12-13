@@ -835,7 +835,7 @@ Both files are written from the same results as `report.html` (the same findings
 
 ### Fix these first, roadmap and Start here
 
-- **Fix these first** ranks every Fail and Warning (and Not verified items of High or Critical severity) by severity, then by Fail before Warning. Findings with the same root cause, such as orphaned assets, are shown once.
+- **Fix these first** ranks every Fail and Warning (and Not verified items of High or Critical severity) by severity, then by Fail before Warning. Findings with the same root cause, such as orphaned assets, are shown once. The Summary shows the first five as **What do I do**, and `report.docx` lists the first eight under Fix these first.
 - **Roadmap** places the same items: Critical goes to Contain, High to Standardize, Medium to Standardize (Fail) or Automate and measure (Warning), and Low to Automate and measure (Fail) or Optimize (Warning).
 - **Start here** rolls up the framework's 16 highest-value checks: admin roles and PIM; tenant data policy; default environment; Managed Environments and developer environments; unauthenticated agents; maker-provided credentials; sharing with Everyone; HTTP triggers and secrets; knowledge oversharing; write tools and autonomy; audit and detection; ownership and orphaned assets; transcripts; spend controls; most-used assets; unused assets. The spend controls row rolls up every 15.2 finding, so the Microsoft 365 spending policy findings count in it too (the Warning for an enabled pay-as-you-go policy with no monthly limit turns the row to Warning).
 
