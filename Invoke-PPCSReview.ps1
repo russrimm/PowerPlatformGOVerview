@@ -9376,6 +9376,8 @@ window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all
 
 function Get-ReportJs {
     $base = Get-ReportJsBase
+    # The People and access page adds the few lines of its register filters to the same inline script.
+    if ($script:PeopleModel -and (Get-ReportFormat).Html) { $base += "`n" + (Get-PeopleScript) }
     # The Data policies page adds its own script to the same inline script, so the page keeps the two inline scripts the content security policy allows by hash.
     if ($script:PolicyModel -and (Get-ReportFormat).Html) { return $base + "`n" + (Get-PolicyScript) }
     return $base
@@ -11416,7 +11418,164 @@ function Get-HtmlPeople {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'People and access is the name of the page; the function builds that one page.')]
     param($M)
     if (-not $M.People) { return '' }
-    return ''
+    $p = $M.People
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='people'><h2>People and access</h2><p class='lead'>Who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application, with each person counted once however many places they appear in.</p>")
+    $gaps = @($p.Sources | Where-Object { $_.State -ne 'Read' })
+    if ($gaps.Count -gt 0) {
+        $items = (@($gaps | Select-Object -First 4 | ForEach-Object { "<li>$(Format-Html $_.Label): $(Format-Html (($_.State + '. ' + $_.Why).Trim()))</li>" })) -join ''
+        $more = ''
+        if ($gaps.Count -gt 4) { $more = "<p class='small'>And $($gaps.Count - 4) more under What this page read.</p>" }
+        [void]$sb.Append((Get-HtmlCallout -Kind warn -Title 'Not everything was read.' -Html "A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.<ul>$items</ul>$more"))
+    }
+    if ($p.Unnamed -gt 0) {
+        [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'Some accounts have no name.' -Html "$(Format-Html (Get-PluralText $p.Unnamed 'account')) hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the register shows them as one row for each role and they are not counted as people; privileged-access.csv lists every account ID."))
+    }
+    $groups = foreach ($title in @($p.Ledger | ForEach-Object { $_.Group } | Select-Object -Unique)) {
+        @{ Title = $title; Rows = @($p.Ledger | Where-Object { $_.Group -eq $title } | ForEach-Object { @{ Label = $_.Label; Value = $_.Value; Basis = $_.Basis; State = $_.State; Definition = $_.Definition; Href = $_.Href } }) }
+    }
+    [void]$sb.Append((Get-HtmlLedger -Groups @($groups)))
+
+    [void]$sb.Append("<div class='sechead'><h3>People with the most access</h3></div>")
+    if (@($p.Top).Count -gt 0) {
+        [void]$sb.Append("<p class='small'>People, applications and groups that hold access in more than one place, most places first. The tenant counts as one place and each environment as another.</p>")
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-top' -Rows $p.Top -Columns @('Person', 'Kind', 'Scopes', 'Roles', 'Place') -Labels @{ Person = 'Who'; Place = 'Where' } -Noun 'holders' -SearchLabel 'Search people and applications'))
+    }
+    elseif ($p.Known.People) { [void]$sb.Append((Get-HtmlEmpty -Reason 'Nobody holds privileged access in more than one place in what was read.' -Next 'The register below lists every holder.')) }
+    else { [void]$sb.Append((Get-HtmlEmpty -Reason 'Not read: no source of people with privileged access was read in this run.' -Next 'See What this page read for why, then run the review again.')) }
+
+    if (@($p.EntraRoles).Count -gt 0) {
+        [void]$sb.Append("<div class='sechead'><h3>Tenant-wide Entra admin roles</h3></div><p class='small'>Standing people hold the role all the time; PIM eligible accounts have to activate it first. A role the run could not read says Not read.</p>")
+        $nr = 'This role could not be read in this run.'
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-entra' -Rows $p.EntraRoles -Columns @('Role', 'Standing', 'GroupsAndApplications', 'Eligible') -Labels @{ Standing = 'Standing (people)'; GroupsAndApplications = 'Standing (groups and applications)'; Eligible = 'PIM eligible (accounts)' } -Noun 'roles' -NotRead @{ Standing = $nr; GroupsAndApplications = $nr; Eligible = 'The PIM eligible assignments of this role could not be read in this run.' }))
+    }
+
+    [void]$sb.Append("<div class='sechead'><h3>Who holds what</h3></div>")
+    $total = @($p.ViewRows).Count
+    if ($total -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'No holder of a privileged role was found in what was read.' -Next 'See What this page read for what was not read.')) }
+    else {
+        $shown = @($p.ViewRows | Select-Object -First $script:PeopleHtmlRows)
+        $linkMap = $p.FindingMap
+        $rows = @(foreach ($r in $shown) { [pscustomobject]@{ Who = (Get-PeopleWhoText $r); Kind = $r.Kind; Place = $r.Place; Type = $r.EnvType; Role = $r.Role; How = (Get-PeopleHowText $r); Check = (Get-AccessCheckLink $linkMap $r.Source $r.Role) } })
+        $attr = @(foreach ($r in $shown) { Get-PeopleRowAttribute $r })
+        $table = Get-HtmlRegister -Id 'people-register' -Rows $rows -Columns @('Who', 'Kind', 'Place', 'Type', 'Role', 'How', 'Check') -Labels @{ Place = 'Where' } -HtmlColumns @('Check') -Limit 100 -Noun 'rows' -SearchLabel 'Search the register (name, role, place)'
+        [void]$sb.Append("<p class='small'>One row for each person, application or team, place, role and way it is held. Select a column heading to sort.</p>")
+        [void]$sb.Append((Get-PeopleChipBar $shown))
+        [void]$sb.Append((Add-PeopleRowAttribute $table $attr))
+        $cut = ''
+        if ($total -gt $shown.Count) { $cut = " report.html holds the first $($shown.Count) of them." }
+        [void]$sb.Append("<p class='small'>$(Format-Html (Get-PluralText $total 'row')) in all.$(Format-Html $cut) The complete register is in privileged-access.csv.</p>")
+    }
+
+    if (@($p.EnvRows).Count -gt 0) {
+        [void]$sb.Append("<div class='sechead'><h3>Environments by System Administrators</h3></div><p class='small'>System Administrators is the count finding 6.1 made (people who hold the role directly or through a team). The other columns count who else holds an admin or build role there.</p>")
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-environments' -Rows $p.EnvRows -Columns @('Environment', 'Type', 'SystemAdministrators', 'OtherAdminOrBuildRoles', 'TeamsAndGroups', 'ApplicationUsers', 'Guests') -Labels @{ SystemAdministrators = 'System Administrators'; OtherAdminOrBuildRoles = 'Other admin or build roles'; TeamsAndGroups = 'Teams and groups'; ApplicationUsers = 'Application users' } -Limit 15 -Noun 'environments' -SearchLabel 'Search environments' -NotRead @{ SystemAdministrators = 'The System Administrators of this environment could not be read.' }))
+    }
+
+    $how = @(
+        'Privileged means a role that lets someone administer (Global, Power Platform and Dynamics 365 Administrator in Microsoft Entra; System Administrator and System Customizer in Dataverse) or build (Environment Maker; Bot Contributor and Bot Author are listed for teams and applications, because the check that counts their people does not name them). The register also lists who can read conversation transcripts (Bot Transcript Viewer); they are not counted as privileged people.'
+        'Kind: User, Guest (an external account), Application (a service principal or a Dataverse application user), Team (a Dataverse team) or Group (a Microsoft Entra group, or a Dataverse team backed by one). A team or group reaches every member.'
+        'How: Direct means the role is assigned to the account; Via team means the person is a member of a team that holds the role (shown once, with the first team); PIM eligible means the person can activate the role in Microsoft Entra Privileged Identity Management but does not hold it now.'
+        'People are counted once however many roles and places they appear in. Scopes counts places: the tenant is one and each environment is another.'
+        'Not covered: custom Dataverse roles, Entra roles other than the three above, Azure roles, Power Platform role-based access control, who owns a site or a Teams team, and who an individual app, flow or agent is shared with.'
+    )
+    [void]$sb.Append("<details class='callout k-info'><summary class='ct'>How to read this page</summary><ul>$((@($how | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '')</ul></details>")
+    $readItems = @(foreach ($s in @($p.Sources)) {
+            $txt = [string]$s.State
+            if ($s.Why) { $txt += '. ' + $s.Why }
+            "<li><b>$(Format-Html $s.Label)</b> (check $(Format-Html $s.Check)): $(Format-Html $txt)</li>"
+        })
+    [void]$sb.Append("<p class='small'><b>What this page read.</b> It uses only what the checks already read, so it makes no call of its own.</p><ul class='small'>$($readItems -join '')</ul></section>")
+    return $sb.ToString()
+}
+
+# The link from a row to the finding that holds its evidence: the check ID, as a link to the finding card when the report has it.
+function Get-AccessCheckLink {
+    param($Map, [string]$Source, [string]$Role)
+    $key = ''
+    if ($Source -eq '2.1' -or $Source -eq '2.2') { $key = [string]$Map["$Source|$Role"] }
+    if (-not $key) { $key = [string]$Map[$Source] }
+    if ($key -match '^F\d+$') { return "<a href='#f-$key'>$(Format-Html $Source)</a>" }
+    return (Format-Html $Source)
+}
+
+# The data attributes the register filters read. Only fixed words go in them, never a name from the tenant.
+function Get-PeopleRowAttribute {
+    param($Row)
+    $kind = 'Other'
+    if (@('User', 'Guest', 'Application', 'Team', 'Group', 'Not read') -contains $Row.Kind) { $kind = [string]$Row.Kind }
+    $where = 'other'
+    if ($Row.Tier -eq 'tenant' -or $Row.Tier -eq 'prod') { $where = [string]$Row.Tier }
+    $how = 'Other'
+    if (@('Direct', 'Via team', 'PIM eligible') -contains $Row.How) { $how = [string]$Row.How }
+    return " data-kind='$kind' data-where='$where' data-how='$how'"
+}
+
+# Adds the attributes to the rows of a register table (one string for each row, in row order), without changing anything else in the table.
+function Add-PeopleRowAttribute {
+    param([string]$Html, $Attributes)
+    $list = @($Attributes)
+    $tb = $Html.IndexOf('<tbody>', [System.StringComparison]::Ordinal)
+    if ($tb -lt 0 -or $list.Count -eq 0) { return $Html }
+    $sb = New-Object System.Text.StringBuilder
+    $pos = $tb
+    # Substring, not Append(string, start, length): on a large string PowerShell binds that overload by copying the whole string for every call.
+    [void]$sb.Append($Html.Substring(0, $tb))
+    $n = 0
+    while ($n -lt $list.Count) {
+        $t = $Html.IndexOf('<tr', $pos, [System.StringComparison]::Ordinal)
+        if ($t -lt 0) { break }
+        $gt = $Html.IndexOf('>', $t, [System.StringComparison]::Ordinal)
+        if ($gt -lt 0) { break }
+        [void]$sb.Append($Html.Substring($pos, $gt - $pos)).Append($list[$n])
+        $pos = $gt
+        $n++
+    }
+    [void]$sb.Append($Html.Substring($pos))
+    return $sb.ToString()
+}
+
+# The filter buttons above the register: kind, place and way, each with how many rows it holds. They need JavaScript (Get-PeopleScript), so without it they are not shown and the whole register reads as a table.
+function Get-PeopleChipBar {
+    param($Rows)
+    $items = @($Rows)
+    $kinds = @(@('User', 'People'), @('Guest', 'Guests'), @('Application', 'Applications'), @('Team', 'Teams'), @('Group', 'Groups'), @('Not read', 'Not named'))
+    $wheres = @(@('tenant', 'Tenant-wide'), @('prod', 'Production and default'), @('other', 'Other environments'))
+    $hows = @(@('Direct', 'Direct'), @('Via team', 'Via team'), @('PIM eligible', 'PIM eligible'))
+    $count = { param($prop, $value) @($items | Where-Object { $_.$prop -eq $value }).Count }
+    $group = {
+        param($Title, $Key, $Prop, $Options)
+        $html = "<div role='group' aria-labelledby='pk-$Key'><label id='pk-$Key'>$(Format-Html $Title)</label><button type='button' class='chipbtn on' aria-pressed='true' data-pk='$Key' data-pv='all'>All <span>$($items.Count)</span></button>"
+        foreach ($o in $Options) {
+            $n = & $count $Prop $o[0]
+            if ($n -gt 0) { $html += "<button type='button' class='chipbtn' aria-pressed='false' data-pk='$Key' data-pv='$(Format-Html $o[0])'>$(Format-Html $o[1]) <span>$n</span></button>" }
+        }
+        return $html + '</div>'
+    }
+    return "<div class='filters jsonly' role='group' aria-label='Filter the register'>$(& $group 'Kind' 'kind' 'Kind' $kinds)$(& $group 'Where' 'where' 'Tier' $wheres)$(& $group 'How' 'how' 'How' $hows)</div>"
+}
+
+# The few lines that make the register filters work, added to the report script (the report keeps exactly two inline scripts). They read only the fixed words in the rows' data
+# attributes and the text of the rows, and write only text, so nothing from the tenant is ever treated as markup or script.
+function Get-PeopleScript {
+    return @'
+(function(){
+'use strict';
+var box=document.getElementById('people-register');if(!box)return;
+var t=box.querySelector('table.data');if(!t||!t.tBodies[0])return;
+var q=box.querySelector('input.regq'),n=box.querySelector('.regcount'),live=document.getElementById('pageStatus');
+var chips=Array.prototype.slice.call(document.querySelectorAll('#people .chipbtn[data-pk]')),sel={kind:'all',where:'all',how:'all'};
+function apply(){var s=q?q.value.toLowerCase().trim():'',rows=Array.prototype.slice.call(t.tBodies[0].rows),shown=0,any=!!s||sel.kind!=='all'||sel.where!=='all'||sel.how!=='all',i,r,ok;
+for(i=0;i<rows.length;i++){r=rows[i];if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');
+ok=(sel.kind==='all'||r.getAttribute('data-kind')===sel.kind)&&(sel.where==='all'||r.getAttribute('data-where')===sel.where)&&(sel.how==='all'||r.getAttribute('data-how')===sel.how)&&(!s||r._t.indexOf(s)>=0);
+r.hidden=!ok;if(ok&&(any||!r.classList.contains('xrow')))shown++}
+t.classList.toggle('filtered',any);
+var b=box.querySelector('button.more');if(b)b.hidden=any;
+if(n){n.textContent='Showing '+shown+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows');if(live)live.textContent=n.textContent}}
+chips.forEach(function(c){c.addEventListener('click',function(){var k=c.getAttribute('data-pk');sel[k]=c.getAttribute('data-pv');chips.forEach(function(x){if(x.getAttribute('data-pk')===k){var on=(x===c);x.classList.toggle('on',on);x.setAttribute('aria-pressed',on?'true':'false')}});apply()})});
+if(q)q.addEventListener('input',apply);
+})();
+'@
 }
 
 function Get-HtmlEnvironments {
