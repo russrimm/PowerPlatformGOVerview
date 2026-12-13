@@ -10,11 +10,11 @@
          number matches the findings, every area with checks links to its findings and every gap links to its finding;
       2. the sort control (score, name, area order) is written for JavaScript only, its script sorts by the numbers written in each row, and the rows read in rank order
          without it;
-      3. the executive overview and the drift report are documents: a title block with the run date, a map of the three documents, the verdict band of the Summary, the dates
-         and decisions strips, one inline script under the Content-Security-Policy, and every number they showed before; the executive overview is marked for the one-page
-         print layout when it has six fixes or fewer;
+      3. the executive overview and the drift report are documents: a title block with the run date, a map of the three documents, the verdict band of the Summary, one inline script under the
+         Content-Security-Policy, and every number they showed before; the executive overview shows the dates and decisions strips of the Summary, lists up to ten fixes and says how many more there
+         are, and is marked for the one-page print layout when it has six fixes or fewer; the drift report opens with its own verdict sentence and a ledger of its seven numbers;
       4. every document carries the design tokens, draws no side stripe wider than 1px, sets no text under 13 px on screen and no repeating gradient, and the executive overview and
-         the drift report have print rules of their own (@page margins, a layout scoped to each page);
+         the drift report have print rules of their own (@page margins, a layout scoped to each page, a cap on the rows of a long table and a line that says how many print);
       5. the findings filters, the Manual checks page and the Appendix legend tables reflow at 320 px (wrapping rules and a scroll wrapper for the legend tables), a
          score-less area is a solid bar that says Not scored, and nothing a tenant controls is written unencoded in any of the three documents.
     It exits with code 1 when anything is wrong. It runs in CI and needs PowerShell 7 (Node.js is used, when installed, to run the sort script against made-up rows).
@@ -97,9 +97,10 @@ function Add-InsightState {
 }
 
 # Findings with real check titles. -Better makes two of the failing controls (9.4 and 6.4) pass, which is what a later run of the same tenant looks like after a fix, -Extra adds that many more
-# high-risk fixes to the four a run has (at most seven), -Decision adds the optional choices of the decisions list, and -Hostile puts hostile text into the titles of the three biggest gaps.
+# high-risk fixes to the four a run has (at most seven), -Decision adds the optional choices of the decisions list, -Hostile puts hostile text into the titles of the three biggest gaps, and -Churn
+# adds that many controls whose result stays the same while their value changes between two runs (ChurnValue tells the runs apart): the drift report lists them as Value changed.
 function Add-InsightFinding {
-    param([switch]$Better, [ValidateRange(0, 7)][int]$Extra = 0, [switch]$Decision, [switch]$Hostile)
+    param([switch]$Better, [ValidateRange(0, 7)][int]$Extra = 0, [switch]$Decision, [switch]$Hostile, [int]$Churn = 0, [string]$ChurnValue = 'before')
     $t94 = if ($Hostile) { $evil.Script } else { 'Agents with no authentication' }
     $t31 = if ($Hostile) { $evil.Marks } else { 'Default environment hardening' }
     $t43 = if ($Hostile) { $evil.Handler } else { 'Default group for new connectors: Business' }
@@ -112,6 +113,7 @@ function Add-InsightFinding {
     Add-Finding -Id '18.6' -Title 'Usage report' -Status Unavailable -Severity Medium -Detail 'HTTP 403: denied'
     foreach ($t in 1, 2, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17) { Add-Finding -Id "$t.1" -Title "Area $t check" -Status Pass }
     foreach ($t in @(10, 11, 12, 13, 14, 15, 16 | Select-Object -First $Extra)) { Add-Finding -Id "$t.2" -Title "Area $t second check" -Status Fail -Severity High -Value 'Off' -Recommendation 'Turn it on.' }
+    if ($Churn -gt 0) { foreach ($i in 1..$Churn) { Add-Finding -Id "13.$($i + 10)" -Title "Setting $i of the pipeline" -Status Pass -Severity Low -Value "Value $ChurnValue $i" } }
     if ($Decision) {
         Add-Finding -Id '6.6' -Title 'IP firewall on managed production environments' -Status Info -Severity Medium -Value '0 of 4 managed production environments have the IP firewall on (Contoso Prod, owner Jane Doe)' -Recommendation 'Recommended: turn on the IP firewall for managed production environments. Each customer decides.'
         Add-Finding -Id '6.6' -Title 'IP address-based cookie binding on managed production environments' -Status Pass -Severity Medium -Value '4 of 4 managed production environments bind cookies to the sign-in IP address'
@@ -382,14 +384,19 @@ console.log(JSON.stringify(out));
     foreach ($id in 'overview', 'top', 'fixes', 'owners', 'dates', 'decisions', 'areas', 'plan', 'trend', 'scope') { Assert-That ($exec.Contains("<section class='panel' id='$id'>")) "The executive overview should keep its section $id." }
     $ids = @([regex]::Matches($exec, "<nav class='top'.*?</nav>", 'Singleline')[0].Value | ForEach-Object { [regex]::Matches($_, "<a href='#([^']+)'>") } | ForEach-Object { $_.Groups[1].Value })
     Assert-That (($ids -join ',') -eq 'overview,top,fixes,dates,owners,decisions,areas,plan,trend,scope') "The navigation bar of the executive overview should list its sections in the order of the page (found $($ids -join ', '))."
-    $datesShown = @([regex]::Matches([regex]::Match($exec, "(?s)<section class='panel' id='dates'>.*?</section>").Value, "<li class='(?:upcoming|passed)'>")).Count
+    $datesShown = @([regex]::Matches([regex]::Match($exec, "(?s)<section class='panel' id='dates'>.*?</section>").Value, "<li class='(?:upcoming|passed)[^']*'>")).Count
     $datesLeft = $dateRows.Count - [math]::Min(3, $dateRows.Count)
     Assert-That ($datesShown -eq [math]::Min(3, $dateRows.Count) -and $datesShown -ge 1 -and (($exec -match "<p class='small bnote'>$datesLeft more dates? (is|are) in the <a href='report\.html#brief-dates'>Summary of the full report</a>\.</p>") -eq ($datesLeft -gt 0))) "The dates strip should show the first $([math]::Min(3, $dateRows.Count)) of $($dateRows.Count) dates and link to the $datesLeft others in the Summary of the full report."
-    $decisionsShown = @([regex]::Matches([regex]::Match($exec, "(?s)<section class='panel' id='decisions'>.*?</section>").Value, "<li><span class='stx s-(Info|Manual|Unavailable)'>(Not adopted|To review|Not read)</span><span class='dc-what'>")).Count
+    $decisionsShown = @([regex]::Matches([regex]::Match($exec, "(?s)<section class='panel' id='decisions'>.*?</section>").Value, "<li(?: class='pxrow')?><span class='stx s-(Info|Manual|Unavailable)'>(Not adopted|To review|Not read)</span><span class='dc-what'>")).Count
     $decisionsLeft = $openDecisions.Count - [math]::Min(5, $openDecisions.Count)
     Assert-That ($decisionsShown -eq [math]::Min(5, $openDecisions.Count) -and $decisionsShown -ge 1 -and $exec -match "<ul class='dec-strip'>" -and $exec -notmatch "id='decisions-register'" -and (($exec -match "<a href='report\.html#brief-decisions'>Summary of the full report</a>") -eq ($decisionsLeft -gt 0))) "The decisions strip should list the $([math]::Min(5, $openDecisions.Count)) decisions that still ask something (of $($openDecisions.Count)), each with its state word, and say where the rest is."
     Assert-That ($exec -notmatch "href='#(f-|accepted|roadmap|scorecard|brief-)" -and $exec -match "href='report\.html#f-F\d+'") 'A link from the executive overview into the report should name report.html.'
     Assert-That (@($x.Top).Count -le 6 -and $exec.Contains("<body class='exec fx-few'>")) "The executive overview of a run with $(@($x.Top).Count) fixes should be marked for the one-page layout (fx-few)."
+    # On one sheet the printed page keeps the first two dates and three decisions and says how many there are; the screen keeps what it had.
+    $dateSection = [regex]::Match($exec, "(?s)<section class='panel' id='dates'>.*?</section>").Value
+    $decisionSection = [regex]::Match($exec, "(?s)<section class='panel' id='decisions'>.*?</section>").Value
+    Assert-That (([regex]::Matches($dateSection, "<li class='(?:upcoming|passed)'>")).Count -eq 2 -and ([regex]::Matches($dateSection, "<li class='(?:upcoming|passed) pxrow'>")).Count -eq [math]::Min(3, $dateRows.Count) - 2 -and $dateSection.Contains("<p class='small prnote'>Showing 2 of $($dateRows.Count) dates; the full list is in report.html.</p>")) 'With six fixes or fewer the printed page should keep two dates, mark the others and say how many dates there are.'
+    Assert-That (([regex]::Matches($decisionSection, "<li><span class='stx")).Count -eq [math]::Min(3, $openDecisions.Count) -and ($openDecisions.Count -le 3 -or $decisionSection.Contains("<p class='small prnote'>Showing 3 of $($openDecisions.Count) open decisions; the full list is in report.html.</p>"))) 'With six fixes or fewer the printed page should keep three decisions and say how many there are.'
 
     # the strips come from the Summary's own functions: a maximum, no heading, and a link to the rest
     $rowsOfDates = @(1..5 | ForEach-Object { [pscustomobject]@{ State = $(if ($_ -le 3) { 'Upcoming' } else { 'Passed' }); Date = ([datetime]'2026-12-04').AddDays($_ * 10 - 25); When = "in $($_ * 10) days"; Event = "Event $_ $($evil.Script)"; Hits = 'Everything'; InYourTenant = ''; Note = ''; Kind = 'Microsoft'; Source = 'https://learn.microsoft.com/en-us/power-platform/admin/'; Verified = '2026-12-01' } })
@@ -402,6 +409,16 @@ console.log(JSON.stringify(out));
     $fullDecisions = Get-HtmlBriefDecision ([pscustomobject]@{ Decisions = $rowsOfDecisions })
     Assert-That (([regex]::Matches($stripDecisions, "<li><span class='stx s-")).Count -eq 4 -and $stripDecisions -notmatch '<h3' -and $stripDecisions.Contains("<p class='small bnote'>2 more decisions are in the <a href='report.html#brief-decisions'>Summary of the full report</a>.</p>") -and -not $stripDecisions.Contains($evil.Handler) -and $stripDecisions -notmatch 'Decision 1 ') 'The decisions helper should list the decisions that still ask something, leave out the adopted one and the heading, link to the rest and encode the text.'
     Assert-That ($fullDecisions.Contains("<h3 id='brief-decisions'>Decisions for you</h3>") -and $fullDecisions.Contains("id='decisions-register'") -and $fullDecisions -notmatch "dec-strip") 'Without a maximum the decisions helper should write the register as it always did.'
+    # -PrintMax: the rows after the first N stay on the screen and are marked as left out of the printed page, with a line that says how many there are
+    $printDates = Get-HtmlBriefDate ([pscustomobject]@{ Dates = $rowsOfDates; Started = [datetime]'2026-12-04' }) -Max 4 -NoHeading -PrintMax 2
+    Assert-That (([regex]::Matches($printDates, "<li class='(upcoming|passed)'>")).Count -eq 2 -and ([regex]::Matches($printDates, "<li class='(upcoming|passed) pxrow'>")).Count -eq 2 -and $printDates.Contains("<p class='small prnote'>Showing 2 of 5 dates; the full list is in report.html.</p>") -and $printDates.Contains("<p class='small bnote'>1 more date is in the <a href='report.html#brief-dates'>Summary of the full report</a>.</p>")) 'With -PrintMax the dates after the first two should be marked for the printed page and its line should name how many there are; the screen line is as it was.'
+    Assert-That ((Get-HtmlBriefDate ([pscustomobject]@{ Dates = $rowsOfDates; Started = [datetime]'2026-12-04' }) -Max 5 -NoHeading -PrintMax 5) -notmatch 'prnote|pxrow') 'When every date is printed there is nothing to say and nothing is marked.'
+    $printDecisions = Get-HtmlBriefDecision ([pscustomobject]@{ Decisions = $rowsOfDecisions }) -Max 6 -NoHeading -PrintMax 2
+    Assert-That (([regex]::Matches($printDecisions, "<li><span class='stx")).Count -eq 2 -and ([regex]::Matches($printDecisions, "<li class='pxrow'><span class='stx")).Count -eq 4 -and $printDecisions.Contains("<p class='small prnote'>Showing 2 of 6 open decisions; the full list is in report.html.</p>")) 'With -PrintMax the decisions after the first two should be marked for the printed page and its line should name how many open decisions there are.'
+    # the line under a capped table of the drift report: the smaller of the table's own limit and the print limit, and nothing when every row prints
+    $capped = Get-HtmlPrintNote -Total ($DriftPrintRows + 5) -Limit 25 -Noun 'changes' -Where 'the full list is on screen.'
+    Assert-That ($capped -ceq "<p class='small prnote'>Showing the first $DriftPrintRows of $($DriftPrintRows + 5) changes; the full list is on screen.</p>" -and (Get-HtmlPrintNote -Total $DriftPrintRows -Limit 25 -Noun 'changes' -Where 'x') -eq '' -and (Get-HtmlPrintNote -Total 13 -Limit 12 -Noun 'runs' -Where 'x') -ceq "<p class='small prnote'>Showing the first 12 of 13 runs; x</p>") 'The print line of a long table should say how many rows print of how many, up to the smaller of its limit and the print limit.'
+    Assert-That ((Get-HtmlPrintNote -Total 99 -Limit 99 -Noun $evil.Script -Where $evil.Handler) -notmatch '<script|<img') 'The print line should encode the text it is given.'
 
     # the drift report: the verdict sentence, the seven numbers, the notes it had
     $driftText = ConvertTo-PlainText $drift
@@ -417,21 +434,45 @@ console.log(JSON.stringify(out));
         Assert-That ($v.Text -match $case.T -and $v.Level -eq $case.L -and $v.Text.StartsWith("$($v.Label):")) "The drift verdict for $($case.W) worse, $($case.B) better and $($case.C) configuration changes should read as the case says (got '$($v.Text)' at level $($v.Level))."
     }
 
-    # no earlier run: the executive overview does not point at a drift report that does not exist; six fixes still print on one sheet and seven do not
+    # no earlier run: the executive overview does not point at a drift report that does not exist; six fixes still print on one sheet, seven do not, and more than ten are cut to ten with a line that says so
     $first = Join-Path $root 'first-run'
     New-Item -ItemType Directory -Force -Path $first | Out-Null
-    foreach ($extra in 2, 3) {
+    foreach ($extra in 2, 3, 7) {
         $dir = Join-Path $first "extra$extra\PPCS-Review-20261204-150000"
         Reset-InsightState; Add-InsightState; Add-InsightFinding -Extra $extra
         [void](Write-InsightRun -Dir $dir -Started ([datetime]'2026-12-04T15:00:00'))
         $one = [System.IO.File]::ReadAllText((Join-Path $dir 'executive-overview.html'))
         $fixCount = @($script:Executive.Top).Count
+        $allFixes = @($script:Executive.Hot).Count
         Assert-That (-not (Test-Path (Join-Path $dir 'drift-report.html'))) 'A first run has no drift report.'
-        Assert-That ($fixCount -eq 4 + $extra) "The test run should have $(4 + $extra) urgent or high-risk fixes (found $fixCount)."
+        Assert-That ($allFixes -eq 4 + $extra -and $fixCount -eq [math]::Min(10, 4 + $extra)) "The test run should have $(4 + $extra) urgent or high-risk fixes and list $([math]::Min(10, 4 + $extra)) of them (found $allFixes and $fixCount)."
         Assert-That (($fixCount -le 6 -and $one.Contains("<body class='exec fx-few'>")) -or ($fixCount -gt 6 -and $one.Contains("<body class='exec'>") -and -not $one.Contains("<body class='exec fx-few'>"))) "A run with $fixCount fixes should $(if ($fixCount -le 6) { 'be' } else { 'not be' }) marked for the one-page layout."
+        $topSection = [regex]::Match($one, "(?s)<section class='panel' id='top'>.*?</section>").Value
+        $showing = "<p class='small'>Showing $fixCount of $allFixes urgent or high-risk fixes; the full list is in the <a href='report.html#roadmap'>roadmap of the full report</a> (report.html).</p>"
+        Assert-That (([regex]::Matches($topSection, "<li><span class='n'>")).Count -eq $fixCount -and ($topSection.Contains($showing) -eq ($allFixes -gt $fixCount))) "The fix list of a run with $allFixes fixes should show $fixCount$(if ($allFixes -gt $fixCount) { ' and say Showing ' + $fixCount + ' of ' + $allFixes + ', and where the full list is' } else { ' and say nothing about a rest' })."
         $oneMap = [regex]::Match($one, "(?s)<nav class='docmap'.*?</nav>").Value
         Assert-That ($oneMap.Contains("<a href='report.html'>") -and -not $oneMap.Contains('drift-report.html') -and $one -notmatch "id='trend'" -and $one -notmatch "href='drift-report\.html'") 'The first run should link only to the full report from the map and show no trend.'
+        $oneDates = [regex]::Match($one, "(?s)<section class='panel' id='dates'>.*?</section>").Value
+        $printed = if ($fixCount -le 6) { 2 } else { 3 }
+        Assert-That ($oneDates.Contains("<p class='small prnote'>Showing $printed of $($dateRows.Count) dates;") -and ([regex]::Matches($oneDates, "<li class='(?:upcoming|passed)'>")).Count -eq $printed) "A run with $fixCount fixes should print $printed dates."
     }
+
+    # a drift report with many changes: a long table says on the printed page how many of its rows print
+    $churnRoot = Join-Path $root 'churn'
+    New-Item -ItemType Directory -Force -Path $churnRoot | Out-Null
+    Reset-InsightState; Add-InsightState; Add-InsightFinding -Churn 20 -ChurnValue 'before'
+    [void](Write-InsightRun -Dir (Join-Path $churnRoot 'PPCS-Review-20261104-150000') -Started ([datetime]'2026-11-04T15:00:00'))
+    Reset-InsightState; Add-InsightState; Add-InsightFinding -Churn 20 -ChurnValue 'after'
+    $script:RunDrift = $true
+    $churnNow = Join-Path $churnRoot 'PPCS-Review-20261204-150000'
+    try { [void](Write-InsightRun -Dir $churnNow -Started ([datetime]'2026-12-04T15:00:00')) } finally { $script:RunDrift = $false }
+    $churn = [System.IO.File]::ReadAllText((Join-Path $churnNow 'drift-report.html'))
+    $valueChanged = [regex]::Match($churn, "(?s)<details class='sub'><summary>Value changed[^<]*\((\d+)\)</summary>.*?</details>")
+    Assert-That ($valueChanged.Success -and $valueChanged.Groups[1].Value -eq '20') 'The drift report of the test should list 20 controls whose value changed.'
+    Assert-That ($valueChanged.Value.Contains("<p class='small prnote'>Showing the first $DriftPrintRows of 20 changes; the full list is on screen (Show all) and in drift-changes.csv.</p>") -and ([regex]::Matches($valueChanged.Value, "<tr class='xrow'>")).Count -eq 5) 'A table of 20 rows should print its first rows only and say so: the rows after the limit are marked, the printed page says how many print.'
+    $historySection = [regex]::Match($churn, "(?s)<section class='panel' id='history'>.*?</section>").Value
+    Assert-That ($historySection -match "<p class='small prnote'>Showing the first $DriftPrintRows of \d+ changes; all of them are in drift-changes\.csv\.</p>") 'The list of every change should say how many of its rows print and where all of them are.'
+    Assert-That ($drift -notmatch "<p class='small prnote'>") 'A drift report whose tables all print in full should have no print line.'
 
     # ---- 4: the design system, and the print rules of each document
     $insightCss = Get-InsightCss
@@ -457,6 +498,14 @@ console.log(JSON.stringify(out));
     Assert-That ($print.Contains('body.exec .xrest{column-count:2') -and $print.Contains('body.exec.fx-few #owners .ledger') -and $print.Contains('body.exec.fx-few #trend') -and $print.Contains('body.exec.fx-few #areas')) 'The executive overview should print in two columns and, with six fixes or fewer, leave out the secondary blocks (fx-few) to fit one sheet.'
     Assert-That ($print -match 'body\.exec \.lgrow,body\.drift \.lgrow\{[^}]*break-inside:avoid' -and $print -match 'table\.data tr[^{]*\{break-inside:avoid') 'Rows of a ledger and of a table should not split across sheets.'
     Assert-That ($print -notmatch 'body\.(exec|drift)[^{]*\{[^}]*position:\s*(sticky|fixed)' -and $print.Contains('body.exec table.data thead th,body.drift table.data thead th{position:static}')) 'Nothing should be sticky in print.'
+    # one sheet for six fixes or fewer and two for up to ten: no footer line that could land alone on a sheet, and a new sheet for the second block when the run has more fixes
+    Assert-That ($print.Contains('body.exec footer.page{display:none}') -and $print.Contains('body.exec:not(.fx-few) .xrest{break-before:page}')) 'The executive overview should print without its footer line (the identity line at the top says the same) and, with more than six fixes, start the second block on a new sheet.'
+    Assert-That ($print -match 'body\.exec \.sevwhen[^{]*\.vform\{display:none\}' -and $print.Contains('body.exec .pxrow{display:none!important}') -and $print -match 'body\.exec \.prnote,body\.drift \.prnote\{display:block' -and $insightCss.Contains('.prnote{display:none}') -and $insightCss.IndexOf('.prnote{display:none}') -lt $insightCss.IndexOf('@media print')) 'The lines that say how much of a list prints are for the printed page only, and a row marked pxrow is left out of it however a later rule lays the list out.'
+    Assert-That ($print -match 'body\.exec\.fx-few\{--t-xs:8pt;--t-sm:8\.5pt;--t-base:9pt;[^}]*line-height:1\.22\}') 'With six fixes or fewer the printed page should set its type a little smaller (never under 8 pt) and its leading a little tighter so that everything fits on one sheet.'
+    Assert-That ($print.Contains('body.exec.fx-few #scope{margin:var(--s-2) 0 0;padding-top:var(--s-1)}')) 'With six fixes or fewer the scope line that closes the page should sit close under the last block (a long title or two must not push it onto a second sheet alone).'
+    $nextRow = $DriftPrintRows + 1
+    Assert-That ($print.Contains("body.drift table.data[data-limit] tbody tr:nth-child(n+$nextRow){display:none}") -and $print.Contains('body.drift table.data tr.xrow{display:none}') -and -not $insightCss.Contains('<<rows>>')) "The drift report should print the first $DriftPrintRows rows of a long table (the rule and the print line use the same number)."
+    Assert-That ($print.Contains('body.drift section.panel>.lead{display:none}body.drift #glance>.lead{display:block}') -and $print.Contains('body.drift .tablewrap:not(:has(tbody tr:nth-child(n+9))){break-inside:avoid}') -and $print.Contains('body.exec .aboutcard,body.drift .aboutcard{display:none}')) 'The drift report should print compactly: the explanations left out except the first, short tables kept in one piece and no About card.'
     Assert-That ($insightCss -match '(?s)\.xpair\{display:grid;grid-template-columns:minmax\(0,1fr\)\}' -and $insightCss.Contains('@media (min-width:1101px){') -and $insightCss.Contains('#top .fixlist{display:block;column-count:2')) 'On screen the executive overview should be one column and use two from 1101 px (the fix list needs display:block, because the base list is a grid and a grid ignores columns).'
     Assert-That ($insightCss.Contains('.xpair .tablewrap,body.drift .tablewrap{overflow-x:auto}')) 'A table in one of the two columns of the executive overview, and any table of the drift report, should scroll inside its wrapper: from 1101 px the base stylesheet stops clipping a table (for its sticky header), and a wide table would widen the page.'
     $screenCss = [regex]::Replace($insightCss, '(?s)@media print\{.*$', '')
