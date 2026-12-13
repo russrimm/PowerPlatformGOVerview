@@ -191,6 +191,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-EstatePage.ps1
 
+      - name: The Spend and capacity page reads what the collection steps kept, says what it could not read, and its CSV files and Word and PowerPoint sections are safe and consistent (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-SpendPage.ps1
+
       - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart (PowerShell 7)
         shell: pwsh
         run: .\tools\Test-ConsoleExperience.ps1

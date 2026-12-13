@@ -16,6 +16,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
 
+- **A Spend and capacity page shows whether the tenant is close to running out of capacity or credits, where credit use comes from and which license seats sit idle, with `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv` and `billing-policies.csv`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A Spend and capacity page.** A new Explore page, a Word section, two PowerPoint slides and `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv` and `billing-policies.csv` show whether the tenant is close to running out of capacity or credits, where credit consumption comes from and which license seats sit idle, in credits and capacity units only, with the basis of every number and Not read for anything refused, empty or malformed. It adds up what the checks already download and adds two optional reads (`directory/subscriptions` and the environments of each billing policy) that degrade to Not read. It adds no finding and changes no score; `tools/Test-SpendPage.ps1` tests it on PowerShell 7 in CI.
+
+  </details>
 - **The Summary answers first: the verdict in one sentence, what to fix and who does it, the dates that matter and the decisions that are yours, with every number saying what it is out of.**
 
   <details>
