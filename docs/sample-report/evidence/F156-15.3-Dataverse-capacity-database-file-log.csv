@@ -1,0 +1,5 @@
+﻿"CapacityType","Units","Total","Consumed","PercentUsed","Status"
+"Database","MB","1024000","1273856","124.4","NotAvailable"
+"File","MB","4096000","2498560","61","Available"
+"Log","MB","102400","38912","38","Available"
+"TrialDatabase","MB","0","2048",,"Available"

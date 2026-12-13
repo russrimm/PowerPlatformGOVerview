@@ -3,7 +3,7 @@
     Checks that the long loops over environments tell the console how far they are, and stay quiet when they are fast.
 .DESCRIPTION
     Loads Invoke-PPCSReview.ps1 without a tenant (PPCS_DOTSOURCE) and checks that:
-      1. Get-LoopProgress and Step-LoopProgress print "<step>: n of N <noun>(s) done, <time> elapsed..." only when the interval has passed since the loop started
+      1. Get-LoopProgress and Step-LoopProgress print "<step>: n of N <noun>s done, <time> elapsed..." only when the interval has passed since the loop started
          or since its last line, never in the first pass, and never a name or an address;
       2. every loop in the script that makes calls for each Dataverse environment, each environment, each flow or each app environment starts its pass with
          Step-LoopProgress and has its own Get-LoopProgress (found in the syntax tree, so a new loop that is written without one is caught);
@@ -44,10 +44,10 @@ $script:ProgressSeconds = 0
 $p = Get-LoopProgress 'Demo step' 3
 $lines = Get-InfoLine { foreach ($i in 1..3) { Step-LoopProgress $p } }
 Assert-That ($lines.Count -eq 2) "Three passes at interval 0 should print two lines, none in the first pass (got $($lines.Count))."
-Assert-That ($lines[0] -match '^  Demo step: 1 of 3 environment\(s\) done, \d+ s elapsed\.\.\.$') "The first line should count the done passes (got '$($lines[0])')."
-Assert-That ($lines[1] -match '^  Demo step: 2 of 3 environment\(s\) done, ') "The second line should say 2 of 3 (got '$($lines[1])')."
+Assert-That ($lines[0] -match '^  Demo step: 1 of 3 environments done, \d+ s elapsed\.\.\.$') "The first line should count the done passes (got '$($lines[0])')."
+Assert-That ($lines[1] -match '^  Demo step: 2 of 3 environments done, ') "The second line should say 2 of 3 (got '$($lines[1])')."
 $p = Get-LoopProgress 'Flows' 2 'flow'
-Assert-That (@(Get-InfoLine { foreach ($i in 1..2) { Step-LoopProgress $p } })[0] -like '  Flows: 1 of 2 flow(s) done,*') 'The noun should be the one given.'
+Assert-That (@(Get-InfoLine { foreach ($i in 1..2) { Step-LoopProgress $p } })[0] -like '  Flows: 1 of 2 flows done,*') 'The noun should be the one given, in the plural.'
 $p = Get-LoopProgress 'Single' 1
 Assert-That ((Get-InfoLine { Step-LoopProgress $p }).Count -eq 0) 'A loop with one pass prints nothing.'
 
@@ -144,7 +144,7 @@ foreach ($step in $steps) {
         $mine = @($lines | Where-Object { $_ -like "  $($step.Label): *" })
         if ($interval -eq 0) {
             Assert-That ($mine.Count -eq 3) "$($step.Label) should print 3 lines for 4 environments at interval 0 (got $($mine.Count) of $($lines.Count) lines)."
-            Assert-That ($mine.Count -ge 1 -and $mine[0] -like "  $($step.Label): 1 of 4 environment(s) done, *") "$($step.Label) should start with '1 of 4 environment(s) done' (got '$($mine[0])')."
+            Assert-That ($mine.Count -ge 1 -and $mine[0] -like "  $($step.Label): 1 of 4 environments done, *") "$($step.Label) should start with '1 of 4 environments done' (got '$($mine[0])')."
         }
         else { Assert-That ($mine.Count -eq 0) "$($step.Label) should print nothing for a fast run (got $($mine.Count))." }
         Assert-That (($lines -join "`n") -notmatch 'Contoso|crm\.dynamics|https?://|tok-SECRET|org\d') "$($step.Label) must not print an environment name, an address or a token (interval $interval)."
@@ -157,15 +157,15 @@ Reset-State
 $script:EnvMap = $testEnvs
 $flows = @(1..4 | ForEach-Object { [pscustomobject]@{ name = "flow-$_"; type = 'microsoft.powerautomate/cloudflows'; properties = [pscustomobject]@{ displayName = "Flow $_"; environmentId = "00000000-0000-0000-0000-000000000001"; workflowEntityId = "wf-$_"; ownerId = ''; lastModifiedAt = '2026-01-01' } } })
 $mine = @(Get-InfoLine { $null = Get-FlowRunStats -Inv @{ Flows = @{ Ok = $true; Data = $flows } } -EnvMap $testEnvs } | Where-Object { $_ -like '  Flow runs: *' })
-Assert-That ($mine.Count -eq 3 -and $mine[0] -like '  Flow runs: 1 of 4 flow(s) done, *') "Flow run sampling should count flows (got $($mine.Count): $($mine -join ' | '))."
+Assert-That ($mine.Count -eq 3 -and $mine[0] -like '  Flow runs: 1 of 4 flows done, *') "Flow run sampling should count flows (got $($mine.Count): $($mine -join ' | '))."
 $apps = @(1..4 | ForEach-Object { [pscustomobject]@{ name = "app-$_"; properties = [pscustomobject]@{ displayName = "App $_"; environmentId = "00000000-0000-0000-0000-00000000000$_" } } })
 $mine = @(Get-InfoLine { $null = Get-AppReach -Inv @{ Apps = @{ Ok = $true; Data = $apps } } -EnvMap $testEnvs } | Where-Object { $_ -like '  App sharing: *' })
-Assert-That ($mine.Count -eq 3 -and $mine[0] -like '  App sharing: 1 of 4 environment(s) done, *') "App sharing should count environments (got $($mine.Count): $($mine -join ' | '))."
+Assert-That ($mine.Count -eq 3 -and $mine[0] -like '  App sharing: 1 of 4 environments done, *') "App sharing should count environments (got $($mine.Count): $($mine -join ' | '))."
 
 # The inventory says how far a query with more pages is, and is quiet for a query with one page.
 $script:PostCalls = 0
 $lines = Get-InfoLine { $r = Invoke-InventoryQuery 'Inventory: apps' @() }
-Assert-That ($lines.Count -eq 2 -and $lines[0] -match '^  Inventory: apps: 1 row\(s\) read so far, \d+ s elapsed\.\.\.$' -and $lines[1] -like '  Inventory: apps: 2 row(s) read so far, *') "A query with three pages should print a line after the first two (got $($lines -join ' | '))."
+Assert-That ($lines.Count -eq 2 -and $lines[0] -match '^  Inventory: apps: 1 row read so far, \d+ s elapsed\.\.\.$' -and $lines[1] -like '  Inventory: apps: 2 rows read so far, *') "A query with three pages should print a line after the first two (got $($lines -join ' | '))."
 $script:PostCalls = 5
 Assert-That ((Get-InfoLine { $r = Invoke-InventoryQuery 'Inventory: flows' @() }).Count -eq 0) 'A query with one page prints nothing.'
 

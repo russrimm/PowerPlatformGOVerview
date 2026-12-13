@@ -187,14 +187,14 @@ if ($Show) { Write-Host "`n--- console lines of the full scenario ---"; $lines |
 
 Assert-That (Test-Line $lines '^  Advisor: reading recommendations\. This can take several minutes in a large tenant or when the service throttles requests; the script is still working\.$') 'The start note is missing'
 Assert-That (Test-Line $lines '^  Advisor: reading scenario names\.\.\.$') 'The scenario names note is missing'
-Assert-That (Test-Line $lines '^  Advisor: recommendations: reading page 2, 2 row\(s\) so far') 'The page line for the recommendations list is missing'
-Assert-That (Test-Line $lines '^  Advisor: found 4 recommendation\(s\); reading the resources behind each one\.\.\.$') 'The recommendation count line is missing'
-Assert-That (Test-Line $lines '^  Advisor: recommendation 1 of 4 \(Unused apps\): reading 3 resource\(s\); 0 read so far, \d+ s elapsed\.\.\.$') 'The line for recommendation 1 (counter, resource count, running total) is missing'
-Assert-That (Test-Line $lines '^  Advisor: recommendation 1 of 4 \(Unused apps\): reading page 2, 2 row\(s\) so far, \d+ s on this call\.\.\.$') 'The page line for the resources of recommendation 1 is missing'
-Assert-That (Test-Line $lines '^  Advisor: recommendation 2 of 4 \(High usage  \[31mappsx{37}\.\.\.\): reading 2 resource\(s\); 3 read so far') 'Recommendation 2 should show the running total of 3 and a shortened service name'
+Assert-That (Test-Line $lines '^  Advisor: recommendations: reading page 2, 2 rows so far') 'The page line for the recommendations list is missing'
+Assert-That (Test-Line $lines '^  Advisor: found 4 recommendations; reading the resources behind each one\.\.\.$') 'The recommendation count line is missing'
+Assert-That (Test-Line $lines '^  Advisor: recommendation 1 of 4 \(Unused apps\): reading 3 resources; 0 read so far, \d+ s elapsed\.\.\.$') 'The line for recommendation 1 (counter, resource count, running total) is missing'
+Assert-That (Test-Line $lines '^  Advisor: recommendation 1 of 4 \(Unused apps\): reading page 2, 2 rows so far, \d+ s on this call\.\.\.$') 'The page line for the resources of recommendation 1 is missing'
+Assert-That (Test-Line $lines '^  Advisor: recommendation 2 of 4 \(High usage  \[31mappsx{37}\.\.\.\): reading 2 resources; 3 read so far') 'Recommendation 2 should show the running total of 3 and a shortened service name'
 Assert-That (-not (Test-Line $lines 'recommendation 3 of 4')) 'A recommendation with no resources makes no call and should print no line'
 Assert-That (Test-Line $lines '^  Advisor: recommendation 4 of 4 \(Broken scenario\): the resource call failed \(HTTP 403\); this recommendation is reported without its resource list and the run continues\.$') 'The refused resource call message is missing'
-Assert-That (Test-Line $lines '^  Advisor: collected 5 resource\(s\) across 4 recommendation\(s\) in (\d+ s|\d+m \d\ds); 1 resource call\(s\) failed\.$') 'The completion line (counts, elapsed time, failures) is missing'
+Assert-That (Test-Line $lines '^  Advisor: collected 5 resources across 4 recommendations in (\d+ s|\d+m \d\ds); 1 resource call failed\.$') 'The completion line (counts, elapsed time, failures) is missing'
 
 # The 429 wait: announced with the step name and counter, then 10 + 10 + 5 seconds with a line for each remaining slice.
 Assert-That (Test-Line $lines 'recommendation 2 of 4 \(High usage  \[31mappsx{37}\.\.\.\): HTTP 429, the service is throttling requests; waiting 25 s before retry 1 of 4\.$') 'The throttling wait message is missing'
@@ -243,9 +243,9 @@ Assert-That (@($script:Findings).Count -eq 1 -and $script:Findings[0].Status -eq
 # ---- 3: a resource list that hits the page limit says it is incomplete
 Initialize-TestState 'endless'
 $lines = Get-ConsoleLine { Test-AdvisorRecommendations }
-Assert-That (Test-Line $lines 'recommendation 1 of 1 \(Endless\): reading page 100, 99 row\(s\) so far') 'The last page line is missing'
-Assert-That (Test-Line $lines 'recommendation 1 of 1 \(Endless\): the resource list was cut short after 100 resource\(s\), so it is incomplete\.$') 'The cut-short message is missing'
-Assert-That (Test-Line $lines '^  Advisor: collected 100 resource\(s\) across 1 recommendation\(s\) in ') 'The completion line after a cut-short list is missing'
+Assert-That (Test-Line $lines 'recommendation 1 of 1 \(Endless\): reading page 100, 99 rows so far') 'The last page line is missing'
+Assert-That (Test-Line $lines 'recommendation 1 of 1 \(Endless\): the resource list was cut short after 100 resources, so it is incomplete\.$') 'The cut-short message is missing'
+Assert-That (Test-Line $lines '^  Advisor: collected 100 resources across 1 recommendation in ') 'The completion line after a cut-short list is missing'
 Assert-NoSecret $lines 'endless'
 
 # ---- 6: a tenant-level recommendation has no resource list; that is expected, not a failure
@@ -255,7 +255,7 @@ $lines = Get-ConsoleLine { Test-AdvisorRecommendations }
 if ($Show) { "`n--- console lines with a tenant-level recommendation ---" | Out-Host; $lines | Out-Host; '---' | Out-Host }
 Assert-That (Test-Line $lines '^  Advisor: recommendation 2 of 3 \(Tenant routing rule\): Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read\.$') 'The calm line for a recommendation without a resource list is missing'
 Assert-That (-not (Test-Line $lines 'failed|denied|error')) 'A recommendation without a resource list must not print a failure-like line'
-Assert-That (Test-Line $lines '^  Advisor: collected 3 resource\(s\) across 3 recommendation\(s\) in (\d+ s|\d+m \d\ds); 1 recommendation has no resource list\.$') 'The completion line should count the recommendation without a resource list apart and report no failure'
+Assert-That (Test-Line $lines '^  Advisor: collected 3 resources across 3 recommendations in (\d+ s|\d+m \d\ds); 1 recommendation has no resource list\.$') 'The completion line should count the recommendation without a resource list apart and report no failure'
 Assert-NoSecret $lines 'tenant-level'
 $f = @($script:Findings)
 $byTitle = @{}; foreach ($x in $f) { $byTitle[$x.Title] = $x }
@@ -298,7 +298,7 @@ Assert-That (@($lines | Where-Object { $_ -match 'expected for a tenant-level re
 Assert-That (Test-Line $lines "^  Advisor: recommendation 2 of 6 \(Other bad request\): the resource call failed \(HTTP 400\)$failTail") 'A 400 with a different message must still be reported as a failed resource call'
 Assert-That (Test-Line $lines "^  Advisor: recommendation 3 of 6 \(Forbidden scenario\): the resource call failed \(HTTP 403\)$failTail") 'A 403 must still be reported as a failed resource call, whatever its text'
 Assert-That (Test-Line $lines "^  Advisor: recommendation 4 of 6 \(Server broken\): the resource call failed \(HTTP 500\)$failTail") 'A 500 must still be reported as a failed resource call'
-Assert-That (Test-Line $lines '^  Advisor: collected 3 resource\(s\) across 6 recommendation\(s\) in (\d+ s|\d+m \d\ds); 3 resource call\(s\) failed; 2 recommendations have no resource list\.$') 'The completion line should count 3 real failures and 2 recommendations without a resource list apart'
+Assert-That (Test-Line $lines '^  Advisor: collected 3 resources across 6 recommendations in (\d+ s|\d+m \d\ds); 3 resource calls failed; 2 recommendations have no resource list\.$') 'The completion line should count 3 real failures and 2 recommendations without a resource list apart'
 Assert-NoSecret $lines 'mixed'
 $f = @($script:Findings)
 $byTitle = @{}; foreach ($x in $f) { $byTitle[$x.Title] = $x }

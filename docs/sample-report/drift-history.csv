@@ -1,0 +1,4 @@
+﻿"Run","Folder","ScriptVersion","Maturity","Band","RiskLevel","UrgentFixes","HighRiskFixes","RecommendedFixes","Findings","Fail","Warning","Pass","Info","NotVerified","Accepted","ApiCalls","ApiCallsSucceeded","Scope","ThisRun"
+"2026-10-15 10:00 UTC","PPCS-Review-20261015-100000","2.3.0","58","Developing","Critical","18","30","66","178","25","41","43","61","8","0","101","86","Full",""
+"2026-11-14 10:00 UTC","PPCS-Review-20261114-100000","2.3.0","58","Developing","Critical","18","30","66","178","25","41","43","61","8","0","117","85","Full",""
+"2026-12-14 10:00 UTC","sample-report","2.3.0","62","Developing","Critical","15","28","60","179","21","39","47","61","8","3","133","83","Full","Yes"

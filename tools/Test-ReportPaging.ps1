@@ -9,8 +9,8 @@
       2. every page except the first links to the previous page, every page except the last links to the next page in navigation order,
          and the last page has no Next link;
       3. every in-page link (finding links, area links, section links) points to an element that is inside one of the pages;
-      4. the pages are hidden only when JavaScript is running (the page stays stacked without it), printing shows every page and hides
-         the Previous and Next links, and the page respects reduced motion;
+      4. the pages are hidden only when JavaScript is running (the page stays stacked without it), an inactive page is hidden until found (never display:none, so
+         Ctrl+F reaches it), printing shows every page and hides the Previous and Next links, and the page respects reduced motion;
       5. the script in the report has valid syntax (when Node.js is installed);
       6. a report written with redaction on keeps the same pages.
     It exits with code 1 when anything is wrong. It runs in CI.
@@ -139,7 +139,7 @@ try {
     $htmlPath = Write-Report -Dir $full -Started (Get-Date)
     $BaselinePath = ''
     $html = [System.IO.File]::ReadAllText($htmlPath)
-    $order = @('summary', 'changes', 'starthere', 'roadmap', 'accepted', 'scorecard', 'usage', 'agents', 'environments', 'findings', 'manual', 'appendix')
+    $order = @('summary', 'changes', 'starthere', 'roadmap', 'accepted', 'scorecard', 'environments', 'agents', 'usage', 'findings', 'manual', 'appendix')
     $info = Test-PagedReport -Name 'Full report' -Html $html -Expected $order
     Assert-That (@($info.Nav).Count -eq $order.Count) 'The navigation bar should list only the pages, not the other report files.'
     $extra = [regex]::Matches([regex]::Match($html, "(?s)<nav class='top'.*?</nav>").Value, "<a class='pg' href='([^']+\.html)'") | ForEach-Object { $_.Groups[1].Value }
@@ -147,17 +147,69 @@ try {
     Assert-That ($html -notmatch "pager-next' rel='next' href='[^#]") 'The Next link should never leave the report (the other report files are not part of the page order).'
 
     Assert-That ($html -match [regex]::Escape("<script>document.documentElement.className+=' js'</script>")) 'The head should mark the page as JavaScript-enabled before the first paint.'
-    Assert-That ($html.Contains('html.js .rpage{display:none}') -and $html.Contains('html.js .rpage.on{display:block}')) 'Pages should be hidden only when the js class is set.'
-    Assert-That ($html -notmatch '(?<!html\.js )\.rpage\{display:none') 'A page should never be hidden without the js class.'
+    Assert-That ($html.Contains('html.js .rpage:not(.on):not([hidden]){display:none}') -and $html.Contains('html.js .rpage.on{display:block}')) 'Pages should be hidden by the stylesheet only when the js class is set, and only until the script has marked an inactive page hidden until found (a page that is display:none cannot be found with Ctrl+F).'
+    $screenCss = [regex]::Replace($html, '(?s)@media print\{.*?\}\}', '')
+    Assert-That ($screenCss -notmatch '(?<!html\.js )\.rpage(:not\([^)]*\))*\{display:none') 'A page should never be hidden without the js class.'
     Assert-That ($html.Contains('html:not(.js) nav.pager{display:none}')) 'Without JavaScript the Previous and Next links should be hidden.'
     $print = [regex]::Match($html, '(?s)@media print\{.*?\}\}').Value
-    Assert-That ($print.Contains('html.js .rpage{display:block!important}')) 'Printing should show every page.'
-    Assert-That ($print.Contains('nav.pager{display:none!important}') -and $print.Contains('nav.top,')) 'Printing should hide the navigation bar and the Previous and Next links.'
+    Assert-That ($print.Contains('html.js .rpage,.rpage[hidden]{display:block!important;content-visibility:visible!important;break-before:page}')) 'Printing should show every page, also a page that is hidden until found, and start each on a new sheet.'
+    Assert-That ($print.Contains('.skip,nav.pager,.jsonly,.tools,') -and $print.Contains('nav.top .navgroup')) 'Printing should hide the navigation bar and the Previous and Next links.'
     Assert-That ($html -match '@media \(prefers-reduced-motion:reduce\)\{html\{scroll-behavior:auto\}') 'The report should turn smooth scrolling off for reduced motion.'
     Assert-That ($html.Contains("aria-current") -and $html.Contains("id='pageStatus' role='status' aria-live='polite'")) 'The active link should get aria-current and a polite status region should announce the page.'
     Assert-That ($html.Contains("<nav class='top' aria-label='Report sections'>")) 'The navigation bar should be a labelled landmark.'
     Assert-That ($html.Contains("addEventListener('hashchange'") -and $html.Contains("history.scrollRestoration='manual'")) 'The script should follow the URL hash (Back, Forward, reload) and scroll to the top of the new page itself.'
     Assert-That ($html -match "id='visCount'" -and ([regex]::Match($info.Pages[9].Html, "id='q'").Success)) 'Search and filters should live on the All findings page, where every finding is.'
+
+    # ---- the shell: five navigation groups, the skip link, the related-documents cluster and the mobile menu
+    $nav = [regex]::Match($html, "(?s)<nav class='top'.*?</nav>").Value
+    $groups = @([regex]::Matches($nav, "(?s)<div class='navgroup[^']*' data-group='([a-z]+)'><a class='gl' href='#([^']+)'>([^<]*)</a><div class='navpages'>(.*?)</div></div>"))
+    Assert-That ((($groups | ForEach-Object { $_.Groups[1].Value }) -join ',') -eq 'brief,plan,explore,evidence,method') 'The navigation bar should show the five groups brief, plan, explore, evidence and method in this order.'
+    Assert-That ((($groups | ForEach-Object { $_.Groups[3].Value }) -join ',') -eq 'Brief,Plan,Explore,Evidence,Method') 'The five group labels should read Brief, Plan, Explore, Evidence and Method.'
+    $groupOf = @{ summary = 'brief'; changes = 'brief'; starthere = 'plan'; roadmap = 'plan'; accepted = 'plan'; scorecard = 'explore'; estate = 'explore'; environments = 'explore'; agents = 'explore'; policies = 'explore'; people = 'explore'; spend = 'explore'; usage = 'explore'; findings = 'evidence'; manual = 'evidence'; appendix = 'method' }
+    $listed = New-Object System.Collections.Generic.List[string]
+    foreach ($g in $groups) {
+        $ids = @([regex]::Matches($g.Groups[4].Value, "<a href='#([^']+)'>") | ForEach-Object { $_.Groups[1].Value })
+        Assert-That ($ids.Count -gt 0 -and $g.Groups[2].Value -eq $ids[0]) "The label of the $($g.Groups[1].Value) group should link to the first page of the group."
+        foreach ($id in $ids) { $listed.Add($id); Assert-That ($groupOf[$id] -eq $g.Groups[1].Value) "The page $id should be listed under the $($groupOf[$id]) group, not $($g.Groups[1].Value)." }
+    }
+    Assert-That (($listed -join ',') -eq ($order -join ',')) "The groups together should list every page once, in page order (found $($listed -join ', '))."
+    Assert-That ($html -match "<body><a class='skip' href='#main'>Skip to report content</a><header class='hero'>") 'The skip link should be the first thing in the page, before the hero and the navigation bar.'
+    Assert-That ($html.Contains("<main class='wrap' id='main' tabindex='-1'>")) 'The skip link should point at the main element, which script can focus.'
+    Assert-That ($nav.Contains("<details class='navmenu'")) 'The groups should sit in a Menu disclosure that small screens collapse.'
+    Assert-That ($nav -match "<div class='docs' role='group' aria-label='Related documents'>" -and $nav.Contains('(opens another file)')) 'The other report files should be a labelled Related documents cluster that says it opens another file.'
+    $legendPages = @('summary', 'findings', 'appendix')
+    foreach ($id in $legendPages) {
+        $legend = [regex]::Match(($info.Pages | Where-Object { $_.Id -eq $id }).Html, "(?s)<ul class='legend-line'.*?</ul>").Value
+        Assert-That ($legend -and $legend.Contains('Fail') -and $legend.Contains('Warning') -and $legend.Contains('Pass') -and $legend.Contains('Not verified')) "The $id page should carry the one-line key to the status words."
+    }
+
+    # ---- the pages for later stages exist only when their model does
+    $stubIds = @('estate', 'people', 'spend')
+    $fullPageIds = @($info.Pages | ForEach-Object { $_.Id })
+    foreach ($id in $stubIds) { Assert-That ($fullPageIds -notcontains $id -and $html -notmatch "id='$id'") "The $id page should not appear while its model is empty." }
+    $noModel = [pscustomobject]@{ Estate = $null; People = $null; Spend = $null }
+    Assert-That ((Get-HtmlEstate $noModel) -eq '' -and (Get-HtmlPeople $noModel) -eq '' -and (Get-HtmlSpend $noModel) -eq '') 'The Estate, People and access, and Spend and capacity sections should add nothing while their model is null.'
+    Assert-That ($null -eq (Get-EstateModel) -and $null -eq (Get-PeopleModel) -and $null -eq (Get-SpendModel)) 'The Estate, People and Spend models should be null until a later stage fills them.'
+    foreach ($fn in 'Get-DocxEstate', 'Get-DocxPeople', 'Get-DocxSpend', 'Add-PptxEstateSlide', 'Add-PptxPeopleSlide', 'Add-PptxSpendSlide') { Assert-That ([bool](Get-Command $fn -ErrorAction SilentlyContinue)) "The Word and PowerPoint builders should have a place for the later pages ($fn)." }
+
+    # ---- the stylesheet: no side or top stripes, no text under 13 px, no raw property names in table headers
+    $css = [regex]::Match($html, '(?s)<style>(.*?)</style>').Groups[1].Value
+    $stripes = New-Object System.Collections.Generic.List[string]
+    foreach ($rule in [regex]::Matches($css, '(?<sel>[^{}]+)\{(?<body>[^{}]*)\}')) {
+        foreach ($d in [regex]::Matches($rule.Groups['body'].Value, '(?<prop>border-(?:left|right|inline-start|inline-end|top)(?:-width)?|box-shadow)\s*:\s*(?<val>[^;]+)')) {
+            $prop = $d.Groups['prop'].Value
+            $val = $d.Groups['val'].Value
+            $wide = $false
+            if ($prop -eq 'box-shadow') { $wide = ($val -match '(?i)inset\s+-?([2-9]|\d{2,})(\.\d+)?px\s+0(px)?\s+0') }
+            else { foreach ($n in [regex]::Matches($val, '(\d+(?:\.\d+)?)px')) { if ([double]$n.Groups[1].Value -gt 1) { $wide = $true } } }
+            if ($wide) { $stripes.Add("$($rule.Groups['sel'].Value.Trim()){$prop`:$val}") }
+        }
+    }
+    Assert-That ($stripes.Count -eq 0) "No rule should draw a side or top stripe wider than 1px (found $($stripes -join ' | '))."
+    $small = @([regex]::Matches($css, 'font-size:\s*([\d.]+)(px|rem|em)\b') | Where-Object { $_.Groups[2].Value -eq 'px' -or ($_.Groups[2].Value -eq 'rem' -and [double]$_.Groups[1].Value -lt 0.8125) -or ($_.Groups[2].Value -eq 'em' -and [double]$_.Groups[1].Value -lt 1) } | ForEach-Object { $_.Value })
+    Assert-That ($small.Count -eq 0) "No text should be smaller than 13 px, sized in px or shrunk with an em (found $($small -join ', '))."
+    $rawHeaders = @([regex]::Matches($html, '<th[^>]*>([^<]*)</th>') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -cmatch '[a-z][A-Z]' } | Select-Object -Unique)
+    Assert-That ($rawHeaders.Count -eq 0) "No table header should show a raw property name (found $($rawHeaders -join ', '))."
 
     # ---- 5: the script is valid JavaScript
     $node = Get-Command node -ErrorAction SilentlyContinue
@@ -184,7 +236,7 @@ try {
         $redHtml = [System.IO.File]::ReadAllText((Write-Report -Dir $red -Started (Get-Date)))
     }
     finally { $script:Redaction.Active = $false }
-    [void](Test-PagedReport -Name 'Redacted report' -Html $redHtml -Expected @('summary', 'starthere', 'roadmap', 'accepted', 'scorecard', 'usage', 'agents', 'environments', 'findings', 'manual', 'appendix'))
+    [void](Test-PagedReport -Name 'Redacted report' -Html $redHtml -Expected @('summary', 'starthere', 'roadmap', 'accepted', 'scorecard', 'environments', 'agents', 'usage', 'findings', 'manual', 'appendix'))
 }
 finally { if (-not $KeepReportPath -and (Test-Path -LiteralPath $root)) { Remove-Item -LiteralPath $root -Recurse -Force } }
 

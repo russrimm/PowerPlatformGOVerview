@@ -1,0 +1,939 @@
+﻿<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-G50p3OQJdzmNSHgmrckkRv9E5DVGNkEspwW0gLrWXBE=' 'sha256-pmfbsPLAylg7ROEJliAAqCl+emYBqJ0bEXAHySaAsr8='; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><meta name='viewport' content='width=device-width,initial-scale=1'><title>Executive overview</title><style>:root{--font-ui:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;--font-display:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;--font-mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+--t-xs:.8125rem;--t-sm:.875rem;--t-base:.9375rem;--t-md:1.1875rem;--t-lg:1.5rem;--t-xl:1.875rem;--t-2xl:2.375rem;
+--s-1:4px;--s-2:8px;--s-3:12px;--s-4:16px;--s-5:24px;--s-6:32px;--s-7:48px;--s-8:64px;--r-ctl:6px;--r-panel:10px;
+--bg:#f6f8fb;--card:#fbfcfe;--ink:#14202e;--muted:#4a586a;--line:#d9e1ea;--soft:#edf2f8;--brand:#0f5fa8;--brand2:#0f5fa8;--hero:#0b2a4a;--focus:#0f5fa8;--navh:0px;
+--fail:#b42318;--fail-bg:#fdecea;--fail-line:#f0b8b2;--fail-tint:#fef4f2;--warn:#8f4300;--warn-bg:#fdf0d8;--warn-line:#e9c98f;--warn-tint:#fff8e8;--pass:#05683f;--pass-bg:#dbf3e5;--pass-line:#a4d8bc;--na:#475467;--na-bg:#e9edf3;--na-line:#c4ccd8;
+--info:var(--na);--info-bg:var(--na-bg);--man:var(--na);--man-bg:var(--na-bg);--acc:var(--na);--acc-bg:var(--na-bg);
+--c-fail:#d92d20;--c-warn:#f79009;--c-pass:#12b76a;--c-info:#a3afbf;--c-na:#6b788c;--c-acc:#8d99ab;--c-mod:#6b788c;--mod:var(--na);--mod-bg:var(--na-bg);
+--high:#8f4300;--med:#475467;--low:#5b6779;--crit:#b42318;--crit-ink:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1522;--card:#111d2e;--ink:#e6eef8;--muted:#9fb1c5;--line:#263a52;--soft:#172a40;--brand:#6cb6ff;--brand2:#6cb6ff;--hero:#10263f;--focus:#6cb6ff;
+--fail:#ff9a90;--fail-bg:#3a1714;--fail-line:#6e2a25;--fail-tint:#2b1a19;--warn:#ffbc66;--warn-bg:#36280f;--warn-line:#6b4d1c;--warn-tint:#2a2111;--pass:#6fdca0;--pass-bg:#0f2f1f;--pass-line:#235b3d;--na:#b3bccb;--na-bg:#212a38;--na-line:#3a475a;
+--c-fail:#f0594d;--c-pass:#2fcf86;--c-info:#5d6b7f;--c-na:#8a97aa;--c-acc:#71809a;--c-mod:#8a97aa;--high:#ffbc66;--med:#b3bccb;--low:#9aa7ba;--crit:#ff9a90;--crit-ink:#2a0b08}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:var(--s-4)}
+body{margin:0;background:var(--bg);color:var(--ink);font:var(--t-base)/1.55 var(--font-ui);font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%}
+a{color:var(--brand);text-underline-offset:.18em}
+h1,h2,h3,h4{margin:0;font-family:var(--font-display);line-height:1.25}
+.wrap{max-width:1360px;margin:0 auto;padding:0 var(--s-6)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+html:not(.js) .jsonly{display:none}
+.skip{position:absolute;left:var(--s-3);top:-5rem;z-index:100;padding:var(--s-2) var(--s-4);border:2px solid var(--brand);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font-weight:650;text-decoration:none}
+.skip:focus{top:var(--s-3)}
+.hero{background:var(--hero);color:#e8f0fa;padding:var(--s-3) 0}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,28rem);align-items:center;gap:var(--s-2) var(--s-6)}
+@media (max-width:900px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
+.hero .sub{margin:0;font-size:var(--t-xs);line-height:1.3;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#bcd2ea}
+.hero .sub b{margin-right:var(--s-2);letter-spacing:.16em;color:#fff}
+.hero h1{margin:2px 0;font-size:var(--t-lg);font-weight:650;line-height:1.2;letter-spacing:-.01em;color:#fff}
+.hero .meta{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--s-5);margin:0;font-size:var(--t-xs);line-height:1.3;color:#cfe0f3}
+.hero .meta b{margin-right:var(--s-1);font-weight:600;color:#fff}
+.hero .tidx{display:none}
+.hero .pill{padding:0 var(--s-2);border:1px solid rgba(255,255,255,.45);border-radius:999px;font-weight:600;color:#fff}.hero .pill.red{border-color:#f5c542;background:#fff3c4;color:#4a3500}
+.hero .conf{padding:var(--s-2) var(--s-3);border:1px solid rgba(255,255,255,.3);border-radius:var(--r-ctl);font-size:var(--t-xs);line-height:1.4;color:#e8f0fa}
+.hero .conf.red{background:#fff3c4;border-color:#f5c542;color:#4a3500}
+.hero .pill.cf{display:none}
+@media (max-width:900px){.hero .conf{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;padding:0;border:0}.hero .pill.cf{display:inline}.hero .sub .kd{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
+@media (max-width:600px){.hero{padding:var(--s-2) 0}.hero .meta{gap:0 var(--s-4)}}
+nav.top{position:sticky;top:0;z-index:30;background:var(--card);border-bottom:1px solid var(--line);box-shadow:0 10px 16px -14px rgba(20,32,46,.45)}
+html:not(.js) nav.top{position:static}
+.navmenu>summary{display:none;list-style:none;cursor:pointer}
+.navmenu>summary::-webkit-details-marker{display:none}
+.navgroups{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-6);padding:var(--s-2) 0}
+.navgroup{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-3)}
+nav.top a.gl{padding:var(--s-2) var(--s-1) 6px;border-bottom:2px solid transparent;font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;text-decoration:none;color:var(--muted);white-space:nowrap}
+nav.top a.gl:hover,.navgroup.on>a.gl{color:var(--ink)}
+.navgroup.on>a.gl{border-bottom-color:var(--brand)}
+.navpages{display:flex;flex-wrap:wrap;gap:var(--s-1)}
+.navpages a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
+.navpages a:hover{background:var(--soft);color:var(--ink)}
+.navpages a.on{background:var(--soft);color:var(--brand)}
+nav.top .links{display:flex;flex-wrap:wrap;gap:var(--s-1);padding:var(--s-2) 0}
+nav.top .links a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
+nav.top .links a:hover{background:var(--soft);color:var(--ink)}
+nav.top .links a.on{background:var(--soft);color:var(--brand)}
+.navside{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-left:auto}
+.docs{display:flex;align-items:center;gap:var(--s-2)}
+.docs .dlab{display:none;font-size:var(--t-xs);color:var(--muted)}
+nav.top a.pg{display:inline-flex;align-items:center;gap:6px;padding:4px var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);font-size:var(--t-xs);font-weight:600;text-decoration:none;color:var(--ink);white-space:nowrap}
+nav.top a.pg:hover{background:var(--soft)}
+nav.top a.pg svg{flex:none;color:var(--muted)}
+nav.top .tools{display:flex;flex-wrap:wrap;gap:var(--s-2);padding-left:var(--s-4);border-left:1px solid var(--line)}
+nav.top .tool{margin:0;padding:4px var(--s-3);white-space:nowrap}
+@media (min-width:721px){
+html.js .navgroups{display:grid;grid-template-columns:repeat(5,max-content) minmax(0,1fr);column-gap:var(--s-5);row-gap:0;align-items:end;padding:0}
+html.js .navgroup{display:contents}
+html.js nav.top a.gl{grid-row:1;padding-top:var(--s-3);padding-bottom:var(--s-2)}
+html.js .navside{grid-row:1;grid-column:6;align-self:center;justify-content:flex-end;padding:var(--s-1) 0}
+html.js .navpages{grid-row:2;grid-column:1/-1;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}
+html.js .navgroup:not(.on)>.navpages,html.js .navgroup.one>.navpages{display:none}}
+@media (min-width:721px) and (max-width:1140px){
+html.js .navside{grid-row:3;grid-column:1/-1;justify-content:flex-start;padding:var(--s-1) 0 var(--s-2);border-top:1px solid var(--line)}}
+@media (min-width:1280px){.docs .dlab{display:inline}}
+@media (max-width:720px){
+nav.top{position:static}
+.navmenu>summary{display:flex;justify-content:space-between;align-items:center;gap:var(--s-3);padding:var(--s-3) 0;font-weight:650}
+.navmenu>summary:after{content:"\25BE"}.navmenu[open]>summary:after{transform:rotate(180deg)}
+.navmenu>summary .cur{margin-left:auto;color:var(--muted);font-weight:500}
+.navgroups{display:block;padding:0 0 var(--s-3)}
+.navgroup{display:block;padding:var(--s-2) 0;border-top:1px solid var(--line)}
+html.js .navgroup:not(.on)>.navpages{display:flex}
+.navside{margin:var(--s-2) 0 0;padding-top:var(--s-3);border-top:1px solid var(--line)}
+.docs{flex-wrap:wrap}
+nav.top .tools{padding-left:0;border-left:0}}
+main.wrap{padding-top:var(--s-6);padding-bottom:var(--s-8)}
+section.panel{margin:0 0 var(--s-7)}
+html:not(.js) .rpage+.rpage>section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
+section.panel>h2{margin:0 0 var(--s-2);font-size:var(--t-lg);font-weight:700;letter-spacing:-.01em}
+.lead{margin:0 0 var(--s-5);max-width:68ch;color:var(--muted);overflow-wrap:anywhere}
+h3{margin:var(--s-7) 0 var(--s-3);font-size:var(--t-md);font-weight:650}
+.small{color:var(--muted);font-size:var(--t-xs)}
+.grid{display:grid;gap:var(--s-5) var(--s-6)}
+.grid>*{min-width:0}
+.g3{grid-template-columns:1.25fr 1fr 1.15fr}
+.g2{grid-template-columns:1fr 1fr}
+.g4{grid-template-columns:repeat(4,1fr)}
+@media (max-width:1100px){.g3,.g4{grid-template-columns:1fr 1fr}}
+@media (max-width:720px){.g2,.g3,.g4{grid-template-columns:1fr}.wrap{padding:0 var(--s-4)}.verdict{gap:var(--s-4)}.verdict .big{font-size:var(--t-lg)}}
+.box{padding:0}
+.grid>.box{padding-top:var(--s-4);border-top:1px solid var(--line)}
+.box>h3{margin:0 0 var(--s-3);font-family:var(--font-ui);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.verdict{display:flex;gap:var(--s-5);align-items:center}
+.verdict .big{font-size:var(--t-xl);font-weight:700;line-height:1.1}
+.verdict .cap{margin-top:var(--s-2);font-size:var(--t-xs);color:var(--muted)}
+.b-atrisk{--bc:var(--c-fail);--bt:var(--fail);--bb:var(--fail-bg);--bl:var(--fail-line)}.b-developing{--bc:var(--c-warn);--bt:var(--warn);--bb:var(--warn-bg);--bl:var(--warn-line)}.b-established,.b-leading{--bc:var(--c-pass);--bt:var(--pass);--bb:var(--pass-bg);--bl:var(--pass-line)}.b-none{--bc:var(--c-na);--bt:var(--na);--bb:var(--na-bg);--bl:var(--na-line)}
+.ring{--p:0;width:112px;height:112px;flex:none;border-radius:50%;background:conic-gradient(var(--bc,var(--c-na)) calc(var(--p)*1%),var(--line) 0);display:grid;place-items:center;position:relative}
+.ring:before{content:"";position:absolute;inset:11px;border-radius:50%;background:var(--bg)}
+.ring span{position:relative;font-size:var(--t-lg);font-weight:700}
+.bandtxt{color:var(--bt,var(--bc))}
+.headline{margin:var(--s-3) 0 0;max-width:68ch}
+.donutbox{display:flex;gap:var(--s-4);align-items:center}
+.donut{width:140px;height:140px;flex:none}.donut-n{font-size:var(--t-xl);font-weight:700;fill:var(--ink)}.donut-l{font-size:var(--t-xs);fill:var(--muted)}
+.legend{list-style:none;margin:0;padding:0;font-size:var(--t-xs)}.legend li{display:flex;align-items:center;gap:var(--s-2);margin:var(--s-1) 0}
+.legend i{width:11px;height:11px;border-radius:3px;display:inline-block}.legend b{min-width:28px;display:inline-block;text-align:right}
+.i-fail{background:var(--c-fail)}.i-warn{background:var(--c-warn)}.i-pass{background:var(--c-pass)}.i-info{background:var(--c-info)}.i-na{background:var(--c-na)}.i-acc{background:var(--c-acc)}.i-mod{background:var(--c-mod)}
+table.matrix{border-collapse:collapse;width:100%;font-size:var(--t-xs)}
+table.matrix th{font-weight:600;color:var(--muted);text-align:center;padding:var(--s-1) var(--s-2)}
+table.matrix td{text-align:center;padding:var(--s-2);border-top:1px solid var(--line)}
+table.matrix td:first-child,table.matrix th:first-child{text-align:left}
+table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}table.matrix td.h2{background:var(--warn-bg);color:var(--warn);font-weight:700}table.matrix td.h3{background:var(--na-bg);color:var(--na);font-weight:700}table.matrix td.h0{color:var(--muted)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(12.5rem,1fr));gap:var(--s-5);margin-top:var(--s-5)}
+@media (max-width:720px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}}
+.tile{display:flex;flex-direction:column;padding-top:var(--s-3);border-top:1px solid var(--line)}
+.tile b{order:1;font-size:var(--t-lg);line-height:1.15;font-weight:650}
+.tile>b+span{order:2;margin-top:var(--s-2);font-size:var(--t-sm);color:var(--muted)}
+.tile .delta,.tile .dl{order:3;margin-top:var(--s-1)}
+.tile .ts{order:4;margin-top:auto;padding-top:var(--s-2)}
+.ts,.stx{display:inline-flex;align-items:center;gap:.4em;font-size:var(--t-xs);font-style:normal;font-weight:650}
+.ts:before,.stx:before,.chip:before{font-weight:700;line-height:1}
+.ts.bad{color:var(--fail)}.ts.bad:before{content:"\2715";content:"\2715" / ""}
+.ts.warn{color:var(--warn)}.ts.warn:before{content:"\25B2";content:"\25B2" / ""}
+.ts.good{color:var(--pass)}.ts.good:before{content:"\2713";content:"\2713" / ""}
+.ts.none{color:var(--muted)}.ts.none:before{content:"\25CB";content:"\25CB" / ""}
+.delta{font-size:var(--t-xs);font-weight:600}.delta.up{color:var(--pass)}.delta.down{color:var(--fail)}
+.fixlist{display:grid;margin:0;padding:0;list-style:none}
+.fixlist li{display:grid;grid-template-columns:2rem minmax(0,1fr);gap:var(--s-3);padding:var(--s-4) 0;border-top:1px solid var(--line)}
+.fixlist li:last-child{border-bottom:1px solid var(--line)}
+.fixlist .n{display:grid;place-items:center;width:2rem;height:2rem;border:1px solid var(--na-line);border-radius:50%;font-size:var(--t-xs);font-weight:650;color:var(--muted)}
+.fixlist .t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);font-weight:650}.fixlist .t .stx{min-width:4.6rem}
+.fixlist .v,.fixlist .a,.fixlist .w,.fixlist .rt{max-width:72ch;overflow-wrap:anywhere}
+.fixlist .v{margin-top:var(--s-1);font-size:var(--t-sm);color:var(--muted)}.fixlist .a{margin-top:var(--s-3);font-size:var(--t-sm)}
+.fixlist .a:before{content:"Do: ";font-weight:650}
+.fixlist .w{margin-top:var(--s-1);font-size:var(--t-sm);color:var(--muted)}.fixlist .w:before{content:"Why: ";font-weight:650}
+.why{margin:0 0 var(--s-2);max-width:72ch;font-size:var(--t-sm);color:var(--muted)}.why b{color:var(--ink)}
+.route{font-size:var(--t-xs);color:var(--muted)}.route b{color:var(--ink)}
+.fixlist .rt{margin-top:var(--s-2);font-size:var(--t-xs);color:var(--muted)}.fixlist .rt b{font-weight:650;color:var(--ink)}
+.chip{display:inline-flex;align-items:center;gap:.4em;padding:0 var(--s-2);border:1px solid var(--line);border-radius:999px;font-size:var(--t-xs);font-weight:650;line-height:1.6;white-space:nowrap;color:var(--ink)}
+.chip.s-Fail,.stx.s-Fail{color:var(--fail)}.chip.s-Warning,.stx.s-Warning{color:var(--warn)}.chip.s-Pass,.stx.s-Pass{color:var(--pass)}
+.chip.s-Info,.chip.s-Unavailable,.chip.s-Manual,.chip.s-Accepted,.stx.s-Info,.stx.s-Unavailable,.stx.s-Manual,.stx.s-Accepted{color:var(--na)}
+.chip.s-Fail{background:var(--fail-bg);border-color:var(--fail-line)}.chip.s-Warning{background:var(--warn-bg);border-color:var(--warn-line)}.chip.s-Pass{background:var(--pass-bg);border-color:var(--pass-line)}
+.chip.s-Info,.chip.s-Unavailable{background:var(--na-bg);border-color:var(--na-line)}.chip.s-Manual{border-color:var(--na-line)}.chip.s-Accepted{border-style:dashed;border-color:var(--na)}
+.chip.partial{background:transparent;border-style:dashed}
+.chip.s-Fail:before,.stx.s-Fail:before{content:"\2715";content:"\2715" / ""}
+.chip.s-Warning:before,.stx.s-Warning:before{content:"\25B2";content:"\25B2" / ""}
+.chip.s-Pass:before,.stx.s-Pass:before{content:"\2713";content:"\2713" / ""}
+.chip.s-Info:before,.stx.s-Info:before{content:"\2022";content:"\2022" / ""}
+.chip.s-Unavailable:before,.stx.s-Unavailable:before{content:"?";content:"?" / ""}
+.chip.s-Manual:before,.stx.s-Manual:before{content:"\25C7";content:"\25C7" / ""}
+.chip.s-Accepted:before,.stx.s-Accepted:before{content:"\25C6";content:"\25C6" / ""}
+.sev-Critical,.r-Critical{background:var(--crit);border-color:var(--crit);color:var(--crit-ink)}
+.sev-High,.r-High{background:var(--warn-bg);border-color:var(--warn-line);color:var(--high)}
+.sev-Medium,.r-Medium,.r-Moderate{background:var(--na-bg);border-color:var(--na-line);color:var(--med)}
+.sev-Low,.r-Low{background:transparent;color:var(--low)}
+.r-None{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}
+.r-Unrated{background:transparent;color:var(--na)}
+.bd{background:var(--bb,var(--na-bg));border-color:var(--bl,var(--na-line));color:var(--bt,var(--na))}
+.stack{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line)}
+.stack i{display:block}
+.sechead{display:flex;align-items:baseline;gap:var(--s-3);margin:var(--s-7) 0 var(--s-3)}.sechead h3{margin:0}.sechead span{color:var(--muted);font-size:var(--t-xs)}
+.sc-tally{margin:0 0 var(--s-1);font-size:var(--t-sm);color:var(--muted)}.sc-tally b{color:var(--ink)}
+.sc-key{margin:0;max-width:68ch;font-size:var(--t-xs);color:var(--muted)}
+.sc-tools{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-2) var(--s-5);margin:var(--s-6) 0 var(--s-3)}.sc-tools .sc-h{margin:0}
+.sc-sort{display:none;flex-wrap:wrap;align-items:center}@media screen{.sc-sort{display:flex}}.sc-sort .k{margin-right:var(--s-1);font-size:var(--t-xs);font-weight:650;color:var(--muted)}
+.scledger{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(5,4.75rem)}.scledger.sc-acc{--sc-cols:minmax(0,1fr) 11rem 5.5rem repeat(6,4.75rem)}
+.sc-head{display:none}
+.sc-list{margin:0;padding:0;list-style:none}
+.sc-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2) var(--s-4);padding:var(--s-4) 0;border-top:1px solid var(--line);break-inside:avoid}.sc-row:last-child{border-bottom:1px solid var(--line)}
+.sc-row p{margin:0}
+.sc-area{grid-column:1;grid-row:1;min-width:0}
+.sc-name{font-size:var(--t-base);font-weight:650;line-height:1.3}.sc-num{display:inline-block;min-width:1.75rem;color:var(--muted)}
+.sc-row .sc-sub{margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted)}
+.sc-score{grid-column:2;grid-row:1;display:flex;flex-direction:column;align-items:flex-end;text-align:right}
+.sc-score b{font-size:var(--t-md);font-weight:700;line-height:1.2}.sc-score b small{font-size:var(--t-sm);font-weight:650}
+.sc-score .bandtxt{font-size:var(--t-xs);font-weight:650}.sc-held{font-size:var(--t-xs);color:var(--muted)}
+.sc-meter{grid-column:1/-1;max-width:22rem}
+.sc-counts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4)}
+.sc-n{font-size:var(--t-sm)}.sc-n b{font-weight:700}.sc-n.z{color:var(--muted)}.sc-n.z b{font-weight:500}
+.sc-gap,.sc-owner{grid-column:1/-1;max-width:80ch;font-size:var(--t-sm);overflow-wrap:anywhere}.sc-gap a{font-weight:600}
+.sc-owner{font-size:var(--t-xs);color:var(--muted)}.sc-k{font-weight:650;color:var(--ink)}
+@media (min-width:1101px){
+.sc-w{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.sc-head{display:grid;grid-template-columns:var(--sc-cols);column-gap:var(--s-3);align-items:end;padding:var(--s-2) 0;border-bottom:2px solid var(--ink);font-size:var(--t-xs);font-weight:650;color:var(--muted)}
+.sc-hscale{position:relative;display:block;padding-bottom:var(--s-4)}.sc-ticks i{position:absolute;bottom:0;transform:translateX(-50%);font-style:normal;font-weight:500}.sc-head .stx{display:block;line-height:1.25}
+.sc-row{grid-template-columns:var(--sc-cols);column-gap:var(--s-3);align-items:center}
+.sc-meter{grid-column:2;grid-row:1}
+.sc-score{grid-column:3;grid-row:1;align-items:flex-start;text-align:left}
+.sc-counts{display:contents}.sc-n{grid-row:1}
+.sc-gap{grid-column:1/4;grid-row:2}.sc-owner{grid-column:4/-1;grid-row:2}}
+.road{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s-5)}
+@media (max-width:1100px){.road{grid-template-columns:repeat(2,minmax(0,1fr))}}@media (max-width:720px){.road{grid-template-columns:minmax(0,1fr)}}
+.rcol{padding-top:var(--s-3);border-top:1px solid var(--line)}
+.rcol h3{margin:0;font-size:var(--t-base);font-weight:650}.rcol .when{margin-bottom:var(--s-3);color:var(--muted);font-size:var(--t-xs)}
+.rcol ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-3)}.rcol li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:start;font-size:var(--t-sm);line-height:1.4}
+.rcol li a{text-decoration:none;color:var(--ink);font-weight:600}.rcol li a:hover{text-decoration:underline}.rcol li .id{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs)}.rcol li .rt{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-xs)}
+.rcol details summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600;margin-top:var(--s-3)}
+.tablewrap{position:relative;margin-top:var(--s-3);overflow-x:auto}
+@media (min-width:1101px){.tablewrap{overflow:visible}}
+@media screen{.tablewrap.xs{overflow-x:auto}}
+table.data{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--t-xs);line-height:1.45}
+table.data thead th{position:sticky;top:var(--navh);z-index:2;padding:var(--s-2) var(--s-3);border-bottom:2px solid var(--ink);background:var(--soft);color:var(--ink);font-weight:650;text-align:left;vertical-align:bottom}
+table.data td{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
+table.data td:first-child,table.data th:first-child{min-width:8.5rem}
+table.data th.num,table.data td.num{text-align:right}
+html.js table.sortable thead th{cursor:pointer}
+html.js table.sortable thead th:after{content:"\2195";margin-left:var(--s-1);opacity:.45}
+html.js table.sortable thead th[aria-sort=ascending]:after{content:"\2191";opacity:1}html.js table.sortable thead th[aria-sort=descending]:after{content:"\2193";opacity:1}
+table.data td.wide{min-width:16rem;max-width:38rem;overflow-wrap:anywhere}
+table.data.narrow{max-width:760px}
+table.data.st td:first-child{white-space:nowrap}
+td.nr{color:var(--muted);font-style:italic;white-space:nowrap}
+.found a.go{margin-left:var(--s-2);font-size:var(--t-xs);white-space:nowrap}
+table.data tbody tr:hover td{background:var(--soft)}
+html.js table.data tr.xrow{display:none}html.js table.data.filtered tr.xrow{display:table-row}table.data tr[hidden]{display:none!important}
+table.data td.barcell{min-width:9.5rem}.barcell .bar{display:inline-block;width:70px;height:8px;margin-right:var(--s-2);border-radius:4px;background:var(--line);vertical-align:middle}.barcell .bar i{display:block;height:8px;border-radius:4px;background:var(--c-na)}
+button.more{margin:var(--s-2) 0 0;padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);cursor:pointer}
+html:not(.js) button.more{display:none}
+.chipbtn,.tool{margin:var(--s-1);padding:var(--s-1) var(--s-3);border:1px solid var(--line);border-radius:var(--r-ctl);background:transparent;color:var(--ink);font:600 var(--t-xs)/1.5 var(--font-ui);cursor:pointer}
+.chipbtn:hover,.tool:hover,button.more:hover{background:var(--soft)}
+.chipbtn.on{background:var(--brand);color:#fff;border-color:var(--brand)}
+@media (prefers-color-scheme:dark){.chipbtn.on{color:#06182b}}
+.chipbtn span{margin-left:var(--s-1);font-weight:500;opacity:.75}.chipbtn.on span{opacity:1}
+.filters{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-5);align-items:center;margin:0 0 var(--s-4);padding:var(--s-3) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.filters label{margin-right:var(--s-1);color:var(--muted);font-size:var(--t-xs);font-weight:600}
+.filters input,.filters select,.regbar input{padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-sm) var(--font-ui)}.filters input[type=search]{min-width:14rem}
+.filters>div{min-width:0;max-width:100%}.filters select{max-width:100%;text-overflow:ellipsis}
+@media (max-width:480px){.filters>div{flex:1 1 100%}.filters label{display:block;margin:0 0 var(--s-1)}.filters select,.filters input[type=search]{width:100%;min-width:0}}
+details.area,details.marea{margin:0;border-top:1px solid var(--line)}
+details.area>summary,details.marea>summary{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap;cursor:pointer;padding:var(--s-3) 0;list-style:none}
+details.area>summary::-webkit-details-marker,details.marea>summary::-webkit-details-marker{display:none}
+details.area>summary:before,details.marea>summary:before{content:"\25B8";color:var(--muted);transition:transform .15s}details.area[open]>summary:before,details.marea[open]>summary:before{transform:rotate(90deg)}
+details.area>summary:hover .aname,details.marea>summary:hover .aname{text-decoration:underline}
+.anum{display:inline-block;min-width:1.5rem;color:var(--muted);font-weight:650}
+.aname{font-size:var(--t-base);font-weight:650}.asum{display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center;margin-left:auto}
+details.area>.why{margin:0 0 var(--s-3)}
+.areabody{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-3);padding:0 0 var(--s-4)}
+.finding{border:1px solid var(--line);border-radius:var(--r-panel);padding-bottom:var(--s-3);background:var(--card)}
+.finding>:not(.f-top){margin-left:var(--s-4);margin-right:var(--s-4)}
+.finding[hidden]{display:none}.finding.flash{animation:fl 1.6s ease}@keyframes fl{0%{box-shadow:0 0 0 4px var(--c-warn)}100%{box-shadow:none}}
+.f-top{display:flex;gap:var(--s-2) var(--s-3);align-items:center;flex-wrap:wrap;padding:var(--s-3) var(--s-4);border-radius:calc(var(--r-panel) - 1px) calc(var(--r-panel) - 1px) 0 0}
+.finding.st-Fail>.f-top{background:var(--fail-tint)}.finding.st-Warning>.f-top{background:var(--warn-tint)}
+.f-top .ft{flex:1;min-width:12rem;margin:0;font-size:var(--t-base);font-weight:650}
+.fid{padding:var(--s-1) var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
+.ctag{padding:0 var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs);line-height:1.6}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
+.f-body{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:minmax(0,1fr)}
+@media (max-width:900px){.f-body{grid-template-columns:minmax(0,1fr)}}
+.lbl{margin-bottom:var(--s-1);font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.f-body p{margin:0 0 var(--s-1);max-width:72ch;overflow-wrap:anywhere}
+.f-meta{margin-top:var(--s-3);font-size:var(--t-xs);color:var(--muted)}
+.finding details{margin-top:var(--s-3)}.finding summary{cursor:pointer;color:var(--brand);font-size:var(--t-xs);font-weight:600}
+.ctl dl{margin:var(--s-2) 0 0;display:grid;grid-template-columns:9.5rem minmax(0,1fr);gap:var(--s-1) var(--s-4);font-size:var(--t-xs)}.ctl dt{color:var(--muted);font-weight:600}.ctl dd{margin:0}
+.callout,.note,.accnote,.related,.disclaimer{padding:var(--s-3) var(--s-4);border:1px solid var(--na-line);border-radius:var(--r-panel);background:var(--soft);color:var(--ink);font-size:var(--t-sm);line-height:1.5;text-align:left}
+.callout .ct{margin-right:var(--s-2);font-weight:650;color:var(--muted)}
+.callout.k-warn,.note{background:var(--warn-bg);border-color:var(--warn-line)}.callout.k-warn .ct,.note>b:first-child{color:var(--warn)}
+.callout.k-info,.note.info{background:var(--soft);border-color:var(--na-line)}.note.info>b:first-child{color:var(--muted)}
+.note{margin:0 0 var(--s-4)}.accnote{margin:var(--s-2) 0 0;font-size:var(--t-xs)}.accnote b{color:var(--ink)}
+.related a,.disclaimer a{font-weight:600;text-decoration:none}.related a:hover,.disclaimer a:hover{text-decoration:underline}
+.scope ul{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.scope li{margin:var(--s-1) 0}
+.meter{display:grid;gap:var(--s-3)}.meter .row{display:grid;grid-template-columns:minmax(0,11rem) 1fr 4.5rem;gap:var(--s-3);align-items:center;font-size:var(--t-xs)}.meter .row b{text-align:right}
+.mbar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.mbar i{display:block;height:100%;background:var(--muted)}
+.mbar.nr{border:1px dashed var(--na-line);background:var(--na-bg)}
+.two{columns:2;column-gap:var(--s-6)}@media (max-width:900px){.two{columns:1}}
+.legendtbl{width:100%;border-collapse:collapse;font-size:var(--t-sm)}.legendtbl td,.legendtbl th{padding:var(--s-2) var(--s-3);border-top:1px solid var(--line);vertical-align:top;text-align:left;overflow-wrap:anywhere}.legendtbl .chip{white-space:normal}
+.diffgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:var(--s-5);margin-bottom:var(--s-4)}
+.mini{padding-top:var(--s-3);border-top:1px solid var(--line)}.mini b{display:block;font-size:var(--t-lg);line-height:1.15;font-weight:650}.mini span{font-size:var(--t-xs);color:var(--muted)}
+footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) auto 0;padding:var(--s-6) 0 var(--s-7);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-xs)}
+@media (max-width:720px){footer.page{width:calc(100% - 2*var(--s-4))}}
+.about-body{display:grid;gap:var(--s-4)}
+.learn{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-1) var(--s-3);margin-top:var(--s-3);font-size:var(--t-xs)}
+.learn .lbl{margin:0}.learn ul{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);list-style:none;margin:0;padding:0}
+.learn a{color:var(--brand);font-weight:600;text-decoration:none}.learn a:hover{text-decoration:underline}
+.about-id{display:flex;gap:var(--s-4);align-items:center}
+.avatar{display:grid;place-items:center;flex:none;width:64px;height:64px;border-radius:50%;background:var(--hero);color:#fff;font-size:var(--t-md);font-weight:700;letter-spacing:.06em}
+.about-name{font-size:var(--t-md);font-weight:700;color:var(--ink)}
+.about-role{margin-bottom:var(--s-2);color:var(--muted);font-size:var(--t-sm)}
+.about-links{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-4);font-size:var(--t-sm)}
+.panel p.small a{font-weight:600;text-decoration:none}.panel p.small a:hover{text-decoration:underline}
+.alink{display:inline-flex;align-items:center;gap:var(--s-2);color:var(--brand);text-decoration:none;font-weight:600}.alink:hover{text-decoration:underline}
+.aboutcard{margin:0 0 var(--s-5);text-align:left}
+.aboutcard .about-body{grid-template-columns:minmax(15rem,22rem) minmax(0,1fr);gap:var(--s-3) var(--s-7);align-items:start}
+.aboutcard .about-id{grid-row:1/span 2}
+.aboutcard .avatar{width:48px;height:48px;font-size:var(--t-base)}
+.aboutcard .disclaimer,.aboutcard .related{grid-column:2;max-width:80ch;padding:0;border:0;background:transparent;font-size:var(--t-xs);color:var(--muted)}
+.aboutcard .disclaimer b,.aboutcard .related b{color:var(--ink)}
+@media (max-width:900px){.aboutcard .about-body{grid-template-columns:1fr}.aboutcard .about-id{grid-row:auto}.aboutcard .disclaimer,.aboutcard .related{grid-column:1}}
+dialog.about{width:min(560px,calc(100% - 28px));padding:var(--s-5);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card);color:var(--ink)}
+dialog.about::backdrop{background:rgba(0,20,40,.55)}
+.about-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--s-4)}.about-head h2{font-size:var(--t-md)}
+html.js .rpage:not(.on):not([hidden]){display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
+nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s-3);margin:var(--s-5) 0 var(--s-6)}
+html:not(.js) nav.pager{display:none}
+nav.pager a{display:flex;flex-direction:column;gap:var(--s-1);max-width:100%;padding:var(--s-2) var(--s-4);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--ink);text-decoration:none}
+nav.pager a:hover{background:var(--soft)}
+nav.pager .k{font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+nav.pager .t{font-size:var(--t-base);font-weight:650}
+nav.pager a.pager-next{margin-left:auto;align-items:flex-end;text-align:right;background:var(--brand);border-color:var(--brand);color:#fff}
+nav.pager a.pager-next:hover{background:var(--ink);border-color:var(--ink)}
+nav.pager a.pager-next .k{color:inherit;opacity:.85}
+@media (prefers-color-scheme:dark){nav.pager a.pager-next,nav.pager a.pager-next:hover{color:#06182b}}
+@media (max-width:720px){nav.pager a{padding:var(--s-2) var(--s-3)}}
+.legend-line{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-5);margin:0 0 var(--s-5);padding:0;list-style:none;font-size:var(--t-xs);color:var(--muted)}.legend-line li{display:inline-flex;align-items:baseline;gap:.4em}
+.ledger{margin:var(--s-5) 0}
+.ledger .lg-title{margin:var(--s-6) 0 0;padding-bottom:var(--s-2);border-bottom:2px solid var(--ink);font-family:var(--font-ui);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+dl.lg{margin:0}
+.lgrow{display:grid;grid-template-columns:minmax(0,1fr) 7rem minmax(0,1.2fr) 9rem;gap:var(--s-1) var(--s-4);align-items:baseline;padding:var(--s-3) 0;border-bottom:1px solid var(--line)}
+.lgrow dt{font-weight:600}.lgrow dd{margin:0}
+.lgrow .v{font-size:var(--t-lg);font-weight:650;line-height:1.1;text-align:right}
+.lgrow .basis{font-size:var(--t-sm);color:var(--muted)}
+.lgrow .def{grid-column:1/-1;max-width:72ch;font-size:var(--t-xs);color:var(--muted)}.lgrow .def summary{cursor:pointer;color:var(--brand);font-weight:600}
+@media (max-width:720px){.lgrow{grid-template-columns:1fr auto}.lgrow .basis,.lgrow .state{grid-column:1/-1}}
+.regbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-top:var(--s-3)}.regbar input{width:30rem;max-width:100%;text-overflow:ellipsis}
+.regcount,.hidcols{font-size:var(--t-xs);color:var(--muted)}.hidcols{margin:var(--s-2) 0 0}
+.empty{max-width:68ch;margin:var(--s-3) 0;padding:var(--s-3) var(--s-4);border:1px dashed var(--na-line);border-radius:var(--r-panel);color:var(--muted);font-size:var(--t-sm)}.empty b{display:block;color:var(--ink);font-weight:600}.empty .next{margin:var(--s-1) 0 0}
+details.howto{margin:var(--s-4) 0 var(--s-5)}details.howto>summary{cursor:pointer;font-weight:650}details.howto ul,.callout ul{margin:var(--s-2) 0 0;padding-left:var(--s-5)}details.howto li,.callout li{max-width:72ch;margin:var(--s-1) 0}
+.readnote{margin:var(--s-6) 0 0;padding-top:var(--s-3);border-top:1px solid var(--line)}.readnote>h3{margin:0 0 var(--s-2);font-size:var(--t-base)}.readnote>ul{margin:0 0 var(--s-3);padding-left:var(--s-5);max-width:80ch;font-size:var(--t-sm)}.readnote li{margin:var(--s-2) 0}.nw{white-space:nowrap}
+.band{max-width:40rem}.band svg{display:block;width:100%;height:14px}.band.compact svg{height:10px}
+.band .bnames{display:grid;grid-template-columns:40fr 30fr 20fr 10fr;margin-bottom:var(--s-1);font-size:var(--t-xs);color:var(--muted)}.band .bnames span:last-child{text-align:right}
+@media (max-width:480px){.band .bnames{display:flex;justify-content:space-between;gap:var(--s-2)}}
+.band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
+.band .bs1{fill:var(--c-fail)}.band .bs2{fill:var(--c-warn)}.band .bs3,.band .bs4{fill:var(--c-pass)}.band .bseg{opacity:.35}.band .bmark{fill:var(--ink)}.band .bgap{stroke:var(--bg);stroke-width:.8}
+.band .bnone{display:flex;align-items:center;justify-content:center;min-height:var(--s-5);border:1px solid var(--na-line);border-radius:3px;background:var(--na-bg);color:var(--na);font-size:var(--t-xs);font-weight:650;line-height:1}.band.compact .bnone{min-height:0;padding:var(--s-1) var(--s-2)}
+.vband{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:var(--s-5) var(--s-7);align-items:start;margin:var(--s-5) 0 var(--s-4);padding:var(--s-5) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.vkey{margin:0 0 var(--s-2);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.vkey .term{border-bottom:1px dotted var(--muted);cursor:help}
+.vline{margin:0;max-width:22em;font-family:var(--font-display);font-size:var(--t-2xl);font-weight:650;line-height:1.15;letter-spacing:-.01em}
+.vlvl{color:var(--ink)}.lv-critical .vlvl{color:var(--fail)}.lv-high .vlvl{color:var(--warn)}.lv-low .vlvl{color:var(--pass)}.lv-moderate .vlvl,.lv-none .vlvl{color:var(--na)}
+.vmean{margin:var(--s-3) 0 0;max-width:68ch;font-size:var(--t-sm);color:var(--muted)}
+.vtext .callout{max-width:68ch;margin-top:var(--s-3)}
+.vscore{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-3);margin:0 0 var(--s-3)}
+.vscore b{font-size:var(--t-xl);font-weight:700;line-height:1}.vscore b small{font-size:var(--t-md);font-weight:650}.vscore .bandtxt{font-size:var(--t-md);font-weight:650}
+.vdelta{margin:var(--s-3) 0 0}
+.chip.dchip{font-weight:650}.dc-up{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}.dc-down{background:var(--fail-bg);border-color:var(--fail-line);color:var(--fail)}.dc-flat{background:var(--na-bg);border-color:var(--na-line);color:var(--na)}
+.vcap{margin:var(--s-2) 0 0;max-width:68ch;font-size:var(--t-xs);color:var(--muted)}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-5) var(--s-6);margin-top:var(--s-5)}
+.cols3>.col{min-width:0}.cols3>.col+.col{padding-left:var(--s-6);border-left:1px solid var(--line)}
+.cols3 h3{margin:0 0 var(--s-3);font-size:var(--t-md)}
+.cols3 .ledger{margin:0}
+.cols3 .lgrow{grid-template-columns:minmax(0,1fr) auto;gap:var(--s-1) var(--s-3)}
+.cols3 .lgrow .basis,.cols3 .lgrow .state,.cols3 .lgrow .def{grid-column:1/-1}
+.cols3 .fixlist li{padding:var(--s-3) 0}.cols3 .fixlist .t{font-size:var(--t-sm)}
+.cols3 .empty{margin-top:0}
+@media (max-width:1100px){.cols3{grid-template-columns:minmax(0,1fr)}.cols3>.col+.col{padding-left:0;padding-top:var(--s-4);border-left:0;border-top:1px solid var(--line)}}
+@media (max-width:900px){.vband{grid-template-columns:minmax(0,1fr)}.vline{font-size:var(--t-xl)}}
+@media (max-width:720px){.vline{font-size:var(--t-lg)}}
+.doors{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:var(--s-5);margin:var(--s-3) 0 0}
+.door{min-width:0;padding-top:var(--s-3);border-top:1px solid var(--line)}
+.door h4{margin:0 0 var(--s-1);font-family:var(--font-ui);font-size:var(--t-base);font-weight:650}
+.door .q{margin:0 0 var(--s-2);font-size:var(--t-sm);color:var(--muted)}
+.door ul{display:grid;gap:var(--s-1);margin:0;padding:0;list-style:none;font-size:var(--t-sm)}.door a{font-weight:600}
+details.fold{margin:var(--s-4) 0 0}
+details.fold>summary{display:flex;gap:var(--s-2);align-items:baseline;cursor:pointer;list-style:none;font-size:var(--t-sm);font-weight:650;color:var(--brand)}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary:before{content:"\25B8";color:var(--muted);transition:transform .15s}details.fold[open]>summary:before{transform:rotate(90deg)}
+details.fold>summary .sum{font-weight:500;color:var(--muted)}
+details.fold>div,details.fold>ul,details.fold>p,details.fold>section{margin-top:var(--s-3)}
+.folds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 var(--s-6);margin-top:var(--s-6);padding-top:var(--s-2);border-top:1px solid var(--line)}
+.folds>details.fold{margin:var(--s-3) 0 0}
+@media (max-width:900px){.folds{grid-template-columns:minmax(0,1fr)}}
+.folds ul,.fold .pts{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.folds li{margin:var(--s-1) 0}
+.bnote{max-width:68ch;margin:0 0 var(--s-3)}.bnote.alsoin{margin:var(--s-5) 0 0}
+h4.subh{margin:var(--s-5) 0 var(--s-2);font-family:var(--font-ui);font-size:var(--t-base);font-weight:650}
+#decisions-register td .stx{white-space:nowrap}
+.dates{margin:var(--s-3) 0 0;padding:0;list-style:none}
+.dates li{display:grid;grid-template-columns:minmax(9rem,12rem) minmax(0,1fr) minmax(0,13rem);gap:var(--s-1) var(--s-5);padding:var(--s-3) 0;border-top:1px solid var(--line)}
+.dates li:last-child{border-bottom:1px solid var(--line)}
+.dwhen b{display:block;font-size:var(--t-md);font-weight:650}.dwhen span{font-size:var(--t-xs);color:var(--muted)}
+.dates li.passed .dwhen b{color:var(--muted)}
+.dwhat p{margin:0;max-width:68ch}.dwhat p+p{margin-top:var(--s-1)}.dsrc{font-size:var(--t-xs);color:var(--muted)}
+@media (max-width:900px){.dates li{grid-template-columns:minmax(0,1fr)}}
+.usagelist{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-6)}
+.box>h3.lt{margin:0 0 var(--s-1);font-family:var(--font-display);font-size:var(--t-base);font-weight:650;letter-spacing:0;text-transform:none;color:var(--ink)}
+.docnote{margin:calc(var(--s-3)*-1) 0 var(--s-5)}
+.heroid{min-width:0}
+main:focus{outline:none}
+.verdict .small{margin-top:var(--s-2)}
+.ring small{font-size:var(--t-sm);font-weight:600}
+nav.top .navflat{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4)}
+nav.top .navflat .links{flex:1 1 auto}
+.fixlist+.small{margin-top:var(--s-3)}
+:where(a,button,input,select,textarea,summary,[tabindex]):focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+table.data th:focus-visible{outline-offset:-3px}
+.tablewrap{position:relative;scroll-padding:var(--s-2)}
+nav.top .tools[hidden]{display:none}
+.printid{display:none}
+.ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:var(--s-1) var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
+.ghost:hover{background:var(--soft);border-color:var(--line)}
+.acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
+.fixlist .acts{margin-top:var(--s-2)}
+.ticketbox{display:block;width:100%;margin:var(--s-2) 0;padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-xs)/1.45 var(--font-mono)}
+.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:var(--s-2);font-weight:700}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
+@media (prefers-contrast:more){
+:root{--line:#6f7d8f;--muted:#27384a;--na-line:#566376;--fail-line:#b42318;--warn-line:#8f4300;--pass-line:#05683f}
+a{text-decoration-thickness:2px}
+.chip,.ctag,.ghost{border-width:2px}
+.finding,.callout,.note,.accnote,.related,.disclaimer,.empty,.filters input,.filters select,.regbar input{border-width:2px}
+table.data td{border-bottom-color:var(--muted)}
+.band .bseg{opacity:.8}}
+@media (prefers-contrast:more) and (prefers-color-scheme:dark){:root{--line:#8da2bb;--muted:#d6e2f0;--na-line:#a8b8cc;--fail-line:#ff9a90;--warn-line:#ffbc66;--pass-line:#6fdca0}}
+@media (forced-colors:active){
+:root{--focus:Highlight}
+.chip,.ctag,.fid,.pill{border:1px solid CanvasText}
+.chip.s-Accepted,.chip.partial{border-style:dashed}
+.chip.sev-Critical,.chip.r-Critical{border-width:3px;font-weight:800}
+.navgroup.on>a.gl{border-bottom:3px solid Highlight}
+.navpages a.on,nav.top .links a.on{border:2px solid Highlight;font-weight:700}
+.chipbtn,.tool,.ghost,button.more,button.pbtn{border:1px solid ButtonText}
+.chipbtn[aria-pressed=true],#policies button.pbtn[aria-pressed=true]{border:2px solid Highlight;font-weight:800;forced-color-adjust:none;background:Highlight;color:HighlightText}
+nav.pager a.pager-next{border:2px solid ButtonText;font-weight:700}
+.finding,.acard,.callout,.note,.accnote,.related,.disclaimer,.empty{border:1px solid CanvasText}
+.f-top{border-bottom:1px solid CanvasText}
+table.data thead th{border-bottom:2px solid CanvasText}
+table.data td{border-bottom:1px solid GrayText}
+.mbar,.stack,.barcell .bar,.band .bhatch{border:1px solid CanvasText}
+.mbar i,.barcell .bar i{forced-color-adjust:none;background:Highlight}
+.mbar.nr,.band .bhatch{border-style:dashed}
+.stack i{forced-color-adjust:none}.stack .u{background:CanvasText}.stack .h{background:Highlight}.stack .m{background:GrayText}.stack .l{background:ButtonFace;box-shadow:inset 0 0 0 1px CanvasText}
+.legend i{forced-color-adjust:none;border:1px solid CanvasText}.i-fail{background:CanvasText}.i-warn{background:Highlight}.i-mod,.i-na,.i-acc{background:GrayText}.i-pass{background:LinkText}.i-info{background:ButtonFace}
+.ring{forced-color-adjust:none;border:2px solid CanvasText;background:conic-gradient(Highlight calc(var(--p)*1%),Canvas 0)}.ring:before{background:Canvas}.ring span{color:CanvasText}
+.band svg{forced-color-adjust:none}.band .bs1{fill:CanvasText}.band .bs2{fill:GrayText}.band .bs3,.band .bs4{fill:Highlight}.band .bseg{opacity:1}.band .bmark{fill:Canvas;stroke:CanvasText;stroke-width:1.5}
+svg.chart{forced-color-adjust:none}svg.chart .ln{stroke:Highlight}svg.chart .pt{fill:Canvas;stroke:Highlight}svg.chart .pt.now{fill:Highlight}svg.chart .gl{stroke:GrayText}svg.chart text{fill:CanvasText}svg.chart .bu{fill:CanvasText}svg.chart .bh{fill:Highlight}svg.chart .bo{fill:GrayText}
+.ts:before,.stx:before,.chip:before{forced-color-adjust:auto}
+.ticketbox{border:1px solid CanvasText}}
+@page{margin:12mm 12mm 14mm;@bottom-left{content:"GOVerview governance review";font:8.5pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}@bottom-right{content:"Page " counter(page) " of " counter(pages);font:8.5pt "Segoe UI",Arial,Helvetica,sans-serif;color:#555}}
+@media print{
+:root{--bg:#fff;--card:#fff;--ink:#000;--muted:#333;--line:#b9b9b9;--soft:#fff;--brand:#000;--focus:#000;--hero:#fff;--navh:0px;--fail:#a01a10;--warn:#7a3a00;--pass:#045c37;--na:#333;--na-line:#8a8a8a;--na-bg:#fff;--fail-bg:#fff;--warn-bg:#fff;--pass-bg:#fff;--fail-line:#a01a10;--warn-line:#7a3a00;--pass-line:#045c37;--fail-tint:#fff;--warn-tint:#fff;--high:#7a3a00;--med:#333;--low:#333;--crit:#fff;--crit-ink:#000;--s-3:8px;--s-4:10px;--s-5:12px;--s-6:14px;--s-7:18px;--s-8:24px}
+html{font-size:87.5%;scroll-behavior:auto}
+body{background:#fff;color:#000;font-size:var(--t-base);line-height:1.4}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.wrap,main.wrap{max-width:none;padding:0}
+.skip,nav.pager,.jsonly,.tools,.regq,button,dialog,.filters,.acts,.ticketbox,.jump,.hero .pill.cf,.avatar,.sr{display:none!important}
+nav.top{position:static;border:0;box-shadow:none;background:none}
+nav.top .navgroup,nav.top .links,.navmenu>summary{display:none!important}
+.navgroups{display:block;padding:0}.navside{margin:0;padding:0;border:0}.docs{display:block;font-size:var(--t-xs)}.docs .dlab{display:inline;margin-right:var(--s-2)}
+nav.top a.pg{display:inline;margin-right:var(--s-3);padding:0;border:0;font-weight:600;color:#000}nav.top a.pg:after{content:" (" attr(href) ")";font-weight:400}nav.top a.pg svg{display:none}
+body[data-print=page] nav.top,body[data-print=page] .hero{display:none!important}
+.hero{padding:0 0 var(--s-2);border-bottom:1.5pt solid #000;margin:0 0 var(--s-4);background:none;color:#000}
+.hero .wrap{display:block}
+.hero .sub,.hero .sub b,.hero .meta,.hero .meta b{color:#000}.hero .sub .kd{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal}
+.hero h1{margin:2pt 0;font-size:20pt;color:#000}
+.hero .tidx{display:inline}
+.hero .pill,.hero .pill.red{border:.5pt solid #000;background:none;color:#000}
+.hero .conf,.hero .conf.red{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal;margin:var(--s-2) 0 0;padding:3pt 6pt;border:.75pt solid #555;background:none;color:#000}
+.printid{display:block;margin:0 0 var(--s-3);padding:0 0 3pt;border-bottom:.75pt solid #777;font-size:var(--t-xs);color:#333}
+#pageStatus+.rpage .printid{display:none}
+body[data-print=page] #pageStatus+.rpage .printid{display:block}
+html.js .rpage,.rpage[hidden]{display:block!important;content-visibility:visible!important;break-before:page}
+#pageStatus+.rpage{break-before:auto}
+body[data-print=page] .rpage:not(.on){display:none!important}
+section.panel{margin:0 0 var(--s-4)}
+section.panel>h2{margin:0 0 var(--s-1);font-size:var(--t-lg)}
+.lead{max-width:none;margin:0 0 var(--s-3)}
+h3,.sechead{margin:var(--s-5) 0 var(--s-2)}
+h2,h3,h4,.lg-title,.sechead,.vkey,details>summary{break-after:avoid}
+summary{list-style:none}summary::-webkit-details-marker{display:none}
+details.area>summary:before,details.marea>summary:before,details.fold>summary:before,details.pcard>summary:before{display:none}
+a{color:#000;text-decoration:none}
+.grid{gap:var(--s-3) var(--s-5)}.g2,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.vband{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-4) var(--s-5);margin:var(--s-3) 0;padding:var(--s-3) 0}
+.vline{font-size:var(--t-lg)}
+.cols3{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}.cols3>.col+.col{padding:0 0 0 var(--s-4);border-left:1px solid var(--line);border-top:0}
+.cols3>.col:nth-child(1){grid-column:1;grid-row:1}.cols3>.col:nth-child(3){grid-column:2;grid-row:1}
+.cols3>.col:nth-child(2){grid-column:1/-1;grid-row:2;padding:var(--s-3) 0 0;border-left:0;border-top:1px solid var(--line)}
+.road{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-5)}
+.folds{grid-template-columns:repeat(2,minmax(0,1fr))}.two{columns:2}
+.tiles{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}
+.f-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-1) var(--s-4)}.f-body.one{grid-template-columns:minmax(0,1fr)}
+.lgrow,.fixlist li,.door,.rcol,.acard,.callout,.note,.accnote,.empty,.mini,.tile,.band,.f-top,.dates li,.vband,.stack,.mbar,.legend,.box>h3,.f-body{break-inside:avoid}
+.lgrow{padding:2pt 0}.lgrow .v{font-size:var(--t-md);line-height:1.2}.lgrow dd.def{display:none}.fixlist li{padding:var(--s-2) 0}
+.finding{margin:0 0 3pt;padding:0;border:.5pt solid #888;border-radius:0}
+.finding:not(:has(details.ev)){break-inside:avoid}
+.finding.st-Fail>.f-top,.finding.st-Warning>.f-top{background:none}
+.f-top{flex-wrap:nowrap;align-items:baseline;gap:0 6pt;padding:2pt 5pt;border-bottom:0;break-after:avoid}
+.f-top .ft{min-width:0;font-size:var(--t-sm);line-height:1.25}
+.finding>:not(.f-top){margin-left:5pt;margin-right:5pt}
+.finding.flash{animation:none}
+.f-body{gap:0 10pt;margin-top:0;font-size:var(--t-sm)}
+.f-body p{margin:0 0 1pt}.f-body p.small{font-size:var(--t-xs)}
+.lbl{margin:0;font-size:var(--t-xs);line-height:1.2}
+.finding.st-Pass .lbl,.finding.st-Info .lbl,.finding.st-Pass .why,.finding.st-Info .why,.finding.st-Pass .route,.finding.st-Info .route,.learn,.finding.st-Pass .f-meta,.finding.st-Info .f-meta{display:none}
+.finding.st-Pass:not(:has(details.ev)),.finding.st-Info:not(:has(details.ev)){display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 10pt;align-items:baseline}
+.finding.st-Pass:not(:has(details.ev))>.f-top,.finding.st-Info:not(:has(details.ev))>.f-top{grid-column:1}
+.finding.st-Pass:not(:has(details.ev))>.f-body,.finding.st-Info:not(:has(details.ev))>.f-body{grid-column:2;margin:0;padding:2pt 5pt 2pt 0}
+.f-meta{margin:1pt 0 2pt;font-size:var(--t-xs);line-height:1.25}
+.finding details{margin-top:2pt}.finding details>summary{font-size:var(--t-xs);font-weight:650}
+details.area>summary{padding:3pt 0}.areabody{gap:0;padding:0 0 3pt}details.area>.why{margin:0 0 3pt}
+.chip{padding:0 4pt;border:.5pt solid #777}
+.sev-Critical,.r-Critical{border:1.25pt solid #000;color:#000;font-weight:800}
+.callout,.note,.accnote,.related,.disclaimer,.empty{border:.5pt solid #888;border-radius:0;padding:var(--s-1) var(--s-2)}
+.tablewrap{margin-top:var(--s-1);overflow:visible}
+table.data{font-size:var(--t-xs);line-height:1.25}
+table.data thead{display:table-header-group}
+table.data thead th{position:static;padding:1pt 2pt;border-bottom:1pt solid #000;background:none}
+table.data td{padding:1pt 2pt;border-bottom:.5pt solid #ccc;overflow-wrap:break-word}
+table.data td.wide,table.data td.brk{overflow-wrap:anywhere}
+table.data td:first-child,table.data th:first-child,table.data td.wide,table.data td.barcell{min-width:0;max-width:none}
+table.data tr{break-inside:avoid}
+table.data tr.xrow{display:table-row}
+table.data tbody tr:hover td{background:none}
+html.js table.sortable thead th:after{display:none}
+.finding .tablewrap{margin:1pt 0 2pt}.finding p.small{margin:1pt 0;font-size:var(--t-xs)}
+button.more{display:block!important;margin:0;padding:0;border:0;background:none;color:#333;font:0/0 serif}
+button.more:after{content:"Showing the first rows only. All " attr(data-more) " " attr(data-label) " are in the report on screen.";font:italic var(--t-xs)/1.3 var(--font-ui)}
+button.more[hidden],.tablewrap:has(table.open)+button.more{display:none!important}
+footer.page{width:auto;max-width:none;margin:var(--s-5) 0 0;padding:var(--s-3) 0 0;border-top:.5pt solid #777;break-inside:avoid}
+.aboutcard{margin:0}.aboutcard .about-body{gap:var(--s-2)}}.dochead{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-3) var(--s-6);margin:0 0 var(--s-6);padding-bottom:var(--s-4);border-bottom:1px solid var(--line)}
+.dh-id,.pr-only{display:none}
+.dh-title{margin:0;font-family:var(--font-display);font-size:var(--t-lg);font-weight:700;line-height:1.2;overflow-wrap:anywhere}
+.dh-meta{margin:var(--s-1) 0 0;font-size:var(--t-sm);color:var(--muted)}
+.docmap ul{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-6);margin:0;padding:0;list-style:none}
+.docmap li{min-width:0}
+.docmap li.dm-k{font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.docmap a,.docmap li.cur{display:flex;flex-direction:column;min-width:0;text-decoration:none}
+.docmap b{font-size:var(--t-sm);font-weight:650}
+.docmap a b{color:var(--brand);text-decoration:underline;text-underline-offset:.18em}
+.docmap span{font-size:var(--t-xs);color:var(--muted)}
+body.exec section.panel+section.panel,body.drift section.panel+section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
+.xpair{display:grid;grid-template-columns:minmax(0,1fr)}
+.xtop>section.panel,.xpair>section.panel,.xcol>section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
+.sevwhen{display:block;margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted)}
+.prnote{display:none}
+@media (min-width:1101px){
+.xpair{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-7)}
+.xpair>:only-child{grid-column:1/-1}
+.xpair .tablewrap,body.drift .tablewrap{overflow-x:auto}
+#top .fixlist{display:block;column-count:2;column-gap:var(--s-7)}#top .fixlist li{break-inside:avoid}
+.xpair .dates li{grid-template-columns:minmax(6rem,8rem) minmax(0,1fr)}.xpair .dates .dsrc{grid-column:2}
+.xpair .dec-strip li{grid-template-columns:7.5rem minmax(0,1fr)}.xpair .dec-strip .dc-who{grid-column:2}}
+.bnote strong,.bnote b{color:var(--ink)}
+.dec-strip{margin:0;padding:0;list-style:none;border-top:1px solid var(--line)}
+.dec-strip li{display:grid;grid-template-columns:minmax(7rem,9rem) minmax(0,1fr) minmax(0,12rem);gap:var(--s-1) var(--s-4);align-items:baseline;padding:var(--s-3) 0;border-bottom:1px solid var(--line);font-size:var(--t-sm)}
+.dec-strip .dc-who{font-size:var(--t-xs);color:var(--muted)}
+@media (max-width:720px){.dec-strip li{grid-template-columns:minmax(0,1fr)}}
+.stack .u{background:var(--c-fail)}.stack .h{background:var(--c-warn)}.stack .m{background:var(--c-mod)}.stack .l{background:var(--c-info)}
+.stack.big{height:1rem}
+.legend.row{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);margin-top:var(--s-2)}
+.dr-worse{background:var(--fail-bg);border-color:var(--fail-line);color:var(--fail)}.dr-better{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}.dr-neutral{background:var(--na-bg);border-color:var(--na-line);color:var(--na)}
+.dl{font-weight:650;white-space:nowrap}.dl.good{color:var(--pass)}.dl.bad{color:var(--fail)}.dl.flat{color:var(--muted);font-weight:500}
+.twocol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-5);align-items:start}
+@media (max-width:900px){.twocol{grid-template-columns:minmax(0,1fr)}}
+.twocol h3.first{margin-top:0}
+td.hm{text-align:center;font-weight:650;min-width:3.5rem}
+.hm-atrisk{background:var(--fail-bg);color:var(--fail)}.hm-developing{background:var(--warn-bg);color:var(--warn)}.hm-established{background:var(--soft);color:var(--pass)}.hm-leading{background:var(--pass-bg);color:var(--pass)}.hm-none{background:var(--na-bg);color:var(--na)}
+svg.chart{width:100%;height:auto;max-width:45rem;display:block}
+svg.chart .gl{stroke:var(--line);stroke-width:1}
+svg.chart text{fill:var(--muted);font-size:var(--t-xs)}
+svg.chart .ln{fill:none;stroke:var(--brand);stroke-width:2.5;stroke-linejoin:round}
+svg.chart .pt{fill:var(--card);stroke:var(--brand);stroke-width:2}
+svg.chart .pt.now{fill:var(--brand)}
+svg.chart .bu{fill:var(--c-fail)}svg.chart .bh{fill:var(--c-warn)}svg.chart .bo{fill:var(--c-info)}
+.chartnote{margin:var(--s-2) 0 0;font-size:var(--t-xs);color:var(--muted)}
+.notes{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.notes li{margin:var(--s-1) 0}
+details.sub{margin:var(--s-3) 0}details.sub>summary{cursor:pointer;font-weight:650;color:var(--brand);margin-bottom:var(--s-2)}
+@page{margin:11mm 12mm}
+@media print{
+body.exec,body.drift{--t-xs:8.5pt;--t-sm:9pt;--t-base:9.5pt;--t-md:11pt;--t-lg:12pt;--t-xl:15pt;--t-2xl:17pt;--s-1:2px;--s-2:4px;--s-3:6px;--s-4:8px;--s-5:10px;--s-6:12px;--s-7:16px;--s-8:20px;background:#fff;color:#000;font-size:var(--t-base);line-height:1.3}
+body.exec.fx-few{--t-xs:8pt;--t-sm:8.5pt;--t-base:9pt;--t-md:10.5pt;--t-lg:11.5pt;--t-xl:14pt;line-height:1.22}
+body.exec nav.top,body.exec .skip,body.exec .docmap,body.exec .jsonly,body.exec button,body.exec .lead,body.exec dialog,
+body.drift nav.top,body.drift .skip,body.drift .docmap,body.drift .jsonly,body.drift button,body.drift dialog{display:none!important}
+body.exec .hero,body.drift .hero{display:block!important;margin:0 0 var(--s-3);padding:0;background:none!important;color:#000}
+body.exec .hero .wrap,body.drift .hero .wrap{display:block;max-width:none;padding:0}
+body.exec .hero .heroid,body.drift .hero .heroid{display:none}
+body.exec .hero .conf:not(.red),body.drift .hero .conf:not(.red){padding:var(--s-1) var(--s-3);border:1px solid #444;border-radius:0;background:none;color:#000;font-size:8pt;line-height:1.25}
+body.exec .pr-only,body.drift .pr-only{display:inline}
+body.exec .dh-id,body.drift .dh-id{display:block}
+body.exec main.wrap,body.drift main.wrap{max-width:none;padding:0}
+body.exec footer.page,body.drift footer.page{width:auto;max-width:none;margin:var(--s-2) 0 0;padding:var(--s-2) 0 0;font-size:var(--t-xs)}
+body.exec footer.page{display:none}
+body.exec .aboutcard,body.drift .aboutcard{display:none}
+body.exec .dochead,body.drift .dochead{margin:0 0 var(--s-3);padding-bottom:var(--s-2);border-bottom:1px solid #000}
+body.exec .dh-title,body.drift .dh-title{font-size:var(--t-xl)}
+body.exec .dh-meta,body.drift .dh-meta{font-size:var(--t-xs);color:#000}
+body.exec section.panel,body.drift section.panel{margin:0 0 var(--s-4);padding-top:var(--s-3);border-top:1px solid #999;break-inside:auto}
+body.exec section.panel>h2,body.drift section.panel>h2{margin:0 0 var(--s-2);font-size:var(--t-md);break-after:avoid}
+body.exec h3,body.drift h3{margin:var(--s-3) 0 var(--s-2);font-size:var(--t-base);break-after:avoid}
+body.exec .vband,body.drift .vband{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:var(--s-5);margin:0 0 var(--s-2);padding:var(--s-3) 0}
+body.exec .vline,body.drift .vline{font-size:var(--t-xl)}
+body.exec .vscore b,body.drift .vscore b{font-size:var(--t-lg)}
+body.exec .vcap,body.drift .vcap{font-size:var(--t-xs)}
+body.exec .band .bnames,body.drift .band .bnames{display:flex;justify-content:space-between;gap:var(--s-2)}
+body.exec .band .bticks{display:none}
+body.exec .hl,body.exec .vmean{display:none}
+body.exec .callout,body.drift .callout{padding:var(--s-2) var(--s-3);background:none;border-color:#444;color:#000}
+body.exec .lgrow,body.drift .lgrow{grid-template-columns:minmax(0,1.3fr) 3rem minmax(0,2.4fr) 4.5rem;gap:var(--s-1) var(--s-3);padding:var(--s-2) 0;break-inside:avoid}
+body.exec .lgrow .v,body.drift .lgrow .v{font-size:var(--t-md)}
+body.exec #overview .lg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));column-gap:var(--s-4)}
+body.exec #overview .lgrow{display:block;padding:var(--s-1) 0;border-bottom:0}
+body.exec #overview .lgrow dt{font-size:var(--t-xs);font-weight:650}
+body.exec #overview .lgrow .v{text-align:left;font-size:var(--t-xl)}
+body.exec #overview .lgrow .basis{font-size:0;line-height:0}body.exec #overview .lgrow .basis .dl{font-size:var(--t-xs);line-height:1.3}
+body.exec #overview .ledger{margin:0}
+body.exec .xtop>section.panel{margin-bottom:var(--s-3);padding-top:var(--s-2)}
+body.exec .xrest{column-count:2;column-gap:var(--s-5)}
+body.exec:not(.fx-few) .xrest{break-before:page}
+body.exec .xpair,body.exec .xcol{display:contents}
+body.exec .xrest section.panel{margin-bottom:var(--s-3);padding-top:var(--s-2);break-inside:avoid}
+body.exec #top .fixlist{display:block;column-count:2;column-gap:var(--s-5)}
+body.exec #plan .lg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-4)}
+body.exec #plan .lgrow{display:block;border-bottom:0;padding:var(--s-1) 0}body.exec #plan .lgrow .v{text-align:left}body.exec #plan .lgrow .basis{display:none}
+body.exec #plan .ledger{margin:0}
+body.exec #owners .lg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:var(--s-3)}
+body.exec #owners .lgrow{display:block;border-bottom:0;padding:var(--s-1) 0}body.exec #owners .lgrow .v{text-align:left}body.exec #owners .lgrow dt{font-size:var(--t-xs)}
+body.exec #owners .ledger,body.exec #owners .lg-title{margin:0}body.exec #owners .lg-title{display:none}
+body.exec #fixes .tablewrap{display:none}
+body.exec .sevwhen,body.exec .sevnote,body.exec .dsrc,body.exec .xrest p.bnote,body.exec .dhits,body.exec .vform{display:none}
+body.exec .pxrow{display:none!important}
+body.exec .prnote,body.drift .prnote{display:block;margin:var(--s-1) 0 0;font-size:var(--t-xs);line-height:1.25;color:#000}
+body.exec .legend{display:flex;flex-wrap:wrap;column-gap:var(--s-4)}
+body.exec .legend li{margin:0}
+body.exec .dates li{grid-template-columns:4.6rem minmax(0,1fr);gap:var(--s-3);padding:var(--s-2) 0}
+body.exec .dates .dwhen b{font-size:var(--t-sm)}body.exec .dates .dwhen span{font-size:var(--t-xs)}
+body.exec .dates .dwhat p{margin:0}body.exec .dates .dwhat .small{font-size:var(--t-xs)}
+body.exec .dec-strip li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);padding:var(--s-2) 0}
+body.exec .dec-strip li>.stx{grid-column:1;grid-row:1}
+body.exec .dec-strip .dc-who{grid-column:2;grid-row:1;text-align:right}
+body.exec .dec-strip .dc-what{grid-column:1/-1;grid-row:2}
+body.exec .fixlist li{padding:var(--s-2) 0;break-inside:avoid;grid-template-columns:1.25rem minmax(0,1fr);gap:var(--s-2)}
+body.exec .fixlist .t{display:block;font-size:var(--t-sm);line-height:1.25}body.exec .fixlist .t>*{margin-right:var(--s-2)}
+body.exec .fixlist .t .stx{min-width:0}
+body.exec .fixlist .n{width:1.25rem;height:1.25rem}
+body.exec .fixlist .v,body.exec .fixlist .a,body.exec .fixlist .w,body.exec .fixlist .rt{max-width:none;margin-top:var(--s-1)}
+body.exec .fixlist .a,body.exec .fixlist .rt{font-size:var(--t-xs);line-height:1.25}
+body.exec .fixlist .rt b:first-child{font-size:0}body.exec .fixlist .rt b:first-child:before{content:"Owner:";font-size:var(--t-xs)}
+body.exec .fixlist .w,body.exec .fixlist .v{display:none}
+body.exec #scope li:not(.keep),body.exec #scope .small,body.exec #scope>h2,body.exec #overview>h2,body.exec #plan>p.small{display:none}
+body.exec #scope ul.notes{padding-left:0;list-style:none}
+body.exec.fx-few #scope{margin:var(--s-2) 0 0;padding-top:var(--s-1)}body.exec.fx-few #scope ul.notes,body.exec.fx-few #scope li.keep{margin:0}
+body.exec.fx-few #owners .ledger,body.exec.fx-few #areas,body.exec.fx-few #trend,body.exec.fx-few #plan{display:none}
+body.exec #owners .lgrow .basis{display:none}
+body.exec #trend table.data tbody tr:nth-child(n+7){display:none}
+body.exec #trend table.data{width:100%}body.exec #trend table.data th,body.exec #trend table.data td{padding:var(--s-1) var(--s-1);min-width:0}
+body.exec #areas table.data td:nth-child(n+2){white-space:nowrap}
+body.exec #owners table.data th,body.exec #owners table.data td{padding:var(--s-1) var(--s-1);min-width:0}body.exec #owners table.data th{white-space:nowrap}
+body.exec #owners table.data th:nth-child(4),body.exec #owners table.data td:nth-child(4){display:none}
+body.exec table.data,body.drift table.data{font-size:var(--t-xs)}
+body.exec .barcell .bar,body.drift .barcell .bar{display:none}body.exec table.data td.barcell,body.drift table.data td.barcell{min-width:0}
+body.exec table.data th,body.exec table.data td,body.drift table.data th,body.drift table.data td{padding:var(--s-1) var(--s-2)}
+body.exec table.data thead th,body.drift table.data thead th{position:static}
+body.exec .tablewrap,body.drift .tablewrap{overflow:visible;margin-top:var(--s-2)}
+body.exec .stack.big{height:.6rem}
+body.drift .lgrow{grid-template-columns:minmax(0,1.3fr) 5rem minmax(0,2.4fr) 4.5rem}
+body.drift .twocol{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}
+body.drift svg.chart{max-height:7.5rem}
+body.drift details.sub>summary{color:#000}
+body.drift section.panel{break-inside:auto}
+body.drift section.panel>.lead{display:none}body.drift #glance>.lead{display:block}
+body.drift table.data tr.xrow{display:none}
+body.drift table.data[data-limit] tbody tr:nth-child(n+16){display:none}
+body.drift td.wide{min-width:4.5rem}
+body.drift #trend .tablewrap{break-inside:avoid}
+body.drift .tablewrap:not(:has(tbody tr:nth-child(n+9))){break-inside:avoid}
+body.drift table.data tr,body.exec table.data tr,body.exec .dates li,body.exec .dec-strip li{break-inside:avoid}}</style></head><body class='exec'><a class='skip' href='#main'>Skip to report content</a><header class='hero'><div class='wrap'><div class='heroid'><p class='sub'><b>GOVerview</b> <span class='kd'>Contoso Energy &middot; Power Platform and Copilot Studio governance review</span></p><h1>Executive overview</h1><div class='meta'><span><b>Run</b>2026-12-14 10:00</span><span><b>Prepared by</b>jane.doe@contoso.example</span><span><b>Script</b>v2.3.0</span><span><b>Tenant</b><span class='tid' title='5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35'>5d2f7a1c<span class='tidx'>-3b84-4e6d-9a10-c47e8b2f6d35</span></span></span><span class='pill cf' aria-hidden='true'>Confidential</span></div></div><div class='conf'>Confidential: this page names users, environments and agents from the tenant. Share it only with people who need it.</div></div></header><nav class='top' aria-label='Report sections'><div class='wrap navflat'><div class='links'><a href='#overview'>Overview</a><a href='#top'>Top fixes</a><a href='#fixes'>Fixes</a><a href='#dates'>Dates</a><a href='#owners'>Who acts</a><a href='#decisions'>Decisions</a><a href='#areas'>Areas</a><a href='#plan'>Plan</a><a href='#trend'>Trend</a><a href='#scope'>How to read</a></div><div class='navside'><div class='docs' role='group' aria-label='Related documents'><span class='dlab'>Related documents</span><a class='pg' href='report.html' title='Opens another file in this folder'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true'><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M6 3h8l4 4v14H6z'/><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M14 3v4h4'/></svg>Full report<span class='sr'> (opens another file)</span></a><a class='pg' href='drift-report.html' title='Opens another file in this folder'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true'><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M6 3h8l4 4v14H6z'/><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M14 3v4h4'/></svg>Tenant drift<span class='sr'> (opens another file)</span></a></div><div class='tools' hidden><button type='button' class='tool' id='aboutBtn' aria-haspopup='dialog'><svg viewBox='0 0 24 24' width='14' height='14' aria-hidden='true' style='vertical-align:-2px;margin-right:5px'><circle cx='12' cy='12' r='9.5' fill='none' stroke='currentColor' stroke-width='2'/><path d='M12 11v6' stroke='currentColor' stroke-width='2' stroke-linecap='round'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor'/></svg>About</button><button type='button' class='tool' id='printPageBtn'>Print this page</button><button type='button' class='tool' id='printBtn'>Print everything</button></div></div></div></nav><dialog id='aboutDlg' class='about' aria-labelledby='aboutTitle'><div class='about-head'><h2 id='aboutTitle'>About this report</h2><button type='button' class='tool' id='aboutClose' aria-label='Close about'>Close</button></div><div class='about-body'>
+<div class='about-id'><div class='avatar' aria-hidden='true'>RR</div>
+<div><div class='about-name'>Russ Rimmerman</div><div class='about-role'>Cloud Solution Architect, Microsoft</div>
+<div class='about-links'><a class='alink' href='mailto:russ.rimmerman@microsoft.com'><svg viewBox='0 0 24 24' width='16' height='16' aria-hidden='true'><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M3 6.5h18v11H3z'/><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M3.5 7l8.5 6.5L20.5 7'/></svg>russ.rimmerman@microsoft.com</a>
+<a class='alink' href='https://www.linkedin.com/in/russrimm' target='_blank' rel='noopener noreferrer'><svg viewBox='0 0 24 24' width='16' height='16' aria-hidden='true'><rect x='2.5' y='2.5' width='19' height='19' rx='3.5' fill='currentColor'/><path fill='var(--card)' d='M7 10h2.2v7H7zM8.1 6.8a1.3 1.3 0 110 2.6 1.3 1.3 0 010-2.6zM10.9 10H13v1c.4-.7 1.2-1.2 2.3-1.2 2.2 0 2.7 1.4 2.7 3.3V17h-2.2v-3.4c0-.9-.1-1.6-1.1-1.6s-1.4.7-1.4 1.6V17h-2.2z'/></svg>linkedin.com/in/russrimm</a></div></div></div>
+<div class='disclaimer'><b>This is a personal project, not an official Microsoft product.</b> It is not supported or endorsed by Microsoft. Created by <a href='https://www.linkedin.com/in/russrimm' target='_blank' rel='noopener noreferrer'>Russ Rimmerman</a> (linkedin.com/in/russrimm) to help customers evaluate the current state of their overall Power Platform governance.<br><br>The script, reports, and related information are provided 'as is', without warranty of any kind, express or implied, including warranties of merchantability or fitness for a particular purpose. Findings are point-in-time informational guidance, not a guarantee of security or compliance. Validate findings against current Microsoft documentation before acting on them.<br><br><b>Next step:</b> contact your Microsoft Customer Success Account Manager (CSAM) to schedule a review of these findings with a Microsoft Cloud Solution Architect (CSA). The script itself is still an unsupported personal project; the review is a conversation about your findings, not support for the script.<br><br>Microsoft and the names of Microsoft products and services referenced here are trademarks or registered trademarks of Microsoft Corporation. Other trademarks are the property of their respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos.</div><div class='related'><b>Related tool:</b> <a href='https://akadrno.github.io/agent-governance-navigator-site/' target='_blank' rel='noopener noreferrer'>Agent Governance Navigator<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a> is an independent web tool by GitHub user akadrno that helps you choose the Microsoft tools, admin centers and products to govern, secure and manage your agents. Use it to plan the fixes for the agent findings in this report. It is a separate third-party project, not part of this script and not an official Microsoft product; nothing in this report is fetched from it.</div></div></dialog><main class='wrap' id='main' tabindex='-1'><header class='dochead'><div class='dh-id'><p class='dh-title'>Executive overview for Contoso Energy</p><p class='dh-meta'>Run on 14 December 2026 at 10:00 &middot; read-only snapshot<span class='pr-only'> &middot; Tenant 5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35 &middot; Prepared by jane.doe@contoso.example &middot; GOVerview v2.3.0 &middot; An independent project, not an official Microsoft product</span></p></div><nav class='docmap' aria-label='The documents of this review'><ul><li class='dm-k'>The documents of this review</li><li><a href='report.html'><b>Full report</b><span>Every finding with its evidence</span></a></li><li class='cur' aria-current='page'><b>Executive overview</b><span>This page: one page for leadership</span></li><li><a href='drift-report.html'><b>Tenant drift</b><span>What changed since earlier runs</span></a></li></ul></nav></header><section class='panel' id='overview'><h2>Where we stand</h2><p class='lead'>The overall level of risk and how much of the recommended work is urgent. Every number comes from the same findings as the full report.</p><div class='vband'><div class='vtext lv-critical'><p class='vkey'><span class='term' title='The worst open gap sets the level: Critical, High, Moderate or Low. It is separate from maturity.'>Overall risk</span></p><p class='vline'><span class='vlvl'>Critical risk:</span> 15 urgent fixes cannot wait, 6 of them are quick wins.</p><p class='vmean'>At least one urgent control is failing. Treat the urgent fixes as a 30-day priority.</p><div class='callout k-warn' role='note'><b class='ct'>Incomplete.</b> 5 Critical or High checks could not be verified; a scan limit cut 1 step short. The real risk could be higher until those checks are verified.</div></div><div class='vscale'><p class='vkey'><span class='term' title='The share of tested controls that are fully met, counting a partly met control as half. It is not a compliance score.'>Maturity</span></p><p class='vscore b-developing'><b>62<small>%</small></b><span class='bandtxt'>Developing</span></p><div class='band' role='img' aria-label='Maturity 62 percent, Developing. Bands: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above.'><div class='bnames' aria-hidden='true'><span>At risk</span><span>Developing</span><span>Established</span><span>Leading</span></div><svg viewBox='0 0 100 14' preserveAspectRatio='none' aria-hidden='true' focusable='false'><rect class='bseg bs1' x='0' y='0' width='40' height='14'/><rect class='bseg bs2' x='40' y='0' width='30' height='14'/><rect class='bseg bs3' x='70' y='0' width='20' height='14'/><rect class='bseg bs4' x='90' y='0' width='10' height='14'/><line class='bgap' x1='40' y1='0' x2='40' y2='14'/><line class='bgap' x1='70' y1='0' x2='70' y2='14'/><line class='bgap' x1='90' y1='0' x2='90' y2='14'/><rect class='bmark' x='61' y='0' width='1.2' height='14'/></svg><div class='bticks' aria-hidden='true'><span style='left:40%'>40</span><span style='left:70%'>70</span><span style='left:90%'>90</span></div></div><p class='vdelta'><span class='chip dchip dc-up'>&#9650; +4 points since 2026-11-14</span></p><p class='vcap vform'>Share of tested controls fully met (partly met counts half); not a compliance score.</p><p class='vcap'>3 accepted risks (2 Critical, 1 High) are left out of the score; see <a href='report.html#accepted'>Accepted risks</a>.</p></div></div><p class='bnote hl'><b>43 of 60</b> recommended fixes (72%) are urgent or high risk: <b>15 urgent</b> (8 failing, 7 partly met) and <b>28 high risk</b> (8 failing, 20 partly met). 18 of them are quick wins that an administrator can finish by changing a setting.</p><section class='ledger'><dl class='lg'><div class='lgrow'><dt><a href='#top'>Urgent fixes (Critical)</a></dt><dd class='v'>15</dd><dd class='basis'>Critical-severity gaps: 8 failing, 7 partly met. <span class='dl good'>&#9660; -3</span> since 2026-11-14</dd><dd class='state'><i class='ts bad'>Needs action</i></dd></div><div class='lgrow'><dt><a href='#top'>High-risk fixes (High)</a></dt><dd class='v'>28</dd><dd class='basis'>High-severity gaps: 8 failing, 20 partly met. <span class='dl good'>&#9660; -2</span> since 2026-11-14</dd><dd class='state'><i class='ts warn'>Watch</i></dd></div><div class='lgrow'><dt><a href='#fixes'>Recommended fixes in total</a></dt><dd class='v'>60</dd><dd class='basis'>Every open gap, a control that failed or is only partly met. Findings that share a root cause count once. <span class='dl good'>&#9660; -6</span> since 2026-11-14</dd><dd class='state'></dd></div><div class='lgrow'><dt><a href='#owners'>Urgent or high-risk quick wins</a></dt><dd class='v'>18</dd><dd class='basis'>Urgent or high-risk fixes that an administrator can finish by changing a setting.</dd><dd class='state'></dd></div><div class='lgrow'><dt>Critical or High checks not verified</dt><dd class='v'>5</dd><dd class='basis'>Checks the review could not read. The real risk could be higher until they are checked.</dd><dd class='state'><i class='ts warn'>Watch</i></dd></div></dl></section></section><div class='xtop'><section class='panel' id='top'><h2>Urgent and high-risk fixes</h2><p class='lead'>The most important fixes first: urgent (Critical) before high risk (High), failed controls before partly met ones. Each title opens the finding in the full report.</p><ol class='fixlist'><li><span class='n'>1</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F007'>Global Administrator: active members</a> <span class='fid'>2.1</span></div><div class='v'>7 active user assignment(s) (threshold 5); eligible (PIM) assignments: 2</div><div class='a'>Reduce standing assignments; use Environment Admin or System Administrator where possible and make the rest PIM-eligible.</div><div class='w'>Standing admin accounts are the highest-value targets in the tenant, so fewer of them means less damage if one is compromised.</div><div class='rt'><b>Suggested owner:</b> Entra / identity admin &middot; <b>Effort:</b> Policy or process change</div></div></li><li><span class='n'>2</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F033'>Unmanaged developer environments (deprecation)</a> <span class='fid'>3.5</span></div><div class='v'>2 unmanaged developer environment(s); Microsoft documents a 15 Dec 2026 deadline (1 day from today)</div><div class='a'>Enable Managed Environments on developer environments you want to keep, or delete them.</div><div class='w'>Microsoft documents a deprecation for unmanaged developer environments, so ones you want to keep need a plan before the deadline.</div><div class='rt'><b>Suggested owner:</b> Environment admin &middot; <b>Effort:</b> Policy or process change</div></div></li><li><span class='n'>3</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F050'>Unauthenticated agent chat connector blocked by a tenant-scoped policy</a> <span class='fid'>4.7</span></div><div class='v'>Not blocked by Tenant baseline</div><div class='a'>Block &quot;Chat without Microsoft Entra ID authentication in Copilot Studio&quot; in a data policy so agents must authenticate users.</div><div class='w'>The unauthenticated chat connector lets agents answer anyone who finds them, and blocking it enforces sign-in tenant-wide.</div><div class='rt'><b>Suggested owner:</b> Power Platform admin &middot; <b>Effort:</b> Quick win</div></div></li><li><span class='n'>4</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F053'>Conditional Access requires MFA for all apps or targets Power Platform</a> <span class='fid'>5.1</span></div><div class='v'>No enabled policy requires MFA for all users on all apps or on Power Platform apps (2 enabled policies target some users)</div><div class='a'>Create Conditional Access policies (MFA, compliant device) covering makers, admins and agent end users.</div><div class='w'>MFA and Conditional Access protect makers, admins and agent users from stolen or phished credentials.</div><div class='rt'><b>Suggested owner:</b> Entra / identity admin &middot; <b>Effort:</b> Policy or process change</div></div></li><li><span class='n'>5</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F100'>Flows started by an HTTP request trigger</a> <span class='fid'>8.2</span></div><div class='v'>19 HTTP-triggered flows: 7 set to Anyone, 12 restricted</div><div class='a'>Set Who can trigger the flow?</div><div class='w'>A flow started by an HTTP request can be called by anyone who has the URL, so access and input need to be restricted.</div><div class='rt'><b>Suggested owner:</b> Maker or asset owner &middot; <b>Effort:</b> Quick win</div></div></li><li><span class='n'>6</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F109'>Agents configured with No authentication</a> <span class='fid'>9.1</span></div><div class='v'>4 of 50 agents have no authentication (all published)</div><div class='a'>Switch to Authenticate with Microsoft or manual Entra ID, and block the unauthenticated chat connector in a data policy.</div><div class='w'>Agents without authentication answer anyone, so they must not be able to reach internal knowledge or actions.</div><div class='rt'><b>Suggested owner:</b> Maker or asset owner &middot; <b>Effort:</b> Quick win</div></div></li><li><span class='n'>7</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F114'>Unauthenticated agents on open channels</a> <span class='fid'>9.3</span></div><div class='v'>4 published agents have no authentication and an open channel</div><div class='a'>Highest priority: require authentication or unpublish these agents.</div><div class='w'>Open and website channels expose agents to the internet, where an unauthenticated agent can leak data or be abused.</div><div class='rt'><b>Suggested owner:</b> Maker or asset owner &middot; <b>Effort:</b> Quick win</div></div></li><li><span class='n'>8</span><div><div class='t'><span class='stx s-Fail'>Fail</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F133'>Write-like tool operations running as the maker</a> <span class='fid'>11.3</span></div><div class='v'>9 write-like operations run as the maker, in 8 agents</div><div class='a'>Require end-user credentials or user confirmation for these actions; confirm the maker account is least privilege.</div><div class='w'>Write-like actions that run as the maker or without user consent can change data without the user approving it.</div><div class='rt'><b>Suggested owner:</b> Maker or asset owner &middot; <b>Effort:</b> Policy or process change</div></div></li><li><span class='n'>9</span><div><div class='t'><span class='stx s-Warning'>Warning</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F066'>Interactive System Administrators per environment</a> <span class='fid'>6.1</span></div><div class='v'>Most System Administrators: 9 in Contoso Production; {sysadmin.over5} environments above 5</div><div class='a'>Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.</div><div class='w'>Many System Administrators means many people who can read all data and change security, so least privilege reduces risk.</div><div class='rt'><b>Suggested owner:</b> Environment admin &middot; <b>Effort:</b> Policy or process change</div></div></li><li><span class='n'>10</span><div><div class='t'><span class='stx s-Warning'>Warning</span> <span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span> <a href='report.html#f-F096'>Power Pages sites allowing anonymous access</a> <span class='fid'>7.9</span></div><div class='v'>2 of 3 production sites allow anonymous access (Customer Outage Portal, Vendor Portal)</div><div class='a'>Review table permissions, web roles and form/list exposure on every anonymous site; enable WAF for production sites.</div><div class='w'>Anonymous Power Pages sites are exposed to the internet, so site visibility and table permissions must be deliberate.</div><div class='rt'><b>Suggested owner:</b> Maker or asset owner &middot; <b>Effort:</b> Policy or process change</div></div></li></ol><p class='small'>Showing 10 of 43 urgent or high-risk fixes; the full list is in the <a href='report.html#roadmap'>roadmap of the full report</a> (report.html).</p></section></div><div class='xrest'><div class='xpair'><section class='panel' id='fixes'><h2>Recommended fixes by urgency</h2><p class='lead'>A fix is an open gap: a control that failed or is only partly met. Urgent means Critical severity and high risk means High severity, the two groups the roadmap puts first. Findings that share a root cause count once.</p><div class='twocol'><div><div class='stack big' role='img' aria-label='Urgent 15, high risk 28, medium 17, low 0'><i class='u' style='flex:15' title='Urgent: 15'></i><i class='h' style='flex:28' title='High risk: 28'></i><i class='m' style='flex:17' title='Medium: 17'></i></div><p class='chartnote'>43 of 60 fixes are urgent or high risk (72%).</p></div><div><ul class='legend'><li><i class='i-fail'></i><b>15</b> Urgent<span class='sevnote'> (Critical severity)</span></li><li><i class='i-warn'></i><b>28</b> High risk<span class='sevnote'> (High severity)</span></li><li><i class='i-mod'></i><b>17</b> Medium</li><li><i class='i-info'></i><b>0</b> Low</li></ul></div></div><div class='tablewrap'><table class='data sortable '><thead><tr><th scope='col'>Severity</th><th scope='col' class='num'>Failed</th><th scope='col' class='num'>Partly met</th><th scope='col' class='num'>Total</th><th scope='col' class='num'>Share of all fixes</th></tr></thead><tbody><tr><td><span class='chip sev-Critical' title='Severity if this is a gap'>Critical</span><span class='sevwhen'>Urgent: contain within 30 days</span></td><td class='num'>8</td><td class='num'>7</td><td class='num'>15</td><td class='num'>25%</td></tr><tr><td><span class='chip sev-High' title='Severity if this is a gap'>High</span><span class='sevwhen'>High risk: standardize within 60 days</span></td><td class='num'>8</td><td class='num'>20</td><td class='num'>28</td><td class='num'>47%</td></tr><tr><td><span class='chip sev-Medium' title='Severity if this is a gap'>Medium</span><span class='sevwhen'>Plan within 90 days</span></td><td class='num'>5</td><td class='num'>12</td><td class='num'>17</td><td class='num'>28%</td></tr><tr><td><span class='chip sev-Low' title='Severity if this is a gap'>Low</span><span class='sevwhen'>Improve when convenient</span></td><td class='num'>0</td><td class='num'>0</td><td class='num'>0</td><td class='num'>0%</td></tr></tbody></table></div></section><section class='panel' id='dates'><h2>Dates that matter</h2><p class='small bnote intro'>Dated changes that hit the environments we read: the next 180 days and the last 30. Microsoft dates come from Microsoft Learn and can move, so confirm a date on the linked page before you plan around it. Every date, including later ones, is in important-dates.csv.</p><ol class='dates'><li class='upcoming'><div class='dwhen'><b>15 Dec 2026</b><span>In 1 day</span></div><div class='dwhat'><p>Existing unmanaged developer environments are suspended. Their apps, flows, agents, Power Pages developer sites and data are not available.</p><p class='small'><span class='dhits'>Unmanaged developer environments. Managed developer environments are not affected.</span> <b>In your tenant:</b> 2 of your 15 environments are unmanaged developer environments.</p></div><div class='dsrc'><a href='https://learn.microsoft.com/en-us/power-platform/important-changes-coming#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan' target='_blank' rel='noopener noreferrer'>Microsoft Learn<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a><br>Checked 2026-12-13</div></li><li class='upcoming'><div class='dwhen'><b>31 Dec 2026</b><span>In 17 days</span></div><div class='dwhat'><p>The accepted risk for check 3.1 expires. Its finding is open again after this date.</p><p class='small'><span class='dhits'>1 finding accepted until then (row 2 of the exceptions file).</span></p></div><div class='dsrc'>Your exceptions file</div></li><li class='upcoming'><div class='dwhen'><b>15 Jan 2027</b><span>In 32 days</span></div><div class='dwhat'><p>Suspended unmanaged developer environments are deleted.</p><p class='small'><span class='dhits'>Unmanaged developer environments that were not made managed or moved before they were suspended.</span> <b>In your tenant:</b> 2 of your 15 environments are unmanaged developer environments.</p></div><div class='dsrc'><a href='https://learn.microsoft.com/en-us/power-platform/important-changes-coming#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan' target='_blank' rel='noopener noreferrer'>Microsoft Learn<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a><br>Checked 2026-12-13</div></li></ol><p class='small bnote'>6 more dates are in the <a href='report.html#brief-dates'>Summary of the full report</a>.</p><p class='small prnote'>Showing 3 of 9 dates; the full list is in report.html.</p></section></div><div class='xpair'><section class='panel' id='owners'><h2>Who needs to act</h2><p class='lead'>The urgent and high-risk fixes by the role best placed to make them, and how much work they are. The suggested owner is a starting point; adjust it for your organization.</p><div class='twocol'><div><section class='ledger'><h3 class='lg-title'>By how much work</h3><dl class='lg'><div class='lgrow'><dt>Quick win</dt><dd class='v'>18</dd><dd class='basis'>a setting an administrator can change</dd><dd class='state'></dd></div><div class='lgrow'><dt>Policy or process change</dt><dd class='v'>23</dd><dd class='basis'>needs a decision or a procedure</dd><dd class='state'></dd></div><div class='lgrow'><dt>Project</dt><dd class='v'>2</dd><dd class='basis'>needs planning and time</dd><dd class='state'></dd></div></dl></section></div><div><div class='tablewrap'><table class='data sortable '><thead><tr><th scope='col'>Suggested owner</th><th scope='col' class='num'>Urgent</th><th scope='col' class='num'>High risk</th><th scope='col'>Total</th><th scope='col' class='num'>Quick wins</th></tr></thead><tbody><tr><td>Maker or asset owner</td><td class='num'>9</td><td class='num'>11</td><td class='barcell' data-v='20'><span class='bar'><i style='width:100%'></i></span><b>20</b></td><td class='num'>9</td></tr><tr><td>Power Platform admin</td><td class='num'>1</td><td class='num'>11</td><td class='barcell' data-v='12'><span class='bar'><i style='width:60%'></i></span><b>12</b></td><td class='num'>5</td></tr><tr><td>Environment admin</td><td class='num'>2</td><td class='num'>3</td><td class='barcell' data-v='5'><span class='bar'><i style='width:25%'></i></span><b>5</b></td><td class='num'>1</td></tr><tr><td>Security and compliance</td><td class='num'>1</td><td class='num'>2</td><td class='barcell' data-v='3'><span class='bar'><i style='width:15%'></i></span><b>3</b></td><td class='num'>2</td></tr><tr><td>Entra / identity admin</td><td class='num'>2</td><td class='num'>0</td><td class='barcell' data-v='2'><span class='bar'><i style='width:10%'></i></span><b>2</b></td><td class='num'>0</td></tr><tr><td>Microsoft 365 / AI admin</td><td class='num'>0</td><td class='num'>1</td><td class='barcell' data-v='1'><span class='bar'><i style='width:5%'></i></span><b>1</b></td><td class='num'>1</td></tr></tbody></table></div></div></div></section><section class='panel' id='decisions'><h2>Decisions for you</h2><p class='small bnote intro'>Optional choices that each customer makes: 11 adopted, 14 not adopted, 4 to review, 6 not read. Microsoft documents them, none of them is a gap, and none changes the score or the fix lists. The full list is in decisions.csv.</p><ul class='dec-strip'><li><span class='stx s-Info'>Not adopted</span><span class='dc-what'>Send new makers to their own developer environments (environment routing)</span><span class='dc-who'>Power Platform admin</span></li><li><span class='stx s-Info'>Not adopted</span><span class='dc-what'>Turn on Managed Environments for production and other business-critical environments</span><span class='dc-who'>Power Platform admin</span></li><li><span class='stx s-Info'>Not adopted</span><span class='dc-what'>Limit how widely apps can be shared in the default environment</span><span class='dc-who'>Power Platform admin</span></li><li><span class='stx s-Info'>Not adopted</span><span class='dc-what'>Limit how widely agents can be shared in the default environment</span><span class='dc-who'>Power Platform admin</span></li><li><span class='stx s-Info'>Not adopted</span><span class='dc-what'>Enforce solution checker on managed environments</span><span class='dc-who'>Power Platform admin</span></li></ul><p class='small bnote'>19 more decisions are in the <a href='report.html#brief-decisions'>Summary of the full report</a>.</p><p class='small prnote'>Showing 5 of 24 open decisions; the full list is in report.html.</p></section></div><div class='xpair'><div class='xcol'><section class='panel' id='areas'><h2>Where the risk is concentrated</h2><p class='lead'>The assessment areas that hold the most urgent and high-risk fixes, with each area's maturity.</p><div class='tablewrap'><table class='data sortable '><thead><tr><th scope='col'>Area</th><th scope='col' class='num'>Urgent</th><th scope='col' class='num'>High risk</th><th scope='col'>Total</th><th scope='col'>Maturity</th></tr></thead><tbody><tr><td>11. Copilot Studio: tools, MCP and autonomy</td><td class='num'>4</td><td class='num'>1</td><td class='barcell' data-v='5'><span class='bar'><i style='width:71%'></i></span><b>5</b></td><td>Developing 56%</td></tr><tr><td>9. Copilot Studio: configuration and publishing</td><td class='num'>3</td><td class='num'>4</td><td class='barcell' data-v='7'><span class='bar'><i style='width:100%'></i></span><b>7</b></td><td>At risk 30%</td></tr><tr><td>8. Power Automate</td><td class='num'>1</td><td class='num'>4</td><td class='barcell' data-v='5'><span class='bar'><i style='width:71%'></i></span><b>5</b></td><td>Developing 71%</td></tr><tr><td>2. Tenant settings and admin access</td><td class='num'>1</td><td class='num'>3</td><td class='barcell' data-v='4'><span class='bar'><i style='width:57%'></i></span><b>4</b></td><td>Developing 68%</td></tr><tr><td>3. Environments and Managed Environments</td><td class='num'>1</td><td class='num'>2</td><td class='barcell' data-v='3'><span class='bar'><i style='width:43%'></i></span><b>3</b></td><td>Developing 42%</td></tr><tr><td>4. Data policies and connectors</td><td class='num'>1</td><td class='num'>2</td><td class='barcell' data-v='3'><span class='bar'><i style='width:43%'></i></span><b>3</b></td><td>Developing 62%</td></tr><tr><td>6. Dataverse and data protection</td><td class='num'>1</td><td class='num'>2</td><td class='barcell' data-v='3'><span class='bar'><i style='width:43%'></i></span><b>3</b></td><td>Established 75%</td></tr><tr><td class='brk'>5. Identity and authentication</td><td class='num'>1</td><td class='num'>1</td><td class='barcell' data-v='2'><span class='bar'><i style='width:29%'></i></span><b>2</b></td><td>Developing 64%</td></tr></tbody></table></div><p class='small'>Every area, with its biggest gap and owner, is on the <a href='report.html#scorecard'>Scorecard</a> of the full report.</p></section></div><div class='xcol'><section class='panel' id='plan'><h2>30/60/90-day plan at a glance</h2><p class='lead'>How many fixes fall into each window of the roadmap. The full report lists every item with its owner and effort.</p><section class='ledger'><dl class='lg'><div class='lgrow'><dt>Contain (Days 0-30)</dt><dd class='v'>17</dd><dd class='basis'>Critical gaps and partly met critical controls</dd><dd class='state'></dd></div><div class='lgrow'><dt>Standardize (Days 31-60)</dt><dd class='v'>36</dd><dd class='basis'>High-severity items and medium gaps</dd><dd class='state'></dd></div><div class='lgrow'><dt>Automate and measure (Days 61-90)</dt><dd class='v'>12</dd><dd class='basis'>Medium partials and low gaps</dd><dd class='state'></dd></div><div class='lgrow'><dt>Optimize (Beyond 90 days)</dt><dd class='v'>0</dd><dd class='basis'>Low-severity improvements</dd><dd class='state'></dd></div></dl></section><p class='small'>See the <a href='report.html#roadmap'>roadmap</a> in the full report.</p></section><section class='panel' id='trend'><h2>Trend</h2><p class='lead'>This run against the 2 earlier runs of this tenant found next to it. The <a href='drift-report.html'>tenant configuration drift report</a> shows what changed.</p><div class='tablewrap'><table class='data sortable st'><thead><tr><th scope='col'>Run</th><th scope='col'>Risk level</th><th scope='col' class='num'>Urgent</th><th scope='col' class='num'>High risk</th><th scope='col' class='num'>Recommended fixes</th><th scope='col' class='num'>Maturity %</th></tr></thead><tbody><tr><td>2026-12-14</td><td><span class='chip r-Critical'>Critical</span></td><td class='num'>15</td><td class='num'>28</td><td class='num'>60</td><td class='num'>62</td></tr><tr><td>2026-11-14</td><td><span class='chip r-Critical'>Critical</span></td><td class='num'>18</td><td class='num'>30</td><td class='num'>66</td><td class='num'>58</td></tr><tr><td>2026-10-15</td><td><span class='chip r-Critical'>Critical</span></td><td class='num'>18</td><td class='num'>30</td><td class='num'>66</td><td class='num'>58</td></tr></tbody></table></div></section></div></div></div><div class='xpair'><section class='panel' id='scope'><h2>How to read this overview</h2><ul class='notes'><li><b>Severity</b> is the checklist's default priority for the control: how serious it is if it is a gap. Adjust it for the customer's likelihood and impact.</li><li><b>Overall risk</b> is the worst open gap. <ul><li><b>Critical</b>: an urgent control is failing.</li><li><b>High</b>: no urgent control is failing, but one is only partly met or a high-risk control is failing.</li><li><b>Moderate</b>: no urgent gap and no failing high-risk control, but a high-risk control is partly met or a medium-risk control is failing.</li><li><b>Low</b>: nothing above that is open.</li></ul></li><li class='keep'><b>Scope:</b> 99 of 167 checklist items have an automated check; the rest need a manual review. 111 of 133 API calls succeeded (83%). Anything that could not be read is Not verified, never a pass.</li><li>Results are a point-in-time, read-only snapshot. The <a href='report.html'>full report</a> has every finding with its evidence, why it matters and Microsoft Learn links.</li></ul></section></div></main><footer class='page'><div class='aboutcard'><div class='about-body'>
+<div class='about-id'><div class='avatar' aria-hidden='true'>RR</div>
+<div><div class='about-name'>Russ Rimmerman</div><div class='about-role'>Cloud Solution Architect, Microsoft</div>
+<div class='about-links'><a class='alink' href='mailto:russ.rimmerman@microsoft.com'><svg viewBox='0 0 24 24' width='16' height='16' aria-hidden='true'><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M3 6.5h18v11H3z'/><path fill='none' stroke='currentColor' stroke-width='1.8' stroke-linejoin='round' d='M3.5 7l8.5 6.5L20.5 7'/></svg>russ.rimmerman@microsoft.com</a>
+<a class='alink' href='https://www.linkedin.com/in/russrimm' target='_blank' rel='noopener noreferrer'><svg viewBox='0 0 24 24' width='16' height='16' aria-hidden='true'><rect x='2.5' y='2.5' width='19' height='19' rx='3.5' fill='currentColor'/><path fill='var(--card)' d='M7 10h2.2v7H7zM8.1 6.8a1.3 1.3 0 110 2.6 1.3 1.3 0 010-2.6zM10.9 10H13v1c.4-.7 1.2-1.2 2.3-1.2 2.2 0 2.7 1.4 2.7 3.3V17h-2.2v-3.4c0-.9-.1-1.6-1.1-1.6s-1.4.7-1.4 1.6V17h-2.2z'/></svg>linkedin.com/in/russrimm</a></div></div></div>
+<div class='disclaimer'><b>This is a personal project, not an official Microsoft product.</b> It is not supported or endorsed by Microsoft. Created by <a href='https://www.linkedin.com/in/russrimm' target='_blank' rel='noopener noreferrer'>Russ Rimmerman</a> (linkedin.com/in/russrimm) to help customers evaluate the current state of their overall Power Platform governance.<br><br>The script, reports, and related information are provided 'as is', without warranty of any kind, express or implied, including warranties of merchantability or fitness for a particular purpose. Findings are point-in-time informational guidance, not a guarantee of security or compliance. Validate findings against current Microsoft documentation before acting on them.<br><br><b>Next step:</b> contact your Microsoft Customer Success Account Manager (CSAM) to schedule a review of these findings with a Microsoft Cloud Solution Architect (CSA). The script itself is still an unsupported personal project; the review is a conversation about your findings, not support for the script.<br><br>Microsoft and the names of Microsoft products and services referenced here are trademarks or registered trademarks of Microsoft Corporation. Other trademarks are the property of their respective owners. Use of these names does not imply endorsement or grant rights to use trademarks or logos.</div><div class='related'><b>Related tool:</b> <a href='https://akadrno.github.io/agent-governance-navigator-site/' target='_blank' rel='noopener noreferrer'>Agent Governance Navigator<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a> is an independent web tool by GitHub user akadrno that helps you choose the Microsoft tools, admin centers and products to govern, secure and manage your agents. Use it to plan the fixes for the agent findings in this report. It is a separate third-party project, not part of this script and not an official Microsoft product; nothing in this report is fetched from it.</div></div></div>Generated by GOVerview (Invoke-PPCSReview) v2.3.0. Results are point-in-time and read-only.</footer><script>(function(){
+'use strict';
+var $=function(s,r){return (r||document).querySelector(s)};
+var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))};
+var links=$$('nav.top a[href^="#"]').filter(function(a){return !a.classList.contains('gl')});
+var secs=links.map(function(a){return document.getElementById(a.getAttribute('href').slice(1))}).filter(Boolean);
+function onScroll(){var y=window.scrollY+110,cur=secs[0];secs.forEach(function(s){if(s.offsetTop<=y)cur=s});links.forEach(function(a){a.classList.toggle('on',!!cur&&a.getAttribute('href')==='#'+cur.id)})}
+var pages=$$('.rpage'),paged=false,curPage=null,baseTitle=document.title,live=$('#pageStatus');
+function jump(el,block,instant){var r=document.documentElement,p=r.style.scrollBehavior;if(instant)r.style.scrollBehavior='auto';el.scrollIntoView({block:block});r.style.scrollBehavior=p}
+function setPad(){var n=$('nav.top'),h=n&&getComputedStyle(n).position==='sticky'?n.offsetHeight:0,s=document.documentElement.style;s.scrollPaddingTop=(h?h+8:8)+'px';if(s.setProperty)s.setProperty('--navh',h+'px')}
+var seenLabel={};
+function scrollLabel(w){var c=$('caption',w),f=w.closest?w.closest('.finding'):null,b=w.closest?w.closest('.box,details,section'):null,h=f?$('.ft',f):(b?$('h2,h3,h4,summary',b):null),t=(c?c.textContent:(h?h.textContent:'Table')).replace(/\s+/g,' ').trim().slice(0,80),n=(seenLabel[t]=(seenLabel[t]||0)+1);return t+(n>1?' ('+n+')':'')+', scrolls sideways'}
+function markScrollers(){$$('.tablewrap').forEach(function(w){var over=w.scrollWidth>w.clientWidth+1;w.classList.toggle('xs',over);if(w.hasAttribute('tabindex')||!over)return;w.setAttribute('tabindex','0');w.setAttribute('role','region');if(!w.hasAttribute('aria-label'))w.setAttribute('aria-label',scrollLabel(w))})}
+function showPage(pg){if(pg===curPage)return false;
+var key=pg.getAttribute('data-page'),label=key;
+pages.forEach(function(p){var on=p===pg;p.classList.toggle('on',on);if(on)p.removeAttribute('hidden');else p.setAttribute('hidden','until-found')});curPage=pg;
+links.forEach(function(a){var on=a.getAttribute('href')==='#'+key;a.classList.toggle('on',on);if(on){a.setAttribute('aria-current','page');label=a.textContent.trim()}else a.removeAttribute('aria-current')});
+$$('.navgroup').forEach(function(g){var on=!!$('.navpages a.on',g),gl=$('a.gl',g);g.classList.toggle('on',on);if(gl){gl.classList.toggle('on',on);if(on)gl.setAttribute('aria-current','true');else gl.removeAttribute('aria-current')}});
+var mc=$('.navmenu .cur');if(mc)mc.textContent=label;
+if(paged)setPad();
+markScrollers();
+document.title=label+' - '+baseTitle;
+if(live)live.textContent=label+', topic '+(pages.indexOf(pg)+1)+' of '+pages.length;
+return true}
+var src=null,srcAt=0;
+document.addEventListener('click',function(e){src=e.target.closest?e.target.closest('a[href^="#"]'):null;srcAt=Date.now()},true);
+function focusOn(el){if(!el)return;if(!el.hasAttribute('tabindex'))el.tabIndex=-1;el.focus({preventScroll:true})}
+var sk=$('a.skip');if(sk)sk.addEventListener('click',function(e){var h=paged&&curPage?$('h2',curPage):null;if(h){e.preventDefault();focusOn(h);jump(h,'start',true)}});
+if(pages.length){try{paged=true;try{history.scrollRestoration='manual'}catch(x){}setPad();window.addEventListener('resize',setPad)}catch(x){paged=false;document.documentElement.classList.remove('js')}}
+// Find in page: an inactive page is hidden="until-found", so Ctrl+F finds its text, the browser fires beforematch and the page is shown the way a link shows it (the browser scrolls to the match).
+// Following a link to something on another page fires beforematch too; the page is shown, and route (on hashchange) then does the scroll and the focus the way it does for any link.
+var pending=null;
+if(paged)pages.forEach(function(p){p.addEventListener('beforematch',function(){if(p===curPage)return;var h=location.hash.slice(1),t=null;try{h=decodeURIComponent(h)}catch(x){}if(h)t=document.getElementById(h);showPage(p);if(t&&p.contains(t)){pending=p;return}try{history.replaceState(null,'','#'+p.getAttribute('data-page'))}catch(x){}})});
+if(!paged){window.addEventListener('scroll',onScroll,{passive:true});onScroll()}
+function regCount(t){var box=t.closest?t.closest('.register'):null,c=box?$('.regcount',box):null;if(!c)return;var rows=$$('tr',t.tBodies[0]),f=t.classList.contains('filtered'),n=0,i,r;for(i=0;i<rows.length;i++){r=rows[i];if(!r.hidden&&(f||!r.classList.contains('xrow')))n++}c.textContent='Showing '+n+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows')}
+function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(lim){var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}regCount(t)}
+function sortTable(t,i,th){var tb=t.tBodies[0],rows=$$('tr',tb),dir=th.getAttribute('aria-sort')==='ascending'?'descending':'ascending';
+$$('th',t).forEach(function(x){x.removeAttribute('aria-sort')});th.setAttribute('aria-sort',dir);
+var num=/^-?\d+(\.\d+)?$/;var key=function(r){var c=r.cells[i];if(!c)return '';var v=c.getAttribute('data-v');return v===null?c.textContent.trim():v};
+rows.sort(function(a,b){var x=key(a),y=key(b),r;if(num.test(x)&&num.test(y))r=parseFloat(x)-parseFloat(y);else r=x.localeCompare(y,undefined,{numeric:true,sensitivity:'base'});return dir==='ascending'?r:-r});
+rows.forEach(function(r){tb.appendChild(r)});applyLimit(t)}
+$$('table.sortable').forEach(function(t){$$('th',t).forEach(function(th,i){th.tabIndex=0;th.addEventListener('click',function(){sortTable(t,i,th)});th.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();sortTable(t,i,th)}})})});
+var scl=$('#sc-list');if(scl){var scb=$$('button[data-sc-sort]'),scs=$('#sc-status'),scw={score:'score, lowest first',order:'area order',name:'name'},
+scBy={score:function(a,b){return a.getAttribute('data-rank')-b.getAttribute('data-rank')},order:function(a,b){return a.getAttribute('data-area')-b.getAttribute('data-area')},name:function(a,b){return a.getAttribute('data-name').localeCompare(b.getAttribute('data-name'),undefined,{sensitivity:'base'})}};
+function scSort(k){var by=scBy[k];if(!by)return;$$('li.sc-row',scl).sort(by).forEach(function(r){scl.appendChild(r)});scb.forEach(function(b){var on=b.getAttribute('data-sc-sort')===k;b.classList.toggle('on',on);b.setAttribute('aria-pressed',on?'true':'false')});if(scs)scs.textContent='Areas sorted by '+scw[k]}
+scb.forEach(function(b){b.addEventListener('click',function(){scSort(b.getAttribute('data-sc-sort'))})})}
+$$('button.more').forEach(function(b){b.addEventListener('click',function(){var t=b.previousElementSibling&&b.previousElementSibling.querySelector('table');if(!t)return;var open=t.classList.toggle('open');applyLimit(t);b.textContent=open?'Show fewer':'Show all '+b.getAttribute('data-more')+' '+(b.getAttribute('data-label')||'rows')})});
+var state={status:'all',sev:'all',area:'all',owner:'all',q:''};
+// The text a search looks in: the card without its own actions (Copy link, Copy as ticket), read once.
+function ftext(f){if(f._t===undefined){var a=$('.acts',f),t=f.textContent;if(a)t=t.replace(a.textContent,'');f._t=t.toLowerCase()}return f._t}
+function applyFilters(){var filtered=state.status!=='all'||state.sev!=='all'||state.area!=='all'||state.owner!=='all'||state.q!=='';
+$$('.finding').forEach(function(f){var ok=(state.status==='all'||f.getAttribute('data-status')===state.status)&&(state.sev==='all'||f.getAttribute('data-sev')===state.sev)&&(state.area==='all'||f.getAttribute('data-area')===state.area)&&(state.owner==='all'||f.getAttribute('data-owner')===state.owner)&&(!state.q||ftext(f).indexOf(state.q)>=0);f.hidden=!ok});
+$$('details.area').forEach(function(d){var n=$$('.finding:not([hidden])',d).length;d.hidden=n===0;var c=$('.vis',d);if(c)c.textContent=n;if(filtered&&n>0)d.open=true});
+var el=$('#visCount');if(el)el.textContent=$$('.finding:not([hidden])').length+' of '+$$('.finding').length+' findings shown'}
+// The filter chips are toggle buttons: one is pressed in each group, and the group is named for a screen reader.
+function pressed(x,on){x.classList.toggle('on',on);x.setAttribute('aria-pressed',on?'true':'false')}
+$$('.chipbtn[data-k]').forEach(function(b){pressed(b,b.classList.contains('on'));b.addEventListener('click',function(){var k=b.getAttribute('data-k');state[k]=b.getAttribute('data-v');$$('.chipbtn[data-k="'+k+'"]').forEach(function(x){pressed(x,x===b)});applyFilters()})});
+$$('.filters>div').forEach(function(g){var l=$('label',g);if(l&&$('.chipbtn',g)){g.setAttribute('role','group');g.setAttribute('aria-label',l.textContent.trim())}});
+$$('.pcount,#visCount').forEach(function(c){c.setAttribute('role','status')});
+var q=$('#q');if(q)q.addEventListener('input',function(){state.q=q.value.toLowerCase().trim();applyFilters()});
+var af=$('#areaFilter');if(af)af.addEventListener('change',function(){state.area=af.value;applyFilters()});
+var ex=$('#expandAll');if(ex)ex.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=true})});
+var co=$('#collapseAll');if(co)co.addEventListener('click',function(){$$('details.area').forEach(function(d){d.open=false})});
+var rs=$('#resetFilters');if(rs)rs.addEventListener('click',function(){state={status:'all',sev:'all',area:'all',owner:'all',q:''};if(q)q.value='';if(af)af.value='all';$$('.chipbtn[data-k]').forEach(function(x){pressed(x,x.getAttribute('data-v')==='all')});applyFilters()});
+// Copy feedback: the button text changes for 1.6 seconds (its width is kept, so nothing shifts) and the status region announces the result.
+var announceN=0;
+function say(t){if(live)live.textContent=t+((announceN++&1)?'\u00a0':'')}
+function flash(b,t){if(b._r){clearTimeout(b._r)}else{b._o=b.textContent;var w=b.getBoundingClientRect?b.getBoundingClientRect().width:0;if(w)b.style.minWidth=w+'px'}
+b.textContent=t;b._r=setTimeout(function(){b.textContent=b._o;b.style.minWidth='';b._r=0},1600)}
+function legacyCopy(text){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);return ok}
+function copyText(text,done,fail){var legacy=function(){var ok=false;try{ok=legacyCopy(text)}catch(x){}if(ok)done();else fail()};
+if(navigator.clipboard&&navigator.clipboard.writeText){try{navigator.clipboard.writeText(text).then(done,legacy)}catch(x){legacy()}}else legacy()}
+$$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var href=a.getAttribute('href'),url=location.href.split('#')[0]+href;if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();
+function unavailable(){location.hash=href;
+// Route before announcing; the queued hashchange sees the same page and will not replace this message.
+route(false);flash(a,'Copy failed');say('Link copy unavailable. Navigated to the finding; copy the link from the address bar.')}
+try{navigator.clipboard.writeText(url).then(function(){flash(a,'Copied');say('Link to the finding copied to the clipboard.')},unavailable)}catch(x){unavailable()}}})});
+// Copy as ticket: plain text read from the text of the finding card (textContent and data attributes the page already holds, never markup), copied to the clipboard. No network, no HTML.
+function txt(e){return e?e.textContent.replace(/\s+/g,' ').trim():''}
+function ticketOf(card){var area=card.closest?card.closest('details.area'):null,why=txt($('.why',card)).replace(/^Why:\s*/,''),rec=txt($('.rec',card)),
+a=area?(txt($('.anum',area))+'. '+txt($('.aname',area))):'',sentence=(why.match(/^.*?[.!?](?=\s|$)/)||[why])[0],
+l=['PPCS '+txt($('.fid',card))+': '+txt($('.ft',card)),'Severity: '+(card.getAttribute('data-sev')||'')+' | Status: '+txt($('.stx',card))];
+if(a)l.push('Area: '+a);if(sentence)l.push('Why it matters: '+sentence);if(rec)l.push('Action: '+rec);
+l.push('Suggested owner: '+(card.getAttribute('data-owner')||'')+' | Effort: '+(card.getAttribute('data-effort')||''));
+l.push('Report: '+location.href.split('#')[0]+'#'+(card.id||''));return l.join('\n')}
+// When copying is refused the text is shown selected, so it can still be copied by hand.
+function showText(b,text){var old=$('textarea.ticketbox');if(old&&old.parentNode)old.parentNode.removeChild(old);
+var ta=document.createElement('textarea'),at=(b.closest&&(b.closest('.f-top')||b.closest('.acts')))||b;ta.className='ticketbox';ta.value=text;ta.readOnly=true;ta.rows=Math.min(10,text.split('\n').length+1);
+ta.setAttribute('aria-label','Ticket text. Press Control and C to copy it.');at.parentNode.insertBefore(ta,at.nextSibling);ta.focus();ta.select();
+ta.addEventListener('blur',function(){if(ta.parentNode)ta.parentNode.removeChild(ta)})}
+$$('button.ticket').forEach(function(b){b.addEventListener('click',function(){var card=document.getElementById(b.getAttribute('data-ticket')||'');if(!card)return;var text=ticketOf(card);
+copyText(text,function(){flash(b,'Copied');say('Ticket text copied to the clipboard.')},function(){flash(b,'Copy failed - select the text');showText(b,text);say('Copy failed. The ticket text is selected: press Control and C to copy it.')})})});
+function reveal(el,block,instant){var d=el.closest('details');while(d){d.open=true;d=d.parentElement?d.parentElement.closest('details'):null}
+if(el.hidden){el.hidden=false}jump(el,block,instant);if(el.classList.contains('finding')){el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
+function route(first){var h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch(x){}
+var from=src&&Date.now()-srcAt<500?src:null;src=null;
+var el=h?document.getElementById(h):null;
+if(!paged){if(el)reveal(el,'center');return}
+var pg=el&&el.closest('.rpage');
+if(!pg){if(h&&!first)return;pg=pages[0];el=null}
+var changed=showPage(pg)||pending===pg;pending=null;
+if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
+if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}else if(changed&&!first)focusOn($('h2',pg))}
+window.addEventListener('hashchange',function(){route(false)});
+try{route(true)}catch(x){if(paged){paged=false;pages.forEach(function(p){p.removeAttribute('hidden')});document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
+// Print: the details that hold a page's content are opened while it prints and the reader's state is restored afterwards (the "What this counts" definitions repeat the Appendix, so they stay shut).
+// Print this page also shows every row of the limited tables; Print everything, and the browser's own Print command, show the rows the page shows. Print this page and Print everything
+// only set data-print on the body (the stylesheet hides the other pages in one-page mode); with or without JavaScript the browser's own Print command prints every page.
+var was=[],tw=[],printing=false;
+window.addEventListener('beforeprint',function(){if(printing)return;printing=true;var full=!!document.body&&document.body.getAttribute('data-print')==='page';was=$$('details').map(function(d){return d.open});tw=$$('table[data-limit]').map(function(t){return t.classList.contains('open')});$$('details').forEach(function(d){if(!d.matches('details.ctl,dd.def>details'))d.open=true});if(full)$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
+function afterPrint(){if(printing){printing=false;$$('details').forEach(function(d,i){if(i<was.length)d.open=was[i]});$$('table[data-limit]').forEach(function(t,i){t.classList.toggle('open',!!tw[i]);applyLimit(t)})}if(document.body)document.body.removeAttribute('data-print')}
+window.addEventListener('afterprint',afterPrint);
+if(window.matchMedia){var pq=window.matchMedia('print'),pOff=function(e){if(!e.matches)afterPrint()};if(pq.addEventListener)pq.addEventListener('change',pOff);else if(pq.addListener)pq.addListener(pOff)}
+function printAs(mode){if(document.body)document.body.setAttribute('data-print',mode);window.print()}
+var ad=$('#aboutDlg'),ab=$('#aboutBtn'),ac=$('#aboutClose');
+if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal();else ad.setAttribute('open','')});
+if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
+ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
+var pp=$('#printPageBtn'),pb=$('#printBtn');
+// The header tools need JavaScript: they are hidden in the markup and shown here.
+$$('.tools[hidden]').forEach(function(t){t.hidden=false});
+if(pp)pp.addEventListener('click',function(){printAs('page')});
+if(pb)pb.addEventListener('click',function(){printAs('all')});
+// A document that is one page (the executive overview, the drift report) has a single Print.
+if(!pages.length){if(pp)pp.hidden=true;if(pb)pb.textContent='Print'}
+function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
+// Keyboard: / goes to the search box of the page you are on (unless you are typing) and Escape clears a search box. Nothing else.
+function visibleSearch(){var all=$$('input[type=search]',curPage||document),i,s;for(i=0;i<all.length;i++){s=all[i];if(s.offsetParent!==null||(s.getClientRects&&s.getClientRects().length))return s}return null}
+document.addEventListener('keydown',function(e){var t=e.target,tag=t&&t.tagName,typing=!!t&&(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||t.isContentEditable);
+if(e.key==='/'&&!typing&&!e.ctrlKey&&!e.metaKey&&!e.altKey){var s=visibleSearch();if(s){e.preventDefault();s.focus();if(s.select)s.select()}return}
+if(e.key==='Escape'&&tag==='INPUT'&&t.type==='search'&&t.value){e.preventDefault();t.value='';t.dispatchEvent(new Event('input',{bubbles:true}))}});
+var nm=$('details.navmenu');
+if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
+$$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();markScrollers();window.addEventListener('resize',markScrollers);
+})();
+(function(){
+'use strict';
+var box=document.getElementById('people-register');if(!box)return;
+var t=box.querySelector('table.data');if(!t||!t.tBodies[0])return;
+var q=box.querySelector('input.regq'),n=box.querySelector('.regcount'),live=document.getElementById('pageStatus');
+var chips=Array.prototype.slice.call(document.querySelectorAll('#people .chipbtn[data-pk]')),sel={kind:'all',where:'all',how:'all'};
+function apply(){var s=q?q.value.toLowerCase().trim():'',rows=Array.prototype.slice.call(t.tBodies[0].rows),shown=0,any=!!s||sel.kind!=='all'||sel.where!=='all'||sel.how!=='all',i,r,ok;
+for(i=0;i<rows.length;i++){r=rows[i];if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');
+ok=(sel.kind==='all'||r.getAttribute('data-kind')===sel.kind)&&(sel.where==='all'||r.getAttribute('data-where')===sel.where)&&(sel.how==='all'||r.getAttribute('data-how')===sel.how)&&(!s||r._t.indexOf(s)>=0);
+r.hidden=!ok;if(ok&&(any||!r.classList.contains('xrow')))shown++}
+t.classList.toggle('filtered',any);
+var b=box.querySelector('button.more');if(b)b.hidden=any;
+if(n){n.textContent='Showing '+shown+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows');if(live)live.textContent=n.textContent}}
+chips.forEach(function(c){c.addEventListener('click',function(){var k=c.getAttribute('data-pk');sel[k]=c.getAttribute('data-pv');chips.forEach(function(x){if(x.getAttribute('data-pk')===k){var on=(x===c);x.classList.toggle('on',on);x.setAttribute('aria-pressed',on?'true':'false')}});apply()})});
+if(q)q.addEventListener('input',apply);
+})();
+(function(){
+'use strict';
+var root=document.getElementById('policies');if(!root)return;
+function q(s,r){return (r||root).querySelector(s)}
+function qa(s,r){return Array.prototype.slice.call((r||root).querySelectorAll(s))}
+function el(tag,txt,cls){var e=document.createElement(tag);if(txt!=null)e.textContent=txt;if(cls)e.className=cls;return e}
+function lnk(href,txt){var a=el('a',txt);a.setAttribute('href',href);return a}
+function ct(c){return (c.textContent||'').replace(/\s+/g,' ').trim()}
+var live=q('#pol-live');function say(t){if(live)live.textContent=t}
+var tbls=[];
+function makeTable(id,pred,countId,showId,label){
+var t=document.getElementById(id);if(!t||!t.tBodies.length)return null;
+var o={t:t,all:false,pred:pred,lim:parseInt(t.getAttribute('data-plimit')||'0',10),cnt:document.getElementById(countId),btn:document.getElementById(showId),label:label,match:0};
+o.refresh=function(){var rows=t.tBodies[0].rows,match=0,shown=0,i,r,ok,vis;
+for(i=0;i<rows.length;i++){r=rows[i];ok=o.pred?o.pred(r):true;if(ok)match++;vis=ok&&(o.all||!o.lim||shown<o.lim);if(vis)shown++;r.hidden=!vis;r.classList.toggle('plim',ok&&!vis)}
+o.match=match;
+if(o.cnt)o.cnt.textContent='Showing '+shown+' of '+rows.length+' '+label+(match!==rows.length?' ('+match+' match the filters)':'');
+if(o.btn){o.btn.hidden=!(o.lim>0&&match>o.lim);o.btn.textContent=o.all?'Show only the first '+o.lim:'Show all '+match+' '+label}};
+if(o.btn)o.btn.addEventListener('click',function(){o.all=!o.all;o.refresh()});
+t.addEventListener('click',function(e){if(e.target.closest&&e.target.closest('th'))setTimeout(o.refresh,0)});
+t.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.tagName==='TH')setTimeout(o.refresh,0)});
+qa('th.pc a',t).forEach(function(a){['click','keydown'].forEach(function(n){a.addEventListener(n,function(e){e.stopPropagation()})})});
+tbls.push(o);return o}
+function lower(r,n){if(r._t===undefined){var s='',i;for(i=0;i<Math.min(n,r.cells.length);i++)s+=' '+ct(r.cells[i]);if(r.querySelector('th'))s=ct(r.querySelector('th'))+s;r._t=s.toLowerCase()}return r._t}
+function val(id){var e=document.getElementById(id);return e?e.value:''}
+/* policies: search, type, scope, expand and collapse */
+var cards=qa('#pol-list details.pcard'),sets=qa('details.pset-sec');
+function sync(d){var s=d.querySelector('summary');if(s)s.setAttribute('aria-expanded',d.open?'true':'false')}
+cards.concat(sets).forEach(function(d){sync(d);d.addEventListener('toggle',function(){sync(d)})});
+function filterCards(){var s=val('pol-q').toLowerCase().trim(),k=val('pol-kind')||'all',sc=val('pol-scope')||'all',n=0;
+cards.forEach(function(d){if(d._t===undefined)d._t=ct(d).toLowerCase();var ok=(!s||d._t.indexOf(s)>=0)&&(k==='all'||d.getAttribute('data-kind')===k)&&(sc==='all'||d.getAttribute('data-scope')===sc);d.hidden=!ok;if(ok)n++});
+var c=document.getElementById('pol-count');if(c)c.textContent='Showing '+n+' of '+cards.length+' policies'}
+['pol-q','pol-kind','pol-scope'].forEach(function(id){var e=document.getElementById(id);if(e)e.addEventListener(id==='pol-q'?'input':'change',filterCards)});
+function setOpen(list,open){list.forEach(function(d){if(!d.hidden){d.open=open;sync(d)}})}
+var bx=document.getElementById('pol-expand'),bc=document.getElementById('pol-collapse');
+if(bx)bx.addEventListener('click',function(){setOpen(cards.concat(sets),true);say('All policies expanded')});
+if(bc)bc.addEventListener('click',function(){setOpen(cards.concat(sets),false);say('All policies collapsed')});
+/* environments */
+var eq=document.getElementById('pol-eq'),et=document.getElementById('pol-etype'),en=document.getElementById('pol-enone'),envSel=document.getElementById('pol-env'),panel=document.getElementById('pol-envpanel'),setAll=document.getElementById('pol-setall');
+var envT=makeTable('pol-envtbl',function(r){var s=eq?eq.value.toLowerCase().trim():'';if(s&&lower(r,8).indexOf(s)<0)return false;
+var t=et?et.value:'all';if(t!=='all'&&ct(r.cells[1])!==t)return false;
+if(en&&en.getAttribute('aria-pressed')==='true'&&r.getAttribute('data-none')!=='1')return false;return true},'pol-envcount','pol-eshow','environments');
+function showSet(k){sets.forEach(function(s){s.hidden=k?s.id!=='pset-'+k:false;if(k&&s.id==='pset-'+k){s.open=true;sync(s)}});if(setAll)setAll.hidden=!k}
+if(setAll)setAll.addEventListener('click',function(){showSet('')});
+function names(row,attr,kind){var v=(row.getAttribute(attr)||'').split(/\s+/),out=[],i;for(i=0;i<v.length;i++){if(!/^\d+$/.test(v[i]))continue;var d=document.getElementById(kind+'-'+v[i]),p=d?d.querySelector('.pname'):null;out.push([kind+'-'+v[i],(kind==='acp'?'A':'P')+v[i]+' '+(p?p.textContent:'')])}return out}
+function selectEnv(n,quiet){if(!/^\d+$/.test(String(n)))return;var row=document.getElementById('polenv-'+n);if(!row||!row.closest('#pol-envtbl'))return;
+if(eq)eq.value='';if(et)et.value='all';if(en)en.setAttribute('aria-pressed','false');
+if(envT){envT.refresh();if(row.hidden){envT.all=true;envT.refresh()}}
+qa('#pol-envtbl tr.sel').forEach(function(r){r.classList.remove('sel')});row.classList.add('sel');
+if(envSel)envSel.value=String(n);
+if(panel){var c=row.cells,grp=ct(c[3]);panel.textContent='';panel.appendChild(el('h4',ct(c[0])));
+var ul=el('ul');ul.appendChild(el('li','Type: '+ct(c[1])+'. Managed: '+ct(c[2])+(grp?'. Environment group: '+grp:'')+'.'));
+ul.appendChild(el('li','Status: '+ct(c[6])+'.'));
+var li=el('li','Data policies that apply: '),dp=names(row,'data-dp','pol'),i;
+if(!dp.length)li.appendChild(document.createTextNode('none'));
+for(i=0;i<dp.length;i++){if(i)li.appendChild(document.createTextNode('; '));li.appendChild(lnk('#'+dp[i][0],dp[i][1]))}
+ul.appendChild(li);
+var li2=el('li','Advanced connector policy: '),ap=names(row,'data-acp','acp');
+if(!ap.length)li2.appendChild(document.createTextNode('none'));
+for(i=0;i<ap.length;i++)li2.appendChild(lnk('#'+ap[i][0],ap[i][1]));
+ul.appendChild(li2);
+var set=row.getAttribute('data-set');if(/^\d+$/.test(set||'')){var li3=el('li','Combined effect: ');li3.appendChild(lnk('#pset-'+set,'policy set '+set));ul.appendChild(li3)}
+panel.appendChild(ul);panel.hidden=false;if(/^\d+$/.test(set||''))showSet(set)}
+say('Showing the policies for '+ct(row.cells[0]));
+if(!quiet){row.scrollIntoView({block:'center'});if(panel)panel.focus({preventScroll:true})}}
+if(envSel)envSel.addEventListener('change',function(){if(envSel.value)selectEnv(envSel.value,false)});
+if(eq)eq.addEventListener('input',function(){if(envT)envT.refresh()});
+if(et)et.addEventListener('change',function(){if(envT)envT.refresh()});
+if(en)en.addEventListener('click',function(){en.setAttribute('aria-pressed',en.getAttribute('aria-pressed')==='true'?'false':'true');if(envT)envT.refresh()});
+/* matrix */
+var mq=document.getElementById('pol-mq');
+var mtx=makeTable('pol-mtx',function(r){var s=mq?mq.value.toLowerCase().trim():'';return !s||lower(r,2).indexOf(s)>=0},'pol-mcount','pol-mshow','environments');
+if(mq)mq.addEventListener('input',function(){if(mtx)mtx.refresh()});
+/* connectors */
+var cq=document.getElementById('pol-cq'),ccls=document.getElementById('pol-ccls'),cpol=document.getElementById('pol-cpol'),cdiff=document.getElementById('pol-cdiff'),cmpd=document.getElementById('pol-cmpdiff');
+var ctbl=document.getElementById('pol-ctbl'),ccols={};
+if(ctbl)qa('th.pc',ctbl).forEach(function(th){ccols[th.getAttribute('data-col')]=th.cellIndex});
+function cmpSel(){var out=[],i,v;for(i=1;i<=3;i++){v=val('pol-cmp'+i);if(v&&out.indexOf(v)<0&&ccols[v]!==undefined)out.push(v)}return out}
+var cT=makeTable('pol-ctbl',function(r){var s=cq?cq.value.toLowerCase().trim():'';if(s&&lower(r,3).indexOf(s)<0)return false;
+if(cdiff&&cdiff.checked&&r.getAttribute('data-d')!=='1')return false;
+var cl=ccls?ccls.value:'all';if(cl!=='all'&&!r.getElementsByClassName(cl).length)return false;
+var pl=cpol?cpol.value:'';if(pl){var i=ccols[pl];if(i===undefined||!r.cells[i]||r.cells[i].textContent==='')return false}
+var sel=cmpSel();if(sel.length>1&&cmpd&&cmpd.checked){var first=null,same=true;sel.forEach(function(l){var c=r.cells[ccols[l]],v=c?c.className.replace(/\boff\b/,'').trim():'';if(first===null)first=v;else if(v!==first)same=false});if(same)return false}
+return true},'pol-ccount','pol-cshow','connectors');
+function applyCompare(){if(!ctbl)return;var sel=cmpSel(),on=sel.length>0,rows=ctbl.tBodies[0].rows;
+qa('th.pc',ctbl).forEach(function(th){var off=on&&sel.indexOf(th.getAttribute('data-col'))<0;if(th._off===off)return;th._off=off;th.classList.toggle('off',off);var i=th.cellIndex,k;for(k=0;k<rows.length;k++){if(rows[k].cells[i])rows[k].cells[i].classList.toggle('off',off)}});
+if(cT)cT.refresh();if(on)say('Comparing '+sel.join(', '))}
+[cq].forEach(function(e){if(e)e.addEventListener('input',function(){if(cT)cT.refresh()})});
+[ccls,cpol,cdiff].forEach(function(e){if(e)e.addEventListener('change',function(){if(cT)cT.refresh()})});
+['pol-cmp1','pol-cmp2','pol-cmp3'].forEach(function(id){var e=document.getElementById(id);if(e)e.addEventListener('change',applyCompare)});
+if(cmpd)cmpd.addEventListener('change',function(){if(cT)cT.refresh()});
+/* CSV of the table as it is shown, built in the page: formulas are neutralized the same way as the CSV files */
+function cc(v){if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}
+function csvOf(t){var hr=t.tHead.rows[0],cols=[],i,k,out=[],rows=t.tBodies[0].rows;
+for(i=0;i<hr.cells.length;i++){if(!hr.cells[i].classList.contains('off'))cols.push(i)}
+out.push(cols.map(function(i){return cc(ct(hr.cells[i]))}).join(','));
+for(k=0;k<rows.length;k++){var r=rows[k];if(r.hidden&&!r.classList.contains('plim'))continue;
+out.push(cols.map(function(i){var c=r.cells[i],v=c?ct(c):'';if(c&&/^(c|m)[a-z0-9]$/.test(c.className.replace(/\s*off\s*/,'')))v=v.replace(/^[^A-Za-z0-9]+/,'');return cc(v)}).join(','))}
+return out.join('\r\n')}
+/* the button says what happened for 1.6 seconds (its width is kept, so nothing shifts), and the status line announces it */
+function flash(b,t){if(!b)return;if(b._r){clearTimeout(b._r)}else{b._o=b.textContent;var w=b.getBoundingClientRect().width;if(w)b.style.minWidth=w+'px'}b.textContent=t;b._r=setTimeout(function(){b.textContent=b._o;b.style.minWidth='';b._r=0},1600)}
+function fallback(text,b){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);say(ok?'CSV copied to the clipboard':'Copy was not possible. Use Download CSV.');flash(b,ok?'Copied':'Copy failed - use Download CSV')}
+function copyText(text,b){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){say('CSV copied to the clipboard');flash(b,'Copied')},function(){fallback(text,b)})}else fallback(text,b)}
+function download(name,text,b){try{var bl=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),u=URL.createObjectURL(bl),a=document.createElement('a');a.setAttribute('href',u);a.setAttribute('download',name);a.hidden=true;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(u)},3000);say('Downloaded '+name);flash(b,'Downloaded')}catch(x){say('Download is not possible here. Use Copy CSV.');flash(b,'Download failed - use Copy CSV')}}
+qa('button[data-csv]').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.getAttribute('data-csv'));if(!t||!t.tHead)return;var text=csvOf(t);if(b.getAttribute('data-act')==='download')download(b.getAttribute('data-file')||'table.csv',text,b);else copyText(text,b)})});
+/* deep links: #polenv-N, #pol-N, #acp-N and #pset-N, matched against the numbers this page wrote, never used as a selector */
+function onHash(first){var h=location.hash.slice(1),m=/^polenv-(\d+)$/.exec(h);
+if(m){selectEnv(m[1],true);var r=document.getElementById(h);if(r)setTimeout(function(){r.scrollIntoView({block:'center'})},0);return}
+m=/^(pol|acp|pset)-(\d+)$/.exec(h);if(!m)return;var d=document.getElementById(h);
+if(m[1]==='pset')showSet(m[2]);if(d&&d.tagName==='DETAILS'){d.hidden=false;d.open=true;sync(d)}}
+window.addEventListener('hashchange',function(){onHash(false)});
+/* start: the cards open without JavaScript; with it only the one that was asked for stays open */
+var target=location.hash.slice(1);
+cards.concat(sets).forEach(function(d){if(d.id!==target){d.open=false;sync(d)}});
+tbls.forEach(function(o){o.refresh()});filterCards();
+onHash(true);
+var was=[];
+window.addEventListener('beforeprint',function(){was=tbls.map(function(o){return o.all});if(document.body&&document.body.getAttribute('data-print')==='page')tbls.forEach(function(o){o.all=true;o.refresh()})});
+window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all=was[i];o.refresh()})});
+})();</script></body></html>

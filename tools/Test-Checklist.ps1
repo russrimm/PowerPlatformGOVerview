@@ -13,13 +13,27 @@
       4. every check ID the review script reports exists in the checklist.
     It exits with code 1 when anything is wrong. Run it with the other checks in CONTRIBUTING.md, and it runs in CI.
 
+    Checks 4 and 5 keep the documentation honest: every ID the review script reports is a checklist item, and so is every
+    ID in the check reference (docs\check-reference.csv, one row per entry in docs\checks.md), so a mistyped ID in a new
+    entry fails here instead of reaching the README tables.
+
+.PARAMETER ScriptPath
+    The review script. Default Invoke-PPCSReview.ps1 in the repository root.
+
+.PARAMETER ChecklistPath
+    The checklist CSV. Default PPCS-Checklist.csv in the repository root.
+
+.PARAMETER CheckReferencePath
+    The check reference CSV. Default docs\check-reference.csv.
+
 .EXAMPLE
     .\tools\Test-Checklist.ps1
 #>
 [CmdletBinding()]
 param(
     [string]$ScriptPath,
-    [string]$ChecklistPath
+    [string]$ChecklistPath,
+    [string]$CheckReferencePath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +42,7 @@ $toolsDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyIn
 $repoRoot = Split-Path -Parent $toolsDir
 if (-not $ScriptPath) { $ScriptPath = Join-Path $repoRoot 'Invoke-PPCSReview.ps1' }
 if (-not $ChecklistPath) { $ChecklistPath = Join-Path $repoRoot 'PPCS-Checklist.csv' }
+if (-not $CheckReferencePath) { $CheckReferencePath = Join-Path $repoRoot 'docs\check-reference.csv' }
 
 $problems = New-Object System.Collections.Generic.List[string]
 
@@ -106,10 +121,25 @@ foreach ($id in ($scriptIds.Keys | Sort-Object { [version]($_ + '.0') })) {
     if (-not $known.ContainsKey($id)) { $problems.Add("Line $($scriptIds[$id]): the script reports check ID $id, which is not in the checklist.") }
 }
 
-"Checked $($committed.Count) checklist items against the framework document and $($scriptIds.Count) script check IDs."
+# Every check in the check reference must be a checklist item too (a mistyped ID in a new entry would otherwise reach the README tables).
+$referenceRows = 0
+if (Test-Path -LiteralPath $CheckReferencePath) {
+    foreach ($r in @(Import-Csv -LiteralPath $CheckReferencePath -Encoding UTF8)) {
+        $referenceRows++
+        if (-not $known.ContainsKey([string]$r.Id)) { $problems.Add("$(Split-Path -Leaf $CheckReferencePath) lists check $($r.Id) ($($r.Check)), which is not a checklist item.") }
+    }
+}
+else { $problems.Add("The check reference was not found ($CheckReferencePath).") }
+
+"Checked $($committed.Count) checklist items against the framework document, $($scriptIds.Count) script check IDs and $referenceRows check reference rows."
 if ($problems.Count) {
     $problems | ForEach-Object { Write-Warning $_ }
-    Write-Warning 'To rebuild the checklist from the framework document, run .\tools\Export-Checklist.ps1 and commit PPCS-Checklist.csv.'
+    if (@($problems | Where-Object { $_ -notlike '*check reference*' -and $_ -notlike '*check-reference*' }).Count -gt 0) {
+        Write-Warning 'To rebuild the checklist from the framework document, run .\tools\Export-Checklist.ps1 and commit PPCS-Checklist.csv.'
+    }
+    if (@($problems | Where-Object { $_ -like '*check reference*' -or $_ -like '*check-reference*' }).Count -gt 0) {
+        Write-Warning 'Correct the check ID in docs\check-reference.csv and in its entry in docs\checks.md, then run .\tools\Export-CheckTable.ps1.'
+    }
     exit 1
 }
 'The checklist is present, current and complete.'

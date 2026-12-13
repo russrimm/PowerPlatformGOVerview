@@ -1,0 +1,8 @@
+﻿"Agent","Environment","ViewerUsers","ViewerGroups","Owner","OwnerId"
+"HR Policy Assistant","Contoso Production","1","1","Luis Herrera","a1111111-1111-4111-8111-000000000007"
+"IT Helpdesk Agent","Contoso Production","2","2","Marcus Webb","a1111111-1111-4111-8111-000000000002"
+"Policy Document Search","Contoso Production","5","2","Jane Doe","a1111111-1111-4111-8111-000000000001"
+"Contract Q&A Assistant","Contoso Production","8","2","Sofia Rossi","a1111111-1111-4111-8111-000000000008"
+"Field Safety Advisor","Field Operations Prod","4","1","Kenji Watanabe","a1111111-1111-4111-8111-000000000009"
+"Meter Reading Support","Customer Care Prod","5","2","Amara Okoye","a1111111-1111-4111-8111-000000000010"
+"CoE Governance Assistant","Center of Excellence","0","0","Marcus Webb","a1111111-1111-4111-8111-000000000002"

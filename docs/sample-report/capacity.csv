@@ -1,0 +1,8 @@
+﻿"Kind","CapacityType","Capacity","Source","Units","Total","Used","PercentUsed","Over","TotalGB","UsedGB","OverGB","ServiceStatus","State","NextLifecycle","Note"
+"Capacity type","Database","Dataverse database","","MB","1024000","1273856","124.4","249856","1000","1244","244","NotAvailable","Needs action","","Above its entitlement and not reported as covered."
+"Capacity type","File","Dataverse file","","MB","4096000","2498560","61","0","4000","2440","0","Available","OK","","Below 85 percent of its entitlement."
+"Capacity type","Log","Dataverse log","","MB","102400","38912","38","0","100","38","0","Available","OK","","Below 85 percent of its entitlement."
+"Capacity type","TrialDatabase","Trial database","","MB","0","2048","","","0","2","","Available","No rule","","No entitlement was returned for this type, so no percentage can be worked out."
+"Entitlement source","Database","Dataverse database","Base","MB","40960","","","","40","","","","","","Part of the total of this capacity type; the date is when the latest of the licenses behind it ends or changes state."
+"Entitlement source","Database","Dataverse database","Incremental","MB","880640","","","","860","","","","","2027-03-01","Part of the total of this capacity type; the date is when the latest of the licenses behind it ends or changes state."
+"Entitlement source","Database","Dataverse database","Add-on","MB","102400","","","","100","","","","","2027-06-30","Part of the total of this capacity type; the date is when the latest of the licenses behind it ends or changes state."

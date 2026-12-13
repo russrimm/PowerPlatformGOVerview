@@ -2,145 +2,893 @@
 
 All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
-## Unreleased
+## 2.3.0 - unreleased
+
+The headlines of this release. The sections below list every change; select **Details** under an entry for its full text.
+
+- **Report redesign.** `report.html`, `executive-overview.html` and `drift-report.html` share one design system (readable type, status chips that show a glyph and the word, plain table headers), and the pages sit under five navigation groups: Brief, Plan, Explore, Evidence and Method. The Summary answers first: the verdict in one sentence, what to fix and who does it, a door for each role, the dates that matter and the decisions that are yours.
+- **New pages and data files.** Estate (`makers.csv`, `asset-register.csv`, `connector-usage.csv`), People and access (`privileged-access.csv`) and Spend and capacity (`capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv`), plus `important-dates.csv` and `decisions.csv` from the Summary, and more on the Agents and Environments pages (how each agent is built and shared; who made each environment and how it is kept). They are informational: no finding, score or exit code changes.
+- **Console.** A banner, a three-step sign-in, one line per step, a RESULT and a FILES block, errors that say what to do (`ERROR`, `Try`, `Details`), `-Profile Quick|Standard|Deep`, `-Quiet` and `-Force`, progress lines for long steps and the Not verified findings grouped by cause, with what to do first.
+- **Pipelines and large tenants.** `-FailOn` exit codes with error annotations, `-ApiTimeoutSec`, scan limits that cannot be missed, and every environment scanned by default.
+- **Documentation.** A README that is a front door, the check reference moved to `docs/checks.md`, new troubleshooting, after-the-run, reading-guide and glossary pages (the glossary is generated from the script), a sample report from a made-up tenant, and issue and pull request templates.
+
+Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
 
-- **Progress lines for the long per-environment steps.** The environment settings, Managed Environment settings, Copilot credit controls, flow run, app sharing and all eleven Dataverse steps (Dataverse, environment security settings, access review, teams, business units and column security, agent author roles, application users, service endpoints and variables, agent topics and knowledge, agent access control, flow definitions) read one environment or resource after another and printed nothing between `Checking: <step>` and the next step, which in a large tenant is minutes of silence; only the Advisor, throttling, Copilot Credit report and Office steps had progress. Each of these loops now prints `Dataverse teams: 6 of 10 environment(s) done, 1m 05s elapsed...` whenever 15 seconds have passed since the step started or since its last line (a fast step stays quiet), and an inventory query with more than one page prints `Inventory: apps: 2000 row(s) read so far, 12 s elapsed...` after each page. The lines hold counts and time only, never an environment name, an address or a token, and they are information messages like the existing ones. Findings, scores, files and the calls the script makes are unchanged. `tools/Test-StepProgress.ps1` tests the helpers, finds every per-environment loop in the script's syntax tree so a new one written without progress is caught, runs the real steps against empty answers and checks the lines, the quiet default and that nothing sensitive is printed, on both PowerShell editions, and runs in CI.
-- **`-FailOn` and exit codes for scheduled runs and pipelines.** The script ended with exit code 0 whatever it found, so a pipeline step could not tell a clean tenant from one with Critical gaps, and nothing documented the exit code. `-FailOn None|Critical|High|Medium|Low` (default `None`, which changes nothing) sets it: **2** when the run found at least one open gap (a Fail or Warning that is not an accepted risk) at that severity or higher (`High` also counts Critical), **3** when it found none but could not rate the tenant (fewer than 10 scored checks, so "no gaps" would mean nothing; 2 wins over 3), **0** otherwise, and 1 stays PowerShell's result for an unhandled error. Not verified findings never fail the gate on their own. Every report and data file is written before the script exits; the console prints one line (`Gate (-FailOn High): FAILED. 3 open gap(s) at High or higher (1 Critical, 2 High). Exit code 2.`), `run-summary.json` gains a `Gate` block (`FailOn`, `Enabled`, `Passed`, `ExitCode`, `OpenGaps`, the count per severity, `Reason`) and `Parameters.FailOn`, and the Run parameters table of the HTML and Word appendix shows the gate. An invalid level is refused before sign-in, like `-Format`. The README gains "Running in a pipeline" (the exit codes and how to read them). The sign-in is unchanged: service principals are still not supported, so an unattended run uses an `Az.Accounts` session or a token for a user. `tools/Test-RunGate.ps1` tests what counts at every level, the codes, the real exit code of a separate PowerShell process, the refusal of an invalid level and `run-summary.json`, on both editions, and runs in CI.
-- **Getting more coverage.** The run now ends with the Not verified findings grouped by what blocked them, the group that would add the most coverage first, with one thing to do for each (`Coverage:` lines in the console, **Appendix > Getting more coverage** in `report.html` and `report.docx`, and `CoverageGaps` in `run-summary.json`: `Rank`, `Service`, `Cause`, `Findings`, `CheckIds`, `WhatToDo`, an empty list when every check could be verified). A first-time run with a sign-in that lacks permissions used to leave the customer to read every Not verified finding one by one. The groups come only from what the run already learned: the status and message of the refused calls (in the finding, or in the API log when the finding only says it could not be read) and the existing hints, so a permission is named only when the service named it (different permissions are different groups), a check skipped with a switch is its own group that says which switch to leave out, and text from a response never reaches the summary except as a permission name. No new permission, call or sign-in, and no finding, score or existing column changes; `run-summary.json` gains one field. `tools/Test-CoverageGaps.ps1` tests the grouping, the console, both appendices and `run-summary.json`, with and without `-Redact`, on both PowerShell editions and runs in CI.
-- **Bounded API requests.** `-ApiTimeoutSec` sets the maximum wait for each API request and each page (default 300 seconds, positive integers only). Individual calls can override it internally with `Invoke-Api -TimeoutSec`. A timed-out request follows the existing logged failure and Not verified paths, so unrelated checks continue. This does not change retry rules or resubmit a Copilot Credit usage report whose submission timed out.
-- **A limit that cuts a scan short cannot be missed.** Each step with a scan limit now records what it covered, also when it covered everything. When a limit bites, the console says so at the start and at the end of the step (`Dataverse checks covered 10 of 84 environments (-MaxDataverseEnvironments 10). To scan all of them, run with -MaxDataverseEnvironments 0.`), every finding of the step carries `Showing 10 of 84 environments (-MaxDataverseEnvironments 10).` (in the HTML report under what the finding says and above its evidence, in the Word report under what the finding says), the HTML summary, the HTML and Word appendix (**Scan coverage**), the Word summary and the PowerPoint deck carry a Coverage notice, **Getting more coverage** lists the limit as a cause of its own (`Scan limit`, with the parameter and the value that scans everything) in the console, the HTML and Word appendix and `run-summary.json` (`CoverageGaps`), and `run-summary.json` gains a `Coverage` block with one record per step (`Key`, `Step`, `Unit`, `Scanned`, `Total`, `Cap`, `Parameter`, `Truncated`, `WhatToDo`) and `Drift.CoverageChanged`. A scan limit is a coverage gap and never changes the exit code of `-FailOn`; the console adds a line that the verdict covers only what was scanned. `findings.csv`, `findings.json` and the other files keep their columns. The drift report says when coverage changed between two runs (a first run that scanned 10 environments followed by one that scans all 84 would otherwise show the new findings as regressions), also for an earlier `run-summary.json` that has no `Coverage` block, by reading the limits it ran with. `tools/Test-EnvironmentCoverage.ps1` tests all of it on a made-up tenant of 60 environments (the order, the limits, three failing environments, the console, the reports, `-Redact`, the exit code and the drift note) on both PowerShell editions and runs in CI.
+- **The report prints in black on white, Ctrl+F finds text on every page, each finding copies as a link or as a plain-text ticket, and the keyboard, screen reader, forced-colors and high-contrast behavior is the same on every page.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Print, find in page, Copy as ticket, accessibility and a compact hero.** `report.html`, `executive-overview.html` and `drift-report.html` print in black on white with page margins, the page number in the margin, an identity line on every page (customer, short tenant ID, run, script version, Confidential), repeating table headers, and rows, cards and ledger lines that do not split. With JavaScript the header offers **Print this page** (the visible page with every row of its tables) and **Print everything** (every page in navigation order, each on its own sheet, the hero as the cover, the rows each page shows on screen and a note under a table that continues on screen); without JavaScript the browser's own Print prints everything. No table is wider than the sheet any more, so the browser no longer shrinks the whole report to fit one: the whole report now prints in text of 8.5 pt or larger, where it printed in type of about 6 pt (the sample report in `docs/sample-report`, which has 179 findings, is about 112 Letter or 108 A4 pages; it varies with the tenant). Inactive pages are hidden with `hidden="until-found"`, so Ctrl+F in Edge and Chrome searches every page and shows the page that holds a match (other browsers show one page at a time, as before). Every finding has **Copy link** and **Copy as ticket**, and the top fixes on the Summary have **Copy as ticket**: plain text with the ID, title, severity, status, area, why it matters, the action, owner, effort and a link, built in the browser from text already on the page and never sent anywhere. Every copy button says Copied (or Copy failed, with the text selected to copy by hand) and announces it. One 3 px focus ring serves everything focusable, filter chips are toggle buttons (`aria-pressed`), "Showing N of M" and a page change are announced, the current page is marked, the heading of a new page takes focus, `/` goes to the search box of the page and Esc clears it, and forced-colors and `prefers-contrast` are supported. The hero is a kicker, the customer name and one meta line, with the short tenant ID (the full ID is in its tooltip and in print). Nothing changes in the findings, scores, CSV columns or exit codes; `tools/Test-ReportPolish.ps1` tests it (PowerShell 7 and Node.js, in CI).
+
+  </details>
+
+- **A People and access page shows who can administer or change production, and the Agents and Environments pages show more: `privileged-access.csv`, new `agent-risk-register.csv` and `environment-profile.csv` columns at the end, and a `People` block in `run-summary.json`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A People and access page, and more on the Agents and Environments pages.** `report.html`, `report.docx` and `report.pptx` gain a **People and access** page, and `privileged-access.csv` lists who can administer or change production (directly, through a team, as a standing or PIM eligible Entra role, or as an application) from what the Entra and Dataverse checks already read, with no new call and Not read (never 0) for a source that was not read. The Agents page adds how each agent is built and shared, the Environments page splits Assets and Audit into columns, links to Data policies and findings, and adds creator, dates, key management and backups; `agent-risk-register.csv` and `environment-profile.csv` gain columns at the end, `run-summary.json` gains a `People` block, and `tools/Test-PeoplePage.ps1` tests it all (PowerShell 7, in CI).
+
+  </details>
+
+- **The Scorecard is one ranked list with a sort control, the executive overview and the drift report are documents with a verdict, a map of the three files and a print layout of their own, and no page scrolls sideways at 320 px.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A ranked Scorecard, two documents that print, and pages that fit a narrow screen.** The Scorecard is one list with a row for each of the 18 areas, lowest score first and an area with no score last: its place on the shared 0 to 100 scale, its score and band, how many checks fail, are partly met, pass, could not be verified or are context only (and how many are accepted risks), the biggest open gap (the first of Fix these first, linked to its finding) and the suggested owner, with the score of each section under the list. With JavaScript a **Sort by** control orders the rows by score, name or area order and announces the order; without it the rows read in rank order. The executive overview and the drift report open with the Summary's verdict band and a title block with the run date and a map of the three documents. The executive overview shows the dates and decisions strips of the Summary and lists its first ten fixes (`Showing 10 of 43 urgent or high-risk fixes; the full list is in the roadmap of the full report`); the drift report opens with its own verdict sentence (`Improving: 2 controls improved or were resolved since 2026-11-08, and none got worse.`) above a ledger of its seven numbers, which replaces the old tile grids. Both have a print layout of their own: the executive overview prints on one Letter page and one A4 page with up to six fixes and on two pages with up to ten (a longer list is cut to ten, and the dates and decisions it leaves out are counted: `Showing 2 of 5 dates`), and the drift report prints its first 15 rows of a long table with a line that says how many of how many (the sample report's drift report is 6 Letter pages, it was 13). An area with no score is a solid muted bar that says Not scored (the hatched pattern is gone), the findings filters, the Environments register and the Appendix tables no longer make the page scroll sideways at 320 px, and the small spacings of the stylesheet sit on the 4 px scale. Scores, findings, severities, finding IDs, CSV columns and exit codes are unchanged. `tools/Test-InsightPages.ps1` tests it on PowerShell 7 and runs in CI.
+
+  </details>
+
+- **A Spend and capacity page shows whether the tenant is close to running out of capacity or credits, where credit use comes from and which license seats sit idle, with `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv` and `billing-policies.csv`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A Spend and capacity page.** A new Explore page, a Word section, two PowerPoint slides and `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv` and `billing-policies.csv` show whether the tenant is close to running out of capacity or credits, where credit consumption comes from and which license seats sit idle, in credits and capacity units only, with the basis of every number and Not read for anything refused, empty or malformed. It adds up what the checks already download and adds two optional reads (`directory/subscriptions` and the environments of each billing policy) that degrade to Not read. It adds no finding and changes no score; `tools/Test-SpendPage.ps1` tests it on PowerShell 7 in CI.
+
+  </details>
+- **The Summary answers first: the verdict in one sentence, what to fix and who does it, the dates that matter and the decisions that are yours, with every number saying what it is out of.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The Summary answers first.** The first page of `report.html` opens with one sentence that says how the tenant is doing (`Critical risk: 13 urgent fixes cannot wait, 3 of them are quick wins.`, or `Not rated:` with the reason when too few checks returned a result or the run is NOT RELIABLE or FAILED) beside the maturity scale and the change since the last run, then three columns (how are we doing, what do I do, who does it), a door for each reader's question, **Dates that matter** (Microsoft's dated changes for unmanaged developer environments, Dataverse for Teams and the data export preview, each with its Microsoft Learn page and the day it was checked, counted from the run date, with how many of your environments each one hits and the expiry of each accepted risk), **Decisions for you** (about 35 optional settings the review already reads, as adopted, not adopted, to review or not read; information only, never in the score or the fix lists), a ledger of key numbers that says what each number is out of (published agents, the capacity type with used and total, Advisor apps out of the apps in managed environments; state words come from rate-aware rules and Managed Environments carries none) and folded What is working, What we could not see and Scope and confidence. The executive overview, the Word report and the deck use the same verdict, trust note (the run outcome replaces the old Provisional wording), dates, decisions and numbers; Word gains Dates that matter and Decisions for you sections, the deck two slides, and the Appendix of the HTML and Word reports **Terms and numbers** (every number and about 45 terms in plain words). New files: `important-dates.csv` and `decisions.csv`. `run-summary.json` keeps every KPI key and adds `Agents (published)`, `Agents (not published)`, `Unauthenticated agents (published)`, `Agents shared with entire tenant (published)`, `Agents using maker credentials (by agent ID)`, `Highest capacity use: type`, `used`, `total`, `unit` and `over entitlement`, `Unused apps (distinct, Advisor 60d)`, `Sites without traffic (distinct, 30d)` and `Apps in managed environments`. Scores, findings, severities, finding IDs, the exit code and every earlier column are unchanged. `tools/Test-SummaryBrief.ps1` tests it on PowerShell 7 and runs in CI.
+
+  </details>
+- **An Estate page shows what you have, who builds it and what it connects to, with `makers.csv`, `asset-register.csv` and `connector-usage.csv`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **An Estate page: what you have, who builds it and what it connects to.** The page, a Word section and a slide count the apps, flows, agents and Power Pages sites the run already read, their makers and the connectors they use, and `makers.csv`, `asset-register.csv` (every asset) and `connector-usage.csv` hold the full lists. It adds one `Makers` KPI (distinct owners of an asset) and no finding, score or call (the connector catalog read now also asks for the release stage, in the same call), and anything the inventory or the owner lookup did not return says Not read, never 0. `tools/Test-EstatePage.ps1` checks it, including a 5,000-asset tenant and a streamed 100,000-row CSV file, on PowerShell 7 in CI.
+
+  </details>
+
+- **The console reads like one voice: a banner, a three-step sign-in, one line per step, and a RESULT and a FILES block.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A console that reads like one voice.** The run opens with a banner and a three-step sign-in block that ends with `Signed in as ...` and the tenant, prints one `[n/N] <step> ... <findings>, <not verified>, <time>` line per step (with the counts and causes of any failed call), and ends with a RESULT block (OK, INCOMPLETE, FAILED or NOT RELIABLE, the three most urgent gaps, what could not be verified and what to do) and a FILES block with relative names, `report.html` first. Lines hold counts and time only, never a name, an address or a token, and one vocabulary (Not verified, never Unavailable). The script has one console layer (`Write-UiLine` and its helpers), plain lines in a log or CI (also for warnings) and never a question there, and `-Quiet` for only warnings, errors, the sign-in steps and the result. Findings, scores, files and exit codes are unchanged.
+
+  </details>
+- **A refused or empty inventory now explains the role, PIM and tenant problem and asks before going on, and a run with no usable data says NOT RELIABLE or FAILED instead of showing a plausible score.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Fail fast on bad access.** An inventory that is refused (HTTP 401 or 403) or empty prints the role, PIM and wrong-tenant guidance (a rejected token and a missing role get different advice), asks `Continue anyway? [y/N]` at a terminal and goes on in a pipeline, and the result says NOT RELIABLE; an empty inventory is a Provisional reason of its own (no score changes). A run in which most calls failed says FAILED with the check-your-connection advice and no score. `run-summary.json` gains `Outcome` (`Class`, `Reasons`), `Parameters.Profile` and `Gate.Findings`.
+
+  </details>
+- **Sign-in, parameter and path mistakes print the cause and what to do (`ERROR`, `Try`, `Details`), and a stopped run keeps what it found in a `partial` folder.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Friendly errors and a safe stop.** A failed or declined sign-in, a bad `-TenantId`, `-ClientId`, token or path now prints `ERROR`, `Try` and `Details` instead of a stack and exits with 1 as before (the stack of an unexpected error goes to `PPCS-error.log`). After Ctrl+C or an error that stops a run with findings, `partial\` keeps `api-log.csv`, `findings-partial.json` and `INCOMPLETE.txt` (redacted with `-Redact`, nothing when the redaction cannot be prepared).
+
+  </details>
+- **`-Profile Quick|Standard|Deep`, `-Quiet` and `-Force` give a quick first look, a short log for pipelines and a guard against reusing an output folder by mistake.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-Profile Quick|Standard|Deep`, `-Quiet` and `-Force`.** `Quick` skips the Dataverse, deep scan, usage and hand-off steps and writes HTML only (a parameter you give always wins), `Deep` adds `-UseAdminModules` and `-EvidenceRowLimit 2000`. A non-empty `-OutputPath` is refused (`The output folder already contains N files ...`) unless `-Force` is given.
+
+  </details>
+- **A failed `-FailOn` gate now names the five most urgent gaps and writes GitHub Actions and Azure DevOps error annotations.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Pipeline output.** The gate line is followed by the five most urgent gaps, with `::error` (GitHub Actions) or `##vso[task.logissue]` (Azure DevOps) lines when those run the script. `tools/Test-ConsoleExperience.ps1` runs the real script against a mocked network and checks all of the above on PowerShell 7 in CI.
+
+  </details>
+- **Long per-environment steps print a progress line every 15 seconds, so a large tenant no longer looks hung.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Progress lines for the long per-environment steps.** The environment settings, Managed Environment settings, Copilot credit controls, flow run, app sharing and all eleven Dataverse steps (Dataverse, environment security settings, access review, teams, business units and column security, agent author roles, application users, service endpoints and variables, agent topics and knowledge, agent access control, flow definitions) read one environment or resource after another and printed nothing between `Checking: <step>` and the next step, which in a large tenant is minutes of silence; only the Advisor, throttling, Copilot Credit report and Office steps had progress. Each of these loops now prints `Dataverse teams: 6 of 10 environment(s) done, 1m 05s elapsed...` whenever 15 seconds have passed since the step started or since its last line (a fast step stays quiet), and an inventory query with more than one page prints `Inventory: apps: 2000 row(s) read so far, 12 s elapsed...` after each page. The lines hold counts and time only, never an environment name, an address or a token, and they are information messages like the existing ones. Findings, scores, files and the calls the script makes are unchanged. `tools/Test-StepProgress.ps1` tests the helpers, finds every per-environment loop in the script's syntax tree so a new one written without progress is caught, runs the real steps against empty answers and checks the lines, the quiet default and that nothing sensitive is printed, on both PowerShell editions, and runs in CI.
+
+  </details>
+- **`-FailOn` sets the exit code for pipelines: 2 for an open gap at that level, 3 when the tenant could not be rated, 0 otherwise.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-FailOn` and exit codes for scheduled runs and pipelines.** The script ended with exit code 0 whatever it found, so a pipeline step could not tell a clean tenant from one with Critical gaps, and nothing documented the exit code. `-FailOn None|Critical|High|Medium|Low` (default `None`, which changes nothing) sets it: **2** when the run found at least one open gap (a Fail or Warning that is not an accepted risk) at that severity or higher (`High` also counts Critical), **3** when it found none but could not rate the tenant (fewer than 10 scored checks, so "no gaps" would mean nothing; 2 wins over 3), **0** otherwise, and 1 stays PowerShell's result for an unhandled error. Not verified findings never fail the gate on their own. Every report and data file is written before the script exits; the console prints one line (`Gate (-FailOn High): FAILED. 3 open gap(s) at High or higher (1 Critical, 2 High). Exit code 2.`), `run-summary.json` gains a `Gate` block (`FailOn`, `Enabled`, `Passed`, `ExitCode`, `OpenGaps`, the count per severity, `Reason`) and `Parameters.FailOn`, and the Run parameters table of the HTML and Word appendix shows the gate. An invalid level is refused before sign-in, like `-Format`. The README gains "Running in a pipeline" (the exit codes and how to read them). The sign-in is unchanged: service principals are still not supported, so an unattended run uses an `Az.Accounts` session or a token for a user. `tools/Test-RunGate.ps1` tests what counts at every level, the codes, the real exit code of a separate PowerShell process, the refusal of an invalid level and `run-summary.json`, on both editions, and runs in CI.
+
+  </details>
+- **The run ends with the Not verified findings grouped by cause, the group that adds the most coverage first, with one action each.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Getting more coverage.** The run now ends with the Not verified findings grouped by what blocked them, the group that would add the most coverage first, with one thing to do for each (the Not verified list in the console result, **Appendix > Getting more coverage** in `report.html` and `report.docx`, and `CoverageGaps` in `run-summary.json`: `Rank`, `Service`, `Cause`, `Findings`, `CheckIds`, `WhatToDo`, an empty list when every check could be verified). A first-time run with a sign-in that lacks permissions used to leave the customer to read every Not verified finding one by one. The groups come only from what the run already learned: the status and message of the refused calls (in the finding, or in the API log when the finding only says it could not be read) and the existing hints, so a permission is named only when the service named it (different permissions are different groups), a check skipped with a switch is its own group that says which switch to leave out, and text from a response never reaches the summary except as a permission name. No new permission, call or sign-in, and no finding, score or existing column changes; `run-summary.json` gains one field. `tools/Test-CoverageGaps.ps1` tests the grouping, the console, both appendices and `run-summary.json`, with and without `-Redact`, on both PowerShell editions and runs in CI.
+
+  </details>
+- **`-ApiTimeoutSec` bounds each API request (default 300 seconds), so a stalled call fails that check instead of holding up the run.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Bounded API requests.** `-ApiTimeoutSec` sets the maximum wait for each API request and each page (default 300 seconds, positive integers only). Individual calls can override it internally with `Invoke-Api -TimeoutSec`. A timed-out request follows the existing logged failure and Not verified paths, so unrelated checks continue. This does not change retry rules or resubmit a Copilot Credit usage report whose submission timed out.
+
+  </details>
+- **A scan limit that cuts a step short is shown on the console, on every affected finding, in the reports and in `run-summary.json`, and never changes an exit code.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A limit that cuts a scan short cannot be missed.** Each step with a scan limit now records what it covered, also when it covered everything. When a limit bites, the console says so at the start and at the end of the step (`Dataverse checks covered 10 of 84 environments (-MaxDataverseEnvironments 10). To scan all of them, run with -MaxDataverseEnvironments 0.`), every finding of the step carries `Showing 10 of 84 environments (-MaxDataverseEnvironments 10).` (in the HTML report under what the finding says and above its evidence, in the Word report under what the finding says), the HTML summary, the HTML and Word appendix (**Scan coverage**), the Word summary and the PowerPoint deck carry a Coverage notice, **Getting more coverage** lists the limit as a cause of its own (`Scan limit`, with the parameter and the value that scans everything) in the console, the HTML and Word appendix and `run-summary.json` (`CoverageGaps`), and `run-summary.json` gains a `Coverage` block with one record per step (`Key`, `Step`, `Unit`, `Scanned`, `Total`, `Cap`, `Parameter`, `Truncated`, `WhatToDo`) and `Drift.CoverageChanged`. A scan limit is a coverage gap and never changes the exit code of `-FailOn`; the console adds a line that the verdict covers only what was scanned. `findings.csv`, `findings.json` and the other files keep their columns. The drift report says when coverage changed between two runs (a first run that scanned 10 environments followed by one that scans all 84 would otherwise show the new findings as regressions), also for an earlier `run-summary.json` that has no `Coverage` block, by reading the limits it ran with. `tools/Test-EnvironmentCoverage.ps1` tests all of it on a made-up tenant of 60 environments (the order, the limits, three failing environments, the console, the reports, `-Redact`, the exit code and the drift note) on both PowerShell editions and runs in CI.
+
+  </details>
+- **Four new documentation pages: troubleshooting, after the run, a reading guide by role and a glossary.**
+
+  <details>
+  <summary>Details</summary>
+
+  `docs/troubleshooting.md` opens with a decision tree for the first-run failures (no internet or a proxy, `AADSTS90002`, `AADSTS50020`, `AADSTS53003`, `AADSTS65001`, a 403 with PIM not activated, an empty inventory, Not verified findings, throttling, Ctrl+C, an output folder that is not empty and Windows PowerShell 5.1) and keeps a table with one row per symptom. `docs/after-the-run.md` says what to do with the results, in order: open `report.html`, read the Summary, hand the fixes to owners with `owner-outreach.csv` and the work item files, accept a risk, track drift, share safely with `-Redact` and run in a pipeline. `docs/reading-guide.md` names the pages and files that answer the questions of each role (leadership, security, platform admin and Center of Excellence, compliance and audit, FinOps and licensing, service desk, architect). `docs/glossary.md` has one line per term, reusing the wording of the README. `docs/security.md` opens with a one-screen "Is it safe to run this?" box.
+
+  </details>
+- **`tools/Invoke-AllChecks.ps1` runs every check listed in CONTRIBUTING.md with one command.**
+
+  <details>
+  <summary>Details</summary>
+
+  It needs PowerShell 7. It parses `Invoke-PPCSReview.ps1` on PowerShell 7 and Windows PowerShell 5.1 and every script in `tools/`, runs the lint, `tools/Export-CheckTable.ps1 -Check` and every `tools/Test-*.ps1`, prints one summary table and exits with 1 when anything fails. `-Quick` runs only the documentation checks (a few seconds), `-Only` selects tests by name, `-SkipLint` leaves out the lint and `-WindowsPowerShell` also runs every test on Windows PowerShell 5.1.
+
+  </details>
+- **`tools/New-SampleReport.ps1` writes a sample report for a made-up tenant, Contoso Energy, in which every page and file has data.**
+
+  <details>
+  <summary>Details</summary>
+
+  It needs PowerShell 7, no tenant and no network. It loads `Invoke-PPCSReview.ps1` the way the tests do, fixes the clock (2026-12-14 for the latest run, 30 days between runs, after the day the dates on the Summary were checked), fills the state of a run from made-up data and calls `Write-Report`, so every page and file is written by the same code as in a real run. The findings use the IDs and titles of `docs/check-reference.csv`. The Estate page reads a made-up inventory (about 650 apps, flows, agents and Power Pages sites with owners, dates, sharing and connectors, and an owner lookup that includes a guest, a service account, a disabled and a deleted account), the Spend and capacity page reads what the script's own collection steps (`Test-Capacity`, `Test-CreditControls`, `Get-CopilotCreditReport`, `Test-CopilotLicense` and `Test-CopilotSpendingPolicy`) make of made-up answers from a mock network, and People and access reads the rows that the Entra and Dataverse checks hand over. Nothing is random (a seeded generator), so two runs on the same computer give the same files, `-Redact` checks the redaction against every page, and the tool fails when a file holds a path of the computer that generated it. It runs in one to two minutes. `docs/sample-report/README.md` describes it.
+
+  </details>
+- **Issue forms for a first-run problem and for a bug, and a pull request template that asks how the change was tested.**
+
+  <details>
+  <summary>Details</summary>
+
+  The first-run form asks for the script version, the PowerShell edition and operating system, the `ERROR`, `Try` and `Details` lines or the block from `RESULT` to the end of the console (it holds the Not verified groups), whether `-Redact` was used and a redacted `api-log.csv`. The pull request template asks which `tools/Test-*.ps1` were run on which edition and for an `api-log.csv` made with `-Redact`.
+
+  </details>
+- **`docs/glossary.md` holds every term of the report's glossary, and a second test keeps the README's list of files true to the script.**
+
+  <details>
+  <summary>Details</summary>
+
+  The terms of `$GlossaryPair` in `Invoke-PPCSReview.ps1` (the table behind **Appendix > Terms and numbers**) appear in `docs/glossary.md` word for word. `tools/Export-CheckTable.ps1` generates that block, and `Export-CheckTable.ps1 -Check` fails when it is out of date, so a term added to the script cannot be missing from the documentation (`-ScriptPath` and `-GlossaryPath` point the tool at other copies). `tools/Test-ReadmeFiles.ps1` reads `Get-ReportFileRow` and the `Get-*FileRow` function of each page, and fails when the README does not name a file the report lists or does not say what the file is for in the same words; it also fails when one of those functions is renamed, so it cannot pass by checking nothing. Both run in CI and in `tools/Invoke-AllChecks.ps1 -Quick` on PowerShell 7, and both also run on Windows PowerShell 5.1.
+
+  </details>
 
 ### Changed
 
-- **Faster report and evidence writing.** Writing the evidence CSV files and drawing the report tables converted every cell through four small functions, which dominated the time to write a report for a large tenant, most of all on Windows PowerShell 5.1. Plain text and number cells now skip those functions, a table decides what each column is once instead of for every cell, and the evidence files are written in one pass instead of two. The files are unchanged: every evidence CSV, `findings.csv`, `report.html`, `executive-overview.html`, `run-summary.json`, `report.docx` and `report.pptx` of a made-up tenant were compared before and after on both editions (identical apart from time stamps). Writing the reports for 100 environments, 60 agents and 108 findings with 25 evidence rows each took 24.2 s before and 17.5 s after on PowerShell 7.7 (38.3 s before and 21.2 s after on Windows PowerShell 5.1), and the evidence CSV export alone is 7 to 18 times faster. `tools/Test-OutputFastPaths.ps1` compares the output with the original code cell by cell and fails when plain cells call the helpers again; it runs in CI on both editions.
+- **Behavior changes to read before you upgrade a scheduled run.**
+  - **Every environment is scanned.** `-MaxDataverseEnvironments` (was 10), `-MaxEnvironmentSettingsCalls` (was 200), `-MaxEntitlementEnvironments` (was 100) and `-MaxAppSharingEnvironments` (was 25) now default to `0`, which means no limit. A run on a large tenant takes longer; see "Scan limits and large tenants" in the README.
+  - **Parameters must be named.** `PositionalBinding` is off, so a value without its parameter name (`.\Invoke-PPCSReview.ps1 contoso.onmicrosoft.com`) is refused. Write `-TenantId contoso.onmicrosoft.com`.
+  - **Mistyped input is refused before sign-in.** `-TenantId` takes a domain or a tenant ID (not an e-mail address or a URL), `-ClientId` takes a GUID, every number is range-checked, and `-BaselinePath`, `-HistoryPath`, an explicit `-ChecklistPath` and the parent of `-OutputPath` must exist.
+  - **`-Format` is validated, and a comma list works with `-File`.** `-Format Html,Docx` works with `pwsh -File`, and a name that is not `All`, `Html`, `Docx` or `Pptx` is refused before sign-in.
+  - **A non-empty `-OutputPath` is refused** unless you add `-Force`.
+  - **The Power Apps admin module is opt-in.** Its sign-in fallback for the data policies needs `-UseAdminModules`, so an unattended run never waits for a window nobody can see.
+  - **A refused or empty inventory asks first.** At a terminal the script prints the role, PIM and wrong-tenant advice and asks `Continue anyway? [y/N]`; in a pipeline it goes on, and the result says NOT RELIABLE.
+  - **`-OpenReport` opens `report.html` only,** and a Heuristic confidence reads Pattern match in the HTML report (the CSV, JSON, Word and PowerPoint files still say Heuristic).
+  - **An unread capacity number is absent, not 0.** When no Database, File or Log type returns both a total and a use, `Highest Dataverse capacity use %` is not in `run-summary.json` (it was 0 and rated OK) and the Summary says Not read. A script that reads that key must handle its absence; a value that was read is unchanged.
+- **Parameters must be named, numbers are range-checked, and a mistyped tenant, path or format is refused before sign-in with a sentence.**
 
-- **All environments are scanned by default.** A report from a larger tenant said some checks returned only the first 10 environments. The Dataverse checks (auditing, administrators, teams, business units and column security, agent author roles, application users, service endpoints, environment variables and publishers, agent topics and knowledge, flow definitions, agent access control, environment security settings, transcript and guest access) ran on the first 10 environments (`-MaxDataverseEnvironments` defaulted to 10, Default, Production and Sandbox first) and noted it in one line among the limitations, while the numbers looked complete. `-MaxDataverseEnvironments`, `-MaxEnvironmentSettingsCalls` (was 200), `-MaxEntitlementEnvironments` (was 100) and `-MaxAppSharingEnvironments` (was 25) now default to `0`, which means no limit; a number still limits the scan as before, and `0` used to scan nothing, so no working command line changes meaning, and a tenant with fewer environments than the old limits behaves as before. A negative value is refused. The console says up front when more than 25 environments will be scanned, and the progress lines count all of them. Measured on a made-up tenant, the Dataverse steps make about 31 calls for each environment and the other per-environment steps about 2 more, one after the other, so a large tenant takes a while (the README, "Scan limits and large tenants", has the numbers and the guidance). When a limit is set, the settings, Managed Environment settings and credit entitlement steps now also pick the Default, Production and Sandbox environments first (they used an arbitrary order). The access review, the agent topic and knowledge scan and the flow definition scan no longer ask an environment again that the first Dataverse step could not open: their results and "not readable" counts are the same, but a 403 or a timeout now costs two calls instead of two for each step. `-FlowRunSampleLimit` and the per-environment item limits keep their defaults.
+  <details>
+  <summary>Details</summary>
 
-### Fixed Inventory trigger grouping and flow-run evidence use one normalization helper for strings, objects and missing values. Object-valued triggers no longer cause a comparison exception that skips the rest of the apps, flows and Power Pages step; existing string labels are preserved.
-- **Paged API response validation.** Empty collections remain valid, including empty root arrays on both PowerShell editions. Missing or malformed collection envelopes now fail explicitly instead of becoming a successful empty inventory; malformed later pages do not leave success-shaped partial results.
-- **Historical evidence availability.** Missing or unreadable evidence is recorded as a limitation and excluded from configuration-table comparisons, rather than interpreted as an empty table that manufactures added or removed rows. Genuine empty tables and complete history remain comparable.
-- **Finding-link clipboard fallback.** A failed clipboard copy opens the finding and announces that the link can be copied from the address bar. Successful copies keep their feedback, and browsers without the clipboard API retain normal anchor navigation.
-- **Response headers on Windows PowerShell 5.1.** The code that read `Retry-After`, request IDs, error hints and the `Location` header named `System.Net.Http` types, which Windows PowerShell 5.1 does not load, so on that edition the error was swallowed and every header read returned nothing: a throttled call waited 3, 5, 9 and 17 seconds instead of the time the service asked for, `api-log.csv` had no request ID, a refused call lost its error-code hint, and the Copilot Credit usage report (the 18.6 and 18.7 fallback) could not find the address of its operation. Headers are now recognized by their members, so both editions read them the same way, and a `Retry-After` given as an HTTP date is honored as well as one given in seconds (still capped at two minutes). PowerShell 7 behavior is unchanged. `tools/Test-ResponseHeaders.ps1` sends real HTTP responses from a loopback server (no tenant) on both editions and runs in CI; before the change 13 of its 22 checks failed on Windows PowerShell 5.1.
+  **Parameter hygiene.** Parameters must be named (`PositionalBinding` is off), `-TenantId` and `-ClientId` refuse an e-mail address, a URL or a non-GUID with a sentence, every number is range-checked (0 stays "no limit" where documented and is refused where it would read nothing), `-Format Html,Docx` works with `pwsh -File`, and `-BaselinePath`, `-HistoryPath`, an explicit `-ChecklistPath` and the parent of `-OutputPath` must exist (checked before sign-in). `Get-Help` opens with three sentences, lists `-AuthMethod`, and has a Quick look example.
 
-- **Guest user lists were cut at 100, not 200.** Finding 5.7 and the team guest membership read asked Dataverse for `$top=200` together with a page size of 100. Microsoft Learn says `$top` is ignored when a page size is set, so only the first page came back and its next link was never read, while the finding said the list was capped at 200 and the "cut" flag (`-ge 200`) could never be true. Both reads now read two pages of 100 and, when a list is cut, add a limitation and mark the team counts as lower bounds. A tenant with 100 or fewer guests per environment is unchanged. `tools/Test-EnvironmentCoverage.ps1` tests it with a two-page answer.
+  </details>
+- **`-OpenReport` opens `report.html` only, and a report that cannot be opened is a warning, not an error.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-OpenReport` opens `report.html` only** (the other pages are listed under FILES) and a report that cannot be opened is a warning that keeps the `-FailOn` exit code. The Windows PowerShell 5.1 warning now says what is slower and how to install PowerShell 7. A throttled call names the step that waits and says when its retries are used up, `-Verbose` prints one line per API call without the query string, and the post-write redaction warning lists five files and then `and N more`.
+
+  </details>
+- **Writing the evidence files and the report tables is faster, most of all on Windows PowerShell 5.1, with identical output.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Faster report and evidence writing.** Writing the evidence CSV files and drawing the report tables converted every cell through four small functions, which dominated the time to write a report for a large tenant, most of all on Windows PowerShell 5.1. Plain text and number cells now skip those functions, a table decides what each column is once instead of for every cell, and the evidence files are written in one pass instead of two. The files are unchanged: every evidence CSV, `findings.csv`, `report.html`, `executive-overview.html`, `run-summary.json`, `report.docx` and `report.pptx` of a made-up tenant were compared before and after on both editions (identical apart from time stamps). Writing the reports for 100 environments, 60 agents and 108 findings with 25 evidence rows each took 24.2 s before and 17.5 s after on PowerShell 7.7 (38.3 s before and 21.2 s after on Windows PowerShell 5.1), and the evidence CSV export alone is 7 to 18 times faster. `tools/Test-OutputFastPaths.ps1` compares the output with the original code cell by cell and fails when plain cells call the helpers again; it runs in CI on both editions.
+
+  </details>
+- **Every environment is scanned by default: the four environment limits now default to `0` (no limit) instead of 10, 200, 100 and 25.**
+
+  <details>
+  <summary>Details</summary>
+
+  **All environments are scanned by default.** A report from a larger tenant said some checks returned only the first 10 environments. The Dataverse checks (auditing, administrators, teams, business units and column security, agent author roles, application users, service endpoints, environment variables and publishers, agent topics and knowledge, flow definitions, agent access control, environment security settings, transcript and guest access) ran on the first 10 environments (`-MaxDataverseEnvironments` defaulted to 10, Default, Production and Sandbox first) and noted it in one line among the limitations, while the numbers looked complete. `-MaxDataverseEnvironments`, `-MaxEnvironmentSettingsCalls` (was 200), `-MaxEntitlementEnvironments` (was 100) and `-MaxAppSharingEnvironments` (was 25) now default to `0`, which means no limit; a number still limits the scan as before, and `0` used to scan nothing, so no working command line changes meaning, and a tenant with fewer environments than the old limits behaves as before. A negative value is refused. The console says up front when more than 25 environments will be scanned, and the progress lines count all of them. Measured on a made-up tenant, the Dataverse steps make about 31 calls for each environment and the other per-environment steps about 2 more, one after the other, so a large tenant takes a while (the README, "Scan limits and large tenants", has the numbers and the guidance). When a limit is set, the settings, Managed Environment settings and credit entitlement steps now also pick the Default, Production and Sandbox environments first (they used an arbitrary order). The access review, the agent topic and knowledge scan and the flow definition scan no longer ask an environment again that the first Dataverse step could not open: their results and "not readable" counts are the same, but a 403 or a timeout now costs two calls instead of two for each step. `-FlowRunSampleLimit` and the per-environment item limits keep their defaults.
+
+  </details>
+- **`report.html`, the executive overview and the drift report share one design system with readable type, status chips that never rest on color alone and plain table headers.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A new look for the HTML report.** `report.html`, `executive-overview.html` and `drift-report.html` share one design system: a five-step type scale with nothing under 13 px, tinted neutrals with one blue accent, light status chips that show a glyph and the word (so a status never rests on color), one solid chip only for a Critical priority, no side or top stripes, borderless sections, a compact hero and a skip link. Tables show plain-language headers (`Risk score`, `Credits (30 d)`), right-align numbers, leave out columns that are empty in nearly every row and name them under the table, and say `Not read` instead of showing a blank. The status names, every number, score and finding, and the CSV, JSON, Word and PowerPoint content are unchanged, except that a Heuristic confidence reads Pattern match in the HTML.
+
+  </details>
+- **The report's pages sit under five navigation groups: Brief, Plan, Explore, Evidence and Method.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Report navigation in five groups.** The topics sit under Brief, Plan, Explore, Evidence and Method (the group you are in shows its pages as a second row, a Menu replaces the bar on small screens, and the other report files are a Related documents group), and Environments, Agents and Usage now follow the Scorecard under Explore. `report.docx` and `report.pptx` follow the same order. Estate, People and access, and Spend and capacity are reserved: each appears only once it has content, so nothing changes in a report today.
+
+  </details>
+- **Pages say Not read instead of drawing a misleading zero or an empty meter, and counts read `1 gap` and `3 gaps`, not `gap(s)`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Report state fixes.** A Scorecard area with no score shows a solid bar that says Not scored and links to its manual checks; a Summary meter, a credit or audit cell that could not be read says `not read` (a 0 / 0 meter no longer draws a full bar); the Usage "Highest used" lists are replaced by one line when every count is zero or blank; a Pass that left part of the data unread is a hollow chip; and counts read `1 gap`, `3 gaps` instead of `gap(s)`. The Data policies tile, column and filter for connectors that policies treat differently use one definition (the policies that apply to the same environments disagree), also in the Word report. `tools/Test-OutputFastPaths.ps1` now exercises its table options (it passed them positionally, so it never did) and checks the new table behaviors and that every report helper encodes tenant text.
+
+  </details>
+- **The README is a front door, and the per-check reference moved to `docs/checks.md`.**
+
+  <details>
+  <summary>Details</summary>
+
+  The README opens with one sentence of value, who it is for, the requirements, three commands to a first report with the expected console lines, and links to troubleshooting, the steps after a run, the reading guide and the sample. The parameters are grouped by purpose, the supported platforms are stated, and Troubleshooting is a short pointer to `docs/troubleshooting.md`. The tables of "All checks at a glance" moved to `docs/check-reference.md` (generated) and the per-check entries of "What it checks" moved word for word to the new `docs/checks.md`, one section per area; the README keeps a generated 18-row summary by area and the anchors `#what-it-checks`, `#all-checks-at-a-glance` and one for each area. `tools/Export-CheckTable.ps1`, `tools/Test-ReadmeCoverage.ps1` and `tools/Test-Checklist.ps1` read and write the new places and still fail when a check is missing from the CSV, from `docs/checks.md` or from the checklist; `Export-CheckTable.ps1` also stamps the number of checks, areas and framework items into the README, CONTRIBUTING.md and the pages of `docs/`, so the numbers cannot disagree, and `Test-Checklist.ps1` also fails when an ID in `docs/check-reference.csv` is not a checklist item.
+
+  </details>
+- **CONTRIBUTING.md starts with how to propose a change and describes the test tooling as it is.**
+
+  <details>
+  <summary>Details</summary>
+
+  It said there was no automated test suite for the checks; it now describes the mock-based tests, `tools/Test-ReadmeCoverage.ps1`, `tools/Test-Checklist.ps1` and the new `tools/Invoke-AllChecks.ps1`, and steps 5 and 6 of "Adding a check" point to `docs/checks.md` and `docs/check-reference.csv`.
+
+  </details>
+- **Every CHANGELOG entry starts with a one-sentence headline, and its full text sits under Details.**
+
+  <details>
+  <summary>Details</summary>
+
+  Nothing was removed. Two counts that disagreed were reconciled inside the details: the number of automated checks (178, with the 177 of the first table explained) and the number of framework items with an automated finding (102, or 104 with `-UseAdminModules`).
+
+  </details>
+- **The README and the pages of `docs/` describe the Summary, Estate, People and access, Spend and capacity, Agents and Environments pages, their files and the access they need.**
+
+  <details>
+  <summary>Details</summary>
+
+  The README's What you get, What's new, Output files (each file with the purpose the appendix of the report gives it), Reading the report (a new section on the Summary and a page-by-page list of what each new page answers), Access required (the two optional reads of Spend and capacity, `directory/subscriptions` and the environments of each billing policy, and the connector catalog read that now also asks for the release stage), Governance KPIs and the Word and PowerPoint descriptions follow the shipped pages; the Executive summary tiles and the Provisional wording are replaced by the verdict and the run outcome note (INCOMPLETE, NOT RELIABLE, FAILED). `docs/reading-guide.md` points each role to the real pages and files (the CISO, security operations and compliance rows to People and access and `privileged-access.csv`; the doors of the Summary in their real order), `docs/after-the-run.md` adds Dates that matter, Decisions for you and the People and Estate files, `docs/troubleshooting.md` the Not read cases of the new pages, `docs/security.md` the new files and the CSV writers, and `docs/sample-report/README.md` the files of each page. `docs/glossary.md` gains the terms of the People and access and Agents pages.
+
+  </details>
+
+### Fixed
+
+- **`-Redact` now also replaces a guest sign-in name such as `alex_fabrikam.com#EXT#@contoso.onmicrosoft.com` that no check registered (for example an administrator who left between two runs in the drift report), and a long unbroken path or name in a page lead no longer makes the report scroll sideways on a phone.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Guest sign-in names in `-Redact` runs.** The catch-all pattern for email addresses did not allow the `#` of `#EXT#`, so a guest sign-in name that was not registered from a live read (the administrators who left between two runs in `drift-changes.csv` and `drift-report.html`) kept the guest's name and domain in front of the redacted tenant name. The pattern now matches the whole name, and `tools/Test-Security.ps1` checks it. The lead sentence of a page wraps a long unbroken text (a file path in the checklist-not-found note) instead of widening the page.
+
+  </details>
+- **`-Redact` now also hides the names of custom connectors on the Estate page when the connector catalog could not be read.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-Redact` and an unread connector catalog.** The ID of a custom connector holds the name its maker chose (for example `shared_contoso-5fhr-5fpayroll-...`). The Estate page registered a connector for `-Redact` only when it was not in the connector catalog, so when the catalog read failed or returned nothing, no connector was registered and the IDs of custom connectors were written as they are in `connector-usage.csv`, the Estate page, `report.docx` and `report.pptx`, while the check after writing still said it passed. The run now registers every connector ID on an asset when the catalog is unread, and the text the page shows for it (without control characters), so every connector shows as a pseudonym and the Connector catalog line says why. With the catalog read nothing changes. `tools/Test-EstatePage.ps1` covers a failed and an empty catalog, every file of the run, and that the check after writing can find a connector ID.
+
+  </details>
+- **People page: an environment that no step could read says Not read, not 0, and a long list of teams no longer takes minutes.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Follow-ups to the People and access page and to the Agents and Environments additions.** In the environment table of the People page, an environment that refused the read, or that the Dataverse scan limit left out, showed 0 for other admin or build roles, teams and groups, application users and guests; each column now says Not read unless the step that fills it read that environment (Guests is a floor, such as `0+`, when only one of its two steps did). The member counts of teams were looked up in the whole team list for every team, so an environment with thousands of teams (a maker decides how many a developer environment has) took minutes; they now come from an index, with the same rows. A table that is cut now says so wherever it is cut: the agent build register on the Agents page, and the tables of the Word report and the deck that list only the first rows (`Showing the first 25 of 30 environments`). An agent that does not report its Microsoft Entra Agent ID is Not reported, not No, in the register and in `agent-risk-register.csv`, and the sentence says how many agents report one. A count of one reads as one (`1 account holds`, `1 account is PIM eligible`, `1 is beyond the scan limit`).
+
+  </details>
+- **A rejected token and a missing role get different advice, and the console no longer shows HTTP 200 as a cause or writes `finding(s)`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Clearer causes and plurals.** A rejected token (HTTP 401: sign in again with an account of the tenant) and a missing role (HTTP 403) no longer get the same advice, an answer that arrived in an unexpected shape is no longer given `HTTP 200` as its cause, and the console writes "1 finding" and "3 environments" instead of `finding(s)` and `environment(s)`.
+
+  </details>
+- **An unattended run no longer waits for a Power Apps admin module sign-in window that nobody can see: the fallback now needs `-UseAdminModules`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A run no longer waits for a sign-in window nobody can see.** When the BAP data policy endpoints did not answer and the `Microsoft.PowerApps.Administration.PowerShell` module was installed, the script imported it and called `Add-PowerAppsAccount` with no switch, which opens an interactive sign-in. In a pipeline or scheduled task nobody can answer it, so the run waited indefinitely (more than 5 minutes in a simulated outage), and it broke the rule that a module with its own sign-in runs only behind `-UseAdminModules`. The fallback is now part of `-UseAdminModules` (it also imports the module with `-DisableNameChecking`, which removes the unapproved-verb warnings); without the switch the data policy check is Not verified as before and the report lists a limitation that names the switch. `tools/Test-GovernanceChecks.ps1` tests both paths.
+
+  </details>
+- **Object-valued flow triggers no longer skip the rest of the apps, flows and sites step.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Flow trigger grouping.** Inventory trigger grouping and flow-run evidence use one normalization helper for strings, objects and missing values. Object-valued triggers no longer cause a comparison exception that skips the rest of the apps, flows and Power Pages step; existing string labels are preserved.
+
+  </details>
+- **A malformed paged answer is now a failure, not a successful empty inventory.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Paged API response validation.** Empty collections remain valid, including empty root arrays on both PowerShell editions. Missing or malformed collection envelopes now fail explicitly instead of becoming a successful empty inventory; malformed later pages do not leave success-shaped partial results.
+
+  </details>
+- **Missing evidence from an earlier run is a coverage limitation, not proof that configuration was added or removed.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Historical evidence availability.** Missing or unreadable evidence is recorded as a limitation and excluded from configuration-table comparisons, rather than interpreted as an empty table that manufactures added or removed rows. Genuine empty tables and complete history remain comparable.
+
+  </details>
+- **A failed clipboard copy still opens the finding and tells you to copy the link from the address bar.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Finding-link clipboard fallback.** A failed clipboard copy opens the finding and announces that the link can be copied from the address bar. Successful copies keep their feedback, and browsers without the clipboard API retain normal anchor navigation.
+
+  </details>
+- **On Windows PowerShell 5.1 the script now reads `Retry-After`, request IDs and error hints, which it silently missed before.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Response headers on Windows PowerShell 5.1.** The code that read `Retry-After`, request IDs, error hints and the `Location` header named `System.Net.Http` types, which Windows PowerShell 5.1 does not load, so on that edition the error was swallowed and every header read returned nothing: a throttled call waited 3, 5, 9 and 17 seconds instead of the time the service asked for, `api-log.csv` had no request ID, a refused call lost its error-code hint, and the Copilot Credit usage report (the 18.6 and 18.7 fallback) could not find the address of its operation. Headers are now recognized by their members, so both editions read them the same way, and a `Retry-After` given as an HTTP date is honored as well as one given in seconds (still capped at two minutes). PowerShell 7 behavior is unchanged. `tools/Test-ResponseHeaders.ps1` sends real HTTP responses from a loopback server (no tenant) on both editions and runs in CI; before the change 13 of its 22 checks failed on Windows PowerShell 5.1.
+
+  </details>
+- **Guest user lists were read as 100 rows, not 200; they now read two pages and say when a list is cut.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Guest user lists were cut at 100, not 200.** Finding 5.7 and the team guest membership read asked Dataverse for `$top=200` together with a page size of 100. Microsoft Learn says `$top` is ignored when a page size is set, so only the first page came back and its next link was never read, while the finding said the list was capped at 200 and the "cut" flag (`-ge 200`) could never be true. Both reads now read two pages of 100 and, when a list is cut, add a limitation and mark the team counts as lower bounds. A tenant with 100 or fewer guests per environment is unchanged. `tools/Test-EnvironmentCoverage.ps1` tests it with a two-page answer.
+
+  </details>
+- **The Summary and the Spend and capacity page rate the highest capacity use with one rule, a capacity use that was not read is no longer 0 percent and OK, and one size reads the same in the page, the CSV file, Word and the deck.**
+
+  <details>
+  <summary>Details</summary>
+
+  **One rule for capacity, one format for sizes, a note on every cut table.** The Summary rated the Highest Dataverse capacity use number with fixed thresholds (OK to 70 percent, Watch to 85, Needs action above) while the Spend and capacity page rates a capacity type Needs action only when it is above its entitlement and the service does not report it as covered, Watch from 85 percent or when covered, and OK below, so at 93 percent the Summary said Needs action and the page said Watch. Both now use the rule of the page, and a type that needs action besides the one shown is named. When no Database, File or Log type returned both a total and a use, the number was set to 0 percent and rated OK; now the key `Highest Dataverse capacity use %` is absent from `run-summary.json` and the Summary says Not read with the reason (a value that was read does not change). Word and the deck printed megabytes as gigabytes with one decimal (30 MB as 0.0 and an 8 MB overage as Over by 0.0 next to Needs action) while the page printed two; all four now use one format, and a size above zero that rounds to nothing reads <0.01 GB, never 0. Every Spend table that shows part of its rows (the environments that draw on the tenant pool, reclaimable storage, spending and billing policies, where each capacity total comes from, the other entitlement types and the credit tables of the deck) says `Showing N of M` and names the CSV file with the rest, and a count of one is written in the singular (`The environment read returned no Copilot credit entitlement`, not `None of the 1 environments`). `tools/Test-SpendPage.ps1` checks each of these, and each check fails on the earlier behavior.
+
+  </details>
 
 ## 2.2.0 - 2026-12-06
 
 ### Added
 
-- **A Data policies page, a Word section, PowerPoint slides and six CSV files for every data policy and advanced connector policy.** `report.html` gains a **Data policies** page (between Environments and All findings, with its own navigation entry, Next and Previous buttons and `#policies` deep links) that shows, for every data policy (DLP) and every advanced connector policy (ACP): its scope (all environments, all except a list, selected environments, one environment, or an environment group or environment for an ACP), where it is assigned, and its settings in plain language (default group for new connectors, connectors per group, custom connector URL patterns, connector endpoint rules and action rules when the policy data includes them, who created and changed it, and for an ACP the allowlist and its action limits); every environment with the policies that apply to it and a status (a data policy, a data policy and an ACP, ACP only, **No policy** or Not determined); **policy sets** that combine the environments that get exactly the same policies and show the combined effect per connector as Microsoft Learn documents it (Blocked in any applicable policy blocks the connector, an allow never overrides a block, an ACP blocks a catalog connector it does not allow); an environment by policy matrix; and a connector by policy matrix that flags connectors the policies treat differently. It is interactive (search, type and scope filters, expand and collapse all, an environment picker, a no-policy filter, a connector search with classification and "only differences" filters, comparing up to three policies side by side, sortable tables, copy and download CSV of the table as shown with formula-leading cells neutralized, and `#pol-N`, `#acp-N`, `#polenv-N` and `#pset-N` deep links), reads as real HTML tables with every card open when JavaScript is off, prints fully expanded, supports the dark theme, narrow screens and reduced motion, and keeps the report's Content-Security-Policy (the page script is part of the one report script, so the hash covers it and the report still has exactly two inline scripts). Tables show the first 100 rows with a visible "Showing N of M" count and a button for the rest. The 4.1 finding, Start here and the Scorecard link to the page. `report.docx` gains a **Data policies and advanced connector policies** section (summary, how to read it, a policy table, the settings of each policy, the environments with a repeated header row, the policy sets and the connectors that policies treat differently) and `report.pptx` gains up to four slides (summary with a coverage bar, the policies and where they apply, the policy sets and their combined effect). New files, written whatever `-Format` says: `data-policies.csv`, `data-policy-connectors.csv`, `data-policy-rules.csv`, `data-policy-assignments.csv`, `environment-effective-policies.csv` and `data-policy-effective-connectors.csv`; `run-summary.json` gains a `PolicyInventory` block. **In this repository ACP means advanced connector policy** (checklist item 4.5), the allowlist that Microsoft Learn describes, not endpoint filtering or action control, which are data policy features and are shown with the data policy that holds them. **Data and permissions:** data policies come from the call check 4.1 already makes; advanced connector policies come from one optional extra read of `governance/ruleBasedPolicies` and one of `governance/ruleBasedPolicies/assignments` on `api.powerplatform.com` with the existing sign-in, token audience and retry rules (a server error is not retried), so no new permission or sign-in is needed. A 403 or 404 on either read, `-SkipLegacyApis` and a data policy list that could not be read are limitations on the page, never findings, and no environment is called "No policy" when what covers it could not be read. ACP-only mode is not read because Learn does not document how it appears in the API. No finding, score or existing file changes. `-Redact` replaces policy names and IDs, who changed a policy, environment group names, custom connector names and IDs, and the hosts in URL patterns and endpoint rules in every new output, and the post-write scan covers the new CSV files, the page and the Office files. `tools/Test-DataPolicyPage.ps1` tests all of it without a tenant on both PowerShell editions and runs in CI.
-- **A Word report and a PowerPoint deck, and a `-Format` switch.** Every run now also writes `report.docx` (a Word report: cover, a contents list, the executive summary, since the last run, tenant configuration drift, Start here, the roadmap, accepted risks, the scorecard, usage, the agent risk register, the environment profile, every finding with its evidence and Microsoft Learn links, the manual checks and the appendix) and `report.pptx` (a 16:9 deck with a score gauge, the status and severity charts, what to fix first, the roadmap, Start here, a scorecard bar chart, usage, agents, environments, the critical and high findings paged six to a slide, manual review items, how complete the picture is, next steps and an appendix, each slide with a title, a footer, a slide number and casual speaker notes). Both are built from the same results as `report.html`, so the numbers match, and they follow `-Redact` (names, properties included; the post-write check now scans inside them). **`-Format`** takes `All` (the default), `Html`, `Docx` or `Pptx`, one or several values (`-Format Html,Docx`; an invalid value is refused before sign-in). `Html` also controls `executive-overview.html` and `drift-report.html`, which are written whenever HTML is and not otherwise; the CSV and JSON files, `run-summary.json`, `api-log.csv`, the hand-off files and the drift CSV files are written whatever `-Format` says and are unchanged. `-OpenReport` opens `report.html` (with its extra pages) when it was written, otherwise `report.docx`, otherwise `report.pptx`. The console says `Writing the Word report...` and `Writing the PowerPoint deck...`, then how many pages (an estimate) or slides, tables, kilobytes and seconds, and the Done lines add `Word report:` and `PowerPoint deck:`. A document that cannot be written is a warning and a limitation (in `run-summary.json`, the HTML appendix and the other documents); the run still writes everything else. `run-summary.json` gains `ReportFiles` and `Parameters.Format`, and the appendix of the HTML report lists the new files and the formats used. No Office, COM automation, PowerShell module, Node, Python or download is needed: the files are Office Open XML written in PowerShell with `System.IO.Compression` (UTF-8 without a byte order mark, `[Content_Types].xml` first, a fixed time stamp, written to a temporary name and moved into place, every part checked to be well-formed before the file is written). Every tenant string is cleaned and escaped; the files hold no macros, embedded objects, images, external templates or fields other than a plain TOC field and page numbers, and the only hyperlinks are `https` addresses on Microsoft Learn (and the related tool named in the appendix). Real Word styles, repeated table header rows, rows that do not split, colored status cells that always carry the text (4.5:1 contrast), document properties and the en-US language, alt text on the deck's charts and tables, a title placeholder on every slide. The contents list of the Word report is a real TOC field that is already filled in; **Update Field** in Word adds page numbers. Findings, scores and every existing file are unchanged except `run-summary.json` (the new fields) and the appendix of `report.html` (a Report formats row and the new files). `tools/Test-OfficeReports.ps1` tests all of it without a tenant on both PowerShell editions (`-Format`, valid and safe packages, numbers that match the HTML report, hostile text, `-Redact`, empty and large data, one failing document, accessibility and contrast; `-OpenInOffice` also opens the files in Word and PowerPoint) and runs in CI. The framework document and deck in the repository gain training and usage content for the tool (a new chapter in the document and a "Tool training" section of 12 slides in the deck, with speaker notes), and their coverage figures are brought up to date (102 of 167 items, 104 with `-UseAdminModules`). The README troubleshooting table gains a row for Not verified findings caused by missing Power Platform API permissions (`EnvironmentManagement.Environments.Read` and `EnvironmentManagement.Settings.Read`).
-- **One page per report section.** `report.html` now shows one section at a time instead of one very long page. The navigation bar keeps its place and links (Summary, Since last run, Start here, Roadmap, Accepted risks, Scorecard, Usage, Agents, Environments, All findings, Manual checks, Appendix, in that order; the optional ones appear as before), the open section is highlighted and marked with `aria-current`, and each page ends with a **Next topic** button at the lower right and a **Previous topic** button at the lower left that follow the navigation order (the last page has no Next button). The address holds the section (`report.html#scorecard`), so a section can be bookmarked, a reload keeps it and Back and Forward move between sections; links to a finding (`#f-F012`) or an area (`#area-4`) from Start here, the Roadmap, the Scorecard and the executive overview open the right section first and then scroll to the item. A new section starts at the top, focus moves to its heading when you use a Next, Previous or in-page link, and a screen reader hears the section name. The status, severity, owner and area filters and the search box stay on the All findings page, which holds every finding. Printing shows every section one after the other without the buttons, the report shows all sections stacked when JavaScript is off, smooth scrolling is turned off for reduced motion, and the buttons work in the light and dark themes and on narrow screens. The executive overview and the tenant drift report are unchanged. Findings, scores and the order and content of the sections are unchanged. `tools/Test-ReportPaging.ps1` tests the page structure without a tenant and runs in CI.
-- **Owner names in evidence tables.** When the evidence under a finding lists agents, apps or flows, the table now has an **Owner** column with the owner's friendly display name instead of an account ID. Tables that already had an `Owner` column of account IDs (stale and code apps, connector usage, orphaned assets, unused agents and flows) show the name there, and agent and flow tables that showed no owner (agent sharing, lifecycle, maker credentials, knowledge, triggers, access control and the flow definition scan) get `Owner` as the last column, matched from the inventory by name and environment (a name shared by resources with different owners in one environment is left blank). Finding 2.4 shows the environment creator's name in a new `CreatedBy` column. Names come from the Microsoft Graph lookup that already finds orphaned assets (`directoryObjects/getByIds`, batched, each account once per run, no new permission); an account without a display name shows its user principal name, and an unresolved account, `-SkipEntra` or a refused lookup shows the account ID, with a limitation (never a finding) when the lookup is refused. In `evidence\*.csv` the same tables add `OwnerId` (the account ID) as the last column, which the report hides; a script that read the account ID from `Owner` should read `OwnerId` now. Other evidence, check results and scores are unchanged. `tools/Test-EvidenceOwner.ps1` tests it without a tenant and runs in CI.
-- **Ten more governance checks, chosen from a gap analysis.** The existing 167 checks were compared with current Microsoft Learn guidance, and each candidate had to be a documented recommendation, readable with the data and permissions the script already uses (or degrade to Not verified), not a duplicate, actionable and low risk of a false finding. Ten passed: **4.4 Environments with no effective data policy** (every environment against the scope of every data policy, not only the default environment; Fail when a production, sandbox or default environment is uncovered, Not verified when a policy scope cannot be read), **5.1 Conditional Access blocks legacy authentication** (Info or Pass, optional; security defaults are not read), **6.6 Storage Shared Access Signature (SAS) IP rule** and **Storage SAS call logging** on production environments (Info or Pass, optional; read from the environment settings call that already runs), **8.4 Flow run resubmission by other users restricted** and **15.1 Add-on capacity allocation limited to admins** (tenant settings from the call that already runs; Info or Pass, optional), **8.5 Secret-reading flow actions without secure outputs (heuristic)** (Azure Key Vault Get secret and Dataverse RetrieveEnvironmentVariableSecretValue actions in flow definitions whose Secure outputs is off; secret values are never read), **8.6 Flows** and **11.7 Agents calling endpoints over unencrypted HTTP (heuristic)** (static `http://` addresses; only the host is recorded) and **3.9 Assets in trial environments** (standard trials are deleted after 30 days and cannot be backed up). No new permission, sign-in or API call is needed, the checklist items 8.4, 8.5, 11.7 and 15.1 now have an automated finding (102 of 167, or 104 with `-UseAdminModules`), and every new finding has Why, Learn and owner rules and a README entry and table row. Considered and left out, with the reason, in the pull request: for example Customer Lockbox (no documented read API), the Dataverse MCP server and TDS endpoint features (no documented setting to read), block unmanaged customizations (preview, and it stops Copilot Studio publishing), the computer use allow lists (meaning of an empty list not documented) and admin connection inventories (endpoint and shape not documented). `tools/Test-GovernanceChecks.ps1` tests all ten without a tenant (pass, gap, Not verified and evidence shape) and runs in CI. Existing checks and scores are unchanged.
-- **Check reference table.** The README ("All checks at a glance") and the new `docs/check-reference.md` list all 177 automated checks in 18 areas, one row each, with what the check evaluates, the recommended setting and a Microsoft Learn link. The text lives in `docs/check-reference.csv` and the Learn links come from the README entries under "What it checks"; `tools/Export-CheckTable.ps1` builds both tables from them, and `-Check` (run in CI) fails when a table is out of date or a check is missing from the CSV or the README. `-CheckLinks` requests every Learn link. No check behavior changed.
-- **Suggested next step in the report's About text.** The About dialog and the card at the bottom of every page (including the executive overview and drift report) now suggest contacting your Microsoft Customer Success Account Manager (CSAM) to schedule a review of the findings with a Microsoft Cloud Solution Architect (CSA), and say the script itself remains an unsupported personal project. The sample report carries the same text; `-Redact` output is unchanged.
-- **Executive overview (`executive-overview.html`).** Every run now writes a short page for leadership with the overall risk level (Critical, High, Moderate, Low, or Not rated) and how many of the recommended fixes are urgent (Critical severity) or high risk (High severity), with their share of all fixes, a split into failed and partly met controls, the most important fixes (each linked to its finding in the report), the urgent and high-risk fixes by suggested owner role and effort, the areas that hold most of them, the 30/60/90-day plan counts, and a trend when earlier runs exist. The risk level is the worst open gap: Critical when an urgent control fails, High when an urgent control is only partly met or a high-risk control fails, Moderate when a high-risk control is only partly met or a medium-risk control fails, otherwise Low. Findings that share a root cause count once, as in Fix these first. The level and counts are also in `run-summary.json` (`Risk`).
-- **Tenant configuration drift report (`drift-report.html`, `drift-history.csv`, `drift-changes.csv`).** At the end of each run the script looks next to the output folder for earlier runs of the same tenant and, when it finds one or more, combines their statistics with the latest ones: an at-a-glance comparison with the previous run and the first run, charts and a table of the maturity score, risk level and fixes of every run, controls that got worse, improved, were resolved or changed value, changes to rows of the tenant settings snapshot, data policies, admin role members, Conditional Access policies, cross-tenant connections, environment groups, environment settings, Dataverse environment security settings, guest access, sharing limits and solution checker enforcement, environments and agents added, removed or changed, controls that were fixed and slipped back, the governance KPI trend, a maturity heat map of the 18 areas, and every change between consecutive runs. Runs of another tenant, runs made with `-Redact`, runs dated after this one and folders that cannot be read are left out and listed. A change in scope (skip switches) or script version is noted, and a control that could not be read in one of the two runs is a coverage change, not drift. Earlier runs are only read. `run-summary.json` gains a `Drift` block.
-- **`-HistoryPath`, `-MaxHistoryRuns` (default 24) and `-SkipDrift`.** `-HistoryPath` names the folder that holds earlier runs (default: the folder that contains the output folder), `-MaxHistoryRuns` limits how many of the most recent earlier runs are used, and `-SkipDrift` turns the drift report off. The executive overview is always written.
-- With `-Redact`, the executive overview and the drift report are redacted like every other file: the names in earlier runs are registered and replaced before anything is written, the earlier wording of a changed value and the history folder path are not shown, and the post-write redaction check scans the new files too.
-- The navigation bar of the report links to the executive overview and the drift report, the executive summary points to them, and the appendix lists the new files.
-- Consistent personal-project, support, warranty, informational-use, and trademark notices in the README, standalone script, generated HTML, and sample HTML. Existing licensing terms are unchanged.
-- **Accepted risks (`-ExceptionsPath`).** Pass a CSV or JSON file of exceptions (`Id`, optional `Title`, `Reason`, `Owner`, `ApprovedBy`, `Approved`, `Reviewed`, `Expires`) and a matching Fail or Warning becomes **Accepted**: it leaves the score, Fix these first and the roadmap, and stays listed in a new **Accepted risks** report section, in `accepted-risks.csv`, in `findings.csv` and `findings.json` (`AcceptedFrom`, `AcceptedReason`, `AcceptedOwner`, `AcceptedApprovedBy`, `AcceptedExpires`) and in `run-summary.json`. Expired and invalid rows never apply, and a finding whose acceptance lapses is open again. The summary always states how many accepted risks are Critical or High. `-BaselinePath` lists newly accepted gaps as "Risks accepted" (not as resolved) and shows a lapsed acceptance as "got worse". See "Accepting a risk" in the README and `docs/exceptions-template.csv`.
-- **Finding 1.5, Exception register (accepted risks).** With `-ExceptionsPath`, checklist item 1.5 is no longer manual: it is a Warning when an active exception has no owner or expiry date, is expired or invalid, or was last approved or reviewed more than 90 days ago.
+- **A Data policies page shows every data policy and advanced connector policy, where it applies and how it treats each connector, with a Word section, PowerPoint slides and six CSV files.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A Data policies page, a Word section, PowerPoint slides and six CSV files for every data policy and advanced connector policy.** `report.html` gains a **Data policies** page (between Environments and All findings, with its own navigation entry, Next and Previous buttons and `#policies` deep links) that shows, for every data policy (DLP) and every advanced connector policy (ACP): its scope (all environments, all except a list, selected environments, one environment, or an environment group or environment for an ACP), where it is assigned, and its settings in plain language (default group for new connectors, connectors per group, custom connector URL patterns, connector endpoint rules and action rules when the policy data includes them, who created and changed it, and for an ACP the allowlist and its action limits); every environment with the policies that apply to it and a status (a data policy, a data policy and an ACP, ACP only, **No policy** or Not determined); **policy sets** that combine the environments that get exactly the same policies and show the combined effect per connector as Microsoft Learn documents it (Blocked in any applicable policy blocks the connector, an allow never overrides a block, an ACP blocks a catalog connector it does not allow); an environment by policy matrix; and a connector by policy matrix that flags connectors the policies treat differently. It is interactive (search, type and scope filters, expand and collapse all, an environment picker, a no-policy filter, a connector search with classification and "only differences" filters, comparing up to three policies side by side, sortable tables, copy and download CSV of the table as shown with formula-leading cells neutralized, and `#pol-N`, `#acp-N`, `#polenv-N` and `#pset-N` deep links), reads as real HTML tables with every card open when JavaScript is off, prints fully expanded, supports the dark theme, narrow screens and reduced motion, and keeps the report's Content-Security-Policy (the page script is part of the one report script, so the hash covers it and the report still has exactly two inline scripts). Tables show the first 100 rows with a visible "Showing N of M" count and a button for the rest. The 4.1 finding, Start here and the Scorecard link to the page. `report.docx` gains a **Data policies and advanced connector policies** section (summary, how to read it, a policy table, the settings of each policy, the environments with a repeated header row, the policy sets and the connectors that policies treat differently) and `report.pptx` gains up to four slides (summary with a coverage bar, the policies and where they apply, the policy sets and their combined effect). New files, written whatever `-Format` says: `data-policies.csv`, `data-policy-connectors.csv`, `data-policy-rules.csv`, `data-policy-assignments.csv`, `environment-effective-policies.csv` and `data-policy-effective-connectors.csv`; `run-summary.json` gains a `PolicyInventory` block. **In this repository ACP means advanced connector policy** (checklist item 4.5), the allowlist that Microsoft Learn describes, not endpoint filtering or action control, which are data policy features and are shown with the data policy that holds them. **Data and permissions:** data policies come from the call check 4.1 already makes; advanced connector policies come from one optional extra read of `governance/ruleBasedPolicies` and one of `governance/ruleBasedPolicies/assignments` on `api.powerplatform.com` with the existing sign-in, token audience and retry rules (a server error is not retried), so no new permission or sign-in is needed. A 403 or 404 on either read, `-SkipLegacyApis` and a data policy list that could not be read are limitations on the page, never findings, and no environment is called "No policy" when what covers it could not be read. ACP-only mode is not read because Learn does not document how it appears in the API. No finding, score or existing file changes. `-Redact` replaces policy names and IDs, who changed a policy, environment group names, custom connector names and IDs, and the hosts in URL patterns and endpoint rules in every new output, and the post-write scan covers the new CSV files, the page and the Office files. `tools/Test-DataPolicyPage.ps1` tests all of it without a tenant on both PowerShell editions and runs in CI.
+
+  </details>
+- **Every run also writes a Word report and a PowerPoint deck, and `-Format` chooses which documents to write.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A Word report and a PowerPoint deck, and a `-Format` switch.** Every run now also writes `report.docx` (a Word report: cover, a contents list, the executive summary, since the last run, tenant configuration drift, Start here, the roadmap, accepted risks, the scorecard, usage, the agent risk register, the environment profile, every finding with its evidence and Microsoft Learn links, the manual checks and the appendix) and `report.pptx` (a 16:9 deck with a score gauge, the status and severity charts, what to fix first, the roadmap, Start here, a scorecard bar chart, usage, agents, environments, the critical and high findings paged six to a slide, manual review items, how complete the picture is, next steps and an appendix, each slide with a title, a footer, a slide number and casual speaker notes). Both are built from the same results as `report.html`, so the numbers match, and they follow `-Redact` (names, properties included; the post-write check now scans inside them). **`-Format`** takes `All` (the default), `Html`, `Docx` or `Pptx`, one or several values (`-Format Html,Docx`; an invalid value is refused before sign-in). `Html` also controls `executive-overview.html` and `drift-report.html`, which are written whenever HTML is and not otherwise; the CSV and JSON files, `run-summary.json`, `api-log.csv`, the hand-off files and the drift CSV files are written whatever `-Format` says and are unchanged. `-OpenReport` opens `report.html` (with its extra pages) when it was written, otherwise `report.docx`, otherwise `report.pptx`. The console says `Writing the Word report...` and `Writing the PowerPoint deck...`, then how many pages (an estimate) or slides, tables, kilobytes and seconds, and the Done lines add `Word report:` and `PowerPoint deck:`. A document that cannot be written is a warning and a limitation (in `run-summary.json`, the HTML appendix and the other documents); the run still writes everything else. `run-summary.json` gains `ReportFiles` and `Parameters.Format`, and the appendix of the HTML report lists the new files and the formats used. No Office, COM automation, PowerShell module, Node, Python or download is needed: the files are Office Open XML written in PowerShell with `System.IO.Compression` (UTF-8 without a byte order mark, `[Content_Types].xml` first, a fixed time stamp, written to a temporary name and moved into place, every part checked to be well-formed before the file is written). Every tenant string is cleaned and escaped; the files hold no macros, embedded objects, images, external templates or fields other than a plain TOC field and page numbers, and the only hyperlinks are `https` addresses on Microsoft Learn (and the related tool named in the appendix). Real Word styles, repeated table header rows, rows that do not split, colored status cells that always carry the text (4.5:1 contrast), document properties and the en-US language, alt text on the deck's charts and tables, a title placeholder on every slide. The contents list of the Word report is a real TOC field that is already filled in; **Update Field** in Word adds page numbers. Findings, scores and every existing file are unchanged except `run-summary.json` (the new fields) and the appendix of `report.html` (a Report formats row and the new files). `tools/Test-OfficeReports.ps1` tests all of it without a tenant on both PowerShell editions (`-Format`, valid and safe packages, numbers that match the HTML report, hostile text, `-Redact`, empty and large data, one failing document, accessibility and contrast; `-OpenInOffice` also opens the files in Word and PowerPoint) and runs in CI. The framework document and deck in the repository gain training and usage content for the tool (a new chapter in the document and a "Tool training" section of 12 slides in the deck, with speaker notes), and their coverage figures are brought up to date (102 of 167 items, 104 with `-UseAdminModules`). The README troubleshooting table gains a row for Not verified findings caused by missing Power Platform API permissions (`EnvironmentManagement.Environments.Read` and `EnvironmentManagement.Settings.Read`).
+
+  </details>
+- **`report.html` shows one section at a time, with Next and Previous buttons and a bookmarkable address for each section.**
+
+  <details>
+  <summary>Details</summary>
+
+  **One page per report section.** `report.html` now shows one section at a time instead of one very long page. The navigation bar keeps its place and links (Summary, Since last run, Start here, Roadmap, Accepted risks, Scorecard, Usage, Agents, Environments, All findings, Manual checks, Appendix, in that order; the optional ones appear as before), the open section is highlighted and marked with `aria-current`, and each page ends with a **Next topic** button at the lower right and a **Previous topic** button at the lower left that follow the navigation order (the last page has no Next button). The address holds the section (`report.html#scorecard`), so a section can be bookmarked, a reload keeps it and Back and Forward move between sections; links to a finding (`#f-F012`) or an area (`#area-4`) from Start here, the Roadmap, the Scorecard and the executive overview open the right section first and then scroll to the item. A new section starts at the top, focus moves to its heading when you use a Next, Previous or in-page link, and a screen reader hears the section name. The status, severity, owner and area filters and the search box stay on the All findings page, which holds every finding. Printing shows every section one after the other without the buttons, the report shows all sections stacked when JavaScript is off, smooth scrolling is turned off for reduced motion, and the buttons work in the light and dark themes and on narrow screens. The executive overview and the tenant drift report are unchanged. Findings, scores and the order and content of the sections are unchanged. `tools/Test-ReportPaging.ps1` tests the page structure without a tenant and runs in CI.
+
+  </details>
+- **Evidence tables show the owner's display name instead of an account ID.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Owner names in evidence tables.** When the evidence under a finding lists agents, apps or flows, the table now has an **Owner** column with the owner's friendly display name instead of an account ID. Tables that already had an `Owner` column of account IDs (stale and code apps, connector usage, orphaned assets, unused agents and flows) show the name there, and agent and flow tables that showed no owner (agent sharing, lifecycle, maker credentials, knowledge, triggers, access control and the flow definition scan) get `Owner` as the last column, matched from the inventory by name and environment (a name shared by resources with different owners in one environment is left blank). Finding 2.4 shows the environment creator's name in a new `CreatedBy` column. Names come from the Microsoft Graph lookup that already finds orphaned assets (`directoryObjects/getByIds`, batched, each account once per run, no new permission); an account without a display name shows its user principal name, and an unresolved account, `-SkipEntra` or a refused lookup shows the account ID, with a limitation (never a finding) when the lookup is refused. In `evidence\*.csv` the same tables add `OwnerId` (the account ID) as the last column, which the report hides; a script that read the account ID from `Owner` should read `OwnerId` now. Other evidence, check results and scores are unchanged. `tools/Test-EvidenceOwner.ps1` tests it without a tenant and runs in CI.
+
+  </details>
+- **Ten more governance checks, chosen from a gap analysis against Microsoft Learn guidance.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Ten more governance checks, chosen from a gap analysis.** The existing 167 checks were compared with current Microsoft Learn guidance, and each candidate had to be a documented recommendation, readable with the data and permissions the script already uses (or degrade to Not verified), not a duplicate, actionable and low risk of a false finding. Ten passed: **4.4 Environments with no effective data policy** (every environment against the scope of every data policy, not only the default environment; Fail when a production, sandbox or default environment is uncovered, Not verified when a policy scope cannot be read), **5.1 Conditional Access blocks legacy authentication** (Info or Pass, optional; security defaults are not read), **6.6 Storage Shared Access Signature (SAS) IP rule** and **Storage SAS call logging** on production environments (Info or Pass, optional; read from the environment settings call that already runs), **8.4 Flow run resubmission by other users restricted** and **15.1 Add-on capacity allocation limited to admins** (tenant settings from the call that already runs; Info or Pass, optional), **8.5 Secret-reading flow actions without secure outputs (heuristic)** (Azure Key Vault Get secret and Dataverse RetrieveEnvironmentVariableSecretValue actions in flow definitions whose Secure outputs is off; secret values are never read), **8.6 Flows** and **11.7 Agents calling endpoints over unencrypted HTTP (heuristic)** (static `http://` addresses; only the host is recorded) and **3.9 Assets in trial environments** (standard trials are deleted after 30 days and cannot be backed up). No new permission, sign-in or API call is needed, the checklist items 8.4, 8.5, 11.7 and 15.1 now have an automated finding (102 of 167, or 104 with `-UseAdminModules`), and every new finding has Why, Learn and owner rules and a README entry and table row. Considered and left out, with the reason, in the pull request: for example Customer Lockbox (no documented read API), the Dataverse MCP server and TDS endpoint features (no documented setting to read), block unmanaged customizations (preview, and it stops Copilot Studio publishing), the computer use allow lists (meaning of an empty list not documented) and admin connection inventories (endpoint and shape not documented). `tools/Test-GovernanceChecks.ps1` tests all ten without a tenant (pass, gap, Not verified and evidence shape) and runs in CI. Existing checks and scores are unchanged.
+
+  </details>
+- **A one-row-per-check reference table lists every automated check with what it evaluates, the recommended setting and a Learn link.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Check reference table.** The README ("All checks at a glance") and the new `docs/check-reference.md` list all 178 automated checks in 18 areas (177 when this table was first added; the AI feature settings finding 9.6, below, made it 178), one row each, with what the check evaluates, the recommended setting and a Microsoft Learn link. The text lives in `docs/check-reference.csv` and the Learn links come from the README entries under "What it checks"; `tools/Export-CheckTable.ps1` builds both tables from them, and `-Check` (run in CI) fails when a table is out of date or a check is missing from the CSV or the README. `-CheckLinks` requests every Learn link. No check behavior changed.
+
+  </details>
+- **The About text suggests contacting your Microsoft Customer Success Account Manager to review the findings with a Cloud Solution Architect.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Suggested next step in the report's About text.** The About dialog and the card at the bottom of every page (including the executive overview and drift report) now suggest contacting your Microsoft Customer Success Account Manager (CSAM) to schedule a review of the findings with a Microsoft Cloud Solution Architect (CSA), and say the script itself remains an unsupported personal project. The sample report carries the same text; `-Redact` output is unchanged.
+
+  </details>
+- **A new executive overview page gives leaders the overall risk level and how many fixes are urgent or high risk.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Executive overview (`executive-overview.html`).** Every run now writes a short page for leadership with the overall risk level (Critical, High, Moderate, Low, or Not rated) and how many of the recommended fixes are urgent (Critical severity) or high risk (High severity), with their share of all fixes, a split into failed and partly met controls, the most important fixes (each linked to its finding in the report), the urgent and high-risk fixes by suggested owner role and effort, the areas that hold most of them, the 30/60/90-day plan counts, and a trend when earlier runs exist. The risk level is the worst open gap: Critical when an urgent control fails, High when an urgent control is only partly met or a high-risk control fails, Moderate when a high-risk control is only partly met or a medium-risk control fails, otherwise Low. Findings that share a root cause count once, as in Fix these first. The level and counts are also in `run-summary.json` (`Risk`).
+
+  </details>
+- **A tenant configuration drift report combines the statistics of earlier runs of the same tenant, with no baseline parameter.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Tenant configuration drift report (`drift-report.html`, `drift-history.csv`, `drift-changes.csv`).** At the end of each run the script looks next to the output folder for earlier runs of the same tenant and, when it finds one or more, combines their statistics with the latest ones: an at-a-glance comparison with the previous run and the first run, charts and a table of the maturity score, risk level and fixes of every run, controls that got worse, improved, were resolved or changed value, changes to rows of the tenant settings snapshot, data policies, admin role members, Conditional Access policies, cross-tenant connections, environment groups, environment settings, Dataverse environment security settings, guest access, sharing limits and solution checker enforcement, environments and agents added, removed or changed, controls that were fixed and slipped back, the governance KPI trend, a maturity heat map of the 18 areas, and every change between consecutive runs. Runs of another tenant, runs made with `-Redact`, runs dated after this one and folders that cannot be read are left out and listed. A change in scope (skip switches) or script version is noted, and a control that could not be read in one of the two runs is a coverage change, not drift. Earlier runs are only read. `run-summary.json` gains a `Drift` block.
+
+  </details>
+- **`-HistoryPath`, `-MaxHistoryRuns` and `-SkipDrift` control where earlier runs are found and how many are used.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-HistoryPath`, `-MaxHistoryRuns` (default 24) and `-SkipDrift`.** `-HistoryPath` names the folder that holds earlier runs (default: the folder that contains the output folder), `-MaxHistoryRuns` limits how many of the most recent earlier runs are used, and `-SkipDrift` turns the drift report off. The executive overview is always written.
+
+  </details>
+- **With `-Redact`, the executive overview and the drift report are redacted like every other file.**
+
+  <details>
+  <summary>Details</summary>
+
+  With `-Redact`, the executive overview and the drift report are redacted like every other file: the names in earlier runs are registered and replaced before anything is written, the earlier wording of a changed value and the history folder path are not shown, and the post-write redaction check scans the new files too.
+
+  </details>
+- **The navigation bar of the report links to the executive overview and the drift report, the executive summary points to them, and the appendix lists the new files.**
+- **Consistent personal-project, support, warranty, informational-use, and trademark notices in the README, standalone script, generated HTML, and sample HTML.** Existing licensing terms are unchanged.
+- **`-ExceptionsPath` records accepted risks with a reason, an owner and an expiry date; they leave the score but stay visible.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Accepted risks (`-ExceptionsPath`).** Pass a CSV or JSON file of exceptions (`Id`, optional `Title`, `Reason`, `Owner`, `ApprovedBy`, `Approved`, `Reviewed`, `Expires`) and a matching Fail or Warning becomes **Accepted**: it leaves the score, Fix these first and the roadmap, and stays listed in a new **Accepted risks** report section, in `accepted-risks.csv`, in `findings.csv` and `findings.json` (`AcceptedFrom`, `AcceptedReason`, `AcceptedOwner`, `AcceptedApprovedBy`, `AcceptedExpires`) and in `run-summary.json`. Expired and invalid rows never apply, and a finding whose acceptance lapses is open again. The summary always states how many accepted risks are Critical or High. `-BaselinePath` lists newly accepted gaps as "Risks accepted" (not as resolved) and shows a lapsed acceptance as "got worse". See "Accepting a risk" in the README and `docs/exceptions-template.csv`.
+
+  </details>
+- **Finding 1.5 checks that every accepted risk has an owner, an expiry date and a recent review.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Finding 1.5, Exception register (accepted risks).** With `-ExceptionsPath`, checklist item 1.5 is no longer manual: it is a Warning when an active exception has no owner or expiry date, is expired or invalid, or was last approved or reviewed more than 90 days ago.
+
+  </details>
 - A **Accepted risks** governance KPI and an **Accepted risk** status chip, filter, legend entry and scorecard count.
-- **`-Redact` share-safe mode.** One switch produces the same report and exports with names, accounts, IDs and URLs from the tenant replaced by consistent pseudonyms (`Environment 001`, `Agent 001`, `App 001`, `Flow 001`, `Site 001`, `Policy 001`, `User 001`, `user001@redacted.example`), so a report can go to a vendor, into a support case or into a blog post without exposing the tenant. The same real value gets the same pseudonym in `report.html`, every CSV, `findings.json`, `run-summary.json`, `api-log.csv`, `usage-*.csv` and `evidence\*.csv`; the customer name, tenant ID and domain, run-by user, Dataverse, SharePoint and Power Pages URLs and all GUIDs are replaced too. The checks, scores, counts, rankings and charts are unchanged because only the output is redacted, and pseudonyms are numbered in sorted order, never derived from the real value. After writing, the script scans the output folder for anything it registered (and for stray emails, GUIDs and tenant hosts), warns and records a limitation if a value survived, and prints a `Redaction check` line. The report cover and footer say the output is redacted and `run-summary.json` has `"Redacted": true`. A name that is an ordinary word (for example an environment called `Production`) is left alone, and so is a placeholder host with no dot that is an ordinary word (an agent HTTP request to `dataverse`, which would otherwise replace the word everywhere). A redacted run should not be used as `-BaselinePath` for an unredacted run, but a redacted run can compare against an unredacted baseline.
-- **`-RedactionMapPath`** (with `-Redact`) writes a CSV that maps each pseudonym back to the real value for un-redacting later. It refuses a path inside the output folder, warns that the file holds the real names, and nothing is written unless the parameter is supplied.
-- **`PPCS-Checklist.csv` is now in the repository, and the script carries its own copy.** The script reads the checklist for its manual-checks list, coverage and default severities, but the file was never committed, so a fresh clone ran without it and silently lost them. It now ships with the script (167 items in the framework's 18 areas), and a compressed copy is built into `Invoke-PPCSReview.ps1` so a script copied on its own still has it. A CSV next to the script (or `-ChecklistPath`) overrides the built-in copy. The appendix and `run-summary.json` record which source was used.
-- `tools/Export-Checklist.ps1` rebuilds the CSV and the built-in copy from the framework document (ASCII and US English, identical output on PowerShell 7 and Windows PowerShell 5.1) and cross-checks item counts against the document's own summary table.
-- `tools/Test-Checklist.ps1` fails when the CSV is missing, differs from the framework document, differs from the built-in copy, or lacks a check ID that the script reports.
-- `.github/workflows/validate.yml` runs the parse (both PowerShell editions), lint, README coverage and checklist checks on every push and pull request.
-- If neither checklist copy can be read, the run warns and records it in the report's limitations instead of only a console line.
-- **Related tools links** to the independent [Agent Governance Navigator](https://akadrno.github.io/agent-governance-navigator-site/) by akadrno, in the report's About dialog and footer, the roadmap, the agent risk register and the appendix, plus a Related tools section in the README. Link only: the repository has no published license, so nothing is copied, and the report never contacts the site.
-- **Owner routing and hand-off.** Every finding now carries a suggested owner role (Power Platform admin, Microsoft 365 / AI admin, Entra / identity admin, Security and compliance, Environment admin, Maker or asset owner, Governance lead) and an effort level (Quick win, Policy or process change, Project), from a rules table modeled on the Why rules, with a default for every check. They show on each finding card, in Fix these first and in the roadmap, the findings list has an Owner filter, and they are appended as `OwnerRole` and `Effort` to `findings.csv` and `findings.json` and as `Suggested owner` and `Effort` to `findings-register.csv` (the blank `Owner / date` column is unchanged).
-- **`owner-outreach.csv`:** one row per asset owner with their at-risk assets (type, name, environment and reasons such as maker credentials, no authentication, sharing with the entire tenant, a deleted or disabled owner, or dormant) and a recommended action, so an admin can notify makers. Assets with no usable owner are grouped in a clearly labeled `No owner` row.
-- **`workitems-azure-devops.csv` and `workitems-jira.csv`:** the open Fail and Warning findings as work items for CSV import, with severity mapped to each tool's priority scale and a description that carries the value, recommendation, why, suggested owner, effort and Microsoft Learn links.
+- **`-Redact` replaces names, accounts, IDs and URLs with consistent pseudonyms in every file, then scans the folder for anything that survived.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-Redact` share-safe mode.** One switch produces the same report and exports with names, accounts, IDs and URLs from the tenant replaced by consistent pseudonyms (`Environment 001`, `Agent 001`, `App 001`, `Flow 001`, `Site 001`, `Policy 001`, `User 001`, `user001@redacted.example`), so a report can go to a vendor, into a support case or into a blog post without exposing the tenant. The same real value gets the same pseudonym in `report.html`, every CSV, `findings.json`, `run-summary.json`, `api-log.csv`, `usage-*.csv` and `evidence\*.csv`; the customer name, tenant ID and domain, run-by user, Dataverse, SharePoint and Power Pages URLs and all GUIDs are replaced too. The checks, scores, counts, rankings and charts are unchanged because only the output is redacted, and pseudonyms are numbered in sorted order, never derived from the real value. After writing, the script scans the output folder for anything it registered (and for stray emails, GUIDs and tenant hosts), warns and records a limitation if a value survived, and prints a `Redaction check` line. The report cover and footer say the output is redacted and `run-summary.json` has `"Redacted": true`. A name that is an ordinary word (for example an environment called `Production`) is left alone, and so is a placeholder host with no dot that is an ordinary word (an agent HTTP request to `dataverse`, which would otherwise replace the word everywhere). A redacted run should not be used as `-BaselinePath` for an unredacted run, but a redacted run can compare against an unredacted baseline.
+
+  </details>
+- **`-RedactionMapPath` writes a private map from the pseudonyms back to the real values.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-RedactionMapPath`** (with `-Redact`) writes a CSV that maps each pseudonym back to the real value for un-redacting later. It refuses a path inside the output folder, warns that the file holds the real names, and nothing is written unless the parameter is supplied.
+
+  </details>
+- **`PPCS-Checklist.csv` is now in the repository, and the script carries its own compressed copy.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`PPCS-Checklist.csv` is now in the repository, and the script carries its own copy.** The script reads the checklist for its manual-checks list, coverage and default severities, but the file was never committed, so a fresh clone ran without it and silently lost them. It now ships with the script (167 items in the framework's 18 areas), and a compressed copy is built into `Invoke-PPCSReview.ps1` so a script copied on its own still has it. A CSV next to the script (or `-ChecklistPath`) overrides the built-in copy. The appendix and `run-summary.json` record which source was used.
+
+  </details>
+- **`tools/Export-Checklist.ps1` rebuilds the checklist CSV and the built-in copy from the framework document.**
+
+  <details>
+  <summary>Details</summary>
+
+  `tools/Export-Checklist.ps1` rebuilds the CSV and the built-in copy from the framework document (ASCII and US English, identical output on PowerShell 7 and Windows PowerShell 5.1) and cross-checks item counts against the document's own summary table.
+
+  </details>
+- **`tools/Test-Checklist.ps1` fails when the CSV is missing, differs from the framework document, differs from the built-in copy, or lacks a check ID that the script reports.**
+- **`.github/workflows/validate.yml` runs the parse (both PowerShell editions), lint, README coverage and checklist checks on every push and pull request.**
+- **If neither checklist copy can be read, the run warns and records it in the report's limitations instead of only a console line.**
+- **Links to the independent Agent Governance Navigator in the report and the README (a link only: nothing is copied or contacted).**
+
+  <details>
+  <summary>Details</summary>
+
+  **Related tools links** to the independent [Agent Governance Navigator](https://akadrno.github.io/agent-governance-navigator-site/) by akadrno, in the report's About dialog and footer, the roadmap, the agent risk register and the appendix, plus a Related tools section in the README. Link only: the repository has no published license, so nothing is copied, and the report never contacts the site.
+
+  </details>
+- **Every finding now names a suggested owner role and an effort level.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Owner routing and hand-off.** Every finding now carries a suggested owner role (Power Platform admin, Microsoft 365 / AI admin, Entra / identity admin, Security and compliance, Environment admin, Maker or asset owner, Governance lead) and an effort level (Quick win, Policy or process change, Project), from a rules table modeled on the Why rules, with a default for every check. They show on each finding card, in Fix these first and in the roadmap, the findings list has an Owner filter, and they are appended as `OwnerRole` and `Effort` to `findings.csv` and `findings.json` and as `Suggested owner` and `Effort` to `findings-register.csv` (the blank `Owner / date` column is unchanged).
+
+  </details>
+- **`owner-outreach.csv` lists each asset owner with their at-risk assets and a recommended action, so an admin can notify makers.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`owner-outreach.csv`:** one row per asset owner with their at-risk assets (type, name, environment and reasons such as maker credentials, no authentication, sharing with the entire tenant, a deleted or disabled owner, or dormant) and a recommended action, so an admin can notify makers. Assets with no usable owner are grouped in a clearly labeled `No owner` row.
+
+  </details>
+- **`workitems-azure-devops.csv` and `workitems-jira.csv` turn the open gaps into work items you can import into a tracker.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`workitems-azure-devops.csv` and `workitems-jira.csv`:** the open Fail and Warning findings as work items for CSV import, with severity mapped to each tool's priority scale and a description that carries the value, recommendation, why, suggested owner, effort and Microsoft Learn links.
+
+  </details>
 - **`-SkipHandoff`** turns off the three hand-off files; the owner and effort columns are still written.
-- **Dataverse team counts and membership (6.2).** Two new findings read the teams in each scanned environment: team counts by environment (owner teams, Microsoft Entra security group teams, Microsoft 365 group teams, access teams, default teams, team memberships, teams with no members and the largest team) and member counts for every team with its type, whether it includes guests, the admin, maker and transcript roles it holds, its business unit, its administrator (marked when that is a person whose account is disabled; the built-in SYSTEM and INTEGRATION accounts and application users are never marked) and its Microsoft Entra group ID. Counts that are only a floor carry a plus sign, access teams are counted but never listed, and a team list capped by the new **`-MaxTeamsPerEnvironment`** (default 500) is labeled Sample. Teams that hold an administrator, maker or transcript role are always read in full.
-- **Finding 6.2, Teams that hold administrator or build roles.** Fail when the default team of a business unit holds System Administrator in a production or default environment; Warning for a default team with System Customizer or a build role, and for a team with an enabled guest member that holds an administrator role or (in production) a build role; other teams that hold these roles are listed as Info. Pass when none does, and Not verified when the roles of teams cannot be read. Two new environment profile signals follow from it: a default team that holds an administrator or build role (12 points) and a team with guest members that holds one (8 points).
-- **More Dataverse governance checks:** business unit structure (6.2), column security profiles and secured columns (6.3), audit retention and access logging (6.4, the period is forever, a number of days, or not set), who holds the agent author roles (9.8), application users and the roles they hold (5.4), Dataverse service endpoints and webhooks (8.6, shows the destination host only; Microsoft-managed platform endpoints such as Managed Data Lake have no address and are listed but not counted), environment variables that may hold secrets as plain text (5.10, names and types only, values are never read, and names that end in endpoint, URL or ID are skipped) and solutions that use the default publisher (13.1). Checklist items 6.2 (teams and business units), 6.3 (column security) and 16.3 (retention and deletion, covered by the 6.4 and 6.5 retention findings) are no longer manual-only, and items 5.10 (secrets) and 9.8 (maker permissions) now have findings of their own.
+- **Dataverse team counts, and the members of every team (finding 6.2).**
+
+  <details>
+  <summary>Details</summary>
+
+  **Dataverse team counts and membership (6.2).** Two new findings read the teams in each scanned environment: team counts by environment (owner teams, Microsoft Entra security group teams, Microsoft 365 group teams, access teams, default teams, team memberships, teams with no members and the largest team) and member counts for every team with its type, whether it includes guests, the admin, maker and transcript roles it holds, its business unit, its administrator (marked when that is a person whose account is disabled; the built-in SYSTEM and INTEGRATION accounts and application users are never marked) and its Microsoft Entra group ID. Counts that are only a floor carry a plus sign, access teams are counted but never listed, and a team list capped by the new **`-MaxTeamsPerEnvironment`** (default 500) is labeled Sample. Teams that hold an administrator, maker or transcript role are always read in full.
+
+  </details>
+- **Finding 6.2 fails or warns when a default team, or a team with guest members, holds an administrator or build role.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Finding 6.2, Teams that hold administrator or build roles.** Fail when the default team of a business unit holds System Administrator in a production or default environment; Warning for a default team with System Customizer or a build role, and for a team with an enabled guest member that holds an administrator role or (in production) a build role; other teams that hold these roles are listed as Info. Pass when none does, and Not verified when the roles of teams cannot be read. Two new environment profile signals follow from it: a default team that holds an administrator or build role (12 points) and a team with guest members that holds one (8 points).
+
+  </details>
+- **More Dataverse governance checks: business units, column security, audit retention, agent author roles, application users, service endpoints and more.**
+
+  <details>
+  <summary>Details</summary>
+
+  **More Dataverse governance checks:** business unit structure (6.2), column security profiles and secured columns (6.3), audit retention and access logging (6.4, the period is forever, a number of days, or not set), who holds the agent author roles (9.8), application users and the roles they hold (5.4), Dataverse service endpoints and webhooks (8.6, shows the destination host only; Microsoft-managed platform endpoints such as Managed Data Lake have no address and are listed but not counted), environment variables that may hold secrets as plain text (5.10, names and types only, values are never read, and names that end in endpoint, URL or ID are skipped) and solutions that use the default publisher (13.1). Checklist items 6.2 (teams and business units), 6.3 (column security) and 16.3 (retention and deletion, covered by the 6.4 and 6.5 retention findings) are no longer manual-only, and items 5.10 (secrets) and 9.8 (maker permissions) now have findings of their own.
+
+  </details>
 - **Transcript deletion jobs.** The conversation transcript retention finding (6.5) has a `DeletionJob` evidence column that shows the recurring bulk delete jobs targeting conversation transcripts: state, what they delete and when they run next.
-- New Learn references for teams, group teams, business units, column security, bulk delete, webhooks, application users and solutions, with Why, Learn and owner rules for every new finding.
-- **Microsoft 365 Copilot admin settings (2.3, 9.6).** New read-only Microsoft Graph checks read the Copilot Cloud Policy settings for web search (9.6), Designer image generation, Copilot access to the open file for users without a Copilot license, Copilot Chat pinning and Admin Copilot (`GET /beta/copilot/admin/policySettings/{id}`), plus limited mode for Copilot in Teams meetings (`/v1.0/copilot/admin/settings/limitedMode`) and enhanced personalization, which is Copilot memory (`/beta/copilot/settings/people/enhancedpersonalization`). Each is Info with the configured value, or "Not configured" with a "Recommended" action, and never a gap. A setting that only a group-level Cloud Policy configures (HTTP 422), a failed read, or an answer without the documented `value` is Not verified and never read as "not configured", and when all seven reads fail one Not verified finding stands for all of them, and when all five Cloud Policy reads fail the same way while the other two work, one finding stands for the five. They need the delegated permissions `CopilotPolicySettings.Read`, `CopilotSettings-LimitedMode.Read` and `PeopleSettings.Read.All`.
-- **Copilot Credits spending policies and Copilot Cowork access (15.2).** Five findings read the Microsoft 365 spending policies and their services, groups and alerts: an inventory of the policies; **Copilot Cowork access**, because a spending policy that selects Cowork is what grants access to it, however small the credit limit is (available to every user in the tenant with a "Recommended" action, to the members of named security groups, or to nobody; a group can contain everyone, so the groups are listed to confirm); **Spending policies with no monthly limit**, a Warning only when an enabled policy can bill pay-as-you-go and has no monthly limit; **Spending policy alerts**; and the tenant **Copilot Credits balance**. Services, groups and alerts are read for the first 100 enabled policies, and a partly read tenant is labeled Sample. A service list that is empty, or whose rows lack the service ID or state, counts as not read; only an HTTP 404 `itemNotFound` on the alert setting means "no alert" (any other failure is Not read); the credit balance shows only the quantities the service returns, never an omitted one as zero; and an empty policy list is reported as "returned none" rather than as proof. The Start here row **Spend controls** rolls up every 15.2 finding, so these count in it too. Needs the delegated permissions `CopilotCostManagement-Policy.Read.All`, `CopilotCostManagement-Assignment.Read.All` and `CopilotCostManagement.Read.All`, which might not appear in the Microsoft Entra admin center permission picker yet (Microsoft Learn describes consent by scope name). An exception for `15.2` with a blank `Title` also covers the new Warning.
-- **Microsoft 365 agent catalog (1.7).** Two findings read the catalog behind the Agents page of the Microsoft 365 admin center (`GET /v1.0/copilot/admin/catalog/packages`, up to 50 pages): agent packages by type, how many are blocked, and how many external, shared and custom packages are available or deployed to all users (the evidence lists them with the widest reach first, and Microsoft-built agents are only counted), and the packages with a pending user request. Needs `CopilotPackages.Read.All`, a role such as AI Administrator and a Microsoft Agent 365 license.
-- **Microsoft Copilot licenses (18.9).** Counts the license SKUs whose service plans include `M365_COPILOT_APPS`, `M365_COPILOT_TEAMS` or `M365_COPILOT_BUSINESS_CHAT` (so bundles such as Microsoft 365 E7 are found), with seats purchased, assigned and not assigned per SKU. Seats are per SKU, a person with two SKUs is counted twice, and the count is never used to decide who can use Cowork.
-- **`-SkipM365Copilot`** turns off the Microsoft 365 Copilot checks; `-SkipEntra` turns them off too, and they do not run with `-AuthMethod Token`, which has no Graph token. Missing permissions give one Not verified finding per data source, never a guess. Optional settings stay Info; the not-verified results for 2.3, 9.6, 1.7 and 18.9 are Medium severity, while spend control (15.2) stays High, as in the checklist.
-- **`-UseAdminModules`** (opt-in) reads two things that have no Microsoft Graph endpoint, through PowerShell modules that must already be installed: self-service purchase with the `MSCommerce` module (**15.7**, also covering 2.7; Pass when Disabled or OnlyTrialsWithoutPaymentMethod for the Copilot, Power Apps, Power Automate and RPA products, otherwise Info with a "Recommended" action) and the `Copilot` value of every Teams meeting and calling policy with the `MicrosoftTeams` module (2.3). Each module signs in on its own and the script never installs a module, changes a setting or signs a module out. The Teams module must be connected to the tenant under review, and a module that returns the `Copilot` value for some policies but not others gives a Sample result that says which, plus a limitation. The MSCommerce module has no tenant parameter, so the report lists that as a limitation. The switch shows in the appendix Run parameters as Admin modules (opt-in), never as a skipped step.
-- Why, Learn and owner rules for every new Microsoft 365 Copilot finding, which use the new suggested owner role **Microsoft 365 / AI admin**, and new Learn references for the Copilot admin center, web search, Cowork access and governance, Copilot Credits, the Cost Management API, personalization and memory, Teams Copilot policies, the agent catalog, self-service purchase and Copilot licenses.
-- In `-Redact` mode, spending policy names, Teams policy names, security group names, agent names and publishers from the new evidence tables are replaced (`Policy 001`, `Security group 001`, `Agent 001`).
-- `docs/blog-post.md`, a blog post that walks through what version 2.2.0 adds, listed in the README repository contents.
-- **AI feature settings in environments (finding 9.6).** The environment management settings call that the script already makes for each Dataverse environment (`GET environmentmanagement/environments/{id}/settings`, a preview operation of the Power Platform API) returns 33 properties, and the script read 11 of them (conversation audit logging, connected agents, code interpreter, computer-use credentials and shared machines, code apps, public non-production Power Pages sites, and the four Storage SAS settings of finding 6.6). The script now also lists the 17 documented Copilot and AI feature settings of Power Apps (6), Dynamics 365 Customer Service (2) and Power Pages (9) in a new informational finding, one evidence row per environment and setting, so you can see where each AI feature is on or off. It is an inventory with a "Recommended" action and no pass or fail, because each customer decides which AI features to turn on. There is no new call, permission or token: the finding reads the answer the other settings findings already use, and a setting the service does not return is left out (with a limitation when no environment returns any). The computer-use app and website allow lists, the Power Pages non-production exemptions and the Storage SAS settings (finding 6.6) are not part of this finding. `tools/Test-EnvironmentSettings.ps1` tests it without a tenant and runs in CI. The check reference now lists 178 automated checks.
+- **New Learn references for teams, group teams, business units, column security, bulk delete, webhooks, application users and solutions, with Why, Learn and owner rules for every new finding.**
+- **New read-only Microsoft 365 Copilot checks read the Cloud Policy settings, limited mode in Teams meetings and enhanced personalization.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Microsoft 365 Copilot admin settings (2.3, 9.6).** New read-only Microsoft Graph checks read the Copilot Cloud Policy settings for web search (9.6), Designer image generation, Copilot access to the open file for users without a Copilot license, Copilot Chat pinning and Admin Copilot (`GET /beta/copilot/admin/policySettings/{id}`), plus limited mode for Copilot in Teams meetings (`/v1.0/copilot/admin/settings/limitedMode`) and enhanced personalization, which is Copilot memory (`/beta/copilot/settings/people/enhancedpersonalization`). Each is Info with the configured value, or "Not configured" with a "Recommended" action, and never a gap. A setting that only a group-level Cloud Policy configures (HTTP 422), a failed read, or an answer without the documented `value` is Not verified and never read as "not configured", and when all seven reads fail one Not verified finding stands for all of them, and when all five Cloud Policy reads fail the same way while the other two work, one finding stands for the five. They need the delegated permissions `CopilotPolicySettings.Read`, `CopilotSettings-LimitedMode.Read` and `PeopleSettings.Read.All`.
+
+  </details>
+- **Copilot Credits spending policies and Copilot Cowork access (finding 15.2): who can use Cowork, with which limits and alerts.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Copilot Credits spending policies and Copilot Cowork access (15.2).** Five findings read the Microsoft 365 spending policies and their services, groups and alerts: an inventory of the policies; **Copilot Cowork access**, because a spending policy that selects Cowork is what grants access to it, however small the credit limit is (available to every user in the tenant with a "Recommended" action, to the members of named security groups, or to nobody; a group can contain everyone, so the groups are listed to confirm); **Spending policies with no monthly limit**, a Warning only when an enabled policy can bill pay-as-you-go and has no monthly limit; **Spending policy alerts**; and the tenant **Copilot Credits balance**. Services, groups and alerts are read for the first 100 enabled policies, and a partly read tenant is labeled Sample. A service list that is empty, or whose rows lack the service ID or state, counts as not read; only an HTTP 404 `itemNotFound` on the alert setting means "no alert" (any other failure is Not read); the credit balance shows only the quantities the service returns, never an omitted one as zero; and an empty policy list is reported as "returned none" rather than as proof. The Start here row **Spend controls** rolls up every 15.2 finding, so these count in it too. Needs the delegated permissions `CopilotCostManagement-Policy.Read.All`, `CopilotCostManagement-Assignment.Read.All` and `CopilotCostManagement.Read.All`, which might not appear in the Microsoft Entra admin center permission picker yet (Microsoft Learn describes consent by scope name). An exception for `15.2` with a blank `Title` also covers the new Warning.
+
+  </details>
+- **Two findings read the Microsoft 365 agent catalog and its pending requests (finding 1.7).**
+
+  <details>
+  <summary>Details</summary>
+
+  **Microsoft 365 agent catalog (1.7).** Two findings read the catalog behind the Agents page of the Microsoft 365 admin center (`GET /v1.0/copilot/admin/catalog/packages`, up to 50 pages): agent packages by type, how many are blocked, and how many external, shared and custom packages are available or deployed to all users (the evidence lists them with the widest reach first, and Microsoft-built agents are only counted), and the packages with a pending user request. Needs `CopilotPackages.Read.All`, a role such as AI Administrator and a Microsoft Agent 365 license.
+
+  </details>
+- **Finding 18.9 counts Copilot license seats purchased, assigned and not assigned, including bundles such as Microsoft 365 E7.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Microsoft Copilot licenses (18.9).** Counts the license SKUs whose service plans include `M365_COPILOT_APPS`, `M365_COPILOT_TEAMS` or `M365_COPILOT_BUSINESS_CHAT` (so bundles such as Microsoft 365 E7 are found), with seats purchased, assigned and not assigned per SKU. Seats are per SKU, a person with two SKUs is counted twice, and the count is never used to decide who can use Cowork.
+
+  </details>
+- **`-SkipM365Copilot` turns off the Microsoft 365 Copilot checks.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-SkipM365Copilot`** turns off the Microsoft 365 Copilot checks; `-SkipEntra` turns them off too, and they do not run with `-AuthMethod Token`, which has no Graph token. Missing permissions give one Not verified finding per data source, never a guess. Optional settings stay Info; the not-verified results for 2.3, 9.6, 1.7 and 18.9 are Medium severity, while spend control (15.2) stays High, as in the checklist.
+
+  </details>
+- **`-UseAdminModules` opts in to two checks that only a PowerShell module can read: self-service purchase and the Copilot policies in Teams.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-UseAdminModules`** (opt-in) reads two things that have no Microsoft Graph endpoint, through PowerShell modules that must already be installed: self-service purchase with the `MSCommerce` module (**15.7**, also covering 2.7; Pass when Disabled or OnlyTrialsWithoutPaymentMethod for the Copilot, Power Apps, Power Automate and RPA products, otherwise Info with a "Recommended" action) and the `Copilot` value of every Teams meeting and calling policy with the `MicrosoftTeams` module (2.3). Each module signs in on its own and the script never installs a module, changes a setting or signs a module out. The Teams module must be connected to the tenant under review, and a module that returns the `Copilot` value for some policies but not others gives a Sample result that says which, plus a limitation. The MSCommerce module has no tenant parameter, so the report lists that as a limitation. The switch shows in the appendix Run parameters as Admin modules (opt-in), never as a skipped step.
+
+  </details>
+- **Every new Microsoft 365 Copilot finding has Why, Learn and owner rules, with a new owner role, Microsoft 365 / AI admin.**
+
+  <details>
+  <summary>Details</summary>
+
+  Why, Learn and owner rules for every new Microsoft 365 Copilot finding, which use the new suggested owner role **Microsoft 365 / AI admin**, and new Learn references for the Copilot admin center, web search, Cowork access and governance, Copilot Credits, the Cost Management API, personalization and memory, Teams Copilot policies, the agent catalog, self-service purchase and Copilot licenses.
+
+  </details>
+- **In `-Redact` mode, spending policy names, Teams policy names, security group names, agent names and publishers from the new evidence tables are replaced (`Policy 001`, `Security group 001`, `Agent 001`).**
+- **`docs/blog-post.md`, a blog post that walks through what version 2.2.0 adds, listed in the README repository contents.**
+- **Finding 9.6 lists the Copilot and AI feature settings of each environment, from a call the script already makes.**
+
+  <details>
+  <summary>Details</summary>
+
+  **AI feature settings in environments (finding 9.6).** The environment management settings call that the script already makes for each Dataverse environment (`GET environmentmanagement/environments/{id}/settings`, a preview operation of the Power Platform API) returns 33 properties, and the script read 11 of them (conversation audit logging, connected agents, code interpreter, computer-use credentials and shared machines, code apps, public non-production Power Pages sites, and the four Storage SAS settings of finding 6.6). The script now also lists the 17 documented Copilot and AI feature settings of Power Apps (6), Dynamics 365 Customer Service (2) and Power Pages (9) in a new informational finding, one evidence row per environment and setting, so you can see where each AI feature is on or off. It is an inventory with a "Recommended" action and no pass or fail, because each customer decides which AI features to turn on. There is no new call, permission or token: the finding reads the answer the other settings findings already use, and a setting the service does not return is left out (with a limitation when no environment returns any). The computer-use app and website allow lists, the Power Pages non-production exemptions and the Storage SAS settings (finding 6.6) are not part of this finding. `tools/Test-EnvironmentSettings.ps1` tests it without a tenant and runs in CI. The check reference now lists 178 automated checks.
+
+  </details>
 
 ### Changed
 
-- **The Advisor step tells the console what it is doing.** A customer reported that the run looked stuck at `Checking: Advisor recommendations`. The step reads every Advisor recommendation, then the resources behind each one (all pages, one call after another), which can take several minutes in a large tenant, and a throttled call (HTTP 429, Retry-After up to 2 minutes, up to four retries) used to wait without a word. The console now prints a note when the step starts, the number of recommendations found, one line per recommendation with a counter, its resource count and a running total (`Advisor: recommendation 2 of 12 (<name>): reading 212 resource(s); 640 read so far, 1m 05s elapsed...`), a line for each extra page of a long list, and a completion line with the totals and the elapsed time. It also says when a call fails or is denied (HTTP 401 or 403), when a list is cut at the 100-page limit, and that the run continues; those findings are Not verified or reported without their resource list, as before. Every retry wait, in every step, is now announced (`HTTP 429, the service is throttling requests; waiting 30 s before retry 2 of 4.`) and counts down in `still waiting` lines every 10 seconds. A single request that is in flight cannot print anything until it returns. The lines use the information stream like the script's other notes, show scenario names only (shortened, control characters removed), and never show a token, a query string, a URL or an environment, app or user name. `Invoke-Api` gains an optional `-Activity` label for this. Findings, scores, evidence and every output file are unchanged. `tools/Test-AdvisorProgress.ps1` tests it without a tenant and runs in CI.
+- **The Advisor step tells the console what it is doing, so a long run no longer looks stuck.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The Advisor step tells the console what it is doing.** A customer reported that the run looked stuck at `Checking: Advisor recommendations`. The step reads every Advisor recommendation, then the resources behind each one (all pages, one call after another), which can take several minutes in a large tenant, and a throttled call (HTTP 429, Retry-After up to 2 minutes, up to four retries) used to wait without a word. The console now prints a note when the step starts, the number of recommendations found, one line per recommendation with a counter, its resource count and a running total (`Advisor: recommendation 2 of 12 (<name>): reading 212 resource(s); 640 read so far, 1m 05s elapsed...`), a line for each extra page of a long list, and a completion line with the totals and the elapsed time. It also says when a call fails or is denied (HTTP 401 or 403), when a list is cut at the 100-page limit, and that the run continues; those findings are Not verified or reported without their resource list, as before. Every retry wait, in every step, is now announced (`HTTP 429, the service is throttling requests; waiting 30 s before retry 2 of 4.`) and counts down in `still waiting` lines every 10 seconds. A single request that is in flight cannot print anything until it returns. The lines use the information stream like the script's other notes, show scenario names only (shortened, control characters removed), and never show a token, a query string, a URL or an environment, app or user name. `Invoke-Api` gains an optional `-Activity` label for this. Findings, scores, evidence and every output file are unchanged. `tools/Test-AdvisorProgress.ps1` tests it without a tenant and runs in CI.
+
+  </details>
 - **`-OpenReport` opens every page the run wrote:** `report.html`, the executive overview and, when it was written, the drift report. The console also prints the path and a one-line summary of each.
 - The repository is now **PowerPlatformGOVerview**. The README uses the new name and ZIP download folder; `Invoke-PPCSReview.ps1` and its commands are unchanged.
-- Roadmap status pills are now aligned in a fixed-width column on the right of each item, so they line up in every column of the 30/60/90-day roadmap.
-- **Optional features stay optional.** Finding 3.1 no longer fails an unmanaged default environment: it is Info with a "Recommended" action, and a Warning only when the default environment holds more assets than `-DefaultEnvironmentAssetWarnThreshold`. Environment routing (3.6) and the weekly admin digest (14.3) are Info when off, because both need Managed Environments.
-- Finding 3.8 no longer counts developer environments, which Microsoft's security group guidance does not cover.
-- The framework document rated checklist item 18.8 (Power Pages sites without traffic) Medium in its item table but counted it High in its own summary table. It is now High in both, matching the Microsoft Advisor recommendation's own High severity and the High rating of its agent counterpart (18.7). The 18.8 finding takes High severity.
-- The README now says that if no checklist copy can be read, findings that set no severity of their own default to Medium.
-- **Administrator, maker and transcript viewer counts include teams.** Finding 6.1 now counts each interactive System Administrator once, including enabled members of teams that hold System Administrator, so an environment can rate higher than before (same thresholds: Warning above 5, Fail above 10). The evidence gains `Via` (Direct or Team) and `Team` columns, and the environment profile's System Administrators count is the same per-person count. Exceptions matched on the 6.1 title now also cover administrators who hold the role through a team. Finding 3.3 now lists people who hold Environment Maker or System Customizer through a team in production environments (`Via` and `Team` columns), and the transcript viewer list (6.5) gains a `Members` column with the number of people in each team. When teams or their members cannot be read in full, a 6.1 or 3.3 result that would have been Pass is reported as Not verified, and a Fail or Warning says "at least".
-- In `-Redact` mode, the names of teams that hold the Bot Transcript Viewer role are pseudonymized as `Team 001` instead of `User 001`, and teams, business units, team administrators, column security profiles, environment variables, solutions, publishers, service endpoints and their destination hosts are redacted in the new evidence tables.
-- The retry wait for server errors (HTTP 5xx) is skipped for the optional team and Dataverse reads that have a fallback, so a refused call falls back at once instead of waiting through four retries. Throttling (HTTP 429) is still retried.
-- The Not verified hint for Microsoft Graph 403 now names the Copilot-specific permissions and `-SkipM365Copilot`, and the `-AuthMethod Token`, `-SkipEntra` and Parameters texts say they cover the Microsoft 365 Copilot checks too.
-- Documentation brought up to date. `-ClientId` is described as optional (the help, the Parameters table and a new README section on using your own app registration, which needs Allow public client flows and delegated permissions on every resource the script reads). The README now says how many checklist items have an automated finding (98 of 167, or 100 with `-UseAdminModules`; it said about 90), lists the accepted risks step and the accepted risks KPI, notes that the sample report was generated by version 2.1.0, and adds the sample report to the repository contents. CONTRIBUTING explains how to test a check without a tenant and when to update the coverage count. Two Microsoft Learn links that had moved were updated.
+- **Roadmap status pills are now aligned in a fixed-width column on the right of each item, so they line up in every column of the 30/60/90-day roadmap.**
+- **Optional features stay optional: Managed Environments, environment routing and the admin digest are Info, never a gap.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Optional features stay optional.** Finding 3.1 no longer fails an unmanaged default environment: it is Info with a "Recommended" action, and a Warning only when the default environment holds more assets than `-DefaultEnvironmentAssetWarnThreshold`. Environment routing (3.6) and the weekly admin digest (14.3) are Info when off, because both need Managed Environments.
+
+  </details>
+- **Finding 3.8 no longer counts developer environments, which Microsoft's security group guidance does not cover.**
+- **Checklist item 18.8 (Power Pages sites without traffic) is now High in both the item table and the summary table.**
+
+  <details>
+  <summary>Details</summary>
+
+  The framework document rated checklist item 18.8 (Power Pages sites without traffic) Medium in its item table but counted it High in its own summary table. It is now High in both, matching the Microsoft Advisor recommendation's own High severity and the High rating of its agent counterpart (18.7). The 18.8 finding takes High severity.
+
+  </details>
+- **The README now says that if no checklist copy can be read, findings that set no severity of their own default to Medium.**
+- **Administrator, maker and transcript viewer counts now include people who hold the role through a team.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Administrator, maker and transcript viewer counts include teams.** Finding 6.1 now counts each interactive System Administrator once, including enabled members of teams that hold System Administrator, so an environment can rate higher than before (same thresholds: Warning above 5, Fail above 10). The evidence gains `Via` (Direct or Team) and `Team` columns, and the environment profile's System Administrators count is the same per-person count. Exceptions matched on the 6.1 title now also cover administrators who hold the role through a team. Finding 3.3 now lists people who hold Environment Maker or System Customizer through a team in production environments (`Via` and `Team` columns), and the transcript viewer list (6.5) gains a `Members` column with the number of people in each team. When teams or their members cannot be read in full, a 6.1 or 3.3 result that would have been Pass is reported as Not verified, and a Fail or Warning says "at least".
+
+  </details>
+- **With `-Redact`, team, business unit and similar names in the new evidence tables are replaced.**
+
+  <details>
+  <summary>Details</summary>
+
+  In `-Redact` mode, the names of teams that hold the Bot Transcript Viewer role are pseudonymized as `Team 001` instead of `User 001`, and teams, business units, team administrators, column security profiles, environment variables, solutions, publishers, service endpoints and their destination hosts are redacted in the new evidence tables.
+
+  </details>
+- **The retry wait for server errors (HTTP 5xx) is skipped for the optional team and Dataverse reads that have a fallback, so a refused call falls back at once instead of waiting through four retries.** Throttling (HTTP 429) is still retried.
+- **The Not verified hint for Microsoft Graph 403 now names the Copilot-specific permissions and `-SkipM365Copilot`, and the `-AuthMethod Token`, `-SkipEntra` and Parameters texts say they cover the Microsoft 365 Copilot checks too.**
+- **Documentation brought up to date: `-ClientId` is optional, the coverage count is current and two moved Learn links are fixed.**
+
+  <details>
+  <summary>Details</summary>
+
+  Documentation brought up to date. `-ClientId` is described as optional (the help, the Parameters table and a new README section on using your own app registration, which needs Allow public client flows and delegated permissions on every resource the script reads). The README now says how many checklist items have an automated finding (98 of 167, or 100 with `-UseAdminModules`, when this was written, and it said about 90 before; the ten governance checks above raised it to 102 and 104), lists the accepted risks step and the accepted risks KPI, notes that the sample report was generated by version 2.1.0, and adds the sample report to the repository contents. CONTRIBUTING explains how to test a check without a tenant and when to update the coverage count. Two Microsoft Learn links that had moved were updated.
+
+  </details>
 
 ### Security
 
-- **Agent topics and flows no longer leak credentials in URLs.** The host lists in the agent HTTP request, knowledge source and flow external-host evidence (and the SharePoint site list) took everything up to the first `/`, so `https://user:password@host/` was recorded as `user:password@host` and `https://host?code=secret` as `host?code=secret`, in `report.html`, the evidence CSV files and `findings.json`. Only the host and port are recorded now.
-- **A maker can no longer stall the review with a topic full of blank lines.** The secret scan and the HTTP URL scan of agent topic YAML started with `^\s*`, which re-scans every following blank line from every line start: 10,000 blank lines took about 22 seconds and 20,000 about 90 seconds. They now use `[ \t]*`.
-- **Look-alike hosts no longer hide outside destinations.** Check 8.6 treated any host that contained `azure`, `teams`, `graph` and similar words (`azure-exfil.attacker.net`) as Microsoft, and the knowledge-source scan skipped any host that contained `schema` and counted `evilsharepoint.com` as SharePoint. Hosts are now matched on whole domain labels.
-- **The access token only goes where it should.** `Invoke-Api` refuses an address that is not `https` on the Power Platform API, BAP, Graph or a Dataverse (Dynamics 365) host, and follows a next link only on the same host and port. A refusal is logged and a next link that is ignored adds a limitation.
-- **Content-Security-Policy on every page.** `report.html`, `executive-overview.html` and `drift-report.html` carry a policy that allows the report's own two scripts (by hash) and blocks every other script, request, frame, image, font, object and form. The chip class names in the report are encoded as well.
+- **Agent topics and flows no longer leak credentials in URLs: only the host and port are recorded.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Agent topics and flows no longer leak credentials in URLs.** The host lists in the agent HTTP request, knowledge source and flow external-host evidence (and the SharePoint site list) took everything up to the first `/`, so `https://user:password@host/` was recorded as `user:password@host` and `https://host?code=secret` as `host?code=secret`, in `report.html`, the evidence CSV files and `findings.json`. Only the host and port are recorded now.
+
+  </details>
+- **A maker can no longer stall the review with a topic full of blank lines.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A maker can no longer stall the review with a topic full of blank lines.** The secret scan and the HTTP URL scan of agent topic YAML started with `^\s*`, which re-scans every following blank line from every line start: 10,000 blank lines took about 22 seconds and 20,000 about 90 seconds. They now use `[ \t]*`.
+
+  </details>
+- **Look-alike hosts no longer hide outside destinations.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Look-alike hosts no longer hide outside destinations.** Check 8.6 treated any host that contained `azure`, `teams`, `graph` and similar words (`azure-exfil.attacker.net`) as Microsoft, and the knowledge-source scan skipped any host that contained `schema` and counted `evilsharepoint.com` as SharePoint. Hosts are now matched on whole domain labels.
+
+  </details>
+- **The access token only goes where it should.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The access token only goes where it should.** `Invoke-Api` refuses an address that is not `https` on the Power Platform API, BAP, Graph or a Dataverse (Dynamics 365) host, and follows a next link only on the same host and port. A refusal is logged and a next link that is ignored adds a limitation.
+
+  </details>
+- **Every HTML page carries a Content-Security-Policy.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Content-Security-Policy on every page.** `report.html`, `executive-overview.html` and `drift-report.html` carry a policy that allows the report's own two scripts (by hash) and blocks every other script, request, frame, image, font, object and form. The chip class names in the report are encoded as well.
+
+  </details>
 - **`-TenantId` and `-ClientId` are validated** (a domain or ID, and a GUID), because they are placed in the sign-in address. `-AccessToken` on the command line now prints a warning (use `PPCS_ACCESS_TOKEN`).
 - **`-Redact` also redacts the `ExternalHosts` evidence column** (hosts that flows call).
-- **Repository.** New `SECURITY.md` and `docs/security.md` (threat model, what is written to disk, redaction limits, residual risks), `.github/dependabot.yml`, the workflow's checkout action pinned to a commit with credentials not persisted and PSScriptAnalyzer pinned to a version, `exceptions*.csv` and `redaction-map*.csv` in `.gitignore`, and one agent name in the sample report that resembled a customer name replaced with a made-up one.
+- **New `SECURITY.md` and `docs/security.md`, a pinned CI checkout action and Dependabot.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Repository.** New `SECURITY.md` and `docs/security.md` (threat model, what is written to disk, redaction limits, residual risks), `.github/dependabot.yml`, the workflow's checkout action pinned to a commit with credentials not persisted and PSScriptAnalyzer pinned to a version, `exceptions*.csv` and `redaction-map*.csv` in `.gitignore`, and one agent name in the sample report that resembled a customer name replaced with a made-up one.
+
+  </details>
 - **`tools/Test-Security.ps1`** (runs in CI on both PowerShell editions) writes reports from hostile made-up data and checks all of the above without a tenant.
 
 ### Fixed
 
-- **Finding 18.6 no longer ends in an unexplained HTTP 403, and failed calls say why.** Two causes. First, the script showed only the generic .NET message (`Response status code does not indicate success: 403 (Forbidden)`) for a refused call, so the service's own answer never reached the finding or `api-log.csv`: the error body is now read from `ErrorDetails` (PowerShell 7 and Windows PowerShell 5.1) and, when that is empty, from the response itself (a `WebResponse` stream or an `HttpResponseMessage`), parsed (Power Platform API, Microsoft Graph, Dataverse, Microsoft Entra ID and problem-document shapes) and shown as `HTTP 403 Forbidden - InsufficientDelegatedPermissions: Application missing required delegated permissions: <name>`; an empty body says so (`The service returned no error details`, plus the `x-ms-error-code` header and the error of a `WWW-Authenticate` challenge when present, never its claims). The text is one line of at most 400 characters, control characters are removed, and anything that looks like a token, a JWT, a bearer value, a signed address or a query string is replaced before it is shown, logged or put in a finding; `-Redact` still applies in every file. A Not verified finding for a refused Power Platform API call now has an actionable Recommendation: the missing permission is named, with the steps (add it under Power Platform API delegated permissions, grant admin consent, run the script again to get a new token, and supply your own app registration when the default client is in use), or, when the service names nothing, the role and consent to check. When any call was refused, the Limitations list the delegated permissions that the token of the run carried. Second, the entitlement insight call behind 18.6 (`GET licensing/entitlements/MCSMessages/resources`) is marked deprecated in the Power Platform API reference, has no delegated permission in the permission reference, and is reported by Microsoft sample code to answer HTTP 403 with an empty body to app registrations that have consent. When the call is refused (HTTP 401, 403 or 404), the script now requests the documented **Copilot Credit usage report** (`POST copilotstudio/licensing/reports/FeatureDetailsPerResource`, public preview: submit, wait for the interval the service asks for, download the JSON file) and reads 18.6 and 18.7 from it. It needs a signed-in user with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role. The report address from the service is followed only on the Power Platform API host and only for a report operation or file, the request is sent once and never retried, a file without numeric credit columns is refused, and any failure leaves 18.6 and 18.7 Not verified with the answer of each route. **`-SkipCreditReport`** turns the fallback off. A run where the older call works is unchanged (the findings, lists and limitations are identical). The README gains a **Permissions and consent** section (every call group, its permission or role and the findings that depend on it) and a **My app registration still gets 403** checklist. `tools/Test-ApiFailures.ps1` tests all of it without a tenant on both PowerShell editions and runs in CI. The live behavior of the usage report was not checked against a tenant by this change.
-- **The Advisor step no longer reports a tenant-level recommendation as a failed call.** Some Advisor recommendations apply to the whole tenant instead of to individual resources (for example `MissingCatchAllEnvironmentRoutingRuleForPPAC`, a missing catch-all environment routing rule). Their resources call answers HTTP 400 `Recommendation '<name>' does not support resource listing.`, and the step counted that as a failed resource call, printed `the resource call failed (HTTP 400)` and ended with `; N resource call(s) failed`, which made an expected answer look like a problem. The recommendation payload documents no field that tells the two kinds apart (only `scenario` and `details.resourceCount`), so the step still makes the call and recognizes the answer: HTTP 400 and a message that contains `does not support resource listing`, matched without regard to case after the JSON escapes (`\u0027` for an apostrophe) are decoded. The step now prints one line (`Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read.`), counts such recommendations apart in the completion line (`; 1 recommendation has no resource list`), keeps the recommendation's 2.6 finding with the same status (Warning when Advisor reports resources, Pass when it reports none) and gives it a recommendation that points to the Actions page in the Power Platform admin center and a detail that says it has no per-resource list. Any other HTTP 400, a 401, 403 or 5xx answer, a timeout or a cut-short list is still reported as a failure or an incomplete list, exactly as before. The call stays in `api-log.csv` as it happened, no limitation is added, and the findings, evidence, scores and Advisor data of every other recommendation are unchanged. `tools/Test-AdvisorProgress.ps1` covers it without a tenant.
-- **The inventory no longer fails at random.** The Resource Query service rejects a clause unless `$type` is its first property (`KQLOM format is wrong or it cannot be null`), and the script built its clauses from plain hashtables, which do not keep their key order. On PowerShell 7 the order changes from one run to the next, so most runs lost every inventory call (environments, agents, apps, flows, sites, connectors) and reported almost everything as not verified; on Windows PowerShell 5.1 the order is fixed and always wrong. The clauses are now ordered, so `$type` always goes first on both editions.
-- **The Dataverse checks no longer switch off without a word.** Each environment's Dataverse URL came only from the environment management API. For sign-ins that API refuses (HTTP 403), no environment had a URL, so every Dataverse check was skipped and nothing in the report said so. The URL is now read from the BAP environment list when the environment management API gives none (not with `-SkipLegacyApis`), and the report records it. When no environment has a Dataverse URL at all, the report now says the Dataverse checks did not run.
-- The report's navigation bar no longer shows a horizontal scrollbar. The section links wrap onto centered rows when they do not fit on one line (a run with a baseline, usage, agents and accepted risks needs about 1250 px), About and Print stay together at the right, and on narrow screens the bar is no longer sticky and the buttons sit centered below the links. The sample report in `docs/sample-report` has the same change.
-- `-BaselinePath` comparison now works on Windows PowerShell 5.1. That edition returns a JSON array as one object, so every finding was read as a single row and the "Since the last run" lists were wrong.
-- Findings 4.6 and 4.7 now treat a connector that is not listed in a policy as Blocked when the policy's default group is Blocked, instead of reporting it as not blocked.
-- Finding 4.6 no longer treats custom connector URL patterns as HTTP endpoint filtering. It reads HTTP endpoint filtering rules when the policy data includes them and reports Warning, not Fail, when it cannot see any.
-- Finding 8.2 (HTTP request triggers) now counts flows set to Anyone, flows with no recognized setting, and restricted flows separately, shows whether each flow is On, Off or Suspended, and is Pass when every HTTP-triggered flow is restricted. A missing setting is listed to verify, never assumed safe or open.
-- Finding 6.1 no longer says the admin center recommendation fires above 10 System Administrators (Microsoft Learn: more than 20, managed environments, preview), and is Not verified when the role members cannot be read instead of a Pass with a count of 0.
-- Finding 2.4 now says that an admin who is only PIM-eligible and has not activated the role is listed as a non-admin creator.
-- The open channel patterns no longer match channel names that only contain the letters "line".
-- `tools/Test-ReadmeCoverage.ps1` reads the bullet layout the README now uses (it found no IDs before) and runs on Windows PowerShell 5.1 (`$PSScriptRoot` is empty in parameter defaults there).
-- Two Microsoft Learn link titles now match the page titles.
-- Writing CSV files no longer prints `WARNING: Parameter 'NoTypeInformation' is obsolete` on PowerShell 7 (once for every file written). The switch is now passed only on Windows PowerShell 5.1, where it is still needed to keep the `#TYPE` line out of the file, so the CSV output is unchanged on both editions. `tools/Export-Checklist.ps1` has the same fix.
+- **Finding 18.6 no longer ends in an unexplained HTTP 403, and failed calls show the service's own error.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Finding 18.6 no longer ends in an unexplained HTTP 403, and failed calls say why.** Two causes. First, the script showed only the generic .NET message (`Response status code does not indicate success: 403 (Forbidden)`) for a refused call, so the service's own answer never reached the finding or `api-log.csv`: the error body is now read from `ErrorDetails` (PowerShell 7 and Windows PowerShell 5.1) and, when that is empty, from the response itself (a `WebResponse` stream or an `HttpResponseMessage`), parsed (Power Platform API, Microsoft Graph, Dataverse, Microsoft Entra ID and problem-document shapes) and shown as `HTTP 403 Forbidden - InsufficientDelegatedPermissions: Application missing required delegated permissions: <name>`; an empty body says so (`The service returned no error details`, plus the `x-ms-error-code` header and the error of a `WWW-Authenticate` challenge when present, never its claims). The text is one line of at most 400 characters, control characters are removed, and anything that looks like a token, a JWT, a bearer value, a signed address or a query string is replaced before it is shown, logged or put in a finding; `-Redact` still applies in every file. A Not verified finding for a refused Power Platform API call now has an actionable Recommendation: the missing permission is named, with the steps (add it under Power Platform API delegated permissions, grant admin consent, run the script again to get a new token, and supply your own app registration when the default client is in use), or, when the service names nothing, the role and consent to check. When any call was refused, the Limitations list the delegated permissions that the token of the run carried. Second, the entitlement insight call behind 18.6 (`GET licensing/entitlements/MCSMessages/resources`) is marked deprecated in the Power Platform API reference, has no delegated permission in the permission reference, and is reported by Microsoft sample code to answer HTTP 403 with an empty body to app registrations that have consent. When the call is refused (HTTP 401, 403 or 404), the script now requests the documented **Copilot Credit usage report** (`POST copilotstudio/licensing/reports/FeatureDetailsPerResource`, public preview: submit, wait for the interval the service asks for, download the JSON file) and reads 18.6 and 18.7 from it. It needs a signed-in user with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role. The report address from the service is followed only on the Power Platform API host and only for a report operation or file, the request is sent once and never retried, a file without numeric credit columns is refused, and any failure leaves 18.6 and 18.7 Not verified with the answer of each route. **`-SkipCreditReport`** turns the fallback off. A run where the older call works is unchanged (the findings, lists and limitations are identical). The README gains a **Permissions and consent** section (every call group, its permission or role and the findings that depend on it) and a **My app registration still gets 403** checklist. `tools/Test-ApiFailures.ps1` tests all of it without a tenant on both PowerShell editions and runs in CI. The live behavior of the usage report was not checked against a tenant by this change.
+
+  </details>
+- **The Advisor step no longer reports a tenant-level recommendation as a failed call.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The Advisor step no longer reports a tenant-level recommendation as a failed call.** Some Advisor recommendations apply to the whole tenant instead of to individual resources (for example `MissingCatchAllEnvironmentRoutingRuleForPPAC`, a missing catch-all environment routing rule). Their resources call answers HTTP 400 `Recommendation '<name>' does not support resource listing.`, and the step counted that as a failed resource call, printed `the resource call failed (HTTP 400)` and ended with `; N resource call(s) failed`, which made an expected answer look like a problem. The recommendation payload documents no field that tells the two kinds apart (only `scenario` and `details.resourceCount`), so the step still makes the call and recognizes the answer: HTTP 400 and a message that contains `does not support resource listing`, matched without regard to case after the JSON escapes (`\u0027` for an apostrophe) are decoded. The step now prints one line (`Advisor does not list resources for this recommendation, which is expected for a tenant-level recommendation; nothing more to read.`), counts such recommendations apart in the completion line (`; 1 recommendation has no resource list`), keeps the recommendation's 2.6 finding with the same status (Warning when Advisor reports resources, Pass when it reports none) and gives it a recommendation that points to the Actions page in the Power Platform admin center and a detail that says it has no per-resource list. Any other HTTP 400, a 401, 403 or 5xx answer, a timeout or a cut-short list is still reported as a failure or an incomplete list, exactly as before. The call stays in `api-log.csv` as it happened, no limitation is added, and the findings, evidence, scores and Advisor data of every other recommendation are unchanged. `tools/Test-AdvisorProgress.ps1` covers it without a tenant.
+
+  </details>
+- **The inventory no longer fails at random on PowerShell 7.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The inventory no longer fails at random.** The Resource Query service rejects a clause unless `$type` is its first property (`KQLOM format is wrong or it cannot be null`), and the script built its clauses from plain hashtables, which do not keep their key order. On PowerShell 7 the order changes from one run to the next, so most runs lost every inventory call (environments, agents, apps, flows, sites, connectors) and reported almost everything as not verified; on Windows PowerShell 5.1 the order is fixed and always wrong. The clauses are now ordered, so `$type` always goes first on both editions.
+
+  </details>
+- **The Dataverse checks no longer switch off without a word when the environment API is refused.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The Dataverse checks no longer switch off without a word.** Each environment's Dataverse URL came only from the environment management API. For sign-ins that API refuses (HTTP 403), no environment had a URL, so every Dataverse check was skipped and nothing in the report said so. The URL is now read from the BAP environment list when the environment management API gives none (not with `-SkipLegacyApis`), and the report records it. When no environment has a Dataverse URL at all, the report now says the Dataverse checks did not run.
+
+  </details>
+- **The report's navigation bar no longer shows a horizontal scrollbar.**
+
+  <details>
+  <summary>Details</summary>
+
+  The report's navigation bar no longer shows a horizontal scrollbar. The section links wrap onto centered rows when they do not fit on one line (a run with a baseline, usage, agents and accepted risks needs about 1250 px), About and Print stay together at the right, and on narrow screens the bar is no longer sticky and the buttons sit centered below the links. The sample report in `docs/sample-report` has the same change.
+
+  </details>
+- **`-BaselinePath` comparison now works on Windows PowerShell 5.1.** That edition returns a JSON array as one object, so every finding was read as a single row and the "Since the last run" lists were wrong.
+- **Findings 4.6 and 4.7 now treat a connector that is not listed in a policy as Blocked when the policy's default group is Blocked, instead of reporting it as not blocked.**
+- **Finding 4.6 no longer treats custom connector URL patterns as HTTP endpoint filtering.** It reads HTTP endpoint filtering rules when the policy data includes them and reports Warning, not Fail, when it cannot see any.
+- **Finding 8.2 counts flows set to Anyone, restricted flows and flows with no recognized setting separately.**
+
+  <details>
+  <summary>Details</summary>
+
+  Finding 8.2 (HTTP request triggers) now counts flows set to Anyone, flows with no recognized setting, and restricted flows separately, shows whether each flow is On, Off or Suspended, and is Pass when every HTTP-triggered flow is restricted. A missing setting is listed to verify, never assumed safe or open.
+
+  </details>
+- **Finding 6.1 no longer misstates when the admin center fires its recommendation, and is Not verified when role members cannot be read.**
+
+  <details>
+  <summary>Details</summary>
+
+  Finding 6.1 no longer says the admin center recommendation fires above 10 System Administrators (Microsoft Learn: more than 20, managed environments, preview), and is Not verified when the role members cannot be read instead of a Pass with a count of 0.
+
+  </details>
+- **Finding 2.4 now says that an admin who is only PIM-eligible and has not activated the role is listed as a non-admin creator.**
+- **The open channel patterns no longer match channel names that only contain the letters "line".**
+- **`tools/Test-ReadmeCoverage.ps1` reads the bullet layout the README now uses (it found no IDs before) and runs on Windows PowerShell 5.1 (`$PSScriptRoot` is empty in parameter defaults there).**
+- **Two Microsoft Learn link titles now match the page titles.**
+- **Writing CSV files no longer prints the `NoTypeInformation` obsolete warning on PowerShell 7.**
+
+  <details>
+  <summary>Details</summary>
+
+  Writing CSV files no longer prints `WARNING: Parameter 'NoTypeInformation' is obsolete` on PowerShell 7 (once for every file written). The switch is now passed only on Windows PowerShell 5.1, where it is still needed to keep the `#TYPE` line out of the file, so the CSV output is unchanged on both editions. `tools/Export-Checklist.ps1` has the same fix.
+
+  </details>
 
 ## 2.1.0 - 2026-11-17
 
 ### Added
 
-- **Dataverse environment security checks** (finding 6.6): IP firewall, IP address-based cookie binding, content security policy and session and inactivity timeouts. All are informational and recommended when not configured. Guest access to Dataverse (5.7) is a Warning on production and default environments.
-- **Copilot Studio agent access checks** (9.1): agents usable from other Microsoft Entra tenants (multitenant access policy) and agents that do not ask for sign-in up front. The second is a Warning only when the agent also uses maker credentials or SharePoint knowledge.
+- **Dataverse environment security checks (finding 6.6): IP firewall, cookie binding, content security policy and session timeouts.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Dataverse environment security checks** (finding 6.6): IP firewall, IP address-based cookie binding, content security policy and session and inactivity timeouts. All are informational and recommended when not configured. Guest access to Dataverse (5.7) is a Warning on production and default environments.
+
+  </details>
+- **Copilot Studio agent access checks (9.1): multitenant agents and agents that do not ask for sign-in up front.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Copilot Studio agent access checks** (9.1): agents usable from other Microsoft Entra tenants (multitenant access policy) and agents that do not ask for sign-in up front. The second is a Warning only when the agent also uses maker credentials or SharePoint knowledge.
+
+  </details>
 - **Bot Transcript Viewer role holders** (6.5), including holders through group teams.
-- **Managed Environment settings** read from the BAP `governanceConfiguration`: sharing limits on the default environment for canvas apps (7.1) and agents (9.4), solution checker enforcement (7.6), and maker welcome content (1.3, only when the API returns it).
-- New risk signals in the agent risk register (multitenant access, sign-in only when a topic asks) and the environment profile (guest access to Dataverse).
+- **Managed Environment settings are read from the BAP `governanceConfiguration`: sharing limits, solution checker enforcement and maker welcome content.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Managed Environment settings** read from the BAP `governanceConfiguration`: sharing limits on the default environment for canvas apps (7.1) and agents (9.4), solution checker enforcement (7.6), and maker welcome content (1.3, only when the API returns it).
+
+  </details>
+- **New risk signals in the agent risk register (multitenant access, sign-in only when a topic asks) and the environment profile (guest access to Dataverse).**
 - **Why line** under each recommended action, in "Fix these first" and in each finding card, plus the `Why` column in `findings.csv` and `findings.json`.
 - **Microsoft Learn links** on every finding and in the exports.
-- About dialog and disclaimers in the report and the script header.
-- README rewritten with parameters, access requirements, scoring, a full reference of every check with its recommendation, why and Microsoft Learn links, known gaps and troubleshooting. `.PARAMETER` help for every parameter.
-- `CONTRIBUTING.md` and `tools/Test-ReadmeCoverage.ps1`.
+- **About dialog and disclaimers in the report and the script header.**
+- **README rewritten with parameters, access requirements, scoring, a full reference of every check with its recommendation, why and Microsoft Learn links, known gaps and troubleshooting.** `.PARAMETER` help for every parameter.
+- **`CONTRIBUTING.md` and `tools/Test-ReadmeCoverage.ps1`.**
 
 ### Changed
 
 - **Managed Environments coverage (3.4) is informational and recommended**, not a Fail or Critical finding. Rolling it out is each customer's decision.
-- Optional features chosen per customer (IP firewall, cookie binding, content security policy, session timeouts, sharing limits, solution checker enforcement) are reported as Pass or Info, never as gaps.
-- Report restyled in a Microsoft blue theme; status colors were adjusted so they stay readable.
-- `Add-Unavailable` accepts `-Severity` and `-AlsoCovers`.
+- **Optional features chosen per customer (IP firewall, cookie binding, content security policy, session timeouts, sharing limits, solution checker enforcement) are reported as Pass or Info, never as gaps.**
+- **Report restyled in a Microsoft blue theme; status colors were adjusted so they stay readable.**
+- **`Add-Unavailable` accepts `-Severity` and `-AlsoCovers`.**
 
 ## 2.0.0
 

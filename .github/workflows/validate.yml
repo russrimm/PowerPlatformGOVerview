@@ -39,11 +39,15 @@ jobs:
           $r | Format-Table RuleName, Line, Message -AutoSize
           if (@($r).Count) { exit 1 }
 
-      - name: Every finding appears in the README
+      - name: Every finding has an entry in docs/checks.md
         shell: pwsh
         run: .\tools\Test-ReadmeCoverage.ps1
 
-      - name: The check tables are current
+      - name: The README says what the appendix says about each file
+        shell: pwsh
+        run: .\tools\Test-ReadmeFiles.ps1
+
+      - name: The check tables, the glossary and the counts are current
         shell: pwsh
         run: .\tools\Export-CheckTable.ps1 -Check
 
@@ -186,3 +190,31 @@ jobs:
       - name: The Data policies page, its CSV files and its Word and PowerPoint sections behave as expected (Windows PowerShell 5.1)
         shell: powershell
         run: .\tools\Test-DataPolicyPage.ps1
+
+      - name: Print, find in page, accessibility, copying and the hero behave as expected, and the executive overview and the drift report share them (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ReportPolish.ps1
+
+      - name: The Estate page, its CSV files and its Word and PowerPoint sections behave as expected (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-EstatePage.ps1
+
+      - name: The Spend and capacity page reads what the collection steps kept, says what it could not read, and its CSV files and Word and PowerPoint sections are safe and consistent (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-SpendPage.ps1
+
+      - name: The People and access page, its CSV file, its Word and PowerPoint sections and the Agents and Environments additions behave as expected (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-PeoplePage.ps1
+
+      - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-ConsoleExperience.ps1
+
+      - name: The Summary leads with the verdict, dates and decisions, and the Word report and the deck say the same (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-SummaryBrief.ps1
+
+      - name: The Scorecard is one ranked list, and the executive overview and the drift report are documents that print and reflow (PowerShell 7)
+        shell: pwsh
+        run: .\tools\Test-InsightPages.ps1

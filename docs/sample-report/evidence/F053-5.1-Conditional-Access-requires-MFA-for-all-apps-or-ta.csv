@@ -1,0 +1,4 @@
+﻿"Policy","State","Controls","Users","Apps"
+"Require MFA for administrators","enabled","mfa","Directory roles","All apps"
+"Require MFA for Microsoft 365 apps (pilot group)","enabled","mfa","Group: Copilot Pilot (some users)","Office 365"
+"Require MFA for guests","enabledForReportingButNotEnforced","mfa","Guest users","All apps"

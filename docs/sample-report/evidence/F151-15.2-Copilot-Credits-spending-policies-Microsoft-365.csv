@@ -1,0 +1,4 @@
+﻿"Policy","Status","Audience","Billing","Monthly limit","Per-user limit","Services (enabled)","Groups assigned","Modified"
+"Copilot Pilot","enabled","Selected groups","prepaid credits","50,000 credits","500 credits","cowork, copilotStudio","1","2026-11-02 08:00 UTC"
+"Finance agents","enabled","Selected groups","prepaid credits","20,000 credits","Unlimited","copilotStudio","1","2026-10-02 08:00 UTC"
+"Operations pay-as-you-go","enabled","All users","pay-as-you-go","Unlimited","Unlimited","copilotStudio","","2026-09-14 08:00 UTC"

@@ -1,0 +1,5 @@
+﻿"Kind","Name","Environment","Owner","Reason","OwnerId"
+"App","Old Meter Survey","Contoso Energy (default)","Daniel Brooks (disabled)","Owner account disabled","a1111111-1111-4111-8111-000000000011"
+"App","Vendor Scorecard","Contoso Energy (default)","(deleted account a1111111)","Owner not found (deleted)","a1111111-1111-4111-8111-000000000099"
+"App","Crew Timesheet","Field Operations Prod","Daniel Brooks (disabled)","Owner account disabled","a1111111-1111-4111-8111-000000000011"
+"App","Leak Survey v1","Field Operations Prod","(deleted account a1111111)","Owner not found (deleted)","a1111111-1111-4111-8111-000000000099"

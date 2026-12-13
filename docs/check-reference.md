@@ -6,12 +6,12 @@ Every automated check in `Invoke-PPCSReview.ps1` with what it evaluates, the rec
 
 - **ID** is the item number in the assessment framework and **Check** is the finding title as the report shows it. A title with `<Role>`, `<scenario>`, `<policy>` or `<N>` repeats once per role, Advisor scenario, policy or number of days.
 - **Recommended setting** is the value or state that passes, or what to do when it does not. **Recommended (optional)** marks hardening that each customer decides on; it is reported as Pass or Info, never as a gap. **N/A (informational)** rows only add context to the report. Numeric thresholds are this script's review defaults, not Microsoft limits, unless the row says otherwise (for example the 28-day backup retention maximum).
-- **Learn more** links the first two Microsoft Learn pages the report shows for that finding; the full list is under [What it checks](../README.md#what-it-checks). Features in preview and Microsoft Graph beta endpoints are labeled in the row.
+- **Learn more** links the first two Microsoft Learn pages the report shows for that finding; the full list is in [What it checks](checks.md). Features in preview and Microsoft Graph beta endpoints are labeled in the row.
 - Rows that say "Needs the Dataverse agent scan" or "flow definition scan" run unless you pass `-SkipDataverse` or `-SkipDeepScan`. A setting the signed-in user cannot read is reported as Not verified, never as a Pass.
 
-### Area 1: Governance and ownership
+## Area 1: Governance and ownership
 
-The full Rated, Do and Why text for this area is under [1. Governance and ownership](../README.md#1-governance-and-ownership).
+The full Rated, Do and Why text for this area is under [1. Governance and ownership](checks.md#1-governance-and-ownership).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -23,9 +23,9 @@ The full Rated, Do and Why text for this area is under [1. Governance and owners
 | 1.7 | Microsoft 365 agent catalog | Agent packages in the Microsoft 365 agent catalog by type (Microsoft, external, shared, custom), how many are blocked, and how many reach all users. Microsoft Graph v1.0; needs a Microsoft Agent 365 license. | Recommended (optional): confirm every external, shared or custom agent that is available or deployed to all users has an owner and a reason to be tenant-wide. | [Manage agents in the Microsoft 365 admin center](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-copilot-agents-integrated-apps)<br>[Agent 365 Package Management API overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/admin-settings/package/overview) |
 | 1.7 | Microsoft 365 agent packages with pending requests | Agent packages with a pending user request (publish, activate, access or update). | Recommended (optional): review pending requests so people are not left waiting and nothing is approved unseen. | [Manage agents in the Microsoft 365 admin center](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-copilot-agents-integrated-apps)<br>[Agent 365 Package Management API overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/admin-settings/package/overview) |
 
-### Area 2: Tenant settings and admin access
+## Area 2: Tenant settings and admin access
 
-The full Rated, Do and Why text for this area is under [2. Tenant settings and admin access](../README.md#2-tenant-settings-and-admin-access).
+The full Rated, Do and Why text for this area is under [2. Tenant settings and admin access](checks.md#2-tenant-settings-and-admin-access).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -49,9 +49,9 @@ The full Rated, Do and Why text for this area is under [2. Tenant settings and a
 | 2.5 | Cross-tenant connections observed | Connections listed in the latest cross-tenant connection report. | None, or only reviewed tenants. If a tenant is not required, enable tenant isolation and block it. | [Restrict cross-tenant inbound and outbound access](https://learn.microsoft.com/en-us/power-platform/admin/cross-tenant-restrictions)<br>[Tenant settings](https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings) |
 | 2.6 | Advisor recommendation: `<scenario>` | One finding per Power Platform Advisor scenario (managed environments only). | No open recommendations; remediate the listed resources on the Actions page in the Power Platform admin center. | [Actions overview (Advisor recommendations)](https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor)<br>[Managed Environments overview](https://learn.microsoft.com/en-us/power-platform/admin/managed-environment-overview) |
 
-### Area 3: Environments and Managed Environments
+## Area 3: Environments and Managed Environments
 
-The full Rated, Do and Why text for this area is under [3. Environments and Managed Environments](../README.md#3-environments-and-managed-environments).
+The full Rated, Do and Why text for this area is under [3. Environments and Managed Environments](checks.md#3-environments-and-managed-environments).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -69,9 +69,9 @@ The full Rated, Do and Why text for this area is under [3. Environments and Mana
 | 3.9 | Teams environments and environments in admin mode | Environments in admin mode and the count of Dataverse for Teams environments. | No environment left in admin mode without a reason; review Teams environments for upgrade or retirement. | [Power Platform environments overview](https://learn.microsoft.com/en-us/power-platform/admin/environments-overview)<br>[Control who can create and manage environments](https://learn.microsoft.com/en-us/power-platform/admin/control-environment-creation) |
 | 3.9 | Assets in trial environments | Standard trial environments that hold apps, flows, agents or Power Pages sites. Trial (subscription-based) environments are not counted. | No trial environment holds assets. Convert the ones you keep to production, or export their apps and flows, before the 30 days end. | [About trial environments](https://learn.microsoft.com/en-us/power-platform/admin/trial-environments)<br>[Control who can create and manage environments](https://learn.microsoft.com/en-us/power-platform/admin/control-environment-creation) |
 
-### Area 4: Data policies and connectors
+## Area 4: Data policies and connectors
 
-The full Rated, Do and Why text for this area is under [4. Data policies and connectors](../README.md#4-data-policies-and-connectors).
+The full Rated, Do and Why text for this area is under [4. Data policies and connectors](checks.md#4-data-policies-and-connectors).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -88,9 +88,9 @@ The full Rated, Do and Why text for this area is under [4. Data policies and con
 | 4.8 | Copilot Studio channel, skill, trigger and telemetry connector classification | How 11 Copilot Studio connectors (unauthenticated chat, HTTP, skills, event triggers, Application Insights, Direct Line, Facebook, WhatsApp, Omnichannel, SharePoint, Teams and Microsoft 365 channels) are classified in each tenant-scoped policy. | Block the channels and capabilities you do not use. Direct Line channels are allowed by default. | [Configure data policies for agents](https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-data-loss-prevention)<br>[Connector classification](https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification) |
 | 4.12 | Desktop flow data policy management enabled | Tenant setting powerPlatform.governance.policy.enableDesktopFlowDataPolicyManagement. | true, so desktop flow (RPA) actions fall under data policies. | [Data policies](https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention)<br>[Implement a data policy strategy](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/dlp-strategy) |
 
-### Area 5: Identity and authentication
+## Area 5: Identity and authentication
 
-The full Rated, Do and Why text for this area is under [5. Identity and authentication](../README.md#5-identity-and-authentication).
+The full Rated, Do and Why text for this area is under [5. Identity and authentication](checks.md#5-identity-and-authentication).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -105,9 +105,9 @@ The full Rated, Do and Why text for this area is under [5. Identity and authenti
 | 5.8 | Orphaned `<apps, flows, agents or assets>` (owner deleted or disabled) | Assets whose owner is a deleted or disabled account in Microsoft Entra ID. One root cause is reported in four findings (5.8, 7.4, 8.1, 9.9). | None. Reassign ownership and add a leaver step to offboarding. | [Power Platform inventory](https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory)<br>[Power Platform inventory API](https://learn.microsoft.com/en-us/power-platform/admin/inventory-api) |
 | 5.10 | Environment variables that may hold secrets as plain text (heuristic) | Environment variable names that suggest a secret (password, secret, token, key, connection string) but are not the Secret type. Names and types only; values are never read. | Recommended (optional): no secret stored as plain text. Move any real secret to a Secret type variable backed by Azure Key Vault and rotate the value that was stored. | [Environment variables for Azure Key Vault secrets](https://learn.microsoft.com/en-us/power-apps/maker/data-platform/environmentvariables-azure-key-vault-secrets)<br>[Recommendations for protecting application secrets](https://learn.microsoft.com/en-us/power-platform/well-architected/security/application-secrets) |
 
-### Area 6: Dataverse and data protection
+## Area 6: Dataverse and data protection
 
-The full Rated, Do and Why text for this area is under [6. Dataverse and data protection](../README.md#6-dataverse-and-data-protection).
+The full Rated, Do and Why text for this area is under [6. Dataverse and data protection](checks.md#6-dataverse-and-data-protection).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -131,9 +131,9 @@ The full Rated, Do and Why text for this area is under [6. Dataverse and data pr
 | 6.8 | Customer-managed key linked environments | Environments with an encryption enterprise policy linked. | N/A (informational). If regulated data requires a customer-managed key, confirm it covers Copilot Studio data and test key recovery. | [Manage your customer-managed encryption key](https://learn.microsoft.com/en-us/power-platform/admin/customer-managed-key)<br>[Power Platform security overview](https://learn.microsoft.com/en-us/power-platform/admin/security/security-overview) |
 | 6.9 | Production backup retention | Production environments that still use the 7-day default retention (P7D). | More than 7 days (up to 28 days in managed environments), and manual backups before major changes. | [Back up and restore environments](https://learn.microsoft.com/en-us/power-platform/admin/backup-restore-environments)<br>[Power Platform environments overview](https://learn.microsoft.com/en-us/power-platform/admin/environments-overview) |
 
-### Area 7: Power Apps and Power Pages
+## Area 7: Power Apps and Power Pages
 
-The full Rated, Do and Why text for this area is under [7. Power Apps and Power Pages](../README.md#7-power-apps-and-power-pages).
+The full Rated, Do and Why text for this area is under [7. Power Apps and Power Pages](checks.md#7-power-apps-and-power-pages).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -150,9 +150,9 @@ The full Rated, Do and Why text for this area is under [7. Power Apps and Power 
 | 7.9 | Public non-production Power Pages sites allowed | Environments that allow public non-production Power Pages sites. | Not allowed in any environment. | [Power Pages security](https://learn.microsoft.com/en-us/power-pages/security/power-pages-security)<br>[Site visibility in Power Pages](https://learn.microsoft.com/en-us/power-pages/security/site-visibility) |
 | 7.9 | Power Pages sites allowing anonymous access | Production Power Pages sites that allow anonymous access. | None unreviewed. Review table permissions, web roles and form or list exposure, and enable the web application firewall (WAF) on production sites. | [Power Pages security](https://learn.microsoft.com/en-us/power-pages/security/power-pages-security)<br>[Site visibility in Power Pages](https://learn.microsoft.com/en-us/power-pages/security/site-visibility) |
 
-### Area 8: Power Automate
+## Area 8: Power Automate
 
-The full Rated, Do and Why text for this area is under [8. Power Automate](../README.md#8-power-automate).
+The full Rated, Do and Why text for this area is under [8. Power Automate](checks.md#8-power-automate).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -169,9 +169,9 @@ The full Rated, Do and Why text for this area is under [8. Power Automate](../RE
 | 8.6 | Dataverse service endpoints and webhooks | Heuristic. Service endpoints and webhooks registered in Dataverse whose destination is not confirmed as hosted by Microsoft or Azure. | Every destination outside Microsoft and Azure is approved and covered by data policy; prefer an authentication type that keeps the key out of the address; remove unused endpoints. | [Use Webhooks to Create External Handlers for Server Events](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/use-webhooks)<br>[Register a WebHook](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) |
 | 8.8 | Suspended flows | Cloud flows that are suspended. Needs the Dataverse flow definition scan. | None. Fix or retire suspended flows. | [Limits of automated, scheduled, and instant flows](https://learn.microsoft.com/en-us/power-automate/limits-and-config)<br>[Actions overview (Advisor recommendations)](https://learn.microsoft.com/en-us/power-platform/admin/power-platform-advisor) |
 
-### Area 9: Copilot Studio: configuration and publishing
+## Area 9: Copilot Studio: configuration and publishing
 
-The full Rated, Do and Why text for this area is under [9. Copilot Studio: configuration and publishing](../README.md#9-copilot-studio-configuration-and-publishing).
+The full Rated, Do and Why text for this area is under [9. Copilot Studio: configuration and publishing](checks.md#9-copilot-studio-configuration-and-publishing).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -192,9 +192,9 @@ The full Rated, Do and Why text for this area is under [9. Copilot Studio: confi
 | 9.8 | Who holds the agent author roles | Per scanned environment, how many users and teams hold System Administrator, System Customizer, Environment Maker, Bot Author (deprecated) or Bot Contributor. | Recommended (optional): no more than 5 users with System Administrator or System Customizer; Environment Maker in development only; assign roles through group teams. | [Secure your Copilot Studio projects](https://learn.microsoft.com/en-us/microsoft-copilot-studio/guidance/sec-gov-phase3)<br>[Security roles and privileges for Dataverse](https://learn.microsoft.com/en-us/power-platform/admin/security-roles-privileges) |
 | 9.9 | Agent lifecycle: drafts, stale publishes, quarantine | Agents never published and older than 90 days, or last published more than 365 days ago (-StaleDays). Quarantined agents are listed too. | None. Delete or archive abandoned agents and review stale published agents with their owners. | [Quarantine agents with the Power Platform API](https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-api-quarantine)<br>[Create and manage custom solutions](https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-solutions-overview) |
 
-### Area 10: Copilot Studio: knowledge
+## Area 10: Copilot Studio: knowledge
 
-The full Rated, Do and Why text for this area is under [10. Copilot Studio: knowledge](../README.md#10-copilot-studio-knowledge).
+The full Rated, Do and Why text for this area is under [10. Copilot Studio: knowledge](checks.md#10-copilot-studio-knowledge).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -204,9 +204,9 @@ The full Rated, Do and Why text for this area is under [10. Copilot Studio: know
 | 10.5 | Agents grounded on public websites | Agents that reference public websites or the classic public data source. Needs the Dataverse agent scan. | Limit public grounding to approved domains with endpoint filtering. | [Add a public website as a knowledge source](https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-add-public-website)<br>[Knowledge sources summary](https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-copilot-studio) |
 | 10.8 | Agents allowed to answer from general model knowledge | Agents that allow general AI knowledge. Needs the Dataverse agent scan. | N/A (Info when found). For regulated or policy-bound scenarios, restrict answers to approved knowledge and require citations. | [FAQ for generative answers](https://learn.microsoft.com/en-us/microsoft-copilot-studio/faqs-generative-answers)<br>[Knowledge sources summary](https://learn.microsoft.com/en-us/microsoft-copilot-studio/knowledge-copilot-studio) |
 
-### Area 11: Copilot Studio: tools, MCP and autonomy
+## Area 11: Copilot Studio: tools, MCP and autonomy
 
-The full Rated, Do and Why text for this area is under [11. Copilot Studio: tools, MCP and autonomy](../README.md#11-copilot-studio-tools-mcp-and-autonomy).
+The full Rated, Do and Why text for this area is under [11. Copilot Studio: tools, MCP and autonomy](checks.md#11-copilot-studio-tools-mcp-and-autonomy).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -221,17 +221,17 @@ The full Rated, Do and Why text for this area is under [11. Copilot Studio: tool
 | 11.8 | Connected agents and code interpreter settings | Environments that allow agent-to-agent calls or the code interpreter. | N/A (Info). Enable them only in environments whose permission boundaries have been reviewed. | [Add other agents overview](https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-add-other-agents)<br>[Add tools to custom agents](https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent) |
 | 11.8 | Agents invoking Azure Bot Service skills | Agents that invoke a skill. Needs the Dataverse agent scan. | None unreviewed. Allow-list skills or block the Skills with Copilot Studio connector. | [Add other agents overview](https://learn.microsoft.com/en-us/microsoft-copilot-studio/authoring-add-other-agents)<br>[Add tools to custom agents](https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-tools-custom-agent) |
 
-### Area 12: Responsible AI and quality
+## Area 12: Responsible AI and quality
 
-The full Rated, Do and Why text for this area is under [12. Responsible AI and quality](../README.md#12-responsible-ai-and-quality).
+The full Rated, Do and Why text for this area is under [12. Responsible AI and quality](checks.md#12-responsible-ai-and-quality).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
 | 12.1 | Agents with reduced content moderation | Agents that use a low or minimal moderation level (unset means the platform default). Needs the Dataverse agent scan. | The platform default or higher, unless a reduced level is intended for the audience and use case (especially on open channels). | [FAQ for generative answers](https://learn.microsoft.com/en-us/microsoft-copilot-studio/faqs-generative-answers)<br>[Copilot Studio security and governance](https://learn.microsoft.com/en-us/microsoft-copilot-studio/security-and-governance) |
 
-### Area 13: ALM and DevOps
+## Area 13: ALM and DevOps
 
-The full Rated, Do and Why text for this area is under [13. ALM and DevOps](../README.md#13-alm-and-devops).
+The full Rated, Do and Why text for this area is under [13. ALM and DevOps](checks.md#13-alm-and-devops).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -239,9 +239,9 @@ The full Rated, Do and Why text for this area is under [13. ALM and DevOps](../R
 | 13.1 | Production environments use managed solutions only | Production environments that have unmanaged solutions or no managed solutions. | Managed solutions only, deployed through pipelines; do not build directly in production. | [Solution concepts for ALM](https://learn.microsoft.com/en-us/power-platform/alm/solution-concepts-alm)<br>[Pipelines in Power Platform](https://learn.microsoft.com/en-us/power-platform/alm/pipelines) |
 | 13.1 | Solutions that use the default publisher | Solutions that use the default publisher (DefaultPublisher or CDSDefaultPublisher). Built-in Default, Active, Basic and System solutions are left out. | Recommended (optional): create a publisher with your own prefix and create solutions under it. | [Create a solution in Power Apps](https://learn.microsoft.com/en-us/power-apps/maker/data-platform/create-solution)<br>[Solution concepts for ALM](https://learn.microsoft.com/en-us/power-platform/alm/solution-concepts-alm) |
 
-### Area 14: Monitoring and response
+## Area 14: Monitoring and response
 
-The full Rated, Do and Why text for this area is under [14. Monitoring and response](../README.md#14-monitoring-and-response).
+The full Rated, Do and Why text for this area is under [14. Monitoring and response](checks.md#14-monitoring-and-response).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -250,9 +250,9 @@ The full Rated, Do and Why text for this area is under [14. Monitoring and respo
 | 14.3 | Environment group rule: AdminDigest | Whether at least one environment group rule set of this type exists. | N/A (informational). Pass when a rule set exists, otherwise Info. | [Tenant settings](https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings)<br>[Rules for environment groups](https://learn.microsoft.com/en-us/power-platform/admin/environment-groups-rules) |
 | 14.8 | Governance KPIs (this run) | The KPI tiles from the summary (environments, managed environment percentage, agents, unauthenticated agents, orphaned assets and more). | N/A (informational). Track the KPIs monthly and compare with a baseline. | [Manage Power Platform adoption at scale](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/govern-at-scale)<br>[Power Platform governance overview and strategy](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/admin-best-practices) |
 
-### Area 15: Capacity and cost
+## Area 15: Capacity and cost
 
-The full Rated, Do and Why text for this area is under [15. Capacity and cost](../README.md#15-capacity-and-cost).
+The full Rated, Do and Why text for this area is under [15. Capacity and cost](checks.md#15-capacity-and-cost).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -269,9 +269,9 @@ The full Rated, Do and Why text for this area is under [15. Capacity and cost](.
 | 15.3 | Storage warning thresholds configured | The storage warning threshold documents the service returns. | N/A (informational). | [Dataverse capacity-based storage](https://learn.microsoft.com/en-us/power-platform/admin/capacity-storage)<br>[Tenant settings](https://learn.microsoft.com/en-us/power-platform/admin/tenant-settings) |
 | 15.7 | Self-service purchase policy (MSCommerce) | Whether self-service purchase is allowed for Microsoft Copilot, Power Apps per user, Power Automate per user and Power Automate RPA. Runs only with -UseAdminModules (MSCommerce module, Windows only). Also covers 2.7. | Recommended (optional): AllowSelfServicePurchase set to Disabled (or OnlyTrialsWithoutPaymentMethod) for these products; each customer decides. | [Use AllowSelfServicePurchase for the MSCommerce PowerShell module](https://learn.microsoft.com/en-us/microsoft-365/commerce/subscriptions/allowselfservicepurchase-powershell)<br>[Manage self-service purchases and trials (for admins)](https://learn.microsoft.com/en-us/microsoft-365/commerce/subscriptions/manage-self-service-purchases-admins) |
 
-### Area 16: Compliance and privacy
+## Area 16: Compliance and privacy
 
-The full Rated, Do and Why text for this area is under [16. Compliance and privacy](../README.md#16-compliance-and-privacy).
+The full Rated, Do and Why text for this area is under [16. Compliance and privacy](checks.md#16-compliance-and-privacy).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -280,9 +280,9 @@ The full Rated, Do and Why text for this area is under [16. Compliance and priva
 | 16.1 | Environment group rule: CrossGeoCopilotDataMovement | Whether at least one environment group rule set of this type exists. It controls cross-geo data movement for generative AI. | N/A (informational). Pass when a rule set exists, otherwise Info. | [Move data across regions for Copilots and AI agents](https://learn.microsoft.com/en-us/power-platform/admin/geographical-availability-copilot)<br>[Configure data movement across geographic locations](https://learn.microsoft.com/en-us/microsoft-copilot-studio/manage-data-movement-outside-us) |
 | 16.6 | Agents using external-service connectors | Agent tools that use an external-service connector (SMTP, SFTP, Gmail, Dropbox and similar). | None unapproved. Confirm each external connector is allowed by data policy and reviewed for data exfiltration risk. | [Connector classification](https://learn.microsoft.com/en-us/power-platform/admin/dlp-connector-classification)<br>[Data policies](https://learn.microsoft.com/en-us/power-platform/admin/wp-data-loss-prevention) |
 
-### Area 17: Resilience and lifecycle
+## Area 17: Resilience and lifecycle
 
-The full Rated, Do and Why text for this area is under [17. Resilience and lifecycle](../README.md#17-resilience-and-lifecycle).
+The full Rated, Do and Why text for this area is under [17. Resilience and lifecycle](checks.md#17-resilience-and-lifecycle).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|
@@ -290,9 +290,9 @@ The full Rated, Do and Why text for this area is under [17. Resilience and lifec
 | 17.7 | Quarantined apps and flows | Count of quarantined apps and flows. | N/A (informational). | [Quarantine agents with the Power Platform API](https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-api-quarantine)<br>[Power Platform inventory](https://learn.microsoft.com/en-us/power-platform/admin/power-platform-inventory) |
 | 17.7 | Environment group rule: Lifecycle | Whether at least one environment group rule set of this type exists. It manages inactive and unused resources. | N/A (informational). Pass when a rule set exists, otherwise Info. | [Rules for environment groups](https://learn.microsoft.com/en-us/power-platform/admin/environment-groups-rules)<br>[Environment groups](https://learn.microsoft.com/en-us/power-platform/admin/environment-groups) |
 
-### Area 18: Usage and adoption (highest used, not used)
+## Area 18: Usage and adoption (highest used, not used)
 
-The full Rated, Do and Why text for this area is under [18. Usage and adoption (highest used, not used)](../README.md#18-usage-and-adoption-highest-used-not-used).
+The full Rated, Do and Why text for this area is under [18. Usage and adoption (highest used, not used)](checks.md#18-usage-and-adoption-highest-used-not-used).
 
 | ID | Check | What it evaluates | Recommended setting | Learn more |
 |---|---|---|---|---|

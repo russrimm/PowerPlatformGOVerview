@@ -1,0 +1,3 @@
+﻿"Policy","Scope","DefaultGroup"
+"Tenant baseline","All environments except 2","General"
+"Default environment lockdown","Only 1 environment","Blocked"

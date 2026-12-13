@@ -1,0 +1,7 @@
+﻿"Kind","Name","Environment","Connector"
+"App","Old Meter Survey","Contoso Energy (default)","Office 365 Groups (deprecated)"
+"App","Vendor Scorecard","Contoso Energy (default)","Yammer (deprecated)"
+"Flow","Notify On Permit Change","Contoso Energy (default)","Yammer (deprecated)"
+"Flow","Sync Vendor List","Contoso Energy (default)","Office 365 Groups (deprecated)"
+"Flow","Weekly Outage Digest","Customer Care Prod","Text Analytics (deprecated)"
+"App","Crew Timesheet","Field Operations Prod","Office 365 Groups (deprecated)"
