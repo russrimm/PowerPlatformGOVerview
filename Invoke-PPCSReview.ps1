@@ -8061,21 +8061,22 @@ function Get-BriefDoor {
 # (Verified); a date is never added without both. Key says which count from this tenant belongs to the row. The suspension date of unmanaged developer environments is also what
 # -DeveloperEnvironmentDeadline holds, so a run that sets it uses that date for the row.
 $LearnChangesUrl = 'https://learn.microsoft.com/en-us/power-platform/important-changes-coming'
+$ImportantDatesChecked = '2026-12-13'
 $ImportantDates = @(
     @{ Date = '2026-11-15'; Key = 'DevEnv'; Event = 'You can no longer create unmanaged developer environments.'; Hits = 'Unmanaged developer environments: personal developer environments without Managed Environments.'
-        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = '2026-12-12' }
+        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = $ImportantDatesChecked }
     @{ Date = '2026-11-15'; Key = 'Teams'; Event = 'You can no longer create Dataverse for Teams environments.'; Hits = 'Dataverse for Teams environments, created from Microsoft Teams.'
-        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = '2026-12-12' }
-    @{ Date = '2026-12-01'; Key = 'Export'; Event = 'Inventory data export (preview) stops in the Power Platform admin center. Usage and environment exports continue.'; Hits = 'Anyone who gets inventory data from data export. The inventory API replaces it.'
-        Url = "$LearnChangesUrl#deprecation-of-data-export-preview"; Verified = '2026-12-12' }
-    @{ Date = '2026-12-15'; Key = 'DevEnv'; Deadline = $true; Event = 'Unmanaged developer environments are suspended. Their apps, flows, agents and data are no longer available.'; Hits = 'Unmanaged developer environments. Managed developer environments are not affected.'
-        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = '2026-12-12' }
+        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = $ImportantDatesChecked }
+    @{ Date = '2026-12-01'; Key = 'Export'; Event = 'After this date, inventory data export (preview) is no longer available in the Power Platform admin center. Usage and environment exports continue.'; Hits = 'Anyone who gets inventory data from data export. The inventory API replaces it.'
+        Url = "$LearnChangesUrl#deprecation-of-data-export-preview"; Verified = $ImportantDatesChecked }
+    @{ Date = '2026-12-15'; Key = 'DevEnv'; Deadline = $true; Event = 'Existing unmanaged developer environments are suspended. Their apps, flows, agents, Power Pages developer sites and data are not available.'; Hits = 'Unmanaged developer environments. Managed developer environments are not affected.'
+        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = $ImportantDatesChecked }
     @{ Date = '2027-01-15'; Key = 'DevEnv'; Event = 'Suspended unmanaged developer environments are deleted.'; Hits = 'Unmanaged developer environments that were not made managed or moved before they were suspended.'
-        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = '2026-12-12' }
+        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = $ImportantDatesChecked }
     @{ Date = '2027-09-15'; Key = 'Teams'; Event = 'Dataverse for Teams environments that are not upgraded to Dataverse are suspended.'; Hits = 'Dataverse for Teams environments. Their apps, flows, agents and data are no longer available.'
-        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = '2026-12-12' }
+        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = $ImportantDatesChecked }
     @{ Date = '2027-10-30'; Key = 'Teams'; Event = 'Dataverse for Teams environments that are not upgraded to Dataverse are decommissioned.'; Hits = 'Dataverse for Teams environments that are still not upgraded.'
-        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = '2026-12-12' }
+        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = $ImportantDatesChecked }
 )
 
 # The dated rows of this run, oldest first: the table above, with the count of your own environments each one hits (Not read when the inventory was not read), and the expiry of each
