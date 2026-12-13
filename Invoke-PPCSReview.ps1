@@ -13076,29 +13076,8 @@ function Get-HtmlAppendix {
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }) }
     $pr += @{ N = 'Profile'; V = $Profile }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
-    $officeRows = ''
-    if ($script:OfficeFiles.Contains('Docx')) { $officeRows += '<tr><th>report.docx</th><td>The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and this appendix. Built from the same results, so the numbers match this report.</td></tr>' }
-    if ($script:OfficeFiles.Contains('Pptx')) { $officeRows += '<tr><th>report.pptx</th><td>The same results as a PowerPoint deck with speaker notes, for a readout with leadership.</td></tr>' }
-    $briefRows = ''
-    if (@($script:BriefFiles) -contains 'important-dates.csv') { $briefRows += '<tr><th>important-dates.csv</th><td>Every dated change on the Summary, including the dates that are further away: what happens, what it hits, how many of your environments it hits, the Microsoft Learn page and the day it was checked, and the expiry of each accepted risk.</td></tr>' }
-    if (@($script:BriefFiles) -contains 'decisions.csv') { $briefRows += '<tr><th>decisions.csv</th><td>Every optional decision on the Summary: where the tenant stands on it (adopted, not adopted, to review or not read), the suggested owner and effort, and the check that reads it.</td></tr>' }
-    [void]$sb.Append((@'
-<h3>Files in this folder</h3>
-<table class="legendtbl"><tbody>
-<tr><th>report.html</th><td>This report. It is self-contained and works offline.</td></tr><!--office-files-->
-<tr><th>executive-overview.html</th><td>A short page for leadership: the overall risk level, how many of the recommended fixes are urgent (Critical) or high risk (High), who has to act and how much work it is.</td></tr>
-<tr><th>drift-report.html, drift-history.csv, drift-changes.csv</th><td>The tenant configuration drift report: this run combined with the earlier runs of the same tenant found next to this folder (trend, controls that got worse, tenant setting, data policy, admin role, environment and agent changes). Written only when an earlier run is found; turned off with -SkipDrift.</td></tr>
-<tr><th>findings.csv, findings.json</th><td>Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).</td></tr>
-<tr><th>findings-register.csv</th><td>Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.</td></tr>
-<tr><th>agent-risk-register.csv, environment-profile.csv</th><td>Full risk views behind the Agents and Environments sections.</td></tr>
-<tr><th>owner-outreach.csv</th><td>One row per asset owner with the assets that need attention and the recommended action, so an admin can notify makers. Assets with no usable owner are in one No owner row.</td></tr><!--brief-files-->
-<tr><th>workitems-azure-devops.csv, workitems-jira.csv</th><td>The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira, with priority, suggested owner and effort. Not written with -SkipHandoff.</td></tr>
-<tr><th>usage-*.csv, evidence\*.csv</th><td>Full lists behind the usage tables and the evidence shown under each finding.</td></tr>
-<tr><th>checklist-coverage.csv</th><td>Every checklist item with its coverage: automated, attempted but unavailable, or manual.</td></tr>
-<tr><th>accepted-risks.csv</th><td>Every row of the exceptions file with its state, the findings it accepted, owner, approver and expiry (only with -ExceptionsPath).</td></tr>
-<tr><th>run-summary.json, api-log.csv</th><td>Scores, KPIs, limitations and parameters for this run, and the log of every API call.</td></tr>
-</tbody></table>
-'@).Replace('<!--office-files-->', $officeRows).Replace('<!--brief-files-->', $briefRows))
+    $fileRows = foreach ($f in @(Get-ReportFileRow)) { "<tr><th>$(Format-Html $f[0])</th><td>$(Format-Html $f[1])</td></tr>" }
+    [void]$sb.Append("<h3>Files in this folder</h3>`n<table class='legendtbl'><tbody>`n$($fileRows -join "`n")`n</tbody></table>")
     $log = @($script:ApiLog | Sort-Object @{ Expression = { if ($_.Ok) { 1 } else { 0 } } }, Name | Select-Object Name, Method, Endpoint, Status, Ok, Rows, Ms, Error, RequestId)
     [void]$sb.Append("<h3>Related tools</h3>" + (Get-HtmlRelatedTool))
     if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
@@ -15116,9 +15095,9 @@ function Get-ReportFileRow {
     if ($fmt.Html) {
         [void]$rows.Add(@('report.html', 'The full report as one self-contained page that works offline.'))
         [void]$rows.Add(@('executive-overview.html', 'A short page for leadership: the overall risk level, how many of the recommended fixes are urgent or high risk, who has to act and how much work it is.'))
-        [void]$rows.Add(@('drift-report.html', 'The tenant configuration drift report. Written only when an earlier run of the same tenant is found (see -HistoryPath); turned off with -SkipDrift.'))
+        [void]$rows.Add(@('drift-report.html, drift-history.csv, drift-changes.csv', 'The tenant configuration drift report: this run combined with the earlier runs of the same tenant found next to this folder (trend, controls that got worse, tenant setting, data policy, admin role, environment and agent changes). Written only when an earlier run is found (see -HistoryPath); turned off with -SkipDrift.'))
     }
-    if ($fmt.Docx) { [void]$rows.Add(@('report.docx', 'The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and the appendix.')) }
+    if ($fmt.Docx) { [void]$rows.Add(@('report.docx', 'The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and the appendix. Built from the same results, so the numbers match this report.')) }
     if ($fmt.Pptx) { [void]$rows.Add(@('report.pptx', 'The same results as a PowerPoint deck with speaker notes, for a readout with leadership.')) }
     [void]$rows.Add(@('findings.csv, findings.json', 'Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).'))
     [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
@@ -15128,8 +15107,8 @@ function Get-ReportFileRow {
     if ($script:PolicyModel) { [void]$rows.Add(@('data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv, data-policy-effective-connectors.csv', 'The data behind the Data policies page: every data policy and advanced connector policy, the connectors and rules in them, where each is assigned, the policies that apply to each environment and the combined result for each policy set.')) }
     foreach ($r in @(Get-EstateFileRow)) { [void]$rows.Add($r) }
     if ($script:HandoffEnabled) {
-        [void]$rows.Add(@('owner-outreach.csv', 'One row per asset owner with the assets that need attention and the recommended action.'))
-        [void]$rows.Add(@('workitems-azure-devops.csv, workitems-jira.csv', 'The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira.'))
+        [void]$rows.Add(@('owner-outreach.csv', 'One row per asset owner with the assets that need attention and the recommended action, so an admin can notify makers. Assets with no usable owner are in one No owner row.'))
+        [void]$rows.Add(@('workitems-azure-devops.csv, workitems-jira.csv', 'The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira, with priority, suggested owner and effort.'))
     }
     foreach ($r in @(Get-SpendFileRow)) { [void]$rows.Add($r) }
     [void]$rows.Add(@('usage-*.csv, evidence\*.csv', 'Full lists behind the usage tables and the evidence shown under each finding.'))
