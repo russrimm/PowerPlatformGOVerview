@@ -379,6 +379,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   **Guest user lists were cut at 100, not 200.** Finding 5.7 and the team guest membership read asked Dataverse for `$top=200` together with a page size of 100. Microsoft Learn says `$top` is ignored when a page size is set, so only the first page came back and its next link was never read, while the finding said the list was capped at 200 and the "cut" flag (`-ge 200`) could never be true. Both reads now read two pages of 100 and, when a list is cut, add a limitation and mark the team counts as lower bounds. A tenant with 100 or fewer guests per environment is unchanged. `tools/Test-EnvironmentCoverage.ps1` tests it with a two-page answer.
 
   </details>
+- **The Summary and the Spend and capacity page rate the highest capacity use with one rule, a capacity use that was not read is no longer 0 percent and OK, and one size reads the same in the page, the CSV file, Word and the deck.**
+
+  <details>
+  <summary>Details</summary>
+
+  **One rule for capacity, one format for sizes, a note on every cut table.** The Summary rated the Highest Dataverse capacity use number with fixed thresholds (OK to 70 percent, Watch to 85, Needs action above) while the Spend and capacity page rates a capacity type Needs action only when it is above its entitlement and the service does not report it as covered, Watch from 85 percent or when covered, and OK below, so at 93 percent the Summary said Needs action and the page said Watch. Both now use the rule of the page, and a type that needs action besides the one shown is named. When no Database, File or Log type returned both a total and a use, the number was set to 0 percent and rated OK; now the key `Highest Dataverse capacity use %` is absent from `run-summary.json` and the Summary says Not read with the reason (a value that was read does not change). Word and the deck printed megabytes as gigabytes with one decimal (30 MB as 0.0 and an 8 MB overage as Over by 0.0 next to Needs action) while the page printed two; all four now use one format, and a size above zero that rounds to nothing reads <0.01 GB, never 0. Every Spend table that shows part of its rows (the environments that draw on the tenant pool, reclaimable storage, spending and billing policies, where each capacity total comes from, the other entitlement types and the credit tables of the deck) says `Showing N of M` and names the CSV file with the rest, and a count of one is written in the singular (`The environment read returned no Copilot credit entitlement`, not `None of the 1 environments`). `tools/Test-SpendPage.ps1` checks each of these, and each check fails on the earlier behavior.
+
+  </details>
 
 ## 2.2.0 - 2026-12-06
 
