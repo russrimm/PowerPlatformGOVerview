@@ -951,8 +951,8 @@ function Get-SampleStory {
 1.3|Environment group rule: MakerOnboarding||I||No rule set of this type||||||
 1.6|Asset inventory totals||I||{apps} apps, {flows} flows, {agents} agents, {sites} Power Pages sites||||||
 1.7|Agent registry from inventory||I||{agents} agents; created in: Copilot Studio={agents}; harness: {harness}||agents|||
-1.7|Microsoft 365 agent catalog||N||403|Forbidden - Authorization_RequestDenied: Insufficient privileges to complete the operation. The agent catalog needs a Microsoft Agent 365 license and the CopilotPackages.Read.All permission.|||||graph.microsoft.com v1.0/copilot/admin/catalog/packages
-1.7|Microsoft 365 agent packages with pending requests||N||403|Forbidden - Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com v1.0/copilot/admin/catalog/packages
+1.7|Microsoft 365 agent catalog||N||403|Authorization_RequestDenied: Insufficient privileges to complete the operation. The agent catalog needs a Microsoft Agent 365 license and the CopilotPackages.Read.All permission.|||||graph.microsoft.com v1.0/copilot/admin/catalog/packages
+1.7|Microsoft 365 agent packages with pending requests||N||403|Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com v1.0/copilot/admin/catalog/packages
 2.1|`<Role>`: active members|Global Administrator: active members|F|Critical|{ga} active user assignment(s) (threshold 5); eligible (PIM) assignments: 2||gadmins|||graph.microsoft.com (Microsoft Graph)
 2.1|`<Role>`: active members|Power Platform Administrator: active members|P|Critical|3 active user assignment(s) (threshold 5); eligible (PIM) assignments: 2||ppadmins|||graph.microsoft.com (Microsoft Graph)
 2.1|`<Role>`: active members|Dynamics 365 Administrator: active members|P|Critical|1 active user assignment(s) (threshold 5); eligible (PIM) assignments: 1||d365admins|||graph.microsoft.com (Microsoft Graph)
@@ -964,8 +964,8 @@ function Get-SampleStory {
 2.3|Microsoft 365 Copilot access to the open file (users without a Copilot license)||I||Not blocked: Copilot can use the file a user has open||||||graph.microsoft.com beta/copilot/admin/policySettings
 2.3|Microsoft 365 Copilot Chat pinned in Microsoft 365 apps||I||Pinned for all users||||||graph.microsoft.com beta/copilot/admin/policySettings
 2.3|Admin Copilot in the Microsoft 365 admin center||I||Allowed for tenant admins||||||graph.microsoft.com beta/copilot/admin/policySettings
-2.3|Microsoft 365 Copilot limited mode in Teams meetings||N||403|Forbidden - Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com v1.0/copilot/admin/settings/limitedMode
-2.3|Microsoft Copilot enhanced personalization (memory)||N||403|Forbidden - Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com beta/copilot/settings/people/enhancedpersonalization
+2.3|Microsoft 365 Copilot limited mode in Teams meetings||N||403|Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com v1.0/copilot/admin/settings/limitedMode
+2.3|Microsoft Copilot enhanced personalization (memory)||N||403|Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com beta/copilot/settings/people/enhancedpersonalization
 2.4|Environment creation limited to admins||F|High|Any user can create production and sandbox environments|||||api.bap.microsoft.com listtenantsettings
 2.4|Trial environment creation limited to admins||P||Restricted to admins|||||api.bap.microsoft.com listtenantsettings
 2.4|Developer environment creation limited to admins||P||Restricted to admins|||||api.bap.microsoft.com listtenantsettings
@@ -1002,8 +1002,8 @@ function Get-SampleStory {
 5.1|Conditional Access requires MFA for all apps or targets Power Platform||F|Critical|No enabled policy requires MFA for all users on all apps or on Power Platform apps (2 enabled policies target some users)|||capolicies|||graph.microsoft.com (Microsoft Graph)
 5.1|Conditional Access blocks legacy authentication||P||1 enabled policy blocks legacy authentication clients for all users|||||graph.microsoft.com (Microsoft Graph)
 5.3|Environment group rule: CopilotAuth||P||Rule set configured|||||api.powerplatform.com governance
-5.4|Application users holding System Administrator||N||403|Forbidden - Dataverse: the caller has no security role in 9 of 13 environments (HTTP 403 on systemusers).|||||Dataverse (per environment) systemusers
-5.4|Application users and the roles they hold||N||403|Forbidden - Dataverse: the caller has no security role in 9 of 13 environments (HTTP 403 on systemusers).|||||Dataverse (per environment) systemusers
+5.4|Application users holding System Administrator||N||403|Dataverse: the caller has no security role in 9 of 13 environments (on systemusers).|||||Dataverse (per environment) systemusers
+5.4|Application users and the roles they hold||N||403|Dataverse: the caller has no security role in 9 of 13 environments (on systemusers).|||||Dataverse (per environment) systemusers
 5.7|Guests cannot create Power Apps||P||Guests cannot create apps|||||api.bap.microsoft.com listtenantsettings
 5.7|Guest access to Dataverse restricted per environment||W||Guest access is allowed in {guestenvs} of {envs.dv} Dataverse environments, including production|||guests|||Dataverse (per environment) organizations
 5.7|Guest users present in Dataverse environments||P||No enabled guest user holds a role in a production, default or sandbox environment|||||Dataverse (per environment) systemusers
@@ -1017,7 +1017,7 @@ function Get-SampleStory {
 6.2|Dataverse team membership counts by team||I||The largest team has {teams.largest} members|||||Dataverse (per environment) teams|Recommended: review teams with no members or a disabled administrator, and remove the ones that are no longer used.
 6.2|Teams that hold administrator or build roles||W||{teams.priv} teams hold an administrator or build role ({teams.default} is a default team)||6.1||||Dataverse (per environment) teams
 6.2|Business unit structure||I||13 environments; every environment has one business unit except Contoso Production (6)|||||Dataverse (per environment) businessunits
-6.3|Column security profiles and secured columns||N||403|Forbidden - Dataverse: the caller has no security role in 9 of 13 environments (HTTP 403 on fieldsecurityprofiles).|||||Dataverse (per environment) fieldsecurityprofiles
+6.3|Column security profiles and secured columns||N||403|Dataverse: the caller has no security role in 9 of 13 environments (on fieldsecurityprofiles).|||||Dataverse (per environment) fieldsecurityprofiles
 6.4|Dataverse auditing enabled||F||Auditing is off in {dvauditoff} of {envs.dv} Dataverse environments|||dvaudit|||Dataverse (per environment) organizations
 6.4|Dataverse audit retention and access logging||I||Retention: forever in 5 environments, 365 days in 4; read logging is off in 13|||16.3|||Dataverse (per environment) organizations|Recommended: in production environments, check that the audit retention period matches your policy and consider turning on user access logging, so sign-ins and changes to sensitive data can be traced.
 6.5|Conversation transcript retention||I||Transcripts older than 365 days exist in 3 environments; a deletion job runs in 4|||16.3|||Dataverse (per environment) conversationtranscripts
@@ -1101,7 +1101,7 @@ function Get-SampleStory {
 15.2|Copilot Cowork access||I||Cowork is available to 1 group (Copilot Pilot, 120 members) through 1 spending policy||||||graph.microsoft.com beta/copilot/costManagement/spendingPolicies
 15.2|Spending policies with no monthly limit||W||1 of 3 enabled spending policies has no monthly limit and allows pay-as-you-go||||||graph.microsoft.com beta/copilot/costManagement/spendingPolicies
 15.2|Spending policy alerts||I||Threshold alerts are turned on for 2 of 3 enabled spending policy(ies)||||||graph.microsoft.com beta/copilot/costManagement/spendingPolicies|Recommended: turn on a usage threshold alert with recipients on each enabled spending policy, so spending is noticed before the limit is reached (Microsoft 365 admin center > Copilot > Cost Management > Configuration).
-15.2|Copilot Credits balance (Microsoft 365)||N||403|Forbidden - Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com beta/copilot/costManagement/getTenantCreditBalance
+15.2|Copilot Credits balance (Microsoft 365)||N||403|Authorization_RequestDenied: Insufficient privileges to complete the operation.|||||graph.microsoft.com beta/copilot/costManagement/getTenantCreditBalance
 15.3|Dataverse capacity (database, file, log)||F||Database {cap.db}% of entitlement; file 61%; log 38%|||||api.powerplatform.com licensing/tenantCapacity
 15.3|Storage warning thresholds configured||I||Warning thresholds are not configured||||||api.powerplatform.com licensing/tenantCapacity
 16.1|Environment geography distribution||I||All {envs.dv} Dataverse environments are in the United States||||||api.powerplatform.com environmentmanagement
@@ -1137,7 +1137,7 @@ function Get-SampleStory {
             if ($x -match $evidenceKeys) { $r.Ev = $x }
             elseif ($x -match '^\d+\.\d+(;\d+\.\d+)*$') { $r.Also = $x }
             elseif ($x -match '^(Heuristic|Sample|Configuration)$') { $r.Conf = $x }
-            elseif ($x -match '^(api\.|graph\.|Dataverse|script$|\{src\.)') { $r.Src = $x }
+            elseif ($x -match '^(api\.|graph\.|Dataverse \(|script$|\{src\.)') { $r.Src = $x }
             elseif ($x -match '^Recommended: ') { $r.Rec = $x }
             else { $r.Detail = $x }
         }
@@ -1482,7 +1482,7 @@ function Add-SampleApiLog {
         & $add "Dataverse: organization ($($e.Name))" 'GET' "$($e.Url)/api/data/v9.2/organizations" 200 1 ''
         foreach ($r in @('systemusers', 'teams', 'roles', 'businessunits', 'conversationtranscripts')) { & $add "Dataverse: $r ($($e.Name))" 'GET' "$($e.Url)/api/data/v9.2/$r" 200 (3 + ($script:__n % 40)) '' }
         foreach ($r in @(@('application users', 'systemusers'), @('column security profiles', 'fieldsecurityprofiles'))) {
-            if ($refused -contains $e.Name) { & $add "Dataverse: $($r[0]) ($($e.Name))" 'GET' "$($e.Url)/api/data/v9.2/$($r[1])" 403 0 'Forbidden - the caller has no security role in this environment.' }
+            if ($refused -contains $e.Name) { & $add "Dataverse: $($r[0]) ($($e.Name))" 'GET' "$($e.Url)/api/data/v9.2/$($r[1])" 403 0 'The caller has no security role in this environment.' }
             else { & $add "Dataverse: $($r[0]) ($($e.Name))" 'GET' "$($e.Url)/api/data/v9.2/$($r[1])" 200 (1 + ($script:__n % 12)) '' }
         }
     }
@@ -1784,13 +1784,36 @@ function Test-SampleLeak {
     $needles = @($sampleRepo, $WorkPath, $OutRoot, $env:USERPROFILE, $env:TEMP) | Where-Object { $_ -and $_.Length -ge 6 } | Select-Object -Unique
     $hits = New-Object System.Collections.ArrayList
     foreach ($f in @(Get-ChildItem -LiteralPath $Root -Recurse -File)) {
-        $ext = $f.Extension.ToLowerInvariant()
-        if ($ext -in '.html', '.csv', '.json', '.txt') { $text = [IO.File]::ReadAllText($f.FullName) }
-        elseif ($ext -in '.docx', '.pptx') { $text = Get-OfficeScanText -Path $f.FullName }
-        else { continue }
+        $text = Get-SampleScanText $f
+        if ($null -eq $text) { continue }
         foreach ($n in $needles) {
             if ($text.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $text.IndexOf($n.Replace('\', '\\'), [StringComparison]::OrdinalIgnoreCase) -ge 0) { [void]$hits.Add("$($f.FullName.Substring($Root.Length + 1)) holds the path $n") }
         }
+    }
+    return @($hits)
+}
+
+# The text of a file the sample holds, for the scans below: the text files as they are and the XML inside a Word or PowerPoint file. Any other file (the screenshots) has none.
+function Get-SampleScanText {
+    param($File)
+    $ext = $File.Extension.ToLowerInvariant()
+    if ($ext -in '.html', '.csv', '.json', '.txt') { return [IO.File]::ReadAllText($File.FullName) }
+    if ($ext -in '.docx', '.pptx') { return (Get-OfficeScanText -Path $File.FullName) }
+    return $null
+}
+
+# The script writes "HTTP 403 Forbidden - <message>" itself, so the message of a made-up refusal must not start with the status name again ("HTTP 403 Forbidden - Forbidden - ..."): a real
+# report never says it twice. This scans every file for the status name repeated right after the prefix, for every status name the script knows.
+function Test-SampleRepeat {
+    param([string]$Root)
+    $names = @($HttpStatusNames.Values | ForEach-Object { [regex]::Escape([string]$_) } | Select-Object -Unique)
+    $pattern = 'HTTP\s+\d{3}\s+(' + ($names -join '|') + ')\s+-\s+\1\b'
+    $hits = New-Object System.Collections.ArrayList
+    foreach ($f in @(Get-ChildItem -LiteralPath $Root -Recurse -File)) {
+        $text = Get-SampleScanText $f
+        if ($null -eq $text) { continue }
+        $m = [regex]::Match($text, $pattern)
+        if ($m.Success) { [void]$hits.Add("$($f.FullName.Substring($Root.Length + 1)) repeats the status name: $($m.Value)") }
     }
     return @($hits)
 }
@@ -1831,6 +1854,8 @@ try {
     if ($sampleRedact -and $script:RedactionCheck -and -not $script:RedactionCheck.Passed) { throw 'The redaction check found values that survived in the sample (see the warnings above).' }
     $leaks = @(Test-SampleLeak -Root $OutRoot)
     if ($leaks.Count -gt 0) { throw ("The sample holds paths of this computer:`n  " + ($leaks -join "`n  ")) }
+    $repeats = @(Test-SampleRepeat -Root $OutRoot)
+    if ($repeats.Count -gt 0) { throw ("The sample repeats the status name after the HTTP prefix (the text of a made-up refusal must not start with it):`n  " + ($repeats -join "`n  ")) }
 }
 finally {
     if (-not $sampleKeepWork -and (Test-Path -LiteralPath $WorkPath)) { Remove-Item -LiteralPath $WorkPath -Recurse -Force -ErrorAction SilentlyContinue }
