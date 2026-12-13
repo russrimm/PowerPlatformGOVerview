@@ -7,10 +7,10 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 The headlines of this release. The sections below list every change; select **Details** under an entry for its full text.
 
 - **Report redesign.** `report.html`, `executive-overview.html` and `drift-report.html` share one design system (readable type, status chips that show a glyph and the word, plain table headers), and the pages sit under five navigation groups: Brief, Plan, Explore, Evidence and Method. The Summary answers first: the verdict in one sentence, what to fix and who does it, a door for each role, the dates that matter and the decisions that are yours.
-- **New pages and data files.** Estate (`makers.csv`, `asset-register.csv`, `connector-usage.csv`), People and access (`privileged-access.csv`) and Spend and capacity (`capacity.csv`, `credit-consumption.csv`, `licenses.csv`), plus `important-dates.csv` and `decisions.csv` from the Summary. They are informational: no finding, score or exit code changes.
+- **New pages and data files.** Estate (`makers.csv`, `asset-register.csv`, `connector-usage.csv`), People and access (`privileged-access.csv`) and Spend and capacity (`capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv`), plus `important-dates.csv` and `decisions.csv` from the Summary, and more on the Agents and Environments pages (how each agent is built and shared; who made each environment and how it is kept). They are informational: no finding, score or exit code changes.
 - **Console.** A banner, a three-step sign-in, one line per step, a RESULT and a FILES block, errors that say what to do (`ERROR`, `Try`, `Details`), `-Profile Quick|Standard|Deep`, `-Quiet` and `-Force`, progress lines for long steps and the Not verified findings grouped by cause, with what to do first.
 - **Pipelines and large tenants.** `-FailOn` exit codes with error annotations, `-ApiTimeoutSec`, scan limits that cannot be missed, and every environment scanned by default.
-- **Documentation.** A README that is a front door, the check reference moved to `docs/checks.md`, new troubleshooting, after-the-run, reading-guide and glossary pages, a sample report from a made-up tenant, and issue and pull request templates.
+- **Documentation.** A README that is a front door, the check reference moved to `docs/checks.md`, new troubleshooting, after-the-run, reading-guide and glossary pages (the glossary is generated from the script), a sample report from a made-up tenant, and issue and pull request templates.
 
 Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
@@ -154,6 +154,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   The first-run form asks for the script version, the PowerShell edition and operating system, the `Coverage:` and RESULT lines of the console, whether `-Redact` was used and a redacted `api-log.csv`. The pull request template asks which `tools/Test-*.ps1` were run on which edition and for an `api-log.csv` made with `-Redact`.
 
   </details>
+- **`docs/glossary.md` holds every term of the report's glossary, and a second test keeps the README's list of files true to the script.**
+
+  <details>
+  <summary>Details</summary>
+
+  The terms of `$GlossaryPair` in `Invoke-PPCSReview.ps1` (the table behind **Appendix > Terms and numbers**) appear in `docs/glossary.md` word for word. `tools/Export-CheckTable.ps1` generates that block, and `Export-CheckTable.ps1 -Check` fails when it is out of date, so a term added to the script cannot be missing from the documentation (`-ScriptPath` and `-GlossaryPath` point the tool at other copies). `tools/Test-ReadmeFiles.ps1` reads `Get-ReportFileRow` and the `Get-*FileRow` function of each page, and fails when the README does not name a file the report lists or does not say what the file is for in the same words; it also fails when one of those functions is renamed, so it cannot pass by checking nothing. Both run in CI and in `tools/Invoke-AllChecks.ps1 -Quick` on PowerShell 7, and both also run on Windows PowerShell 5.1.
+
+  </details>
 
 ### Changed
 
@@ -244,6 +252,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   <summary>Details</summary>
 
   Nothing was removed. Two counts that disagreed were reconciled inside the details: the number of automated checks (178, with the 177 of the first table explained) and the number of framework items with an automated finding (102, or 104 with `-UseAdminModules`).
+
+  </details>
+- **The README and the pages of `docs/` describe the Summary, Estate, People and access, Spend and capacity, Agents and Environments pages, their files and the access they need.**
+
+  <details>
+  <summary>Details</summary>
+
+  The README's What you get, What's new, Output files (each file with the purpose the appendix of the report gives it), Reading the report (a new section on the Summary and a page-by-page list of what each new page answers), Access required (the two optional reads of Spend and capacity, `directory/subscriptions` and the environments of each billing policy, and the connector catalog read that now also asks for the release stage), Governance KPIs and the Word and PowerPoint descriptions follow the shipped pages; the Executive summary tiles and the Provisional wording are replaced by the verdict and the run outcome note (INCOMPLETE, NOT RELIABLE, FAILED). `docs/reading-guide.md` points each role to the real pages and files (the CISO, security operations and compliance rows to People and access and `privileged-access.csv`; the doors of the Summary in their real order), `docs/after-the-run.md` adds Dates that matter, Decisions for you and the People and Estate files, `docs/troubleshooting.md` the Not read cases of the new pages, `docs/security.md` the new files and the CSV writers, and `docs/sample-report/README.md` the files of each page. `docs/glossary.md` gains the terms of the People and access and Agents pages.
 
   </details>
 
