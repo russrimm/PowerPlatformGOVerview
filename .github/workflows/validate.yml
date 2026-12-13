@@ -39,7 +39,7 @@ jobs:
           $r | Format-Table RuleName, Line, Message -AutoSize
           if (@($r).Count) { exit 1 }
 
-      - name: Every finding appears in the README
+      - name: Every finding has an entry in docs/checks.md
         shell: pwsh
         run: .\tools\Test-ReadmeCoverage.ps1
 
