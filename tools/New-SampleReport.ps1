@@ -591,7 +591,7 @@ function New-SampleEstateInventory {
     foreach ($a in @($S.Agents)) {
         $conn = New-Object System.Collections.ArrayList
         foreach ($o in @($a.Ops)) { if (-not @($conn | Where-Object { $_.connectorId -eq $o.Connector }).Count) { [void]$conn.Add([pscustomobject]@{ connectorId = $o.Connector; operations = @() }) } }
-        foreach ($c in @(& $newConnector 2 $false)) { if (-not @($conn | Where-Object { $_.connectorId -eq $c.connectorId }).Count) { [void]$conn.Add($c) } }
+        foreach ($c in (& $newConnector 2 $false)) { if (-not @($conn | Where-Object { $_.connectorId -eq $c.connectorId }).Count) { [void]$conn.Add($c) } }
         $p = [ordered]@{
             displayName = $a.Agent; environmentId = $a.EnvironmentId; ownerId = $a.Owner; createdAt = $a.Created; createdBy = $a.CreatedBy; harness = $a.Harness; createdIn = $a.CreatedIn
             sharedWithViewers = [pscustomobject]@{ userCount = $a.ViewerUsers; groupCount = $a.ViewerGroups; entireTenant = $a.EntireTenant }; powerPlatformConnectors = @($conn)
