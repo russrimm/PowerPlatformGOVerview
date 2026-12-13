@@ -11675,7 +11675,7 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .fixlist li:last-child{border-bottom:1px solid var(--line)}
 .fixlist .n{display:grid;place-items:center;width:2rem;height:2rem;border:1px solid var(--na-line);border-radius:50%;font-size:var(--t-xs);font-weight:650;color:var(--muted)}
 .fixlist .t{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);font-weight:650}.fixlist .t .stx{min-width:4.6rem}
-.fixlist .v,.fixlist .a,.fixlist .w,.fixlist .rt{max-width:72ch}
+.fixlist .v,.fixlist .a,.fixlist .w,.fixlist .rt{max-width:72ch;overflow-wrap:anywhere}
 .fixlist .v{margin-top:var(--s-1);font-size:var(--t-sm);color:var(--muted)}.fixlist .a{margin-top:var(--s-3);font-size:var(--t-sm)}
 .fixlist .a:before{content:"Do: ";font-weight:650}
 .fixlist .w{margin-top:var(--s-1);font-size:var(--t-sm);color:var(--muted)}.fixlist .w:before{content:"Why: ";font-weight:650}
@@ -15599,30 +15599,43 @@ function Get-HtmlAppendix {
 # (when earlier runs of the tenant were found). Both link back to report.html and to each other.
 function Get-InsightCss {
     return @'
-.rk-critical{--rc:var(--c-fail);--rt:var(--fail);--rb:var(--fail-bg);--rl:var(--fail-line)}
-.rk-high{--rc:var(--c-warn);--rt:var(--warn);--rb:var(--warn-bg);--rl:var(--warn-line)}
-.rk-moderate,.rk-unrated{--rc:var(--c-na);--rt:var(--na);--rb:var(--na-bg);--rl:var(--na-line)}
-.rk-low{--rc:var(--c-pass);--rt:var(--pass);--rb:var(--pass-bg);--rl:var(--pass-line)}
-.riskhero{display:grid;grid-template-columns:minmax(13rem,18rem) 1fr minmax(8rem,10rem);gap:var(--s-5);align-items:center}
-@media (max-width:900px){.riskhero{grid-template-columns:1fr}}
-.riskbadge{padding:var(--s-4) var(--s-5);border:1px solid var(--rl);border-radius:var(--r-panel);background:var(--rb);color:var(--rt);text-align:center}
-.riskbadge .k{display:block;font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase}
-.riskbadge .v{display:block;margin-top:var(--s-1);font-family:var(--font-display);font-size:var(--t-xl);font-weight:700;line-height:1.1}
-.riskmean{max-width:68ch;margin:0 0 var(--s-2);font-size:var(--t-md)}
-.cautions{margin:var(--s-2) 0 0;padding:0;list-style:none;font-size:var(--t-xs);color:var(--muted)}
-.cautions li{margin:var(--s-1) 0;padding-left:var(--s-4);position:relative}
-.cautions li:before{content:"!";position:absolute;left:0;font-weight:700;color:var(--warn)}
-.ringbox{display:flex;flex-direction:column;align-items:center;gap:var(--s-2);font-size:var(--t-xs);color:var(--muted)}
+.dochead{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-3) var(--s-6);margin:0 0 var(--s-6);padding-bottom:var(--s-4);border-bottom:1px solid var(--line)}
+.dh-id,.pr-only{display:none}
+.dh-title{margin:0;font-family:var(--font-display);font-size:var(--t-lg);font-weight:700;line-height:1.2;overflow-wrap:anywhere}
+.dh-meta{margin:var(--s-1) 0 0;font-size:var(--t-sm);color:var(--muted)}
+.docmap ul{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2) var(--s-6);margin:0;padding:0;list-style:none}
+.docmap li{min-width:0}
+.docmap li.dm-k{font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.docmap a,.docmap li.cur{display:flex;flex-direction:column;min-width:0;text-decoration:none}
+.docmap b{font-size:var(--t-sm);font-weight:650}
+.docmap a b{color:var(--brand);text-decoration:underline;text-underline-offset:.18em}
+.docmap span{font-size:var(--t-xs);color:var(--muted)}
+body.exec section.panel+section.panel,body.drift section.panel+section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
+.xpair{display:grid;grid-template-columns:minmax(0,1fr)}
+.xtop>section.panel,.xpair>section.panel,.xcol>section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
+.sevwhen{display:block;margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted)}
+@media (min-width:1101px){
+.xpair{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-7)}
+.xpair>:only-child{grid-column:1/-1}
+#top .fixlist{column-count:2;column-gap:var(--s-7)}#top .fixlist li{break-inside:avoid}
+.xpair .dates li{grid-template-columns:minmax(6rem,8rem) minmax(0,1fr)}.xpair .dates .dsrc{grid-column:2}
+.xpair .dec-strip li{grid-template-columns:7.5rem minmax(0,1fr)}.xpair .dec-strip .dc-who{grid-column:2}}
+.bnote strong,.bnote b{color:var(--ink)}
+.dec-strip{margin:0;padding:0;list-style:none;border-top:1px solid var(--line)}
+.dec-strip li{display:grid;grid-template-columns:minmax(7rem,9rem) minmax(0,1fr) minmax(0,12rem);gap:var(--s-1) var(--s-4);align-items:baseline;padding:var(--s-3) 0;border-bottom:1px solid var(--line);font-size:var(--t-sm)}
+.dec-strip .dc-who{font-size:var(--t-xs);color:var(--muted)}
+@media (max-width:720px){.dec-strip li{grid-template-columns:minmax(0,1fr)}}
 .stack .u{background:var(--c-fail)}.stack .h{background:var(--c-warn)}.stack .m{background:var(--c-mod)}.stack .l{background:var(--c-info)}
-.stack.big{height:16px}
+.stack.big{height:1rem}
+.legend.row{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-4);margin-top:var(--s-2)}
 .dr-worse{background:var(--fail-bg);border-color:var(--fail-line);color:var(--fail)}.dr-better{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}.dr-neutral{background:var(--na-bg);border-color:var(--na-line);color:var(--na)}
 .dl{font-weight:650;white-space:nowrap}.dl.good{color:var(--pass)}.dl.bad{color:var(--fail)}.dl.flat{color:var(--muted);font-weight:500}
-.tile .dl{display:block;margin-top:var(--s-1);font-size:var(--t-xs)}
 .twocol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-5);align-items:start}
 @media (max-width:900px){.twocol{grid-template-columns:minmax(0,1fr)}}
-td.hm{text-align:center;font-weight:650;min-width:56px}
+.twocol h3.first{margin-top:0}
+td.hm{text-align:center;font-weight:650;min-width:3.5rem}
 .hm-atrisk{background:var(--fail-bg);color:var(--fail)}.hm-developing{background:var(--warn-bg);color:var(--warn)}.hm-established{background:var(--soft);color:var(--pass)}.hm-leading{background:var(--pass-bg);color:var(--pass)}.hm-none{background:var(--na-bg);color:var(--na)}
-svg.chart{width:100%;height:auto;max-width:720px;display:block}
+svg.chart{width:100%;height:auto;max-width:45rem;display:block}
 svg.chart .gl{stroke:var(--line);stroke-width:1}
 svg.chart text{fill:var(--muted);font-size:var(--t-xs)}
 svg.chart .ln{fill:none;stroke:var(--brand);stroke-width:2.5;stroke-linejoin:round}
@@ -15632,15 +15645,89 @@ svg.chart .bu{fill:var(--c-fail)}svg.chart .bh{fill:var(--c-warn)}svg.chart .bo{
 .chartnote{margin:var(--s-2) 0 0;font-size:var(--t-xs);color:var(--muted)}
 .notes{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.notes li{margin:var(--s-1) 0}
 details.sub{margin:var(--s-3) 0}details.sub>summary{cursor:pointer;font-weight:650;color:var(--brand);margin-bottom:var(--s-2)}
+@page{margin:11mm 12mm}
 @media print{
-body.exec section.panel{break-inside:avoid;padding:12px 14px;margin:0 0 10px}
-body.exec .riskhero{grid-template-columns:190px 1fr 110px;gap:14px}
-body.exec .riskbadge{padding:10px}body.exec .riskbadge .v{font-size:var(--t-lg)}
-body.exec .twocol,body.drift .twocol{grid-template-columns:repeat(2,minmax(0,1fr))}
-body.exec .tiles{grid-template-columns:repeat(5,1fr);gap:8px;margin-top:10px}
-body.exec .diffgrid{grid-template-columns:repeat(4,1fr);gap:8px}
-body.exec .fixlist li{padding:7px 0}
-body.drift .tiles{break-inside:avoid}}
+body.exec,body.drift{--t-xs:8.5pt;--t-sm:9pt;--t-base:9.5pt;--t-md:11pt;--t-lg:12pt;--t-xl:15pt;--t-2xl:17pt;--s-1:2px;--s-2:4px;--s-3:6px;--s-4:8px;--s-5:10px;--s-6:12px;--s-7:16px;--s-8:20px;background:#fff;color:#000;font-size:var(--t-base);line-height:1.3}
+body.exec nav.top,body.exec .skip,body.exec .docmap,body.exec .jsonly,body.exec button,body.exec .lead,body.exec dialog,
+body.drift nav.top,body.drift .skip,body.drift .docmap,body.drift .jsonly,body.drift button,body.drift dialog{display:none!important}
+body.exec .hero,body.drift .hero{display:block!important;margin:0 0 var(--s-3);padding:0;background:none!important;color:#000}
+body.exec .hero .wrap,body.drift .hero .wrap{display:block;max-width:none;padding:0}
+body.exec .hero .heroid,body.drift .hero .heroid{display:none}
+body.exec .hero .conf:not(.red),body.drift .hero .conf:not(.red){padding:var(--s-1) var(--s-3);border:1px solid #444;border-radius:0;background:none;color:#000;font-size:8pt;line-height:1.25}
+body.exec .pr-only,body.drift .pr-only{display:inline}
+body.exec .dh-id,body.drift .dh-id{display:block}
+body.exec main.wrap,body.drift main.wrap{max-width:none;padding:0}
+body.exec footer.page,body.drift footer.page{width:auto;max-width:none;margin:var(--s-2) 0 0;padding:var(--s-2) 0 0;font-size:var(--t-xs)}
+body.exec .aboutcard{display:none}
+body.exec .dochead,body.drift .dochead{margin:0 0 var(--s-3);padding-bottom:var(--s-2);border-bottom:1px solid #000}
+body.exec .dh-title,body.drift .dh-title{font-size:var(--t-xl)}
+body.exec .dh-meta,body.drift .dh-meta{font-size:var(--t-xs);color:#000}
+body.exec section.panel,body.drift section.panel{margin:0 0 var(--s-4);padding-top:var(--s-3);border-top:1px solid #999;break-inside:auto}
+body.exec section.panel>h2,body.drift section.panel>h2{margin:0 0 var(--s-2);font-size:var(--t-md);break-after:avoid}
+body.exec h3,body.drift h3{margin:var(--s-3) 0 var(--s-2);font-size:var(--t-base);break-after:avoid}
+body.exec .vband,body.drift .vband{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:var(--s-5);margin:0 0 var(--s-2);padding:var(--s-3) 0}
+body.exec .vline,body.drift .vline{font-size:var(--t-xl)}
+body.exec .vscore b,body.drift .vscore b{font-size:var(--t-lg)}
+body.exec .vcap,body.drift .vcap{font-size:var(--t-xs)}
+body.exec .band .bnames,body.drift .band .bnames{display:flex;justify-content:space-between;gap:var(--s-2)}
+body.exec .band .bticks{display:none}
+body.exec .hl,body.exec .vmean{display:none}
+body.exec .callout,body.drift .callout{padding:var(--s-2) var(--s-3);background:none;border-color:#444;color:#000}
+body.exec .lgrow,body.drift .lgrow{grid-template-columns:minmax(0,1.3fr) 3rem minmax(0,2.4fr) 4.5rem;gap:var(--s-1) var(--s-3);padding:var(--s-2) 0;break-inside:avoid}
+body.exec .lgrow .v,body.drift .lgrow .v{font-size:var(--t-md)}
+body.exec #overview .lg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));column-gap:var(--s-4)}
+body.exec #overview .lgrow{display:block;padding:var(--s-1) 0;border-bottom:0}
+body.exec #overview .lgrow dt{font-size:var(--t-xs);font-weight:650}
+body.exec #overview .lgrow .v{text-align:left;font-size:var(--t-xl)}
+body.exec #overview .lgrow .basis{font-size:0;line-height:0}body.exec #overview .lgrow .basis .dl{font-size:var(--t-xs);line-height:1.3}
+body.exec #overview .ledger{margin:0}
+body.exec .xrest{column-count:2;column-gap:var(--s-4)}
+body.exec .xpair,body.exec .xcol{display:contents}
+body.exec .xtop>section.panel{margin-bottom:var(--s-3);padding-top:var(--s-2)}
+body.exec .xrest section.panel{margin-bottom:var(--s-3);padding-top:var(--s-2);break-inside:avoid}
+body.exec #areas{column-span:all}
+body.exec #top .fixlist{display:block;column-count:2;column-gap:var(--s-4)}
+body.exec #plan .lg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-4)}
+body.exec #plan .lgrow{display:block;border-bottom:0;padding:var(--s-1) 0}body.exec #plan .lgrow .v{text-align:left}body.exec #plan .lgrow .basis{display:none}
+body.exec #plan .ledger{margin:0}
+body.exec #owners .lg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:var(--s-3)}
+body.exec #owners .lgrow{display:block;border-bottom:0;padding:var(--s-1) 0}body.exec #owners .lgrow .v{text-align:left}body.exec #owners .lgrow dt{font-size:var(--t-xs)}
+body.exec #owners .ledger,body.exec #owners .lg-title{margin:0}body.exec #owners .lg-title{display:none}
+body.exec #fixes .tablewrap{display:none}
+body.exec .sevwhen,body.exec .dsrc,body.exec .xrest p.bnote,body.exec .dhits,body.exec .vform{display:none}
+body.exec .legend{display:flex;flex-wrap:wrap;column-gap:var(--s-4)}
+body.exec .legend li{margin:0}
+body.exec .dates li{grid-template-columns:minmax(0,1fr);padding:var(--s-2) 0}
+body.exec .dates .dwhen b{font-size:var(--t-base)}
+body.exec .dec-strip li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);padding:var(--s-2) 0}
+body.exec .dec-strip li>.stx{grid-column:1;grid-row:1}
+body.exec .dec-strip .dc-who{grid-column:2;grid-row:1;text-align:right}
+body.exec .dec-strip .dc-what{grid-column:1/-1;grid-row:2}
+body.exec .fixlist li{padding:var(--s-2) 0;break-inside:avoid;grid-template-columns:1.5rem minmax(0,1fr)}
+body.exec .fixlist .t .stx{min-width:0}
+body.exec .fixlist .n{width:1.5rem;height:1.5rem}
+body.exec .fixlist .v,body.exec .fixlist .a,body.exec .fixlist .w,body.exec .fixlist .rt{max-width:none;margin-top:var(--s-1)}
+body.exec .fixlist .w,body.exec .fixlist .v{display:none}
+body.exec #scope li:not(.keep),body.exec #scope .small,body.exec #scope>h2,body.exec #overview>h2,body.exec #areas>p.small,body.exec #plan>p.small{display:none}
+body.exec #scope ul.notes{padding-left:0;list-style:none}
+body.exec.fx-few #owners .ledger,body.exec.fx-few .dates li:nth-child(n+2),body.exec.fx-few .dec-strip li:nth-child(n+4),body.exec.fx-few #areas,body.exec.fx-few #trend,body.exec.fx-few #plan{display:none}
+body.exec #owners .lgrow .basis{display:none}
+body.exec #trend table.data tbody tr:nth-child(n+7){display:none}
+body.exec #trend table.data{table-layout:fixed;width:100%}body.exec #trend table.data th,body.exec #trend table.data td{padding:var(--s-1) var(--s-1);min-width:0}
+body.exec #areas table.data td:nth-child(n+2){white-space:nowrap}
+body.exec #owners table.data th,body.exec #owners table.data td{padding:var(--s-1) var(--s-1);min-width:0}body.exec #owners table.data th{white-space:nowrap}
+body.exec #owners table.data th:nth-child(4),body.exec #owners table.data td:nth-child(4){display:none}
+body.exec table.data,body.drift table.data{font-size:var(--t-xs)}
+body.exec .barcell .bar,body.drift .barcell .bar{display:none}body.exec table.data td.barcell,body.drift table.data td.barcell{min-width:0}
+body.exec table.data th,body.exec table.data td,body.drift table.data th,body.drift table.data td{padding:var(--s-1) var(--s-2)}
+body.exec table.data thead th,body.drift table.data thead th{position:static}
+body.exec .tablewrap,body.drift .tablewrap{overflow:visible;margin-top:var(--s-2)}
+body.exec .stack.big{height:.6rem}
+body.drift .lgrow{grid-template-columns:minmax(0,1.3fr) 5rem minmax(0,2.4fr) 4.5rem}
+body.drift .twocol{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}
+body.drift details.sub>summary{color:#000}
+body.drift section.panel{break-inside:auto}
+body.drift table.data tr,body.exec table.data tr,body.exec .dates li,body.exec .dec-strip li{break-inside:avoid}}
 '@
 }
 
@@ -15787,6 +15874,36 @@ function Write-HtmlPage {
     [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($true)))
 }
 
+# The documents of one run and what each is for: the full report, the executive overview and the drift report, with the one you are reading marked This page. A document this run did not write
+# is left out (report.html is always there when one of the others is).
+function Get-HtmlDocMap {
+    param($M, [string]$Current)
+    $have = @($M.Pages | Where-Object { $_ } | ForEach-Object { [string]$_.File })
+    $docs = @(
+        , @('report.html', 'Full report', 'every finding with its evidence')
+        , @('executive-overview.html', 'Executive overview', 'one page for leadership')
+        , @('drift-report.html', 'Tenant drift', 'what changed since earlier runs')
+    )
+    $items = New-Object System.Collections.ArrayList
+    foreach ($d in $docs) {
+        if ($d[0] -ne 'report.html' -and $d[0] -ne $Current -and $have -notcontains $d[0]) { continue }
+        if ($d[0] -eq $Current) { [void]$items.Add("<li class='cur' aria-current='page'><b>$(Format-Html $d[1])</b><span>This page: $(Format-Html $d[2])</span></li>") }
+        else { [void]$items.Add("<li><a href='$($d[0])'><b>$(Format-Html $d[1])</b><span>$(Format-Html ($d[2].Substring(0, 1).ToUpperInvariant() + $d[2].Substring(1)))</span></a></li>") }
+    }
+    return "<nav class='docmap' aria-label='The documents of this review'><ul><li class='dm-k'>The documents of this review</li>$($items -join '')</ul></nav>"
+}
+
+# The title block at the top of the executive overview and the drift report: what the document is and whose it is, when the review ran and the map of the three documents. The part with the
+# tenant, the author and the version is for print only (the page header shows them on screen).
+function Get-HtmlDocHead {
+    param($M, [string]$Title, [string]$Current)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $who = if ($CustomerName) { " for $(Format-Html $CustomerName)" } else { '' }
+    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $print = "<span class='pr-only'> &middot; Tenant $(Format-Html $M.TenantLabel) &middot; Prepared by $(Format-Html $by) &middot; GOVerview v$ScriptVersion &middot; An independent project, not an official Microsoft product</span>"
+    return "<header class='dochead'><div class='dh-id'><p class='dh-title'>$(Format-Html $Title)$who</p><p class='dh-meta'>Run on $($M.Started.ToString('d MMMM yyyy', $inv)) at $($M.Started.ToString('HH:mm', $inv)) &middot; read-only snapshot$print</p></div>$(Get-HtmlDocMap $M $Current)</header>"
+}
+
 # ---- executive overview
 function Get-HtmlExecutive {
     param($M)
@@ -15799,41 +15916,29 @@ function Get-HtmlExecutive {
     $sentence = Get-VerdictSentence $M
     $trust = Get-RunTrustNote $o
     $blocked = [bool]($trust -and $trust.Class -in @('NOT RELIABLE', 'FAILED'))
-    $levelName = if ($f.Level -eq 'Unrated' -or $blocked) { 'Not rated' } else { $f.Level }
-    $riskKey = if ($blocked) { 'unrated' } else { $f.Key }
-    $showScore = ($null -ne $o.Score -and -not $blocked)
-    $scoreTxt = if ($showScore) { "$($o.Score)" } else { '&ndash;' }
-    $pctMark = if ($showScore) { '<small>%</small>' } else { '' }
-    $ringP = if ($showScore) { [int]$o.Score } else { 0 }
-    $maturityText = if ($blocked) { "Maturity: not rated$(if ($null -ne $o.Score) { " (for reference only: $($o.Score)%)" })" } else { "Maturity: $($o.Band.Name)" }
+    # The verdict band is the Summary's own: the same sentence, the same maturity scale and the same note on a run that is not OK. Its link to the accepted risks points into the full report.
+    $band = (Get-HtmlBriefVerdict $M $sentence $trust $f).Replace("href='#accepted'", "href='report.html#accepted'")
     if ($f.Level -eq 'Unrated' -or $blocked) { $headline = '' }
     elseif ($f.Fixes -eq 0) { $headline = 'The automated checks found no open gaps, so no fixes are recommended.' }
     else {
         $headline = "<b>$($f.UrgentOrHigh) of $($f.Fixes)</b> recommended fixes ($($f.Share)%) are urgent or high risk: <b>$($f.Urgent) urgent</b> ($($f.UrgentFail) failing, $($f.UrgentWarn) partly met) and <b>$($f.High) high risk</b> ($($f.HighFail) failing, $($f.HighWarn) partly met)."
         if (@($x.Hot).Count -gt 0) { $headline += " $($x.QuickWins) of them are quick wins that an administrator can finish by changing a setting." }
     }
-    $cautions = New-Object System.Collections.ArrayList
-    if ($trust) { [void]$cautions.Add("$($trust.Label) $($trust.Text)") }
-    elseif ($f.Verify -gt 0) { [void]$cautions.Add("$(Get-PluralText $f.Verify 'Critical or High check') could not be verified. The real risk could be higher until $(if ($f.Verify -eq 1) { 'it is' } else { 'they are' }) checked.") }
-    if ($o.Accepted -gt 0) { [void]$cautions.Add("$(Get-PluralText $o.Accepted 'accepted risk') ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High) $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of these numbers.") }
-    $cautionHtml = if ($cautions.Count -gt 0) { "<ul class='cautions'>" + ((@($cautions | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul>' } else { '' }
-    $sentenceHtml = Format-Html $sentence.Text
-    $detailHtml = if ($f.Level -eq 'Unrated' -or $blocked) { '' } else { "<p class='small'>$headline</p>" }
-
-    $tileRows = New-Object System.Collections.ArrayList
-    [void]$tileRows.Add(@($f.Urgent, 'Urgent fixes (Critical)', $(if ($f.Urgent -gt 0) { 'bad' } else { 'good' }), $(if ($prev) { Format-Delta $prev.Fix.Urgent $f.Urgent 'down' } else { '' })))
-    [void]$tileRows.Add(@($f.High, 'High-risk fixes (High)', $(if ($f.High -gt 0) { 'warn' } else { 'good' }), $(if ($prev) { Format-Delta $prev.Fix.High $f.High 'down' } else { '' })))
-    [void]$tileRows.Add(@($f.Fixes, 'Recommended fixes in total', 'neutral', $(if ($prev) { Format-Delta $prev.Fix.Fixes $f.Fixes 'down' } else { '' })))
-    [void]$tileRows.Add(@($x.QuickWins, 'Urgent or high-risk quick wins', 'neutral', ''))
-    [void]$tileRows.Add(@($f.Verify, 'Critical or High checks not verified', $(if ($f.Verify -gt 0) { 'warn' } else { 'good' }), ''))
-    $tiles = "<div class='tiles' aria-label='Key numbers'>" + ((@($tileRows | ForEach-Object { Format-Tile -ValueHtml "$($_[0])" -LabelHtml (Format-Html $_[1]) -Class $_[2] -ExtraHtml $_[3] })) -join '') + '</div>'
-    $verdict = @"
-<section class='panel' id='overview'><h2>Overall risk</h2><p class='lead'>The overall level of risk and how much of the recommended work is urgent. Every number comes from the same findings as the full report.</p>
-<div class='riskhero rk-$riskKey'><div class='riskbadge'><span class='k'>Overall risk</span><span class='v'>$(Format-Html $levelName)</span></div>
-<div><p class='riskmean'>$sentenceHtml</p>$detailHtml<p class='small'>$(Format-Html $RiskMeaning[$f.Level])</p>$cautionHtml</div>
-<div class='ringbox b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><span>$(Format-Html $maturityText)</span></div></div>
-$tiles</section>
-"@
+    $detailHtml = if ($f.Level -eq 'Unrated' -and -not $blocked) { "<p class='bnote'>$(Format-Html $RiskMeaning['Unrated'])</p>" } elseif ($f.Level -eq 'Unrated' -or $blocked) { '' } else { "<p class='bnote hl'>$headline</p>" }
+    $caution = ''
+    if (-not $trust -and $f.Verify -gt 0) { $caution = Get-HtmlCallout -Kind warn -Title 'Not everything was checked.' -Html (Format-Html "$(Get-PluralText $f.Verify 'Critical or High check') could not be verified. The real risk could be higher until $(if ($f.Verify -eq 1) { 'it is' } else { 'they are' }) checked.") }
+    # The five key numbers as a ledger: each says what it counts and, when an earlier run exists, how far it moved since the previous run.
+    $since = if ($prev) { " since $(Format-RunDate $prev.When -DateOnly)" } else { '' }
+    $moved = { param($Before, $Now) if ($prev) { " $(Format-Delta $Before $Now 'down')$(Format-Html $since)" } else { '' } }
+    $numbers = Get-HtmlLedger -Groups @(@{ Title = ''; Rows = @(
+                @{ Label = 'Urgent fixes (Critical)'; Value = "$($f.Urgent)"; BasisHtml = "Critical-severity gaps: $($f.UrgentFail) failing, $($f.UrgentWarn) partly met.$(& $moved $prev.Fix.Urgent $f.Urgent)"; State = $(if ($f.Urgent -gt 0) { 'Needs action' } else { 'OK' }); Href = '#top' }
+                @{ Label = 'High-risk fixes (High)'; Value = "$($f.High)"; BasisHtml = "High-severity gaps: $($f.HighFail) failing, $($f.HighWarn) partly met.$(& $moved $prev.Fix.High $f.High)"; State = $(if ($f.High -gt 0) { 'Watch' } else { 'OK' }); Href = '#top' }
+                @{ Label = 'Recommended fixes in total'; Value = "$($f.Fixes)"; BasisHtml = "Every open gap, a control that failed or is only partly met. Findings that share a root cause count once.$(& $moved $prev.Fix.Fixes $f.Fixes)"; Href = '#fixes' }
+                @{ Label = 'Urgent or high-risk quick wins'; Value = "$($x.QuickWins)"; Basis = 'Urgent or high-risk fixes that an administrator can finish by changing a setting.'; Href = '#owners' }
+                @{ Label = 'Critical or High checks not verified'; Value = "$($f.Verify)"; Basis = 'Checks the review could not read. The real risk could be higher until they are checked.'; State = $(if ($f.Verify -gt 0) { 'Watch' } else { 'OK' }) }
+            ) })
+    $head = Get-HtmlDocHead -M $M -Title 'Executive overview' -Current 'executive-overview.html'
+    $overview = "<section class='panel' id='overview'><h2>Where we stand</h2><p class='lead'>The overall level of risk and how much of the recommended work is urgent. Every number comes from the same findings as the full report.</p>$band$detailHtml$caution$numbers</section>"
 
     $seg = { param($n, $cls, $label) if ([int]$n -gt 0) { "<i class='$cls' style='flex:$([int]$n)' title='$($label): $([int]$n)'></i>" } else { '' } }
     $bar = "<div class='stack big' role='img' aria-label='Urgent $($f.Urgent), high risk $($f.High), medium $($f.Medium), low $($f.Low)'>$(& $seg $f.Urgent 'u' 'Urgent')$(& $seg $f.High 'h' 'High risk')$(& $seg $f.Medium 'm' 'Medium')$(& $seg $f.Low 'l' 'Low')</div>"
@@ -15843,9 +15948,9 @@ $tiles</section>
             $fails = @($M.Actions | Where-Object { $_.Finding.Status -eq 'Fail' -and $_.Finding.Severity -eq $s }).Count
             $warns = @($M.Actions | Where-Object { $_.Finding.Status -eq 'Warning' -and $_.Finding.Severity -eq $s }).Count
             $share = if ($f.Fixes -gt 0) { [int][math]::Round(100 * ($fails + $warns) / $f.Fixes, 0) } else { 0 }
-            [pscustomobject]@{ Severity = $s; 'What it means' = $sevMeaning[$s]; Failed = $fails; 'Partly met' = $warns; Total = ($fails + $warns); 'Share of all fixes' = "$share%" }
+            [pscustomobject]@{ Severity = "$(Format-SeverityChip $s)<span class='sevwhen'>$(Format-Html $sevMeaning[$s])</span>"; Failed = $fails; 'Partly met' = $warns; Total = ($fails + $warns); 'Share of all fixes' = "$share%" }
         })
-    $fixes = "<section class='panel' id='fixes'><h2>Recommended fixes by urgency</h2><p class='lead'>A fix is an open gap: a control that failed or is only partly met. Urgent means Critical severity and high risk means High severity, the two groups the roadmap puts first. Findings that share a root cause count once.</p><div class='twocol'><div>$bar<p class='chartnote'>$($f.UrgentOrHigh) of $($f.Fixes) fixes are urgent or high risk ($($f.Share)%).</p></div><div>$legend</div></div>$(Format-HtmlTable -Rows $sevRows -Columns @('Severity', 'What it means', 'Failed', 'Partly met', 'Total', 'Share of all fixes') -ChipColumns @('Severity'))</section>"
+    $fixes = "<section class='panel' id='fixes'><h2>Recommended fixes by urgency</h2><p class='lead'>A fix is an open gap: a control that failed or is only partly met. Urgent means Critical severity and high risk means High severity, the two groups the roadmap puts first. Findings that share a root cause count once.</p><div class='twocol'><div>$bar<p class='chartnote'>$($f.UrgentOrHigh) of $($f.Fixes) fixes are urgent or high risk ($($f.Share)%).</p></div><div>$legend</div></div>$(Format-HtmlTable -Rows $sevRows -Columns @('Severity', 'Failed', 'Partly met', 'Total', 'Share of all fixes') -HtmlColumns @('Severity'))</section>"
 
     $li = ''
     $rank = 0
@@ -15869,12 +15974,16 @@ $tiles</section>
 
     $roleRows = @($x.ByRole | ForEach-Object { [pscustomobject]@{ 'Suggested owner' = $_.Role; Urgent = $_.Urgent; 'High risk' = $_.High; Total = $_.Total; 'Quick wins' = $_.QuickWins } })
     $effortHelp = @{ 'Quick win' = 'a setting an administrator can change'; 'Policy or process change' = 'needs a decision or a procedure'; 'Project' = 'needs planning and time' }
-    $effortCards = "<div class='diffgrid'>" + ((@($x.ByEffort | ForEach-Object { "<div class='mini'><b>$($_.Count)</b><span>$(Format-Html $_.Effort): $(Format-Html $effortHelp[$_.Effort])</span></div>" })) -join '') + '</div>'
-    $ownersBody = if ($roleRows.Count -gt 0) { "$effortCards$(Format-HtmlTable -Rows $roleRows -Columns @('Suggested owner', 'Urgent', 'High risk', 'Total', 'Quick wins') -BarColumn 'Total')" } else { '<p class=''small''>No urgent or high-risk fixes, so no one needs to act urgently.</p>' }
+    $effortRows = @($x.ByEffort | ForEach-Object { @{ Label = [string]$_.Effort; Value = "$($_.Count)"; Basis = [string]$effortHelp[$_.Effort] } })
+    $effortLedger = Get-HtmlLedger -Groups @(@{ Title = 'By how much work'; Rows = $effortRows })
+    $ownersBody = if ($roleRows.Count -gt 0) { "<div class='twocol'><div>$effortLedger</div><div>$(Format-HtmlTable -Rows $roleRows -Columns @('Suggested owner', 'Urgent', 'High risk', 'Total', 'Quick wins') -BarColumn 'Total')</div></div>" } else { '<p class=''small''>No urgent or high-risk fixes, so no one needs to act urgently.</p>' }
     $owners = "<section class='panel' id='owners'><h2>Who needs to act</h2><p class='lead'>The urgent and high-risk fixes by the role best placed to make them, and how much work they are. The suggested owner is a starting point; adjust it for your organization.</p>$ownersBody</section>"
 
+    $dates = "<section class='panel' id='dates'><h2>Dates that matter</h2>$(Get-HtmlBriefDate $M -Max 3 -NoHeading)</section>"
+    $decisions = "<section class='panel' id='decisions'><h2>Decisions for you</h2>$((Get-HtmlBriefDecision $M -Max 5 -NoHeading).Replace("href='#f-", "href='report.html#f-"))</section>"
+
     $areaRows = @($x.ByArea | Select-Object -First 8 | ForEach-Object { [pscustomobject]@{ Area = "$($_.Topic). $($_.Name)"; Urgent = $_.Urgent; 'High risk' = $_.High; Total = $_.Total; Maturity = $(if ($null -ne $_.Score) { "$($_.Band) $($_.Score)%" } else { 'Not scored' }) } })
-    $areasBody = if ($areaRows.Count -gt 0) { Format-HtmlTable -Rows $areaRows -Columns @('Area', 'Urgent', 'High risk', 'Total', 'Maturity') -BarColumn 'Total' } else { "<p class='small'>No area has an urgent or high-risk fix.</p>" }
+    $areasBody = if ($areaRows.Count -gt 0) { (Format-HtmlTable -Rows $areaRows -Columns @('Area', 'Urgent', 'High risk', 'Total', 'Maturity') -BarColumn 'Total') + "<p class='small'>Every area, with its biggest gap and owner, is on the <a href='report.html#scorecard'>Scorecard</a> of the full report.</p>" } else { "<p class='small'>No area has an urgent or high-risk fix.</p>" }
     $areas = "<section class='panel' id='areas'><h2>Where the risk is concentrated</h2><p class='lead'>The assessment areas that hold the most urgent and high-risk fixes, with each area's maturity.</p>$areasBody</section>"
 
     $planDefs = @(
@@ -15883,8 +15992,8 @@ $tiles</section>
         @('Automate', 'Automate and measure', 'Days 61-90', 'Medium partials and low gaps'),
         @('Optimize', 'Optimize', 'Beyond 90 days', 'Low-severity improvements')
     )
-    $planCards = "<div class='diffgrid'>" + ((@($planDefs | ForEach-Object { "<div class='mini'><b>$($x.Plan[$_[0]])</b><span>$(Format-Html $_[1]) ($(Format-Html $_[2])): $(Format-Html $_[3])</span></div>" })) -join '') + '</div>'
-    $plan = "<section class='panel' id='plan'><h2>30/60/90-day plan at a glance</h2><p class='lead'>How many fixes fall into each window of the roadmap. The full report lists every item with its owner and effort.</p>$planCards<p class='small'>See the <a href='report.html#roadmap'>roadmap</a> in the full report.</p></section>"
+    $planRows = @($planDefs | ForEach-Object { @{ Label = "$($_[1]) ($($_[2]))"; Value = "$($x.Plan[$_[0]])"; Basis = [string]$_[3] } })
+    $plan = "<section class='panel' id='plan'><h2>30/60/90-day plan at a glance</h2><p class='lead'>How many fixes fall into each window of the roadmap. The full report lists every item with its owner and effort.</p>$(Get-HtmlLedger -Groups @(@{ Title = ''; Rows = $planRows }))<p class='small'>See the <a href='report.html#roadmap'>roadmap</a> in the full report.</p></section>"
 
     $trend = ''
     if ($drift -and $drift.Used -gt 0) {
@@ -15898,16 +16007,19 @@ $tiles</section>
     $okPct = if ($M.Health.Total -gt 0) { [int][math]::Round(100 * $M.Health.Ok / $M.Health.Total, 0) } else { 100 }
     $covText = if ($covTotal -gt 0) { "$autoCov of $covTotal checklist items have an automated check; the rest need a manual review." } else { 'The checklist was not available, so coverage is not calculated.' }
     $levels = "<ul><li><b>Critical</b>: an urgent control is failing.</li><li><b>High</b>: no urgent control is failing, but one is only partly met or a high-risk control is failing.</li><li><b>Moderate</b>: no urgent gap and no failing high-risk control, but a high-risk control is partly met or a medium-risk control is failing.</li><li><b>Low</b>: nothing above that is open.</li></ul>"
-    $scope = "<section class='panel' id='scope'><h2>How to read this overview</h2><ul class='notes'><li><b>Severity</b> is the checklist's default priority for the control: how serious it is if it is a gap. Adjust it for the customer's likelihood and impact.</li><li><b>Overall risk</b> is the worst open gap. $levels</li><li><b>Scope:</b> $(Format-Html $covText) $($M.Health.Ok) of $($M.Health.Total) API calls succeeded ($okPct%). Anything that could not be read is Not verified, never a pass.</li><li>Results are a point-in-time, read-only snapshot. The <a href='report.html'>full report</a> has every finding with its evidence, why it matters and Microsoft Learn links.</li></ul></section>"
+    $scope = "<section class='panel' id='scope'><h2>How to read this overview</h2><ul class='notes'><li><b>Severity</b> is the checklist's default priority for the control: how serious it is if it is a gap. Adjust it for the customer's likelihood and impact.</li><li><b>Overall risk</b> is the worst open gap. $levels</li><li class='keep'><b>Scope:</b> $(Format-Html $covText) $($M.Health.Ok) of $($M.Health.Total) API calls succeeded ($okPct%). Anything that could not be read is Not verified, never a pass.</li><li>Results are a point-in-time, read-only snapshot. The <a href='report.html'>full report</a> has every finding with its evidence, why it matters and Microsoft Learn links.</li></ul></section>"
 
     $items = New-Object System.Collections.ArrayList
-    foreach ($i in @(@('#overview', 'Overview'), @('#fixes', 'Fixes'), @('#top', 'Top fixes'), @('#owners', 'Who acts'), @('#areas', 'Areas'), @('#plan', 'Plan'))) { [void]$items.Add($i) }
+    foreach ($i in @(@('#overview', 'Overview'), @('#top', 'Top fixes'), @('#fixes', 'Fixes'), @('#dates', 'Dates'), @('#owners', 'Who acts'), @('#decisions', 'Decisions'), @('#areas', 'Areas'), @('#plan', 'Plan'))) { [void]$items.Add($i) }
     if ($trend) { [void]$items.Add(@('#trend', 'Trend')) }
     [void]$items.Add(@('#scope', 'How to read'))
     [void]$items.Add(@('report.html', 'Full report'))
     foreach ($p in @($M.Pages | Where-Object { $_ -and $_.File -ne 'executive-overview.html' })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
-    $body = $verdict + $fixes + $top + $owners + $areas + $plan + $trend + $scope
-    return (Get-HtmlPage -Title 'Executive overview' -Hero (Get-HtmlPageHero 'Executive overview' $M) -Nav (Get-HtmlNavBar $items) -Body $body -BodyClass 'exec')
+    # The fix list is the headline, so it comes first and, on a wide page, runs in two columns; the numbers that frame it follow in rows of two (the single column on a small page keeps the same order).
+    $body = $head + $overview + "<div class='xtop'>$top</div><div class='xrest'><div class='xpair'>$fixes$dates</div><div class='xpair'>$owners$decisions</div><div class='xpair'><div class='xcol'>$areas</div><div class='xcol'>$plan$trend</div></div></div><div class='xpair'>$scope</div>"
+    # A run with six fixes or fewer prints on one sheet: the print rules leave out the secondary tables for it (fx-few), and every run prints on two sheets at most.
+    $bodyClass = if (@($x.Top).Count -le 6) { 'exec fx-few' } else { 'exec' }
+    return (Get-HtmlPage -Title 'Executive overview' -Hero (Get-HtmlPageHero 'Executive overview' $M) -Nav (Get-HtmlNavBar $items) -Body $body -BodyClass $bodyClass)
 }
 
 # ---- tenant configuration drift
