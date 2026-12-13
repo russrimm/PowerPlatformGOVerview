@@ -11092,7 +11092,7 @@ footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) a
 dialog.about{width:min(560px,calc(100% - 28px));padding:var(--s-5);border:1px solid var(--line);border-radius:var(--r-panel);background:var(--card);color:var(--ink)}
 dialog.about::backdrop{background:rgba(0,20,40,.55)}
 .about-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--s-4)}.about-head h2{font-size:var(--t-md)}
-html.js .rpage{display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
+html.js .rpage:not(.on):not([hidden]){display:none}html.js .rpage.on{display:block}.rpage [tabindex="-1"]:focus{outline:none}
 nav.pager{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s-3);margin:var(--s-5) 0 var(--s-6)}
 html:not(.js) nav.pager{display:none}
 nav.pager a{display:flex;flex-direction:column;gap:2px;max-width:100%;padding:var(--s-2) var(--s-4);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--ink);text-decoration:none}
@@ -11342,7 +11342,7 @@ function scrollLabel(w){var c=$('caption',w),f=w.closest?w.closest('.finding'):n
 function markScrollers(){$$('.tablewrap').forEach(function(w){if(w.hasAttribute('tabindex')||w.scrollWidth<=w.clientWidth+1)return;w.setAttribute('tabindex','0');w.setAttribute('role','region');if(!w.hasAttribute('aria-label'))w.setAttribute('aria-label',scrollLabel(w))})}
 function showPage(pg){if(pg===curPage)return false;
 var key=pg.getAttribute('data-page'),label=key;
-pages.forEach(function(p){p.classList.toggle('on',p===pg)});curPage=pg;
+pages.forEach(function(p){var on=p===pg;p.classList.toggle('on',on);if(on)p.removeAttribute('hidden');else p.setAttribute('hidden','until-found')});curPage=pg;
 links.forEach(function(a){var on=a.getAttribute('href')==='#'+key;a.classList.toggle('on',on);if(on){a.setAttribute('aria-current','page');label=a.textContent.trim()}else a.removeAttribute('aria-current')});
 $$('.navgroup').forEach(function(g){var on=!!$('.navpages a.on',g),gl=$('a.gl',g);g.classList.toggle('on',on);if(gl){gl.classList.toggle('on',on);if(on)gl.setAttribute('aria-current','true');else gl.removeAttribute('aria-current')}});
 var mc=$('.navmenu .cur');if(mc)mc.textContent=label;
@@ -11356,6 +11356,8 @@ document.addEventListener('click',function(e){src=e.target.closest?e.target.clos
 function focusOn(el){if(!el)return;if(!el.hasAttribute('tabindex'))el.tabIndex=-1;el.focus({preventScroll:true})}
 var sk=$('a.skip');if(sk)sk.addEventListener('click',function(e){var h=paged&&curPage?$('h2',curPage):null;if(h){e.preventDefault();focusOn(h);jump(h,'start',true)}});
 if(pages.length){try{paged=true;try{history.scrollRestoration='manual'}catch(x){}setPad();window.addEventListener('resize',setPad)}catch(x){paged=false;document.documentElement.classList.remove('js')}}
+// Find in page: an inactive page is hidden="until-found", so Ctrl+F finds its text, the browser fires beforematch and the page is shown the way a link shows it (the browser scrolls to the match).
+if(paged)pages.forEach(function(p){p.addEventListener('beforematch',function(){if(p===curPage)return;showPage(p);try{history.replaceState(null,'','#'+p.getAttribute('data-page'))}catch(x){}})});
 if(!paged){window.addEventListener('scroll',onScroll,{passive:true});onScroll()}
 function regCount(t){var box=t.closest?t.closest('.register'):null,c=box?$('.regcount',box):null;if(!c)return;var rows=$$('tr',t.tBodies[0]),f=t.classList.contains('filtered'),n=0,i,r;for(i=0;i<rows.length;i++){r=rows[i];if(!r.hidden&&(f||!r.classList.contains('xrow')))n++}c.textContent='Showing '+n+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows')}
 function applyLimit(t){var lim=parseInt(t.getAttribute('data-limit')||'0',10);if(lim){var open=t.classList.contains('open');$$('tr',t.tBodies[0]).forEach(function(r,i){r.classList.toggle('xrow',!open&&i>=lim)})}regCount(t)}
@@ -11394,9 +11396,15 @@ var changed=showPage(pg);
 if(el)reveal(el,el.parentElement===pg?'start':'center',changed||first);else if(changed&&!first)jump(pg,'start',true);
 if(from){if(from.closest('nav.top')){if(from.classList.contains('gl'))from.focus({preventScroll:true});else focusOn($('h2',pg))}else focusOn(el&&el.parentElement!==pg?el:$('h2',pg))}}
 window.addEventListener('hashchange',function(){route(false)});
-try{route(true)}catch(x){if(paged){paged=false;document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
-var was=[];window.addEventListener('beforeprint',function(){was=$$('details').map(function(d){return d.open});$$('details').forEach(function(d){d.open=true});$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
-window.addEventListener('afterprint',function(){$$('details').forEach(function(d,i){d.open=was[i]});$$('table[data-limit]').forEach(function(t){t.classList.remove('open');applyLimit(t)})});
+try{route(true)}catch(x){if(paged){paged=false;pages.forEach(function(p){p.removeAttribute('hidden')});document.documentElement.classList.remove('js');window.addEventListener('scroll',onScroll,{passive:true});onScroll()}}
+// Print: every details element is opened and every limited table is shown in full while the page prints, and the state the reader had is restored afterwards. Print this page and Print everything
+// only set data-print on the body (the stylesheet hides the other pages in one-page mode); the browser's own Print command prints everything, with or without JavaScript.
+var was=[],tw=[],printing=false;
+window.addEventListener('beforeprint',function(){if(printing)return;printing=true;was=$$('details').map(function(d){return d.open});tw=$$('table[data-limit]').map(function(t){return t.classList.contains('open')});$$('details').forEach(function(d){d.open=true});$$('table[data-limit]').forEach(function(t){t.classList.add('open');applyLimit(t)})});
+function afterPrint(){if(printing){printing=false;$$('details').forEach(function(d,i){if(i<was.length)d.open=was[i]});$$('table[data-limit]').forEach(function(t,i){t.classList.toggle('open',!!tw[i]);applyLimit(t)})}if(document.body)document.body.removeAttribute('data-print')}
+window.addEventListener('afterprint',afterPrint);
+if(window.matchMedia){var pq=window.matchMedia('print'),pOff=function(e){if(!e.matches)afterPrint()};if(pq.addEventListener)pq.addEventListener('change',pOff);else if(pq.addListener)pq.addListener(pOff)}
+function printAs(mode){if(document.body)document.body.setAttribute('data-print',mode);window.print()}
 var ad=$('#aboutDlg'),ab=$('#aboutBtn'),ac=$('#aboutClose');
 if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal();else ad.setAttribute('open','')});
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
