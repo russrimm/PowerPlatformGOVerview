@@ -11978,14 +11978,16 @@ section.panel{margin:0 0 var(--s-4)}
 section.panel>h2{margin:0 0 var(--s-1);font-size:var(--t-lg)}
 .lead{max-width:none;margin:0 0 var(--s-3)}
 h3,.sechead{margin:var(--s-5) 0 var(--s-2)}
-h2,h3,h4,.lg-title,.sechead,.vkey{break-after:avoid}
+h2,h3,h4,.lg-title,.sechead,.vkey,details>summary{break-after:avoid}
 summary{list-style:none}summary::-webkit-details-marker{display:none}
 details.area>summary:before,details.marea>summary:before,details.fold>summary:before,details.pcard>summary:before{display:none}
 a{color:#000;text-decoration:none}
 .grid{gap:var(--s-3) var(--s-5)}.g2,.g3{grid-template-columns:repeat(2,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
 .vband{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-4) var(--s-5);margin:var(--s-3) 0;padding:var(--s-3) 0}
 .vline{font-size:var(--t-lg)}
-.cols3{grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}.cols3>.col+.col{padding:0 0 0 var(--s-4);border-left:1px solid var(--line);border-top:0}
+.cols3{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}.cols3>.col+.col{padding:0 0 0 var(--s-4);border-left:1px solid var(--line);border-top:0}
+.cols3>.col:nth-child(1){grid-column:1;grid-row:1}.cols3>.col:nth-child(3){grid-column:2;grid-row:1}
+.cols3>.col:nth-child(2){grid-column:1/-1;grid-row:2;padding:var(--s-3) 0 0;border-left:0;border-top:1px solid var(--line)}
 .road{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-3) var(--s-5)}
 .folds{grid-template-columns:repeat(2,minmax(0,1fr))}.two{columns:2}
 .tiles{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}
@@ -12015,9 +12017,9 @@ details.area>summary{padding:3pt 0}.areabody{gap:0;padding:0 0 3pt}details.area>
 .tablewrap{margin-top:var(--s-1);overflow:visible}
 table.data{font-size:var(--t-xs);line-height:1.25}
 table.data thead{display:table-header-group}
-table.data thead th{position:static;padding:1pt 2.5pt;border-bottom:1pt solid #000;background:none}
-table.data td{padding:1pt 2.5pt;border-bottom:.5pt solid #ccc;overflow-wrap:break-word}
-table.data td.wide{overflow-wrap:anywhere}
+table.data thead th{position:static;padding:1pt 2pt;border-bottom:1pt solid #000;background:none}
+table.data td{padding:1pt 2pt;border-bottom:.5pt solid #ccc;overflow-wrap:break-word}
+table.data td.wide,table.data td.brk{overflow-wrap:anywhere}
 table.data td:first-child,table.data th:first-child,table.data td.wide,table.data td.barcell{min-width:0;max-width:none}
 table.data tr{break-inside:avoid}
 table.data tr.xrow{display:table-row}
@@ -12610,6 +12612,7 @@ function Format-HtmlTable {
             elseif ($reason[$k] -and [string]::IsNullOrWhiteSpace($txt)) { [void]$sb.Append("<td class='nr' title='$([System.Net.WebUtility]::HtmlEncode($reason[$k]))'>Not read</td>") }
             elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
             elseif ($right[$k]) { [void]$sb.Append("<td class='num'>$enc</td>") }
+            elseif ($txt.Length -ge 14 -and $txt -match '\S{14}') { [void]$sb.Append("<td class='brk'>$enc</td>") }
             else { [void]$sb.Append("<td>$enc</td>") }
         }
         [void]$sb.Append('</tr>')

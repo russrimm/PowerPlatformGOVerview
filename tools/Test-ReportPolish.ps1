@@ -138,6 +138,10 @@ try {
     Assert-That ($print.Contains('.rpage[hidden]{display:block!important;content-visibility:visible!important')) 'Print everything should show a page that is hidden until found.'
     Assert-That ($print -match '\.printid\{display:block' -and $css -match '(?m)^\.printid\{display:none\}') 'The identity line is hidden on screen and shown in print.'
     Assert-That ($print.Contains('button.more:after{content:"Showing the first rows only.')) 'A table that print shows in part should say so.'
+    Assert-That ($print.Contains('table.data td.wide,table.data td.brk{overflow-wrap:anywhere}')) 'A cell with a long unbreakable word should break it in print (a table wider than the sheet shrinks the whole printed report).'
+    $brkTable = Format-HtmlTable -Rows @([pscustomobject]@{ Name = 'Short'; Op = 'ExecutePassThroughNativeQuery_V2'; Note = '<img src=x onerror=alert(5)> some_unbroken_identifier' }) -Columns @('Name', 'Op', 'Note')
+    Assert-That ($brkTable.Contains('<td>Short</td>') -and $brkTable.Contains("<td class='brk'>ExecutePassThroughNativeQuery_V2</td>") -and $brkTable.Contains("<td class='brk'>&lt;img") -and $brkTable -notmatch '<img') 'Only a cell with a word of 14 characters or more is marked to break, and its text stays encoded.'
+    Assert-That ($print.Contains('.cols3>.col:nth-child(2){grid-column:1/-1;grid-row:2')) 'The three Summary columns should print as two side by side with the list of fixes full width under them.'
     Assert-That ($print -notmatch 'font-size:\s*[\d.]+(px)' -and $print -notmatch 'font-size:\s*\.[0-7]\d*rem') 'Print type should come from the type scale (8.5 pt at the smallest), never a fixed small size.'
     $pages = @([regex]::Matches($html, "<div class='rpage' data-page='([^']+)'>(.{0,40})"))
     Assert-That ($pages.Count -ge 5 -and @($pages | Where-Object { $_.Groups[2].Value -like '<p class=''printid''>*' }).Count -eq $pages.Count) 'Every page should start with its identity line.'
