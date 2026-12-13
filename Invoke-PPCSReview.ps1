@@ -484,7 +484,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '2.2.1'
+$ScriptVersion = '2.3.0'
 # The parameters that were given on the command line, for the functions that need to tell a default from a choice (a function has its own $PSBoundParameters).
 $script:Bound = @($PSBoundParameters.Keys)
 
