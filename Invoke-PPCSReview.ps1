@@ -11046,7 +11046,6 @@ details.area>.why{margin:0 0 var(--s-3)}
 .f-top .ft{flex:1;min-width:12rem;margin:0;font-size:var(--t-base);font-weight:650}
 .fid{padding:3px var(--s-2);border-radius:var(--r-ctl);background:var(--soft);color:var(--muted);font:600 var(--t-xs)/1 var(--font-mono)}
 .ctag{padding:1px var(--s-2);border:1px solid var(--na-line);border-radius:var(--r-ctl);color:var(--muted);font-size:var(--t-xs)}.ctag.c-Heuristic{border-color:var(--warn-line);color:var(--warn)}.ctag.c-NotVerified{border-color:var(--na)}
-a.perma{padding:0 var(--s-1);color:var(--muted);font-weight:700;text-decoration:none}a.perma:hover{color:var(--brand)}
 .f-body{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:var(--s-2) var(--s-6);margin-top:var(--s-3)}.f-body.one{grid-template-columns:minmax(0,1fr)}
 @media (max-width:900px){.f-body{grid-template-columns:minmax(0,1fr)}}
 .lbl{margin-bottom:2px;font-size:var(--t-xs);font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
@@ -11395,10 +11394,12 @@ out.push(cols.map(function(i){return cc(ct(hr.cells[i]))}).join(','));
 for(k=0;k<rows.length;k++){var r=rows[k];if(r.hidden&&!r.classList.contains('plim'))continue;
 out.push(cols.map(function(i){var c=r.cells[i],v=c?ct(c):'';if(c&&/^(c|m)[a-z0-9]$/.test(c.className.replace(/\s*off\s*/,'')))v=v.replace(/^[^A-Za-z0-9]+/,'');return cc(v)}).join(','))}
 return out.join('\r\n')}
-function fallback(text){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);say(ok?'CSV copied to the clipboard':'Copy was not possible. Use Download CSV.')}
-function copyText(text){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){say('CSV copied to the clipboard')},function(){fallback(text)})}else fallback(text)}
-function download(name,text){try{var b=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),u=URL.createObjectURL(b),a=document.createElement('a');a.setAttribute('href',u);a.setAttribute('download',name);a.hidden=true;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(u)},3000);say('Downloaded '+name)}catch(x){say('Download is not possible here. Use Copy CSV.')}}
-qa('button[data-csv]').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.getAttribute('data-csv'));if(!t||!t.tHead)return;var text=csvOf(t);if(b.getAttribute('data-act')==='download')download(b.getAttribute('data-file')||'table.csv',text);else copyText(text)})});
+/* the button says what happened for 1.6 seconds (its width is kept, so nothing shifts), and the status line announces it */
+function flash(b,t){if(!b)return;if(b._r){clearTimeout(b._r)}else{b._o=b.textContent;var w=b.getBoundingClientRect().width;if(w)b.style.minWidth=w+'px'}b.textContent=t;b._r=setTimeout(function(){b.textContent=b._o;b.style.minWidth='';b._r=0},1600)}
+function fallback(text,b){var ta=document.createElement('textarea'),ok=false;ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.top='-1000px';document.body.appendChild(ta);ta.select();try{ok=document.execCommand('copy')}catch(x){}document.body.removeChild(ta);say(ok?'CSV copied to the clipboard':'Copy was not possible. Use Download CSV.');flash(b,ok?'Copied':'Copy failed - use Download CSV')}
+function copyText(text,b){if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){say('CSV copied to the clipboard');flash(b,'Copied')},function(){fallback(text,b)})}else fallback(text,b)}
+function download(name,text,b){try{var bl=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'}),u=URL.createObjectURL(bl),a=document.createElement('a');a.setAttribute('href',u);a.setAttribute('download',name);a.hidden=true;document.body.appendChild(a);a.click();document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(u)},3000);say('Downloaded '+name);flash(b,'Downloaded')}catch(x){say('Download is not possible here. Use Copy CSV.');flash(b,'Download failed - use Copy CSV')}}
+qa('button[data-csv]').forEach(function(b){b.addEventListener('click',function(){var t=document.getElementById(b.getAttribute('data-csv'));if(!t||!t.tHead)return;var text=csvOf(t);if(b.getAttribute('data-act')==='download')download(b.getAttribute('data-file')||'table.csv',text,b);else copyText(text,b)})});
 /* deep links: #polenv-N, #pol-N, #acp-N and #pset-N, matched against the numbers this page wrote, never used as a selector */
 function onHash(first){var h=location.hash.slice(1),m=/^polenv-(\d+)$/.exec(h);
 if(m){selectEnv(m[1],true);var r=document.getElementById(h);if(r)setTimeout(function(){r.scrollIntoView({block:'center'})},0);return}
@@ -11468,8 +11469,10 @@ rows.forEach(function(r){tb.appendChild(r)});applyLimit(t)}
 $$('table.sortable').forEach(function(t){$$('th',t).forEach(function(th,i){th.tabIndex=0;th.addEventListener('click',function(){sortTable(t,i,th)});th.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();sortTable(t,i,th)}})})});
 $$('button.more').forEach(function(b){b.addEventListener('click',function(){var t=b.previousElementSibling&&b.previousElementSibling.querySelector('table');if(!t)return;var open=t.classList.toggle('open');applyLimit(t);b.textContent=open?'Show fewer':'Show all '+b.getAttribute('data-more')+' '+(b.getAttribute('data-label')||'rows')})});
 var state={status:'all',sev:'all',area:'all',owner:'all',q:''};
+// The text a search looks in: the card without its own actions (Copy link, Copy as ticket), read once.
+function ftext(f){if(f._t===undefined){var a=$('.acts',f),t=f.textContent;if(a)t=t.replace(a.textContent,'');f._t=t.toLowerCase()}return f._t}
 function applyFilters(){var filtered=state.status!=='all'||state.sev!=='all'||state.area!=='all'||state.owner!=='all'||state.q!=='';
-$$('.finding').forEach(function(f){var ok=(state.status==='all'||f.getAttribute('data-status')===state.status)&&(state.sev==='all'||f.getAttribute('data-sev')===state.sev)&&(state.area==='all'||f.getAttribute('data-area')===state.area)&&(state.owner==='all'||f.getAttribute('data-owner')===state.owner)&&(!state.q||f.textContent.toLowerCase().indexOf(state.q)>=0);f.hidden=!ok});
+$$('.finding').forEach(function(f){var ok=(state.status==='all'||f.getAttribute('data-status')===state.status)&&(state.sev==='all'||f.getAttribute('data-sev')===state.sev)&&(state.area==='all'||f.getAttribute('data-area')===state.area)&&(state.owner==='all'||f.getAttribute('data-owner')===state.owner)&&(!state.q||ftext(f).indexOf(state.q)>=0);f.hidden=!ok});
 $$('details.area').forEach(function(d){var n=$$('.finding:not([hidden])',d).length;d.hidden=n===0;var c=$('.vis',d);if(c)c.textContent=n;if(filtered&&n>0)d.open=true});
 var el=$('#visCount');if(el)el.textContent=$$('.finding:not([hidden])').length+' of '+$$('.finding').length+' findings shown'}
 // The filter chips are toggle buttons: one is pressed in each group, and the group is named for a screen reader.
@@ -11493,8 +11496,23 @@ if(navigator.clipboard&&navigator.clipboard.writeText){try{navigator.clipboard.w
 $$('a.perma').forEach(function(a){a.addEventListener('click',function(e){var href=a.getAttribute('href'),url=location.href.split('#')[0]+href;if(navigator.clipboard&&navigator.clipboard.writeText){e.preventDefault();
 function unavailable(){location.hash=href;
 // Route before announcing; the queued hashchange sees the same page and will not replace this message.
-route(false);if(live)live.textContent='Link copy unavailable. Navigated to the finding; copy the link from the address bar.'}
-try{navigator.clipboard.writeText(url).then(function(){a.textContent='\u2713';setTimeout(function(){a.textContent='#'},1200)},unavailable)}catch(x){unavailable()}}})});
+route(false);flash(a,'Copy failed');say('Link copy unavailable. Navigated to the finding; copy the link from the address bar.')}
+try{navigator.clipboard.writeText(url).then(function(){flash(a,'Copied');say('Link to the finding copied to the clipboard.')},unavailable)}catch(x){unavailable()}}})});
+// Copy as ticket: plain text read from the text of the finding card (textContent and data attributes the page already holds, never markup), copied to the clipboard. No network, no HTML.
+function txt(e){return e?e.textContent.replace(/\s+/g,' ').trim():''}
+function ticketOf(card){var area=card.closest?card.closest('details.area'):null,why=txt($('.why',card)).replace(/^Why:\s*/,''),rec=txt($('.rec',card)),
+a=area?(txt($('.anum',area))+'. '+txt($('.aname',area))):'',sentence=(why.match(/^.*?[.!?](?=\s|$)/)||[why])[0],
+l=['PPCS '+txt($('.fid',card))+': '+txt($('.ft',card)),'Severity: '+(card.getAttribute('data-sev')||'')+' | Status: '+txt($('.stx',card))];
+if(a)l.push('Area: '+a);if(sentence)l.push('Why it matters: '+sentence);if(rec)l.push('Action: '+rec);
+l.push('Suggested owner: '+(card.getAttribute('data-owner')||'')+' | Effort: '+(card.getAttribute('data-effort')||''));
+l.push('Report: '+location.href.split('#')[0]+'#'+(card.id||''));return l.join('\n')}
+// When copying is refused the text is shown selected, so it can still be copied by hand.
+function showText(b,text){var old=$('textarea.ticketbox');if(old&&old.parentNode)old.parentNode.removeChild(old);
+var ta=document.createElement('textarea'),at=(b.closest&&(b.closest('.f-top')||b.closest('.acts')))||b;ta.className='ticketbox';ta.value=text;ta.readOnly=true;ta.rows=Math.min(10,text.split('\n').length+1);
+ta.setAttribute('aria-label','Ticket text. Press Control and C to copy it.');at.parentNode.insertBefore(ta,at.nextSibling);ta.focus();ta.select();
+ta.addEventListener('blur',function(){if(ta.parentNode)ta.parentNode.removeChild(ta)})}
+$$('button.ticket').forEach(function(b){b.addEventListener('click',function(){var card=document.getElementById(b.getAttribute('data-ticket')||'');if(!card)return;var text=ticketOf(card);
+copyText(text,function(){flash(b,'Copied');say('Ticket text copied to the clipboard.')},function(){flash(b,'Copy failed - select the text');showText(b,text);say('Copy failed. The ticket text is selected: press Control and C to copy it.')})})});
 function reveal(el,block,instant){var d=el.closest('details');while(d){d.open=true;d=d.parentElement?d.parentElement.closest('details'):null}
 if(el.hidden){el.hidden=false}jump(el,block,instant);if(el.classList.contains('finding')){el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash')}}
 function route(first){var h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch(x){}
@@ -12688,12 +12706,13 @@ function Format-FindingCard {
         default { '' }
     }
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<article class='finding st-$($F.Status)' id='f-$($F.Key)' data-status='$($F.Status)' data-sev='$($F.Severity)' data-area='$($F.Topic)' data-owner='$(Format-Html $route.Role)'><header class='f-top'>")
+    [void]$sb.Append("<article class='finding st-$($F.Status)' id='f-$($F.Key)' data-status='$($F.Status)' data-sev='$($F.Severity)' data-area='$($F.Topic)' data-owner='$(Format-Html $route.Role)' data-effort='$(Format-Html $route.Effort)'><header class='f-top'>")
     [void]$sb.Append((Format-StatusText $F.Status))
     if ($actionable) { [void]$sb.Append((Format-SeverityChip $F.Severity)) }
     # Confidence is shown only when it is the exception: a result read directly from configuration is the default and needs no tag.
     $confTag = if ($F.Confidence -and $F.Confidence -ne 'Configuration' -and $confLabel) { "<span class='ctag c-$($F.Confidence)' title='$(Format-Html $confTitle)'>$(Format-Html $confLabel)</span>" } else { '' }
-    [void]$sb.Append("<span class='fid'>$(Format-Html $F.Id)</span><h3 class='ft'>$(Format-Html $F.Title)</h3>$confTag<a class='perma' href='#f-$($F.Key)' title='Copy link to this finding' aria-label='Copy link to this finding'>#</a></header>")
+    # The two actions need JavaScript. The ticket text is built in the page from the text of this card (never from markup), so nothing but the card's own encoded text can reach it.
+    [void]$sb.Append("<span class='fid'>$(Format-Html $F.Id)</span><h3 class='ft'>$(Format-Html $F.Title)</h3>$confTag<span class='acts jsonly'><a class='perma ghost' href='#f-$($F.Key)' title='Copy a link to this finding' aria-label='Copy link to finding $(Format-Html $F.Id)'>Copy link</a><button type='button' class='ghost ticket' data-ticket='f-$($F.Key)' title='Copy this finding as plain text for a ticket' aria-label='Copy as ticket: finding $(Format-Html $F.Id)'>Copy as ticket</button></span></header>")
     if ($F.Status -eq 'Accepted' -and $F.Acceptance) {
         $ac = $F.Acceptance
         $parts = New-Object System.Collections.ArrayList
@@ -12715,7 +12734,7 @@ function Format-FindingCard {
     if ($hasRec) {
         $whyCard = Get-WhyText $F
         $whyHtml = if ($whyCard) { "<p class='why'><b>Why:</b> $(Format-Html $whyCard)</p>" } else { '' }
-        [void]$sb.Append("<div><div class='lbl'>Recommended action</div><p>$(Format-Html $F.Recommendation)</p>$whyHtml<p class='route'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</p></div>")
+        [void]$sb.Append("<div><div class='lbl'>Recommended action</div><p class='rec'>$(Format-Html $F.Recommendation)</p>$whyHtml<p class='route'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</p></div>")
     }
     [void]$sb.Append('</div>')
     if ($F.EvidenceCount -gt 0) {
@@ -13262,7 +13281,7 @@ function Get-HtmlBriefColumn {
         $act = Get-FirstSentence $f.Recommendation 160
         $actHtml = if ($act) { "<div class='a'>$(Format-Html $act)</div>" } else { '' }
         $route = Get-OwnerRoute $f
-        $items += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></div>$actHtml<div class='rt'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</div></div></li>"
+        $items += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></div>$actHtml<div class='rt'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</div><div class='acts jsonly'><button type='button' class='ghost ticket' data-ticket='f-$($f.Key)' title='Copy this fix as plain text for a ticket' aria-label='Copy as ticket: finding $(Format-Html $f.Id)'>Copy as ticket</button></div></div></li>"
     }
     $actionCount = @($M.Actions).Count
     if ($items) { $fixHtml = "<ol class='fixlist'>$items</ol><p class='small'>$(Get-PluralText $actionCount 'item') $(if ($actionCount -eq 1) { 'needs' } else { 'need' }) action or verification. The <a href='#roadmap'>roadmap</a> groups all of them.</p>" }
