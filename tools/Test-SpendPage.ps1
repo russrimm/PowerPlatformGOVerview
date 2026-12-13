@@ -18,7 +18,13 @@
       6. the HTML page reads without JavaScript (real tables and open details), every in-page link points at an element and nothing links to a tenant address;
       7. -Redact leaves no real name or ID in any file and the post-write redaction check passes;
       8. the numbers agree across the page, the CSV files, the Word report, the PowerPoint deck and run-summary.json, and -Format is honored;
-      9. a large tenant (thousands of environments, tens of thousands of entitlement rows and of credit report rows) is read, built and written in a reasonable time and size.
+      9. the Summary and the Spend page rate the highest capacity use with one rule (the state of every case agrees in the key numbers, the Word key numbers and the page), and a use that
+         was not read is not 0 percent: the KPI is absent and the Summary says Not read with the reason;
+     10. one number reads the same in the page, capacity.csv, the Word report and the deck (30 MB is 0.03 GB everywhere, and a size above zero is never printed as zero);
+     11. every table of the Spend functions that shows part of its rows says Showing N of M and names the CSV file with the rest, in the page, Word and the deck (a wide tenant),
+         and the syntax tree lists every Select-Object -First of those functions, so a new cut needs a note;
+     12. a count of one is written in the singular (a tenant with one of everything, swept for a one followed by a plural noun);
+     13. a large tenant (thousands of environments, tens of thousands of entitlement rows and of credit report rows) is read, built and written in a reasonable time and size.
     It exits with code 1 when anything is wrong. It runs in CI.
 
 .PARAMETER Full
