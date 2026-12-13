@@ -1784,7 +1784,7 @@ function Get-Inventory {
     $inv.Apps = Invoke-InventoryQuery 'Inventory: apps' (New-TypeClause @('microsoft.powerapps/canvasapps', 'microsoft.powerapps/modeldrivenapps', 'microsoft.powerapps/codeapps', 'microsoft.powerapps/apps'))
     $inv.Flows = Invoke-InventoryQuery 'Inventory: flows' (New-TypeClause @('microsoft.powerautomate/cloudflows', 'microsoft.powerautomate/agentflows', 'microsoft.powerautomate/m365agentflows'))
     $inv.Sites = Invoke-InventoryQuery 'Inventory: Power Pages sites' (New-TypeClause @('microsoft.powerpages/sites'))
-    $inv.Connectors = Invoke-InventoryQuery 'Inventory: connector catalog' ((New-TypeClause @('microsoft.powerplatformconnector/connectors')) + @([ordered]@{ '$type' = 'project'; FieldList = @('name', 'displayName = tostring(properties.displayName)', 'connectorId = tostring(properties.connectorId)', 'publisher = tostring(properties.publisher)', 'tier = tostring(properties.tier)', 'isDeprecated = tobool(properties.isDeprecated)') })) -MaxRows 20000
+    $inv.Connectors = Invoke-InventoryQuery 'Inventory: connector catalog' ((New-TypeClause @('microsoft.powerplatformconnector/connectors')) + @([ordered]@{ '$type' = 'project'; FieldList = @('name', 'displayName = tostring(properties.displayName)', 'connectorId = tostring(properties.connectorId)', 'publisher = tostring(properties.publisher)', 'tier = tostring(properties.tier)', 'isDeprecated = tobool(properties.isDeprecated)', 'releaseTag = tostring(properties.releaseTag)') })) -MaxRows 20000
     $inv.EnvMgmt = Invoke-Api -Name 'EnvironmentManagement: list environments' -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged
     # The environment management API is the main source of each environment's Dataverse URL. Some sign-ins are refused there (403), which would switch off every
     # Dataverse check without a word, so the BAP environment list, which carries the same URL, is read as a fallback. Only the URL is taken from it.
@@ -3612,6 +3612,8 @@ function Test-AppsFlowsSites {
 function Test-Owners {
     param($Inv, $EnvMap, $AgentView)
     $src = "$GraphHost directoryObjects/getByIds (owner lookup)"
+    # What the lookup covered, for the Estate page: whether it ran, the accounts whose enabled state was read, and the owners that are applications.
+    $script:OwnerInfo = @{ Ran = $false; Checked = @{}; Apps = @{} }
     $res = New-Object System.Collections.ArrayList
     foreach ($r in (Get-OkRows $Inv.Apps)) { [void]$res.Add([pscustomobject]@{ Kind = 'App'; Name = (Get-Prop $r 'properties.displayName' $r.name); Owner = [string](Get-Prop $r 'properties.ownerId' ''); Env = [string](Get-Prop $r 'properties.environmentId' ''); Type = $r.type }) }
     foreach ($r in (Get-OkRows $Inv.Flows)) { [void]$res.Add([pscustomobject]@{ Kind = 'Flow'; Name = (Get-Prop $r 'properties.displayName' $r.name); Owner = [string](Get-Prop $r 'properties.ownerId' ''); Env = [string](Get-Prop $r 'properties.environmentId' ''); Type = $r.type }) }
@@ -3626,6 +3628,7 @@ function Test-Owners {
         if (-not $r.Ok) { $script:OwnerLookupFailed = $true; Add-Unavailable '5.8' 'Owner lookup (orphaned assets)' $r $src; return }
         foreach ($o in @(Get-Prop $r.Data 'value' @())) {
             $found[[string]$o.id] = $o
+            if ([string](Get-Prop $o '@odata.type' '') -match 'servicePrincipal') { $script:OwnerInfo.Apps[([string]$o.id).ToLower()] = $true }
             $nm = [string](Get-Prop $o 'displayName' '')
             if (-not $nm) { $nm = [string](Get-Prop $o 'userPrincipalName' '') }
             if ($nm) { $script:OwnerNames[([string]$o.id).ToLower()] = $nm }
@@ -3633,6 +3636,7 @@ function Test-Owners {
             if ($upn) { $script:OwnerUpns[([string]$o.id).ToLower()] = $upn }
         }
     }
+    $script:OwnerInfo.Ran = $true
     $missing = @($ids | Where-Object { -not $found.ContainsKey($_) })
     $missingSet = @{}
     foreach ($m0 in $missing) { $missingSet[$m0] = $true; $script:OwnerState[([string]$m0).ToLower()] = 'Deleted'; $script:OwnerNames[([string]$m0).ToLower()] = "(deleted account $(([string]$m0).Substring(0, [Math]::Min(8, ([string]$m0).Length))))" }
@@ -3649,6 +3653,7 @@ function Test-Owners {
         if (-not $b.Ok) { break }
         foreach ($resp in @(Get-Prop $b.Data 'responses' @())) {
             if ($resp.status -eq 200 -and (Get-Prop $resp 'body.accountEnabled' $true) -eq $false) { $disabled[[string]$resp.body.id] = $true }
+            if ($resp.status -eq 200 -and $null -ne (Get-Prop $resp 'body.accountEnabled')) { $script:OwnerInfo.Checked[([string]$resp.body.id).ToLower()] = $true }
         }
     }
     foreach ($dk in @($disabled.Keys)) {
@@ -4064,6 +4069,8 @@ function Test-Capacity {
 # ------------------------------------------------------------------ usage and adoption (highest used / not used)
 $script:Usage = [ordered]@{}
 $script:AdvisorData = @{}
+# The apps the admin apps API returned with their sharing counts (Get-AppReach), kept for the Estate page.
+$script:AppReach = $null
 
 function Add-UsageList {
     param([string]$Key, [string]$Title, [string]$Note, [object[]]$Rows, [string]$Metric = '', [string]$Group = '')
@@ -4165,7 +4172,7 @@ function Get-AppReach {
                     App = [string](Get-Prop $p 'displayName' $a.name); Environment = (Get-EnvLabel $EnvMap $e); Owner = [string](Get-Prop $p 'owner.displayName' ''); OwnerUpn = [string](Get-Prop $p 'owner.userPrincipalName' '')
                     SharedUsers = [int](Get-Prop $p 'sharedUsersCount' 0); SharedGroups = [int](Get-Prop $p 'sharedGroupsCount' 0)
                     PremiumConnectors = @($conns | Where-Object { (Get-Prop $_ 'apiTier' '') -eq 'Premium' }).Count; CustomConnectors = @($conns | Where-Object { [bool](Get-Prop $_ 'isCustomApiConnection' $false) }).Count
-                    LastModified = [string](Get-Prop $p 'lastModifiedTime' ''); Created = [string](Get-Prop $p 'createdTime' '')
+                    LastModified = [string](Get-Prop $p 'lastModifiedTime' ''); Created = [string](Get-Prop $p 'createdTime' ''); AppId = [string](Get-Prop $a 'name' '')
                 })
         }
     }
@@ -4470,6 +4477,7 @@ function Test-Usage {
 
     # ---- App reach (sharing) from the admin apps API
     $ar = Get-AppReach -Inv $Inv -EnvMap $EnvMap
+    $script:AppReach = $ar
     $srcA = 'api.powerplatform.com powerapps/environments/{id}/apps (sharing counts)'
     if ($ar.Rows.Count -gt 0) {
         $reach = @($ar.Rows | Sort-Object { $_.SharedUsers + 25 * $_.SharedGroups } -Descending | Select-Object -First $TopN | Select-Object App, Environment, Owner, SharedUsers, SharedGroups, PremiumConnectors, CustomConnectors, LastModified)
@@ -10487,6 +10495,7 @@ function Get-HtmlPagedBody {
         $pager = if ($links) { "<nav class='pager' aria-label='Previous and next topic'>$links</nav>" } else { '' }
         [void]$sb.Append("<div class='rpage' data-page='$($list[$i].Id)'>$($list[$i].Html)$pager</div>")
     }
+$script:OwnerInfo = @{ Ran = $false; Checked = @{}; Apps = @{} }
     return $sb.ToString()
 }
 
