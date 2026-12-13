@@ -415,8 +415,8 @@ try {
     $html = [System.IO.File]::ReadAllText($htmlPath)
     $docxText = Get-VisibleText (Join-Path $dir 'report.docx')
     $pptxText = Get-VisibleText (Join-Path $dir 'report.pptx')
-    $htmlScore = [regex]::Match($html, "class='ring' style='--p:(\d+)'").Groups[1].Value
-    Assert-That ($htmlScore -eq [string]$ov.Score) "The HTML ring should show the model score $($ov.Score) (found $htmlScore)."
+    $htmlScore = [regex]::Match($html, "class='band' role='img' aria-label='Maturity (\d+) percent").Groups[1].Value
+    Assert-That ($htmlScore -eq [string]$ov.Score) "The HTML maturity scale should show the model score $($ov.Score) (found $htmlScore)."
     Assert-That ($docxText -match ("$($ov.Score)%\s+Overall maturity: $($ov.Band.Name)")) "The Word report should show $($ov.Score)% and the band $($ov.Band.Name)."
     Assert-That ($pptxText -match ("$($ov.Score)%\s+$($ov.Band.Name)")) "The deck should show $($ov.Score)% and the band $($ov.Band.Name)."
     foreach ($s in @(@('Fail', 'Fail', 'The control is absent', 'The control is absent'), @('Warning', 'Warning', 'The control exists', 'Exists, but'), @('Pass', 'Pass', 'The automated test passed', 'The automated test passed'), @('Info', 'Info', 'Context or inventory', 'Context or inventory'), @('Unavailable', 'Not verified', 'The data could not be read', 'Could not be read'))) {

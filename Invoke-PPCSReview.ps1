@@ -3388,6 +3388,10 @@ function Test-Agents {
         Add-Finding -Id '9.1' -Title 'Copilot Studio agents' -Status Info -Value 'No agents in inventory' -Source $src
         return
     }
+    # Published means published at least once, the same test as the Agents register; the split lets the Summary say what an exposure count is out of.
+    $publishedCount = @($view | Where-Object { $_.LastPublished }).Count
+    $script:Kpi['Agents (published)'] = $publishedCount
+    $script:Kpi['Agents (not published)'] = $view.Count - $publishedCount
     # 1.7 registry
     $byIn = ($view | Group-Object CreatedIn | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'unknown' })=$($_.Count)" }) -join ', '
     $byHarness = ($view | Group-Object Harness | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'unknown' })=$($_.Count)" }) -join ', '
@@ -3407,6 +3411,7 @@ function Test-Agents {
             -Recommendation $(if ($st -ne 'Pass') { 'Switch to Authenticate with Microsoft or manual Entra ID, and block the unauthenticated chat connector in a data policy.' } else { '' })
     }
     $script:Kpi['Unauthenticated agents'] = $none.Count
+    $script:Kpi['Unauthenticated agents (published)'] = $noneLive.Count
     $authDist = ($view | Group-Object Auth | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'n/a' })=$($_.Count)" }) -join ', '
     Add-Finding -Id '9.1' -Title 'Authentication mode distribution' -Status Info -Source $src -Value $authDist
 
@@ -3432,6 +3437,7 @@ function Test-Agents {
         -Evidence @(($tenantShared + $manyEditors + $manyViewers) | Select-Object -Unique | Select-Object Agent, Environment, EntireTenant, ViewerUsers, ViewerGroups, EditorUsers, EditorGroups) `
         -Recommendation $(if ($st -ne 'Pass') { 'Share by security group, reduce co-authors, and require review for tenant-wide sharing (Sharing and CopilotAuth rules in environment groups).' } else { '' })
     $script:Kpi['Agents shared with entire tenant'] = $tenantShared.Count
+    $script:Kpi['Agents shared with entire tenant (published)'] = @($tenantShared | Where-Object { $_.LastPublished }).Count
 
     # 9.9 lifecycle
     $neverPub = @($view | Where-Object { -not $_.LastPublished -and (Get-DaysSince $_.Created) -gt 90 })
@@ -3460,6 +3466,8 @@ function Test-Agents {
             -Recommendation $(if ($st -ne 'Pass') { "Move tools to end-user credentials (PPAC > environment/group > Control maker credential options) or document each exception. Note: enforcing end-user credentials breaks scheduled/autonomous agents." } else { '' })
     }
     $script:Kpi['Agents using maker credentials'] = $makerAgents.Count
+    # The count above is by display name, so two agents with the same name count once; this one counts every agent ID.
+    $script:Kpi['Agents using maker credentials (by agent ID)'] = @($view | Where-Object { @($_.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }).Count -gt 0 }).Count
     $riskyCombo = @($maker | Where-Object { $_.Operation -match $WriteLikeOperation })
     Add-Finding -Id '11.3' -Title 'Write-like tool operations running as the maker' -Status $(if ($riskyCombo.Count -gt 0) { 'Fail' } else { 'Pass' }) -Severity 'Critical' -Source $src -Confidence Heuristic `
         -Value "$($riskyCombo.Count) operation(s) whose name looks like a write/send/delete action use maker credentials (heuristic on operationId)" -Evidence @($riskyCombo | Select-Object -First $EvidenceRowLimit) `
@@ -4042,6 +4050,15 @@ function Test-Capacity {
         Add-Finding -Id '15.3' -Title 'Dataverse capacity (database, file, log)' -Status $st -Source $src -Value "Highest consumption of database/file/log capacity: $worst%" -Evidence $ev.ToArray() `
             -Recommendation $(if ($st -ne 'Pass') { 'Reclaim storage (transcripts, audit, attachments) or purchase capacity; over-capacity can block backups and environment operations.' } else { '' })
         $script:Kpi['Highest Dataverse capacity use %'] = $worst
+        # The capacity type behind that percentage with its size, so a number above 100 says which capacity is over and by how much (the unit is the one the service returns).
+        $topCap = @($ev | Where-Object { $_.CapacityType -in @('Database', 'File', 'Log') -and $null -ne $_.PercentUsed } | Sort-Object PercentUsed -Descending | Select-Object -First 1)
+        if ($topCap.Count -gt 0) {
+            $script:Kpi['Highest capacity use: type'] = $topCap[0].CapacityType
+            $script:Kpi['Highest capacity use: used'] = $topCap[0].Consumed
+            $script:Kpi['Highest capacity use: total'] = $topCap[0].Total
+            $script:Kpi['Highest capacity use: unit'] = $topCap[0].Units
+            $script:Kpi['Highest capacity use: over entitlement'] = [math]::Max(0, [math]::Round($topCap[0].Consumed - $topCap[0].Total, 1))
+        }
     }
     else { Add-Unavailable '15.3' 'Tenant capacity' $r $src }
     $w = Invoke-Api -Name 'Licensing: storage warnings' -Uri "https://$PowerPlatformApiHost/licensing/storageWarning/getAllStorageWarnings?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
@@ -4369,8 +4386,20 @@ function Test-Usage {
                 -Evidence @($lic | Select-Object Kind, Name, Environment, Owner, Users30d, Recommendation) -Recommendation 'Review users and apps running without the required license in managed environments and reclaim idle licenses.'
         }
     }
-    if ($unusedAppScenario) { $script:Kpi['Unused apps (Advisor, 60d)'] = $unusedApps.Count }
-    if ($unusedSiteScenario) { $script:Kpi['Sites without traffic (30d)'] = $unusedSites.Count }
+    if ($unusedAppScenario) {
+        $script:Kpi['Unused apps (Advisor, 60d)'] = $unusedApps.Count
+        # The line above counts Advisor rows, and an app that two recommendations list is two rows; the distinct count is the number of apps, out of the apps in managed environments (the only ones Advisor judges).
+        $script:Kpi['Unused apps (distinct, Advisor 60d)'] = @($unusedApps | Group-Object { if ($_.ResourceId) { ([string]$_.ResourceId).ToLowerInvariant() } else { "$($_.Name)|$($_.Environment)" } }).Count
+        if ($Inv.Apps.Ok) {
+            $managedApps = 0
+            foreach ($appRow in (Get-OkRows $Inv.Apps)) { $appEnv = ([string](Get-Prop $appRow 'properties.environmentId' '')).ToLower(); if ($EnvMap.ContainsKey($appEnv) -and $EnvMap[$appEnv].IsManaged) { $managedApps++ } }
+            if ($managedApps -gt 0) { $script:Kpi['Apps in managed environments'] = $managedApps }
+        }
+    }
+    if ($unusedSiteScenario) {
+        $script:Kpi['Sites without traffic (30d)'] = $unusedSites.Count
+        $script:Kpi['Sites without traffic (distinct, 30d)'] = @($unusedSites | Group-Object { if ($_.ResourceId) { ([string]$_.ResourceId).ToLowerInvariant() } else { "$($_.Name)|$($_.Environment)" } }).Count
+    }
 
     # ---- Copilot credit consumption by agent
     $from = $since.ToString('yyyy-MM-dd'); $to = (Get-Date).ToString('yyyy-MM-dd')
@@ -7579,16 +7608,26 @@ function Get-BaselineDiff {
     }
 }
 
-# Good / bad direction for each governance KPI, used to color the tiles and the drift trend.
+# Good / bad direction for each governance KPI, used to color the tiles and the drift trend. A rule has a direction (Dir):
+#   zero / zerowarn  any value above zero is Needs action / Watch; high and low  thresholds (Good, Warn) in percent;
+#   rate  judged against the size of the group it is counted in (Of: the KPIs whose sum is the group; Bad: the share, in percent, from which it needs action),
+#         so 1 of 5,000 and 8 of 50 do not look the same; info  context only. Info = $true keeps a direction for the drift trend but shows no state
+#         (optional features are never gaps).
 $KpiRules = @{
-    'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40 }
+    'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40; Info = $true }
+    'Managed environments %' = @{ Dir = 'info' }
     'Highest Dataverse capacity use %' = @{ Dir = 'low'; Good = 70; Warn = 85 }
-    'Unauthenticated agents' = @{ Dir = 'zero' }
-    'Agents shared with entire tenant' = @{ Dir = 'zero' }
-    'Orphaned assets' = @{ Dir = 'zero' }
-    'Agents using maker credentials' = @{ Dir = 'zero' }
+    'Unauthenticated agents' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 5 }
+    'Unauthenticated agents (published)' = @{ Dir = 'rate'; Of = @('Agents (published)'); Bad = 5 }
+    'Agents shared with entire tenant' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 10 }
+    'Agents shared with entire tenant (published)' = @{ Dir = 'rate'; Of = @('Agents (published)'); Bad = 10 }
+    'Orphaned assets' = @{ Dir = 'rate'; Of = @('Apps', 'Flows', 'Agents'); Bad = 5 }
+    'Agents using maker credentials' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 25 }
+    'Agents using maker credentials (by agent ID)' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 25 }
     'Unused apps (Advisor, 60d)' = @{ Dir = 'zerowarn' }
+    'Unused apps (distinct, Advisor 60d)' = @{ Dir = 'zerowarn' }
     'Sites without traffic (30d)' = @{ Dir = 'zerowarn' }
+    'Sites without traffic (distinct, 30d)' = @{ Dir = 'zerowarn' }
     'Published agents with no credit use' = @{ Dir = 'zerowarn' }
     'Flows with no runs (sample)' = @{ Dir = 'zerowarn' }
     'Environments drawing on the credit tenant pool' = @{ Dir = 'zerowarn' }
@@ -7600,11 +7639,24 @@ function Get-KpiClass {
     if (-not [double]::TryParse([string]$Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return 'neutral' }
     if (-not $KpiRules.ContainsKey($Name)) { return 'neutral' }
     $r = $KpiRules[$Name]
+    if ($r.Info -or $r.Dir -eq 'info') { return 'neutral' }
     switch ($r.Dir) {
         'zero' { if ($v -eq 0) { return 'good' } else { return 'bad' } }
         'zerowarn' { if ($v -eq 0) { return 'good' } else { return 'warn' } }
         'high' { if ($v -ge $r.Good) { return 'good' } elseif ($v -ge $r.Warn) { return 'warn' } else { return 'bad' } }
         'low' { if ($v -le $r.Good) { return 'good' } elseif ($v -le $r.Warn) { return 'warn' } else { return 'bad' } }
+        'rate' {
+            if ($v -le 0) { return 'good' }
+            $size = 0.0
+            foreach ($k in @($r.Of)) {
+                $x = 0.0
+                if ($script:Kpi.Contains($k) -and [double]::TryParse([string]$script:Kpi[$k], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$x)) { $size += $x }
+            }
+            # An unknown group size can only say that something is there, never how much of the estate it is.
+            if ($size -le 0) { return 'warn' }
+            if ((100.0 * $v / $size) -ge [double]$r.Bad) { return 'bad' }
+            return 'warn'
+        }
     }
     return 'neutral'
 }
@@ -7613,8 +7665,572 @@ function Get-KpiClass {
 function Get-KpiGoodDirection {
     param([string]$Name)
     if (-not $KpiRules.ContainsKey($Name)) { return '' }
-    if ($KpiRules[$Name].Dir -eq 'high') { return 'up' }
+    $dir = [string]$KpiRules[$Name].Dir
+    if ($dir -eq 'info') { return '' }
+    if ($dir -eq 'high') { return 'up' }
     return 'down'
+}
+
+# One dictionary for every governance KPI: the group it is listed under (Estate, Exposure, Capacity and usage, Other), a plain label, a basis (what the number is out of; {Name} is
+# another KPI, {types}, {eligible}, {assets} and {capacity} are worked out from the run, and a basis with a part that was not read is left out instead of printed half), a one-line
+# definition and the page that owns the number. The state rule is in $KpiRules. Support = $true marks a number that only completes another one: it stays in run-summary.json but
+# is not listed on its own. A KPI that is not listed here (a later page adds its own) is shown under Other with its own name, encoded like any other text.
+$KpiGroups = @('Estate', 'Exposure', 'Capacity and usage', 'Other')
+$KpiInfo = @{
+    'Environments' = @{ Group = 'Estate'; Label = 'Environments'; Basis = '{types}'; Page = 'environments'
+        Definition = 'Every environment the review read: production, sandbox, developer, trial, the default environment and Dataverse for Teams.' }
+    'Managed environments %' = @{ Group = 'Estate'; Label = 'Managed environments'; Basis = 'of {eligible} environments that can be managed (Dataverse for Teams is not counted)'; Page = 'environments'
+        Definition = 'The share of environments with Managed Environments turned on. It is a Power Platform setting that adds sharing limits, usage insights and policy enforcement, and it is not the same as a managed solution. Each customer decides how far to roll it out, so this number carries no state.' }
+    'Environments in a group %' = @{ Group = 'Estate'; Label = 'Environments placed in a group'; Basis = 'of {Environments} environments'; Page = 'environments'
+        Definition = 'The share of environments assigned to an environment group, which sets rules for many environments at once. Optional: each customer decides, so this number carries no state.' }
+    'Rule-set types configured' = @{ Group = 'Estate'; Label = 'Kinds of group rules in use'; Basis = ''
+        Definition = 'How many different kinds of rule (sharing, solution checker and so on) the environment groups use. It does not say how many environments they cover.' }
+    'Data policies' = @{ Group = 'Estate'; Label = 'Data policies'; Basis = 'classic data policies only'; Page = 'policies'
+        Definition = 'Classic data policies, which sort connectors into Business, Non-business and Blocked. Advanced connector policies are on the Data policies page.' }
+    'Agents' = @{ Group = 'Estate'; Label = 'Agents'; Basis = '{Agents (published)} published, {Agents (not published)} never published'; Page = 'agents'
+        Definition = 'Copilot Studio agents in the inventory, counted by agent ID. Published means the agent was published at least once.' }
+    'Agents (published)' = @{ Group = 'Estate'; Label = 'Published agents'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents that were published at least once, so people can reach them.' }
+    'Agents (not published)' = @{ Group = 'Estate'; Label = 'Agents never published'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents that were never published (drafts).' }
+    'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
+        Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
+    'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'
+        Definition = 'Cloud flows and agent flows in the inventory, in every environment.' }
+    'Unauthenticated agents' = @{ Group = 'Exposure'; Label = 'Agents that need no sign-in (published or not)'; Basis = 'of {Agents} agents, published or not'; Page = 'agents'
+        Definition = 'Agents set to need no sign-in. A draft nobody can reach is not exposed, so the published count is the one to act on.' }
+    'Unauthenticated agents (published)' = @{ Group = 'Exposure'; Label = 'Published agents that need no sign-in'; Basis = 'of {Agents (published)} published agents'; Page = 'agents'
+        Definition = 'Published agents set to need no sign-in: anyone who can reach the agent can talk to it.' }
+    'Agents shared with entire tenant' = @{ Group = 'Exposure'; Label = 'Agents shared with everyone in the tenant (published or not)'; Basis = 'of {Agents} agents, published or not'; Page = 'agents'
+        Definition = 'Agents shared with the entire tenant. Some are meant to be, so check the owner and purpose of each.' }
+    'Agents shared with entire tenant (published)' = @{ Group = 'Exposure'; Label = 'Published agents shared with everyone in the tenant'; Basis = 'of {Agents (published)} published agents'; Page = 'agents'
+        Definition = 'Published agents shared with the entire tenant.' }
+    'Agents using maker credentials' = @{ Group = 'Exposure'; Label = 'Agents whose tools use the builder''s access (counted by name)'; Basis = 'of {Agents} agents; agents with the same name count once'; Page = 'agents'
+        Definition = 'Agents with a tool that runs with the access of the person who built the agent instead of the person using it. Read-only tools count too. This count is by display name; the count by agent ID is more exact.' }
+    'Agents using maker credentials (by agent ID)' = @{ Group = 'Exposure'; Label = 'Agents whose tools use the builder''s access'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents, counted by agent ID, with a tool that runs with the access of the person who built the agent instead of the person using it. Read-only tools count too.' }
+    'Autonomous agents' = @{ Group = 'Exposure'; Label = 'Agents that start from an external trigger'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents that run on a trigger, such as an event or a schedule, with nobody typing to them.' }
+    'Orphaned assets' = @{ Group = 'Exposure'; Label = 'Apps, flows and agents with no active owner'; Basis = 'of {assets} apps, flows and agents'
+        Definition = 'Apps, flows and agents whose owner account was deleted or disabled, so nobody is accountable for them.' }
+    'Highest Dataverse capacity use %' = @{ Group = 'Capacity and usage'; Label = 'Dataverse capacity: highest use'; Basis = '{capacity}'; Page = 'spend'
+        Definition = 'The highest use among the Database, File and Log capacity of the tenant. Above 100 percent the tenant uses more than it is entitled to. Add-on capacity types are not included.' }
+    'Highest capacity use: type' = @{ Group = 'Capacity and usage'; Label = 'Capacity type with the highest use'; Support = $true }
+    'Highest capacity use: used' = @{ Group = 'Capacity and usage'; Label = 'Capacity used in that type'; Support = $true }
+    'Highest capacity use: total' = @{ Group = 'Capacity and usage'; Label = 'Capacity available in that type'; Support = $true }
+    'Highest capacity use: unit' = @{ Group = 'Capacity and usage'; Label = 'Unit of that capacity'; Support = $true }
+    'Highest capacity use: over entitlement' = @{ Group = 'Capacity and usage'; Label = 'Capacity above the entitlement in that type'; Support = $true }
+    'Apps in managed environments' = @{ Group = 'Capacity and usage'; Label = 'Apps in managed environments'; Basis = 'of {Apps} apps in every environment'
+        Definition = 'Apps in environments that have Managed Environments turned on. Advisor reports app usage only for these.' }
+    'Unused apps (Advisor, 60d)' = @{ Group = 'Capacity and usage'; Label = 'Unused-app rows from Advisor (60 days)'; Basis = 'Advisor rows, not apps: an app listed twice counts twice'; Page = 'usage'
+        Definition = 'Rows from Advisor recommendations about apps not used in the last 60 days. These are rows, not apps, so the same app can be counted twice. The distinct count is the number of apps.' }
+    'Unused apps (distinct, Advisor 60d)' = @{ Group = 'Capacity and usage'; Label = 'Apps not used in 60 days'; Basis = 'of {Apps in managed environments} apps in managed environments (Advisor)'; Page = 'usage'
+        Definition = 'Distinct apps that Advisor (the Actions page of the Power Platform admin center) lists as not used in the last 60 days. Advisor covers managed environments only.' }
+    'Sites without traffic (30d)' = @{ Group = 'Capacity and usage'; Label = 'No-traffic rows for Power Pages sites from Advisor (30 days)'; Basis = 'Advisor rows, not sites'; Page = 'usage'
+        Definition = 'Rows from Advisor recommendations about Power Pages sites with no traffic in the last 30 days. These are rows, not sites.' }
+    'Sites without traffic (distinct, 30d)' = @{ Group = 'Capacity and usage'; Label = 'Power Pages sites with no traffic in 30 days'; Basis = 'Advisor, last 30 days'; Page = 'usage'
+        Definition = 'Distinct Power Pages sites that Advisor lists as having no traffic in the last 30 days.' }
+    'Published agents with no credit use' = @{ Group = 'Capacity and usage'; Label = 'Published agents with no metered credit use'; Basis = 'of {Agents (published)} published agents'; Page = 'usage'
+        Definition = 'Published agents that do not appear in the Copilot Credit data of the window. No credits can also mean the usage is covered by a license that is not metered here.' }
+    'Flows with no runs (sample)' = @{ Group = 'Capacity and usage'; Label = 'Sampled flows with no runs'; Basis = 'among the sampled flows only'; Page = 'usage'
+        Definition = 'Flows with no run in the look-back period, among a sample of cloud flows. A flow that runs once a year looks idle.' }
+    'Environments drawing on the credit tenant pool' = @{ Group = 'Capacity and usage'; Label = 'Environments that can spend from the shared credit pool'; Basis = 'of the environments whose credit settings were read'
+        Definition = 'Environments allowed to use unallocated Copilot Credits from the tenant pool when their own allocation runs out or is not set.' }
+    'Accepted risks' = @{ Group = 'Other'; Label = 'Risks the customer accepted'; Basis = ''; Page = 'accepted'
+        Definition = 'Gaps accepted on purpose in the exceptions file. They are left out of the score until they expire.' }
+}
+
+# A number for a person: thousands separators, at most two decimals. Text stays as it is.
+function Format-KpiNumber {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    $n = 0.0
+    if ($Value -is [string]) {
+        if (-not [double]::TryParse($Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { return $Value }
+    }
+    elseif ($Value -is [ValueType] -and $Value -isnot [bool]) { $n = [double]$Value }
+    else { return [string]$Value }
+    return $n.ToString('#,##0.##', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# The environment types of this run in words ("4 production, 3 sandbox, 2 developer"): the split that the number of environments hides.
+function Get-EnvironmentTypeText {
+    $envs = @($script:EnvMap.Values)
+    if ($envs.Count -eq 0) { return '' }
+    $names = @{ Teams = 'Dataverse for Teams'; Default = 'default' }
+    $first = @('Default', 'Production', 'Sandbox', 'Developer', 'Trial', 'Teams')
+    $groups = @($envs | Group-Object { if ([string]$_.Type) { [string]$_.Type } else { 'Unknown' } })
+    $ordered = @($groups | Sort-Object @{ Expression = { $i = $first.IndexOf([string]$_.Name); if ($i -ge 0) { $i } else { 99 } } }, Name)
+    return (@($ordered | ForEach-Object { $w = if ($names.ContainsKey([string]$_.Name)) { $names[[string]$_.Name] } else { ([string]$_.Name).ToLowerInvariant() }; "$($_.Count) $w" }) -join ', ')
+}
+
+# The text behind one {token} of a basis, or $null when it cannot be told (a part that was not read).
+function Get-KpiToken {
+    param([string]$Key)
+    $k = $script:Kpi
+    switch ($Key) {
+        'types' { $t = Get-EnvironmentTypeText; if ($t) { return $t } else { return $null } }
+        'eligible' { $n = @($script:EnvMap.Values | Where-Object { [string]$_.Type -ne 'Teams' }).Count; if ($n -gt 0) { return [string]$n } else { return $null } }
+        'assets' {
+            $sum = 0.0; $any = $false
+            foreach ($a in @('Apps', 'Flows', 'Agents')) { if ($k.Contains($a)) { $any = $true; $sum += [double]$k[$a] } }
+            if ($any) { return (Format-KpiNumber $sum) } else { return $null }
+        }
+        'capacity' {
+            foreach ($need in @('Highest capacity use: type', 'Highest capacity use: used', 'Highest capacity use: total')) { if (-not $k.Contains($need)) { return $null } }
+            $unit = if ($k.Contains('Highest capacity use: unit') -and [string]$k['Highest capacity use: unit']) { ' ' + [string]$k['Highest capacity use: unit'] } else { '' }
+            $text = "$($k['Highest capacity use: type']): $(Format-KpiNumber $k['Highest capacity use: used']) of $(Format-KpiNumber $k['Highest capacity use: total'])$unit used"
+            if ($k.Contains('Highest capacity use: over entitlement') -and [double]$k['Highest capacity use: over entitlement'] -gt 0) { $text += "; $(Format-KpiNumber $k['Highest capacity use: over entitlement'])$unit over the entitlement" }
+            return $text
+        }
+        default { if ($k.Contains($Key)) { return (Format-KpiNumber $k[$Key]) } else { return $null } }
+    }
+}
+
+# What a number is out of, from its basis in $KpiInfo; empty when the basis is empty or a part of it was not read. A number that would be larger than the group it is "out of"
+# (two sources that were read separately) says so instead of showing an impossible pair.
+function Get-KpiBasisText {
+    param([string]$Name)
+    if (-not $KpiInfo.ContainsKey($Name)) { return '' }
+    $tpl = [string]$KpiInfo[$Name].Basis
+    if (-not $tpl) { return '' }
+    $denKey = ''
+    if ($tpl -match '^of \{([^{}]+)\}') { $denKey = $Matches[1] }
+    if ($denKey -and $Name -notmatch '%$' -and $script:Kpi.Contains($Name) -and $script:Kpi.Contains($denKey)) {
+        $num = 0.0; $den = 0.0
+        $style = [System.Globalization.NumberStyles]::Float
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        if ([double]::TryParse([string]$script:Kpi[$Name], $style, $inv, [ref]$num) -and [double]::TryParse([string]$script:Kpi[$denKey], $style, $inv, [ref]$den) -and $num -gt $den) {
+            return "more than the $(Format-KpiNumber $den) the inventory counts; the two were read separately"
+        }
+    }
+    $text = $tpl
+    foreach ($m in [regex]::Matches($tpl, '\{([^{}]+)\}')) {
+        $part = Get-KpiToken $m.Groups[1].Value
+        if ($null -eq $part) { return '' }
+        $text = $text.Replace($m.Value, [string]$part)
+    }
+    return $text
+}
+
+# The state rule of a KPI in words, for the Terms and numbers section.
+function Get-KpiRuleText {
+    param([string]$Name)
+    if (-not $KpiRules.ContainsKey($Name)) { return 'Context only; it carries no state word.' }
+    $r = $KpiRules[$Name]
+    if ($r.Info -or $r.Dir -eq 'info') { return 'Optional, so each customer decides; it carries no state word.' }
+    switch ($r.Dir) {
+        'zero' { return 'Needs action when above zero.' }
+        'zerowarn' { return 'Watch when above zero.' }
+        'high' { return "OK from $($r.Good) percent, Watch from $($r.Warn) percent, Needs action below." }
+        'low' { return "OK up to $($r.Good) percent, Watch up to $($r.Warn) percent, Needs action above." }
+        'rate' { return "Watch when above zero; Needs action from $($r.Bad) percent of the group it is out of." }
+    }
+    return 'Context only; it carries no state word.'
+}
+
+# One row for each number of the dictionary ($KpiInfo), in group order and then by label: the Terms and numbers section of the HTML report and of the Word report read these rows.
+# Out is the basis with every count written as N, because the dictionary is not tied to one run. A number that only completes another one is left out.
+function Get-KpiDictionaryRow {
+    foreach ($g in $KpiGroups) {
+        foreach ($name in @($KpiInfo.Keys | Where-Object { $KpiInfo[$_].Group -eq $g -and -not $KpiInfo[$_].Support } | Sort-Object { [string]$KpiInfo[$_].Label })) {
+            $i = $KpiInfo[$name]
+            $out = ([string]$i.Basis) -replace '\{types\}', 'split by environment type' -replace '\{capacity\}', 'type, used and total' -replace '\{[^{}]+\}', 'N'
+            [pscustomobject]@{ Number = [string]$i.Label; Group = $g; Counts = [string]$i.Definition; Out = $out; Rule = (Get-KpiRuleText $name); Key = [string]$name }
+        }
+    }
+}
+
+# One KPI as a row of the ledger (label, value, basis, state, definition, link). Pages is the set of pages this run has (Get-BriefPageSet); a number links to its page only when it exists.
+function Get-KpiRow {
+    param([string]$Name, $Pages = @{})
+    $info = if ($KpiInfo.ContainsKey($Name)) { $KpiInfo[$Name] } else { $null }
+    $v = $script:Kpi[$Name]
+    $pct = if ($Name -match '%$') { '%' } else { '' }
+    $label = if ($info -and $info.Label) { [string]$info.Label } else { ($Name -replace '\s*%$', '') }
+    $state = switch (Get-KpiClass $Name $v) { 'bad' { 'Needs action' } 'warn' { 'Watch' } 'good' { 'OK' } default { 'No rule' } }
+    $href = ''
+    if ($info -and $info.Page -and $Pages.ContainsKey([string]$info.Page) -and $Pages[[string]$info.Page]) { $href = '#' + [string]$info.Page }
+    return @{ Label = $label; Value = ("$(Format-KpiNumber $v)$pct"); Basis = (Get-KpiBasisText $Name); State = $state; Definition = $(if ($info) { [string]$info.Definition } else { '' }); Href = $href }
+}
+
+# Every KPI of the run in its group, in the order the checks added them, for the All numbers disclosure. A number that only completes another one is left out.
+function Get-KpiLedgerGroup {
+    param($Pages = @{})
+    $groups = foreach ($g in $KpiGroups) {
+        $rows = @(foreach ($name in $script:Kpi.Keys) {
+                $info = if ($KpiInfo.ContainsKey([string]$name)) { $KpiInfo[[string]$name] } else { $null }
+                $group = if ($info) { [string]$info.Group } else { 'Other' }
+                if ($group -ne $g -or ($info -and $info.Support)) { continue }
+                Get-KpiRow -Name ([string]$name) -Pages $Pages
+            })
+        if ($rows.Count -gt 0) { @{ Title = $g; Rows = $rows } }
+    }
+    return @($groups)
+}
+
+# The terms of the report in plain words, for the Terms and numbers section of the Appendix. One line each, no marketing; Learn pages are linked from the findings.
+# Each entry is a term and its meaning; every statement of the list yields two strings, which are paired into objects just below.
+$GlossaryPair = @(
+    @('Accepted risk', 'A gap the customer accepted on purpose in the exceptions file. It is left out of the score and the roadmap until it expires.')
+    @('Advanced connector policy (ACP)', 'A stricter kind of connector policy: an allowlist, where every connector or action that is not allowed is blocked, including new ones.')
+    @('Advisor', 'The Actions page of the Power Platform admin center, with Microsoft recommendations such as unused apps. It covers managed environments only.')
+    @('Cloud Policy', 'The Microsoft 365 Apps admin center service that sets Microsoft 365 policies for people, used here for the Copilot settings.')
+    @('Conditional Access', 'Microsoft Entra rules that decide who can sign in, from where and with what proof, for example multifactor authentication.')
+    @('Connector', 'A prebuilt link that lets an app, flow or agent use another service, such as SharePoint or Outlook.')
+    @('Copilot Credits', 'The unit Copilot Studio agents use up when they run. Credits can be prepaid and allocated to environments, or billed as pay-as-you-go.')
+    @('Cowork', 'Copilot Cowork, a usage-billed Copilot experience in Microsoft 365. A person can use it only when an enabled spending policy that selects Cowork covers them.')
+    @('Data policy (DLP)', 'A rule that sorts connectors into Business, Non-business and Blocked so business data cannot flow to untrusted services. DLP is the older name, data loss prevention.')
+    @('Dataverse', 'The data platform behind many Power Platform apps and Copilot Studio agents.')
+    @('Dataverse for Teams', 'A lighter kind of environment created for one Microsoft Teams team. Microsoft is retiring it (see Dates that matter on the Summary).')
+    @('Effort', 'Quick win: a setting an administrator can change. Policy or process change: needs a decision or a procedure. Project: needs planning and time.')
+    @('Environment', 'A container in Power Platform for apps, flows, agents and Dataverse data, with its own security and settings.')
+    @('Environment group', 'A named set of environments that share rules, set once for the whole group.')
+    @('Environment routing', 'Sends new makers to their own developer environment instead of the shared default environment.')
+    @('Fail', 'The control is absent or ineffective.')
+    @('Harness', 'The kind of runtime a Copilot Studio agent is built on, for example Standard or Microsoft Copilot. It shows in the Harness column of the Power Platform admin center.')
+    @('Heuristic (pattern match)', 'A result found by matching text patterns, so it can be wrong. Verify it before you act on it.')
+    @('Info', 'Context or inventory. It is not scored.')
+    @('IP firewall', 'A Dataverse setting that rejects requests from IP addresses you have not approved. It is a Managed Environments feature.')
+    @('Limited mode', 'A Microsoft 365 setting that stops Copilot in Teams meetings from answering prompts that infer emotions, behavior or judgments about people.')
+    @('Maker', 'A person who builds apps, flows or agents.')
+    @('Maker credentials', 'A tool that runs with the access of the person who built the agent instead of the access of the person using it.')
+    @('Managed Environments', 'A set of Power Platform admin features (sharing limits, usage insights, solution checker enforcement) that is turned on for each environment. It is not the same thing as a managed solution.')
+    @('Managed solution', 'A solution exported in managed form so it can be deployed to another environment and removed as one unit. It has nothing to do with Managed Environments.')
+    @('Maturity', 'The share of tested controls that are fully met, counting a partly met control as half. It is not a compliance score. Bands: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above; a tenant with a Critical gap is held at Developing.')
+    @('MCP', 'Model Context Protocol, an open standard that lets an agent call tools and data sources on an MCP server.')
+    @('Memory (enhanced personalization)', 'A Microsoft 365 Copilot setting that lets Copilot remember details about a person and use them in later answers.')
+    @('Not verified', 'The data could not be read (a missing permission, a preview endpoint or a feature the tenant does not have). Treat it as unknown, never as a pass.')
+    @('Orphaned', 'An app, flow or agent whose owner account was deleted or disabled.')
+    @('Overall risk', 'The risk level set by the worst open gap: Critical, High, Moderate or Low. It is separate from the maturity band.')
+    @('Pass', 'The automated test passed. That is not proof that the whole checklist item is met.')
+    @('Pay-as-you-go', 'Billing for credits after they are used, through an Azure subscription, instead of buying a prepaid amount.')
+    @('PIM', 'Privileged Identity Management, the Microsoft Entra feature that makes admin roles eligible and time-limited instead of permanent.')
+    @('Provisional', 'A rating that may change because many checks could not be verified or the inventory was empty.')
+    @('Quarantined', 'An agent an admin has isolated while a problem is investigated. People cannot talk to it in any channel; its makers can still test it.')
+    @('Scan limit', 'A cap on how many environments or items a step reads. The report says what a limit cut and which parameter raises it.')
+    @('Severity', 'How serious a gap is if it is open: Critical, High, Medium or Low. It comes from the checklist and is not adjusted for your tenant.')
+    @('Solution checker', 'A tool that scans a solution for problems before it is imported. Managed Environments can enforce it.')
+    @('Spending policy', 'A Microsoft 365 admin center rule that decides who can use Copilot Credit services, such as Cowork, and how much they can use. It is an access control as well as a budget.')
+    @('Suggested owner', 'The role best placed to fix a finding. It is a starting point; your organization may use other names.')
+    @('Tenant isolation', 'A Power Platform setting that blocks connections to and from other Microsoft Entra tenants unless you allow them.')
+    @('Tenant pool', 'Copilot Credits that are not allocated to an environment. An environment can draw on them when its own allocation runs out or it has none, if that is allowed.')
+    @('Unmanaged developer environment', 'A personal developer environment without Managed Environments. Microsoft is retiring these (see Dates that matter on the Summary).')
+    @('Urgent and high-risk fixes', 'Open gaps with Critical severity (urgent, roadmap days 0 to 30) or High severity (high risk, days 31 to 60).')
+    @('Warning', 'The control exists but is only partly met.')
+)
+$Glossary = @(for ($i = 0; $i -lt $GlossaryPair.Count; $i += 2) { [pscustomobject]@{ Term = [string]$GlossaryPair[$i]; Meaning = [string]$GlossaryPair[$i + 1] } })
+
+# ------------------------------------------------------------------ report model: the Summary (verdict, trust note, dates that matter, decisions for you)
+# The Summary page, the Word report, the deck and the CSV files all read these functions, so a sentence, a date or a count is worked out once and cannot differ between formats.
+
+# The files of the Summary that this run wrote (Export-BriefFile), so the lists of files name only what exists.
+$script:BriefFiles = @()
+
+# How far to trust the result, as one note built from the outcome of the run (Get-RunOutcome: OK, INCOMPLETE, FAILED or NOT RELIABLE) and the reasons it gave; $null when the run is OK.
+# When no outcome is known (a piece called on its own) it falls back to what the rating itself says, so the old Provisional wording and the outcome never disagree.
+function Get-RunTrustNote {
+    param($Overall)
+    $outcome = $script:RunOutcome
+    $class = if ($outcome) { [string]$outcome.Class } else { '' }
+    $reasons = New-Object System.Collections.ArrayList
+    if ($outcome) { foreach ($r in @($outcome.Reasons)) { if ([string]$r) { [void]$reasons.Add([string]$r) } } }
+    elseif ($Overall) {
+        if ($Overall.EmptyInventory) { $class = 'NOT RELIABLE'; [void]$reasons.Add('the inventory was empty, so most checks had nothing to look at') }
+        elseif (-not $Overall.Rated) { $class = 'INCOMPLETE'; [void]$reasons.Add("only $($Overall.Scored) of the checks returned a result ($MinScoredChecks are needed to rate the tenant)") }
+        elseif ($Overall.Provisional) { $class = 'INCOMPLETE'; [void]$reasons.Add("$($Overall.UnverifiedAll) of $($Overall.Scored + $Overall.UnverifiedAll) checks could not be verified") }
+    }
+    if (-not $class -or $class -eq 'OK') { return $null }
+    $text = ($reasons -join '; ')
+    if ($text) { $text = $text.Substring(0, 1).ToUpperInvariant() + $text.Substring(1) + '.' }
+    switch ($class) {
+        'NOT RELIABLE' { $text += ' Do not rely on this result until that is fixed; the score is for reference only.' }
+        'FAILED' { $text += ' No score is shown because nothing was read.' }
+        default {
+            if ($Overall -and -not $Overall.Rated) { $text += ' Fix the access or data problems listed in the appendix and run again.' }
+            elseif ($Overall -and $Overall.Unverified -gt 0) { $text += ' The real risk could be higher until those checks are verified.' }
+            elseif ($Overall -and $Overall.Provisional) { $text += ' This rating may change once the data is available.' }
+        }
+    }
+    $label = switch ($class) { 'NOT RELIABLE' { 'Not reliable.' } 'FAILED' { 'Failed.' } default { 'Incomplete.' } }
+    return [pscustomobject]@{ Class = $class; Label = $label; Text = $text.Trim(); Reasons = $reasons.ToArray() }
+}
+
+# The one sentence that answers "how are we doing", from the fix summary (Exec.Fix) and the overall result, with the plural of every count in its place. A tenant that is not rated,
+# or a run that cannot be relied on (NOT RELIABLE or FAILED), is Not rated and says why, because a risk level over nothing would mislead. INCOMPLETE keeps the verdict, as the console
+# does: the unverified checks can only add risk, so the sentence is a lower bound and the trust note beside it says so.
+function Get-VerdictSentence {
+    param($M)
+    $o = $M.Overall
+    $trust = Get-RunTrustNote $o
+    $blocked = [bool]($trust -and $trust.Class -in @('NOT RELIABLE', 'FAILED'))
+    $fix = $null
+    if ($M.Exec) { $fix = $M.Exec.Fix }
+    elseif ($o -and $null -ne $M.Actions) { $fix = Get-FixSummary -Entries $M.Actions -Rated ([bool]$o.Rated) }
+    if (-not $o -or -not $o.Rated -or $blocked -or -not $fix -or [string]$fix.Level -eq 'Unrated') {
+        $reason = if ($blocked) { ($trust.Reasons -join '; ') } elseif ($o) { "only $(Get-PluralText $o.Scored 'automated check') returned a result (at least $MinScoredChecks are needed), so no risk level is given" } else { 'no result was available' }
+        return [pscustomobject]@{ Text = "Not rated: $reason."; Level = 'none'; Rated = $false; Label = 'Not rated' }
+    }
+    $u = [int]$fix.Urgent; $hi = [int]$fix.High; $n = [int]$fix.Fixes
+    $hot = @()
+    if ($M.Exec -and $M.Exec.Hot) { $hot = @($M.Exec.Hot) }
+    $quickU = @($hot | Where-Object { $_.Severity -eq 'Critical' -and $_.Effort -eq 'Quick win' }).Count
+    $quickH = @($hot | Where-Object { $_.Severity -eq 'High' -and $_.Effort -eq 'Quick win' }).Count
+    $quick = {
+        param($q, $total)
+        if ($q -le 0) { return '' }
+        if ($q -eq $total) { if ($total -eq 1) { return ', and it is a quick win' } else { return ', and all of them are quick wins' } }
+        return ", $q of them $(if ($q -eq 1) { 'is a quick win' } else { 'are quick wins' })"
+    }
+    $level = [string]$fix.Level
+    switch ($level) {
+        'Critical' { $text = "Critical risk: $(Get-PluralText $u 'urgent fix' 'urgent fixes') cannot wait$(& $quick $quickU $u)." }
+        'High' { $both = $u + $hi; $text = "High risk: $(Get-PluralText $both 'fix' 'fixes') to finish within 60 days$(& $quick ($quickU + $quickH) $both)." }
+        'Moderate' { $text = "Moderate risk: $(Get-PluralText $n 'fix' 'fixes') to work through within 90 days, none of them urgent." }
+        default {
+            if ($n -eq 0) { $text = 'Low risk: the automated checks found no open gap.' }
+            else { $text = "Low risk: no urgent or high-risk fix is open, and $(Get-PluralText $n 'lower-priority fix' 'lower-priority fixes') $(if ($n -eq 1) { 'remains' } else { 'remain' })." }
+        }
+    }
+    return [pscustomobject]@{ Text = $text; Level = $level.ToLowerInvariant(); Rated = $true; Label = "$level risk" }
+}
+
+# The pages this run has, by page ID, from the model (each page function leaves itself out in the same cases), so the Summary links only to pages that exist. The Summary's own anchors always exist.
+function Get-BriefPageSet {
+    param($M)
+    $has = { param($list) @($list | Where-Object { $null -ne $_ }).Count -gt 0 }
+    return @{
+        summary = $true; starthere = $true; roadmap = $true; scorecard = $true; findings = $true; manual = $true; appendix = $true
+        'brief-dates' = $true; 'brief-decisions' = $true; 'brief-numbers' = $true
+        changes = [bool]$M.Diff; accepted = [bool]$script:ExceptionsLoaded; environments = (& $has $M.EnvProfile); agents = (& $has $M.AgentRisk)
+        policies = [bool]$M.Policies; usage = ($script:Usage.Count -gt 0); estate = [bool]$M.Estate; people = [bool]$M.People; spend = [bool]$M.Spend
+    }
+}
+
+# Change since the last run, for the maturity instrument: points since the previous run of this tenant (the drift model), else since the baseline (-BaselinePath), else the reason there
+# is nothing to compare. Kind is delta (Points and Since are set), first, off (-SkipDrift), failed (the drift model could not be built) or none (a score is missing).
+function Get-BriefDelta {
+    param($M)
+    $o = $M.Overall
+    $d = $M.Drift
+    if (-not $d -and $script:DriftModel) { $d = $script:DriftModel }
+    $before = $null; $since = ''; $known = $false
+    if ($d -and $d.Used -gt 0 -and $d.Previous) { $known = $true; $before = $d.Previous.Score; $since = Format-RunDate $d.Previous.When -DateOnly }
+    elseif ($M.Diff) {
+        $known = $true; $before = $M.Diff.BeforeScore
+        $when = [string]$M.Diff.When
+        $since = if ($when.Length -ge 10) { $when.Substring(0, 10) } else { 'the baseline run' }
+    }
+    if ($known) {
+        if ($null -eq $before -or $null -eq $o.Score) { return [pscustomobject]@{ Kind = 'none'; Points = $null; Since = $since; Text = 'There is no change to show: the run to compare with, or this run, was not rated.' } }
+        $pts = [int]$o.Score - [int]$before
+        $text = if ($pts -eq 0) { "No change since $since" } else { "$(if ($pts -gt 0) { '+' })$pts $(if ([math]::Abs($pts) -eq 1) { 'point' } else { 'points' }) since $since" }
+        return [pscustomobject]@{ Kind = 'delta'; Points = $pts; Since = $since; Text = $text }
+    }
+    if (-not $script:RunDrift) { return [pscustomobject]@{ Kind = 'off'; Points = $null; Since = ''; Text = 'Change since the last run is not tracked (-SkipDrift).' } }
+    if (-not $script:DriftModel) { return [pscustomobject]@{ Kind = 'failed'; Points = $null; Since = ''; Text = 'Change since the last run could not be worked out; see the limitations.' } }
+    return [pscustomobject]@{ Kind = 'first'; Points = $null; Since = ''; Text = 'First run for this tenant: keep this folder next to the next run to track change.' }
+}
+
+# The doors of "Start with your question": who asks it, what they ask and an ordered list of in-page links. A link to a page this run does not have is left out, and the list stops at five.
+# More marks the doors that sit behind the More disclosure.
+function Get-BriefDoor {
+    param($Pages)
+    $label = @{
+        'brief-decisions' = 'Decisions for you'; 'brief-dates' = 'Dates that matter'; 'brief-numbers' = 'Key numbers'; changes = 'Since last run'; spend = 'Spend and capacity'; roadmap = 'Roadmap'
+        starthere = 'Start here'; agents = 'Agents'; people = 'People and access'; policies = 'Data policies'; findings = 'All findings'; scorecard = 'Scorecard'; estate = 'Estate'
+        environments = 'Environments'; usage = 'Usage'; accepted = 'Accepted risks'; manual = 'Manual checks'; appendix = 'Appendix: coverage and terms'
+    }
+    $defs = @(
+        @{ Id = 'cio'; Title = 'CIO and leadership'; Question = 'Where do we stand, are we improving, and what do you need from me?'; Links = @('brief-decisions', 'brief-dates', 'changes', 'spend', 'roadmap') }
+        @{ Id = 'security'; Title = 'Security'; Question = 'What could get us breached this quarter?'; Links = @('starthere', 'agents', 'people', 'policies', 'findings', 'scorecard') }
+        @{ Id = 'platform'; Title = 'Platform admin and CoE'; Question = 'What do I do on Monday, and who helps?'; Links = @('roadmap', 'estate', 'environments', 'policies', 'usage', 'scorecard', 'starthere') }
+        @{ Id = 'compliance'; Title = 'Compliance and audit'; Question = 'Can we show evidence for this?'; Links = @('accepted', 'manual', 'changes', 'appendix', 'findings') }
+        @{ Id = 'cost'; Title = 'Cost and licensing'; Question = 'Where is spend or capacity at risk?'; Links = @('spend', 'usage', 'brief-numbers', 'estate', 'brief-dates', 'roadmap') }
+        @{ Id = 'servicedesk'; Title = 'Service desk'; Question = 'What is orphaned or likely to break, and who owns it?'; More = $true; Links = @('estate', 'brief-dates', 'environments', 'policies', 'findings', 'scorecard') }
+        @{ Id = 'architect'; Title = 'Architect'; Question = 'Does the topology hold?'; More = $true; Links = @('estate', 'agents', 'environments', 'policies', 'scorecard', 'findings', 'starthere') }
+    )
+    $doors = foreach ($d in $defs) {
+        $links = @($d.Links | Where-Object { $Pages[[string]$_] } | Select-Object -First 5 | ForEach-Object { @{ Href = "#$_"; Text = $label[[string]$_] } })
+        if ($links.Count -gt 0) { [pscustomobject]@{ Id = $d.Id; Title = $d.Title; Question = $d.Question; More = [bool]$d.More; Links = $links } }
+    }
+    return @($doors)
+}
+
+# Dated changes in Microsoft Power Platform that hit environments this review reads, in one place. Each row names its Microsoft Learn page and the day it was checked against that page
+# (Verified); a date is never added without both. Key says which count from this tenant belongs to the row. The suspension date of unmanaged developer environments is also what
+# -DeveloperEnvironmentDeadline holds, so a run that sets it uses that date for the row.
+$LearnChangesUrl = 'https://learn.microsoft.com/en-us/power-platform/important-changes-coming'
+$ImportantDatesChecked = '2026-12-13'
+$ImportantDates = @(
+    @{ Date = '2026-11-15'; Key = 'DevEnv'; Event = 'You can no longer create unmanaged developer environments.'; Hits = 'Unmanaged developer environments: personal developer environments without Managed Environments.'
+        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = $ImportantDatesChecked }
+    @{ Date = '2026-11-15'; Key = 'Teams'; Event = 'You can no longer create Dataverse for Teams environments.'; Hits = 'Dataverse for Teams environments, created from Microsoft Teams.'
+        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = $ImportantDatesChecked }
+    @{ Date = '2026-12-01'; Key = 'Export'; Event = 'After this date, inventory data export (preview) is no longer available in the Power Platform admin center. Usage and environment exports continue.'; Hits = 'Anyone who gets inventory data from data export. The inventory API replaces it.'
+        Url = "$LearnChangesUrl#deprecation-of-data-export-preview"; Verified = $ImportantDatesChecked }
+    @{ Date = '2026-12-15'; Key = 'DevEnv'; Deadline = $true; Event = 'Existing unmanaged developer environments are suspended. Their apps, flows, agents, Power Pages developer sites and data are not available.'; Hits = 'Unmanaged developer environments. Managed developer environments are not affected.'
+        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = $ImportantDatesChecked }
+    @{ Date = '2027-01-15'; Key = 'DevEnv'; Event = 'Suspended unmanaged developer environments are deleted.'; Hits = 'Unmanaged developer environments that were not made managed or moved before they were suspended.'
+        Url = "$LearnChangesUrl#deprecation-of-unmanaged-developer-environments-and-the-power-apps-developer-plan"; Verified = $ImportantDatesChecked }
+    @{ Date = '2027-09-15'; Key = 'Teams'; Event = 'Dataverse for Teams environments that are not upgraded to Dataverse are suspended.'; Hits = 'Dataverse for Teams environments. Their apps, flows, agents and data are no longer available.'
+        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = $ImportantDatesChecked }
+    @{ Date = '2027-10-30'; Key = 'Teams'; Event = 'Dataverse for Teams environments that are not upgraded to Dataverse are decommissioned.'; Hits = 'Dataverse for Teams environments that are still not upgraded.'
+        Url = "$LearnChangesUrl#deprecation-of-microsoft-dataverse-for-teams-environments"; Verified = $ImportantDatesChecked }
+)
+
+# The dated rows of this run, oldest first: the table above, with the count of your own environments each one hits (Not read when the inventory was not read), and the expiry of each
+# accepted risk from the exceptions file. Days and State are counted from the run date, never from the clock, so a report reads the same when it is opened later. State is Upcoming
+# (within 180 days), Passed (within the last 30 days), Later or Past; the page shows the first two and the CSV file holds every row.
+function Get-ImportantDateRow {
+    param($Started)
+    if ($null -eq $Started) { return @() }
+    $today = ([datetime]$Started).Date
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $envs = @($script:EnvMap.Values)
+    $dev = if ($envs.Count -gt 0) { @($envs | Where-Object { $_.Type -eq 'Developer' -and -not $_.IsManaged }).Count } else { $null }
+    $teams = if ($envs.Count -gt 0) { @($envs | Where-Object { $_.Type -eq 'Teams' }).Count } else { $null }
+    $learnDeadline = [datetime]::ParseExact('2026-12-15', 'yyyy-MM-dd', $inv)
+    $rows = New-Object System.Collections.ArrayList
+    $make = {
+        param([datetime]$When, [string]$What, [string]$Hits, $Mine, [string]$Kind, [string]$Source, [string]$Verified, [string]$Note)
+        $days = [int]($When.Date - $today).TotalDays
+        $state = if ($days -gt 180) { 'Later' } elseif ($days -ge 0) { 'Upcoming' } elseif ($days -ge -30) { 'Passed' } else { 'Past' }
+        $rel = if ($days -eq 0) { 'today' } elseif ($days -eq 1) { 'in 1 day' } elseif ($days -gt 1) { "in $days days" } elseif ($days -eq -1) { '1 day ago' } else { "$([math]::Abs($days)) days ago" }
+        [pscustomobject]@{
+            Date = $When.Date; DateText = $When.ToString('yyyy-MM-dd', $inv); Days = $days; State = $state; When = $rel; Event = $What; Hits = $Hits; InYourTenant = $Mine
+            Kind = $Kind; Source = $Source; Verified = $Verified; Note = $Note
+        }
+    }
+    foreach ($s in $ImportantDates) {
+        $when = [datetime]::ParseExact([string]$s.Date, 'yyyy-MM-dd', $inv)
+        $note = ''
+        if ($s.Deadline -and $DeveloperEnvironmentDeadline.Date -ne $learnDeadline) {
+            $when = $DeveloperEnvironmentDeadline.Date
+            $note = "Date set with -DeveloperEnvironmentDeadline. Microsoft Learn listed $($learnDeadline.ToString('yyyy-MM-dd', $inv)) on $($s.Verified)."
+        }
+        elseif ($s.Key -eq 'DevEnv' -and $s.Date -eq '2027-01-15' -and $DeveloperEnvironmentDeadline.Date -ne $learnDeadline) { $note = '-DeveloperEnvironmentDeadline was changed from the Microsoft date, so check this date on Microsoft Learn.' }
+        $mine = switch ($s.Key) {
+            'DevEnv' { if ($null -eq $dev) { 'we could not tell, because the environment inventory was not read.' } elseif ($dev -eq 0) { 'None of the environments we read is an unmanaged developer environment.' } else { "$dev of your $(Get-PluralText $envs.Count 'environment') $(if ($dev -eq 1) { 'is an unmanaged developer environment' } else { 'are unmanaged developer environments' })." } }
+            'Teams' { if ($null -eq $teams) { 'we could not tell, because the environment inventory was not read.' } elseif ($teams -eq 0) { 'None of the environments we read is a Dataverse for Teams environment.' } else { "$teams of your $(Get-PluralText $envs.Count 'environment') $(if ($teams -eq 1) { 'is a Dataverse for Teams environment' } else { 'are Dataverse for Teams environments' })." } }
+            default { 'we cannot tell: data export is set up in the Power Platform admin center, which this review does not read.' }
+        }
+        [void]$rows.Add((& $make $when ([string]$s.Event) ([string]$s.Hits) $mine 'Microsoft' ([string]$s.Url) ([string]$s.Verified) $note))
+    }
+    if ($script:ExceptionsLoaded) {
+        foreach ($r in @($script:ExceptionRows | Where-Object { $_.State -in @('Active', 'Expiring soon', 'Expired') -and $null -ne $_.Expires })) {
+            $when = ([datetime]$r.Expires).Date
+            $what = if ($when -ge $today) { "The accepted risk for check $($r.Id) expires. Its finding is open again after this date." } else { "The accepted risk for check $($r.Id) expired. Its finding is open again." }
+            $hits = if ([int]$r.Applied -gt 0) { "$(Get-PluralText ([int]$r.Applied) 'finding') accepted until then (row $($r.Row) of the exceptions file)." } else { "Row $($r.Row) of the exceptions file." }
+            [void]$rows.Add((& $make $when $what $hits '' 'Accepted risk' '' '' ''))
+        }
+    }
+    return @($rows | Sort-Object @{ Expression = { $_.Date } }, Kind, Event)
+}
+
+# The optional decisions the review already evaluates: settings that Microsoft documents and each customer decides on (Managed Environments, sharing limits, the IP firewall, Copilot policies ...),
+# each with the finding that reads it. Id and Title find the finding; NotRead finds the finding that says it could not be read (it can cover several decisions). Review marks a decision that is
+# a periodic look instead of a setting, so it is listed only when the finding asks for it; InfoIs = 'Adopted' says that an Info result with no recommendation means the setting is in place.
+$DecisionCatalog = @(
+    @{ Id = '3.6'; Title = '^Default environment routing enabled$'; Decision = 'Send new makers to their own developer environments (environment routing)' }
+    @{ Id = '3.1'; Title = '^Default environment hardening$'; Decision = 'Turn on Managed Environments for the default environment' }
+    @{ Id = '3.4'; Title = '^Managed Environments coverage$'; Decision = 'Turn on Managed Environments for production and other business-critical environments'; InfoIs = 'Adopted' }
+    @{ Id = '7.1'; Title = '^Sharing limits on the default environment'; NotRead = '^Managed Environment sharing limits and solution checker$'; Decision = 'Limit how widely apps can be shared in the default environment' }
+    @{ Id = '9.4'; Title = '^Agent sharing limits on the default environment$'; NotRead = '^Managed Environment sharing limits and solution checker$'; Decision = 'Limit how widely agents can be shared in the default environment' }
+    @{ Id = '7.6'; Title = '^Solution checker enforcement on managed environments$'; NotRead = '^Managed Environment sharing limits and solution checker$'; Decision = 'Enforce solution checker on managed environments' }
+    @{ Id = '1.3'; Title = '^Maker welcome content on managed environments$'; Decision = 'Show welcome content to makers in managed environments' }
+    @{ Id = '14.3'; Title = '^Weekly admin digest enabled$'; Decision = 'Send the weekly Managed Environments digest to admins' }
+    @{ Id = '8.4'; Title = '^Flow run resubmission by other users restricted$'; Decision = 'Block people from resubmitting other users'' flow runs' }
+    @{ Id = '15.1'; Title = '^Add-on capacity allocation limited to admins$'; Decision = 'Limit who can allocate add-on capacity to environments' }
+    @{ Id = '5.1'; Title = '^Conditional Access blocks legacy authentication$'; NotRead = '^Conditional Access policies$'; Decision = 'Block legacy authentication with Conditional Access' }
+    @{ Id = '5.7'; Title = '^Guest access to Dataverse restricted per environment$'; Decision = 'Restrict guest access to Dataverse in production and the default environment' }
+    @{ Id = '6.6'; Title = '^IP firewall on managed production environments$'; NotRead = '^IP firewall and cookie binding'; Decision = 'Turn on the IP firewall for managed production environments' }
+    @{ Id = '6.6'; Title = '^IP address-based cookie binding on managed production environments$'; NotRead = '^IP firewall and cookie binding'; Decision = 'Bind session cookies to the sign-in IP address in managed production environments' }
+    @{ Id = '6.6'; Title = '^Content security policy enforced on production environments$'; NotRead = '^Content security policy and session timeouts'; Decision = 'Enforce a content security policy in production' }
+    @{ Id = '6.6'; Title = '^Session expiration and inactivity timeout on production environments$'; NotRead = '^Content security policy and session timeouts'; Decision = 'Set session and inactivity timeouts in production' }
+    @{ Id = '6.6'; Title = '^Storage Shared Access Signature \(SAS\) IP rule'; Decision = 'Limit storage access links (SAS) to approved IP addresses in production' }
+    @{ Id = '6.6'; Title = '^Storage SAS call logging'; Decision = 'Log storage access link (SAS) calls to Microsoft Purview in production' }
+    @{ Id = '6.4'; Title = '^Dataverse audit retention and access logging$'; Decision = 'Keep audit data as long as your policy needs and log user access in production'; InfoIs = 'Adopted' }
+    @{ Id = '6.3'; Title = '^Column security profiles and secured columns$'; Decision = 'Protect sensitive columns with column security in production'; InfoIs = 'Adopted' }
+    @{ Id = '9.8'; Title = '^Who holds the agent author roles$'; Decision = 'Keep System Administrator and System Customizer to a few named people'; InfoIs = 'Adopted' }
+    @{ Id = '5.10'; Title = '^Environment variables that may hold secrets'; Decision = 'Keep secrets out of plain-text environment variables' }
+    @{ Id = '13.1'; Title = '^Solutions that use the default publisher$'; Decision = 'Build solutions under your own publisher, not the default one' }
+    @{ Id = '6.5'; Title = '^Who can read conversation transcripts'; Decision = 'Keep the transcript viewer role to the people who review conversations'; Review = $true }
+    @{ Id = '5.4'; Title = '^Application users and the roles they hold$'; Decision = 'Confirm that each application user is still needed and has a least-privilege role'; Review = $true }
+    @{ Id = '6.2'; Title = '^Dataverse team membership counts by team$'; Decision = 'Remove Dataverse teams that have no members or a disabled administrator'; Review = $true }
+    @{ Id = '9.6'; Title = '^AI feature settings in environments'; Decision = 'Decide on purpose which AI features are on in each environment'; Review = $true }
+    @{ Id = '9.6'; Title = '^Microsoft 365 Copilot web search policy$'; NotRead = '^Microsoft 365 Copilot (Cloud Policy|admin) settings$'; Decision = 'Decide whether Copilot may use public web content'; InfoIs = 'Adopted' }
+    @{ Id = '2.3'; Title = '^Microsoft 365 Copilot image generation \(Designer\)$'; NotRead = '^Microsoft 365 Copilot (Cloud Policy|admin) settings$'; Decision = 'Decide whether people may generate images with Designer in Copilot'; InfoIs = 'Adopted' }
+    @{ Id = '2.3'; Title = '^Microsoft 365 Copilot access to the open file'; NotRead = '^Microsoft 365 Copilot (Cloud Policy|admin) settings$'; Decision = 'Decide whether people without a Copilot license may ask Copilot about the file they have open'; InfoIs = 'Adopted' }
+    @{ Id = '2.3'; Title = '^Microsoft 365 Copilot limited mode in Teams meetings$'; NotRead = '^Microsoft 365 Copilot admin settings$'; Decision = 'Decide whether Copilot in Teams meetings may infer emotions or judgments about people (limited mode)'; InfoIs = 'Adopted' }
+    @{ Id = '2.3'; Title = '^Microsoft Copilot enhanced personalization \(memory\)$'; NotRead = '^Microsoft 365 Copilot admin settings$'; Decision = 'Decide whether Copilot may remember details about people (memory)'; InfoIs = 'Adopted' }
+    @{ Id = '18.9'; Title = '^Microsoft Copilot licenses \(purchased and assigned\)$'; Decision = 'Reclaim Copilot seats that nobody uses'; Review = $true }
+    @{ Id = '15.2'; Title = '^Copilot Cowork access$'; Decision = 'Limit who can use Cowork to selected groups'; InfoIs = 'Adopted' }
+    @{ Id = '15.2'; Title = '^Spending policy alerts$'; Decision = 'Turn on usage alerts for every spending policy'; InfoIs = 'Adopted' }
+    @{ Id = '1.7'; Title = '^Microsoft 365 agent catalog$'; Decision = 'Review the agents that are available to everyone in the tenant'; Review = $true }
+    @{ Id = '1.7'; Title = '^Microsoft 365 agent packages with pending requests$'; Decision = 'Answer the pending requests for new agents'; Review = $true }
+    @{ Id = '15.7'; Title = '^Self-service purchase policy \(MSCommerce\)$'; Decision = 'Decide whether people may buy or try Copilot and Power Platform products without IT' }
+)
+
+# The decisions of this run, one row each: the decision, where the tenant stands (Adopted, Not adopted, To review or Not read), the suggested owner and effort, and the finding that reads it.
+# They are information: a decision is never a gap, so none of this reaches the score, Fix these first, the roadmap or the exit code. A finding that is a real gap (Fail or Warning) is not
+# listed here because the fix lists already carry it. An optional finding that asks for a "Recommended" action and is not in the catalog is still listed, as To review, so a new check is not lost.
+function Get-DecisionRow {
+    $order = @{ 'Not adopted' = 0; 'To review' = 1; 'Not read' = 2; 'Adopted' = 3 }
+    $rows = New-Object System.Collections.ArrayList
+    $used = @{}
+    $index = 0
+    $make = {
+        param($Decision, $State, $F, [int]$Position)
+        $route = Get-OwnerRoute $F
+        [pscustomobject]@{
+            Decision = $Decision; State = $State; Owner = $route.Role; Effort = $route.Effort; CheckId = [string]$F.Id; Finding = (Get-ShortText ([string]$F.Title) 200)
+            Found = (Get-ShortText $(if ($F.Value) { [string]$F.Value } else { [string]$F.Detail }) 160); Key = [string]$F.Key; Sort = ($order[$State] * 1000 + $Position)
+        }
+    }
+    foreach ($e in $DecisionCatalog) {
+        $index++
+        $same = @($script:Findings | Where-Object { [string]$_.Id -eq $e.Id -and [string]$_.Title -match $e.Title })
+        $f = @($same | Where-Object { $_.Status -ne 'Unavailable' } | Select-Object -First 1)
+        if ($f.Count -eq 0) { $f = @($same | Where-Object { $_.Status -eq 'Unavailable' } | Select-Object -First 1) }
+        if ($f.Count -eq 0 -and $e.NotRead) {
+            $f = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' -and ([string]$_.Id -eq $e.Id -or @($_.AlsoCovers) -contains $e.Id) -and [string]$_.Title -match $e.NotRead } | Select-Object -First 1)
+        }
+        if ($f.Count -eq 0) { continue }
+        $used[[string]$f[0].Key] = $true
+        $recommended = ([string]$f[0].Recommendation) -match '^Recommended'
+        $state = ''
+        switch ([string]$f[0].Status) {
+            'Pass' { if (-not $e.Review) { $state = 'Adopted' } }
+            'Info' {
+                if ($recommended) { $state = if ($e.Review) { 'To review' } else { 'Not adopted' } }
+                elseif ($e.InfoIs -eq 'Adopted' -and -not $e.Review) { $state = 'Adopted' }
+            }
+            'Unavailable' { $state = 'Not read' }
+        }
+        if ($state) { [void]$rows.Add((& $make ([string]$e.Decision) $state $f[0] $index)) }
+    }
+    foreach ($f in @($script:Findings | Where-Object { $_.Status -eq 'Info' -and ([string]$_.Recommendation) -match '^Recommended' -and -not $used.ContainsKey([string]$_.Key) })) {
+        $index++
+        [void]$rows.Add((& $make (Get-ShortText ([string]$f.Title) 160) 'To review' $f $index))
+    }
+    return @($rows | Sort-Object Sort)
+}
+
+# Writes the dates and the decisions of the Summary as CSV (through Export-SafeCsv: formula protection and -Redact) and returns the names of the files it wrote. A file with no rows is not written.
+function Export-BriefFile {
+    param([string]$Dir, $Dates, $Decisions)
+    $written = New-Object System.Collections.ArrayList
+    $dateRows = @(@($Dates) | Where-Object { $null -ne $_ } | ForEach-Object {
+            [pscustomobject][ordered]@{ Date = $_.DateText; State = $_.State; DaysFromRun = $_.Days; Event = $_.Event; Affects = $_.Hits; InYourTenant = $_.InYourTenant; Kind = $_.Kind; Source = $_.Source; VerifiedOn = $_.Verified; Note = $_.Note }
+        })
+    if ($dateRows.Count -gt 0) { Export-SafeCsv -Rows $dateRows -Path (Join-Path $Dir 'important-dates.csv'); [void]$written.Add('important-dates.csv') }
+    $decisionRows = @(@($Decisions) | Where-Object { $null -ne $_ } | ForEach-Object {
+            [pscustomobject][ordered]@{ Decision = $_.Decision; WhereWeStand = $_.State; SuggestedOwner = $_.Owner; Effort = $_.Effort; CheckId = $_.CheckId; Finding = $_.Finding; WhatWeFound = $_.Found }
+        })
+    if ($decisionRows.Count -gt 0) { Export-SafeCsv -Rows $decisionRows -Path (Join-Path $Dir 'decisions.csv'); [void]$written.Add('decisions.csv') }
+    $script:BriefFiles = $written.ToArray()
+    return $written.ToArray()
 }
 
 function Get-Coverage {
@@ -8652,6 +9268,54 @@ dl.lg{margin:0}
 .band .bticks{position:relative;height:1.25rem;font-size:var(--t-xs);color:var(--muted)}.band .bticks span{position:absolute;top:2px;transform:translateX(-50%)}
 .band .bs1{fill:var(--c-fail)}.band .bs2{fill:var(--c-warn)}.band .bs3,.band .bs4{fill:var(--c-pass)}.band .bseg{opacity:.35}.band .bmark{fill:var(--ink)}.band .bgap{stroke:var(--bg);stroke-width:.8}
 .band .bhatch{height:14px;border:1px dashed var(--na-line);border-radius:3px;background:repeating-linear-gradient(135deg,var(--line) 0 4px,transparent 4px 8px)}.band.compact .bhatch{height:10px}
+.vband{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:var(--s-5) var(--s-7);align-items:start;margin:var(--s-5) 0 var(--s-4);padding:var(--s-5) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.vkey{margin:0 0 var(--s-2);font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.vkey .term{border-bottom:1px dotted var(--muted);cursor:help}
+.vline{margin:0;max-width:22em;font-family:var(--font-display);font-size:var(--t-2xl);font-weight:650;line-height:1.15;letter-spacing:-.01em}
+.vlvl{color:var(--ink)}.lv-critical .vlvl{color:var(--fail)}.lv-high .vlvl{color:var(--warn)}.lv-low .vlvl{color:var(--pass)}.lv-moderate .vlvl,.lv-none .vlvl{color:var(--na)}
+.vmean{margin:var(--s-3) 0 0;max-width:68ch;font-size:var(--t-sm);color:var(--muted)}
+.vtext .callout{max-width:68ch;margin-top:var(--s-3)}
+.vscore{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-3);margin:0 0 var(--s-3)}
+.vscore b{font-size:var(--t-xl);font-weight:700;line-height:1}.vscore b small{font-size:var(--t-md);font-weight:650}.vscore .bandtxt{font-size:var(--t-md);font-weight:650}
+.vdelta{margin:var(--s-3) 0 0}
+.chip.dchip{font-weight:650}.dc-up{background:var(--pass-bg);border-color:var(--pass-line);color:var(--pass)}.dc-down{background:var(--fail-bg);border-color:var(--fail-line);color:var(--fail)}.dc-flat{background:var(--na-bg);border-color:var(--na-line);color:var(--na)}
+.vcap{margin:var(--s-2) 0 0;max-width:68ch;font-size:var(--t-xs);color:var(--muted)}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-5) var(--s-6);margin-top:var(--s-5)}
+.cols3>.col{min-width:0}.cols3>.col+.col{padding-left:var(--s-6);border-left:1px solid var(--line)}
+.cols3 h3{margin:0 0 var(--s-3);font-size:var(--t-md)}
+.cols3 .ledger{margin:0}
+.cols3 .lgrow{grid-template-columns:minmax(0,1fr) auto;gap:var(--s-1) var(--s-3)}
+.cols3 .lgrow .basis,.cols3 .lgrow .state,.cols3 .lgrow .def{grid-column:1/-1}
+.cols3 .fixlist li{padding:var(--s-3) 0}.cols3 .fixlist .t{font-size:var(--t-sm)}
+.cols3 .empty{margin-top:0}
+@media (max-width:1100px){.cols3{grid-template-columns:minmax(0,1fr)}.cols3>.col+.col{padding-left:0;padding-top:var(--s-4);border-left:0;border-top:1px solid var(--line)}}
+@media (max-width:900px){.vband{grid-template-columns:minmax(0,1fr)}.vline{font-size:var(--t-xl)}}
+@media (max-width:720px){.vline{font-size:var(--t-lg)}}
+.doors{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:var(--s-5);margin:var(--s-3) 0 0}
+.door{min-width:0;padding-top:var(--s-3);border-top:1px solid var(--line)}
+.door h4{margin:0 0 var(--s-1);font-family:var(--font-ui);font-size:var(--t-base);font-weight:650}
+.door .q{margin:0 0 var(--s-2);font-size:var(--t-sm);color:var(--muted)}
+.door ul{display:grid;gap:var(--s-1);margin:0;padding:0;list-style:none;font-size:var(--t-sm)}.door a{font-weight:600}
+details.fold{margin:var(--s-4) 0 0}
+details.fold>summary{display:flex;gap:var(--s-2);align-items:baseline;cursor:pointer;list-style:none;font-size:var(--t-sm);font-weight:650;color:var(--brand)}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary:before{content:"\25B8";color:var(--muted);transition:transform .15s}details.fold[open]>summary:before{transform:rotate(90deg)}
+details.fold>summary .sum{font-weight:500;color:var(--muted)}
+details.fold>div,details.fold>ul,details.fold>p,details.fold>section{margin-top:var(--s-3)}
+.folds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 var(--s-6);margin-top:var(--s-6);padding-top:var(--s-2);border-top:1px solid var(--line)}
+.folds>details.fold{margin:var(--s-3) 0 0}
+@media (max-width:900px){.folds{grid-template-columns:minmax(0,1fr)}}
+.folds ul,.fold .pts{margin:0;padding-left:var(--s-5);font-size:var(--t-sm)}.folds li{margin:var(--s-1) 0}
+.bnote{max-width:68ch;margin:0 0 var(--s-3)}.bnote.alsoin{margin:var(--s-5) 0 0}
+h4.subh{margin:var(--s-5) 0 var(--s-2);font-family:var(--font-ui);font-size:var(--t-base);font-weight:650}
+#decisions-register td .stx{white-space:nowrap}
+.dates{margin:var(--s-3) 0 0;padding:0;list-style:none}
+.dates li{display:grid;grid-template-columns:minmax(9rem,12rem) minmax(0,1fr) minmax(0,13rem);gap:var(--s-1) var(--s-5);padding:var(--s-3) 0;border-top:1px solid var(--line)}
+.dates li:last-child{border-bottom:1px solid var(--line)}
+.dwhen b{display:block;font-size:var(--t-md);font-weight:650}.dwhen span{font-size:var(--t-xs);color:var(--muted)}
+.dates li.passed .dwhen b{color:var(--muted)}
+.dwhat p{margin:0;max-width:68ch}.dwhat p+p{margin-top:var(--s-1)}.dsrc{font-size:var(--t-xs);color:var(--muted)}
+@media (max-width:900px){.dates li{grid-template-columns:minmax(0,1fr)}}
 .usagelist{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-6)}
 .box>h3.lt{margin:0 0 var(--s-1);font-family:var(--font-display);font-size:var(--t-base);font-weight:650;letter-spacing:0;text-transform:none;color:var(--ink)}
 .docnote{margin:calc(var(--s-3)*-1) 0 var(--s-5)}
@@ -10183,6 +10847,11 @@ function Write-Report {
     try { foreach ($lf in @(Export-EstateFile -Dir $Dir -Model $estate)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'Estate page' "The Estate page files could not be written: $($_.Exception.Message)" }
     try { foreach ($lf in @(Export-SpendFile -Dir $Dir -Model $spend)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'Spend and capacity page' "The Spend and capacity files could not be written: $($_.Exception.Message)" }
     try { foreach ($lf in @(Export-PeopleFile -Dir $Dir -Model $people)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'People and access page' "The People and access file could not be written: $($_.Exception.Message)" }
+    # The dates that matter and the decisions on the Summary: one model for the page, the Word report, the deck and the two CSV files, built before the drift snapshot like the models above.
+    $script:BriefFiles = @()
+    $dates = @(); $decisions = @()
+    try { $dates = @(Get-ImportantDateRow -Started $Started); $decisions = @(Get-DecisionRow) } catch { Add-Limitation 'Summary' "The dates that matter and the decisions could not be worked out, so they were left out: $($_.Exception.Message)" }
+    try { foreach ($lf in @(Export-BriefFile -Dir $Dir -Dates $dates -Decisions $decisions)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'Summary' "The dates and decisions files could not be written: $($_.Exception.Message)" }
 
     # ---- earlier runs of this tenant next to this folder: combine their statistics with this run's (the tenant configuration drift model)
     $script:DriftModel = $null
@@ -10219,6 +10888,7 @@ function Write-Report {
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
         Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel
         Estate = $estate; People = $people; Spend = $spend
+        Dates = $dates; Decisions = $decisions
     }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
@@ -10498,86 +11168,239 @@ function Get-HtmlCoverageNotice {
     return "<div class='note covnote' role='note'><b>Coverage:</b> this run did not cover everything. The findings from these steps describe only part of the tenant.<ul>$items</ul></div>"
 }
 
-function Get-HtmlSummary {
+# ------------------------------------------------------------------ Summary page (report.html): the Brief
+# Answer first. The verdict and the maturity scale, then the three answers (how are we doing, what do I do, who does it), the doors by question, the dates that matter, the decisions for you
+# and the key numbers; what is working, what could not be seen and the scope of the review are folded away. Every number is the one the Word report and the deck show, and every text is
+# encoded here. Each part reads only the model and tolerates a part that is missing.
+
+# The verdict band: the sentence that answers "how are we doing" and the maturity scale, side by side and named as two different instruments (Overall risk, Maturity).
+function Get-HtmlBriefVerdict {
+    param($M, $Verdict, $Trust, $Fix)
+    $o = $M.Overall
+    $blocked = [bool]($Trust -and $Trust.Class -in @('NOT RELIABLE', 'FAILED'))
+    $text = [string]$Verdict.Text
+    $cut = $text.IndexOf(': ')
+    $line = if ($cut -gt 0) { "<span class='vlvl'>$(Format-Html $text.Substring(0, $cut + 1))</span> $(Format-Html $text.Substring($cut + 2))" } else { Format-Html $text }
+    $meaning = ''
+    if ($Verdict.Rated -and $Fix -and $RiskMeaning.ContainsKey([string]$Fix.Level)) { $meaning = "<p class='vmean'>$(Format-Html $RiskMeaning[[string]$Fix.Level])</p>" }
+    $trustHtml = if ($Trust) { Get-HtmlCallout -Kind warn -Title $Trust.Label -Html (Format-Html $Trust.Text) } else { '' }
+    $score = if ($o -and $o.Rated -and -not $blocked) { $o.Score } else { $null }
+    $capNote = ''
+    if ($null -ne $score) {
+        $bandHtml = Get-HtmlBand -Score $score
+        # The scale puts the score in its band; the overall band can be held at Developing by a Critical gap, so the accessible name says the band the report states.
+        $onScale = if ($score -lt 40) { 'At risk' } elseif ($score -lt 70) { 'Developing' } elseif ($score -lt 90) { 'Established' } else { 'Leading' }
+        if ($onScale -ne [string]$o.Band.Name) { $bandHtml = $bandHtml.Replace("percent, $onScale. Bands:", "percent, $($o.Band.Name) (held at Developing while a Critical gap is open). Bands:") }
+        $scoreLine = "<p class='vscore b-$($o.Band.Key)'><b>$score<small>%</small></b><span class='bandtxt'>$(Format-Html $o.Band.Name)</span></p>"
+        if ($o.Band.Capped) { $capNote = ' Rated no higher than Developing while a Critical gap is open.' }
+        $d = Get-BriefDelta $M
+        if ($d.Kind -eq 'delta') {
+            $cls = if ($d.Points -gt 0) { 'dc-up' } elseif ($d.Points -lt 0) { 'dc-down' } else { 'dc-flat' }
+            $glyph = if ($d.Points -gt 0) { '&#9650; ' } elseif ($d.Points -lt 0) { '&#9660; ' } else { '' }
+            $delta = "<p class='vdelta'><span class='chip dchip $cls'>$glyph$(Format-Html $d.Text)</span></p>"
+        }
+        else { $delta = "<p class='small vdelta'>$(Format-Html $d.Text)</p>" }
+    }
+    else {
+        $bandHtml = Get-HtmlBand -Score $null
+        $ref = if ($blocked -and $o -and $null -ne $o.Score) { " <span class='small'>For reference only: $($o.Score)%.</span>" } else { '' }
+        $scoreLine = "<p class='vscore b-none'><b>&ndash;</b><span class='bandtxt'>Not rated</span>$ref</p>"
+        $delta = ''
+    }
+    $accepted = ''
+    if ($o -and $o.Accepted -gt 0) {
+        $accSev = if ($o.AcceptedCritical -gt 0 -or $o.AcceptedHigh -gt 0) { " ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High)" } else { '' }
+        $accLink = if ($script:ExceptionsLoaded) { "; see <a href='#accepted'>Accepted risks</a>" } else { '' }
+        $accepted = "<p class='vcap'>$(Get-PluralText $o.Accepted 'accepted risk')$accSev $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score$accLink.</p>"
+    }
+    $riskTerm = "<span class='term' title='The worst open gap sets the level: Critical, High, Moderate or Low. It is separate from maturity.'>Overall risk</span>"
+    $matTerm = "<span class='term' title='The share of tested controls that are fully met, counting a partly met control as half. It is not a compliance score.'>Maturity</span>"
+    return "<div class='vband'><div class='vtext lv-$($Verdict.Level)'><p class='vkey'>$riskTerm</p><p class='vline'>$line</p>$meaning$trustHtml</div><div class='vscale'><p class='vkey'>$matTerm</p>$scoreLine$bandHtml$delta<p class='vcap'>Share of tested controls fully met (partly met counts half); not a compliance score.$capNote</p>$accepted</div></div>"
+}
+
+# The three columns: how are we doing (four numbers with their basis), what do I do (the five fixes that come first) and who does it (the owner role by effort grid for the urgent and high-risk fixes).
+function Get-HtmlBriefColumn {
+    param($M, $Verdict, $Fix)
+    $o = $M.Overall
+    $c = $o.Counts
+    $counted = [bool]($o.Rated -and $Verdict.Rated -and $Fix)
+    $doing = New-Object System.Collections.ArrayList
+    if ($counted) {
+        [void]$doing.Add(@{ Label = 'Urgent fixes'; Value = "$($Fix.Urgent)"; Basis = "Critical-severity gaps: $($Fix.UrgentFail) failing, $($Fix.UrgentWarn) partly met"; State = $(if ($Fix.Urgent -gt 0) { 'Needs action' } else { 'OK' }); Href = '#roadmap' })
+        [void]$doing.Add(@{ Label = 'High-risk fixes'; Value = "$($Fix.High)"; Basis = "High-severity gaps: $($Fix.HighFail) failing, $($Fix.HighWarn) partly met"; State = $(if ($Fix.High -gt 0) { 'Watch' } else { 'OK' }); Href = '#roadmap' })
+    }
+    else {
+        $why = 'The review could not rate this tenant, so no count is shown.'
+        [void]$doing.Add(@{ Label = 'Urgent fixes'; Value = 'Not rated'; Basis = $why })
+        [void]$doing.Add(@{ Label = 'High-risk fixes'; Value = 'Not rated'; Basis = $why })
+    }
+    [void]$doing.Add(@{ Label = 'Controls in place'; Value = "$($c.Pass)"; Basis = "of $($o.Scored) tested controls; a partly met control counts half in the score"; State = 'No rule'; Href = '#scorecard' })
+    $one = ([int]$c.Unavailable -eq 1)
+    $deeper = if ($o.Unverified -gt 0) { "; $(Get-PluralText $o.Unverified 'Critical or High check') among them" } else { '' }
+    [void]$doing.Add(@{ Label = 'Could not check'; Value = "$($c.Unavailable)"; Basis = "$(Get-PluralText $c.Unavailable 'finding' -NoCount) the review could not read: treat $(if ($one) { 'it' } else { 'them' }) as unknown, not as $(if ($one) { 'a pass' } else { 'passes' })$deeper"; State = $(if ($c.Unavailable -gt 0) { 'Watch' } else { 'OK' }); Href = '#brief-notseen' })
+    $doingHtml = Get-HtmlLedger -Groups @(@{ Title = ''; Rows = @($doing) })
+
+    $items = ''
+    $rank = 0
+    foreach ($e in @($M.Actions | Select-Object -First 5)) {
+        $rank++
+        $f = $e.Finding
+        $act = Get-FirstSentence $f.Recommendation 160
+        $actHtml = if ($act) { "<div class='a'>$(Format-Html $act)</div>" } else { '' }
+        $route = Get-OwnerRoute $f
+        $items += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></div>$actHtml<div class='rt'><b>Suggested owner:</b> $(Format-Html $route.Role) &middot; <b>Effort:</b> $(Format-Html $route.Effort)</div></div></li>"
+    }
+    $actionCount = @($M.Actions).Count
+    if ($items) { $fixHtml = "<ol class='fixlist'>$items</ol><p class='small'>$(Get-PluralText $actionCount 'item') $(if ($actionCount -eq 1) { 'needs' } else { 'need' }) action or verification. The <a href='#roadmap'>roadmap</a> groups all of them.</p>" }
+    elseif ($counted) { $fixHtml = Get-HtmlEmpty -Reason 'No open gap was found by the automated checks.' -Next 'Keep the controls in place and run the review again after changes.' }
+    else { $fixHtml = Get-HtmlEmpty -Reason 'No fix is listed because the review could not rate this tenant.' -Next 'Fix the problem named in the note above, then run the review again.' }
+
+    $x = $M.Exec
+    if ($x -and @($x.Hot).Count -gt 0) {
+        $roleRows = @(foreach ($role in $OwnerRoles) {
+                $mine = @($x.Hot | Where-Object { $_.Role -eq $role })
+                if ($mine.Count -eq 0) { continue }
+                $quick = @($mine | Where-Object { $_.Effort -eq 'Quick win' }).Count
+                $policy = @($mine | Where-Object { $_.Effort -eq 'Policy or process change' }).Count
+                $project = @($mine | Where-Object { $_.Effort -eq 'Project' }).Count
+                $bits = New-Object System.Collections.ArrayList
+                if ($quick -gt 0) { [void]$bits.Add((Get-PluralText $quick 'quick win')) }
+                if ($policy -gt 0) { [void]$bits.Add("$policy policy or process") }
+                if ($project -gt 0) { [void]$bits.Add((Get-PluralText $project 'project')) }
+                @{ Label = [string]$role; Value = "$($mine.Count)"; Basis = ($bits -join ', ') }
+            })
+        $ownerHtml = "<p class='small'>Urgent and high-risk fixes by the role best placed to make them, and how much work they are.</p>" + (Get-HtmlLedger -Groups @(@{ Title = ''; Rows = $roleRows })) + "<p class='small'>Quick win: a setting an administrator can change. Policy or process: needs a decision or a procedure. Project: needs planning and time.</p>"
+    }
+    elseif ($x) { $ownerHtml = Get-HtmlEmpty -Reason 'No urgent or high-risk fix is open, so nobody needs to act urgently.' }
+    else { $ownerHtml = Get-HtmlEmpty -Reason 'The owner view could not be built for this run.' -Next 'The limitations at the end of this page say why.' }
+    return "<div class='cols3'><div class='col'><h3>How are we doing</h3>$doingHtml</div><div class='col'><h3>What do I do</h3>$fixHtml</div><div class='col'><h3>Who does it</h3>$ownerHtml</div></div>"
+}
+
+# "Start with your question": one door for each reader, with the question that reader brings and a short list of links to the pages that answer it. Plain in-page links, so it works without JavaScript.
+function Get-HtmlBriefDoor {
+    param($Pages)
+    $doors = @(Get-BriefDoor $Pages)
+    $draw = {
+        param($List)
+        $out = ''
+        foreach ($d in $List) {
+            $links = (@($d.Links | ForEach-Object { "<li><a href='$($_.Href)'>$(Format-Html $_.Text)</a></li>" })) -join ''
+            $out += "<div class='door'><h4>$(Format-Html $d.Title)</h4><p class='q'>$(Format-Html $d.Question)</p><ul>$links</ul></div>"
+        }
+        return $out
+    }
+    $main = @($doors | Where-Object { -not $_.More })
+    $more = @($doors | Where-Object { $_.More })
+    $html = "<h3>Start with your question</h3><div class='doors'>$(& $draw $main)</div>"
+    if ($more.Count -gt 0) { $html += "<details class='fold'><summary>More: $((@($more | ForEach-Object { ([string]$_.Title).ToLowerInvariant() })) -join ' and ')</summary><div class='doors'>$(& $draw $more)</div></details>" }
+    return $html
+}
+
+# "Dates that matter": the dated changes in the next 180 days and in the last 30, each with what it hits, how many of your own environments it hits and the Microsoft Learn page it comes from.
+function Get-HtmlBriefDate {
+    param($M)
+    $rows = if ($null -ne $M.Dates) { @($M.Dates) } else { @(Get-ImportantDateRow -Started $M.Started) }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $items = ''
+    # What is coming first, soonest first; what already took effect in the last 30 days after it.
+    $shown = @(@($rows | Where-Object { $_.State -eq 'Upcoming' } | Sort-Object Date) + @($rows | Where-Object { $_.State -eq 'Passed' } | Sort-Object Date -Descending))
+    foreach ($r in $shown) {
+        $when = [string]$r.When
+        $rel = if ($r.State -eq 'Passed') { "Passed $when" } else { $when.Substring(0, 1).ToUpperInvariant() + $when.Substring(1) }
+        $src = ''
+        if ([string]$r.Source -match '^https://learn\.microsoft\.com/') { $src = "<a href='$(Format-Html $r.Source)' target='_blank' rel='noopener noreferrer'>Microsoft Learn<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a><br>Checked $(Format-Html $r.Verified)" }
+        elseif ($r.Kind -eq 'Accepted risk') { $src = 'Your exceptions file' }
+        $mine = if ($r.InYourTenant) { " <b>In your tenant:</b> $(Format-Html $r.InYourTenant)" } else { '' }
+        $note = if ($r.Note) { "<p class='small'>$(Format-Html $r.Note)</p>" } else { '' }
+        $items += "<li class='$(if ($r.State -eq 'Passed') { 'passed' } else { 'upcoming' })'><div class='dwhen'><b>$(Format-Html $r.Date.ToString('d MMM yyyy', $inv))</b><span>$(Format-Html $rel)</span></div><div class='dwhat'><p>$(Format-Html $r.Event)</p><p class='small'>$(Format-Html $r.Hits)$mine</p>$note</div><div class='dsrc'>$src</div></li>"
+    }
+    $csv = if (@($script:BriefFiles) -contains 'important-dates.csv') { ' Every date, including later ones, is in important-dates.csv.' } else { '' }
+    $head = "<h3 id='brief-dates'>Dates that matter</h3><p class='small bnote'>Dated changes that hit the environments we read: the next 180 days and the last 30. Microsoft dates come from Microsoft Learn and can move, so confirm a date on the linked page before you plan around it.$csv</p>"
+    if ($items) { return $head + "<ol class='dates'>$items</ol>" }
+    if ($null -eq $M.Started -and $rows.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'The run date is not known, so no dated change is listed.') }
+    return $head + (Get-HtmlEmpty -Reason 'No dated change affects the environments we read in the next 180 days.' -Next 'Nothing in the last 30 days passed either. The dates that are further away are listed in important-dates.csv.')
+}
+
+# "Decisions for you": the optional choices the review already evaluates, with where the tenant stands. The first six show; the register discloses the rest. They are information and change no score.
+function Get-HtmlBriefDecision {
+    param($M)
+    $rows = if ($null -ne $M.Decisions) { @($M.Decisions) } else { @(Get-DecisionRow) }
+    $head = "<h3 id='brief-decisions'>Decisions for you</h3>"
+    if ($rows.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'No optional decision was evaluated in this run.' -Next 'The checks behind these decisions need reads that were skipped or refused; What we could not see says which.') }
+    $by = @{ 'Adopted' = 0; 'Not adopted' = 0; 'To review' = 0; 'Not read' = 0 }
+    foreach ($r in $rows) { $by[[string]$r.State] = 1 + [int]$by[[string]$r.State] }
+    $tally = "$($by['Adopted']) adopted, $($by['Not adopted']) not adopted, $($by['To review']) to review, $($by['Not read']) not read"
+    $csv = if (@($script:BriefFiles) -contains 'decisions.csv') { ' The full list is in decisions.csv.' } else { '' }
+    $word = @{
+        'Adopted' = "<span class='stx s-Pass'>Adopted</span>"; 'Not adopted' = "<span class='stx s-Info'>Not adopted</span>"
+        'To review' = "<span class='stx s-Manual'>To review</span>"; 'Not read' = "<span class='stx s-Unavailable'>Not read</span>"
+    }
+    $view = @($rows | ForEach-Object {
+            [pscustomobject]@{
+                Decision = $_.Decision; 'Where we stand' = $word[[string]$_.State]; 'What we read' = $_.Found; 'Suggested owner' = $_.Owner; Effort = $_.Effort
+                Check = "<a href='#f-$(Format-Html $_.Key)'>$(Format-Html $_.CheckId)</a>"
+            }
+        })
+    $intro = "<p class='small bnote'>Optional choices that each customer makes: $(Format-Html $tally). Microsoft documents them, none of them is a gap, and none changes the score or the fix lists.$csv</p>"
+    return $head + $intro + (Get-HtmlRegister -Id 'decisions-register' -Rows $view -Columns @('Decision', 'Where we stand', 'What we read', 'Suggested owner', 'Effort', 'Check') -HtmlColumns @('Where we stand', 'Check') -WideColumns @('Decision', 'What we read') -Limit 6 -Noun 'decisions' -SearchLabel 'Search decisions')
+}
+
+# "Key numbers": at most six headline numbers in three groups, each with its basis and state word, and every number of the run under All numbers. A number that was not read says so.
+function Get-HtmlBriefNumber {
+    param($M, $Pages)
+    $head = "<h3 id='brief-numbers'>Key numbers</h3><p class='small bnote'>Each number says what it is out of. The <a href='#terms'>Appendix</a> defines every number and term.</p>"
+    if ($script:Kpi.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'No governance number was counted in this run.' -Next 'The checks that count environments, agents and capacity returned no data; What we could not see says why.') }
+    $before = @{}
+    if ($M.Diff) { foreach ($k in @($M.Diff.Kpis)) { $before[[string]$k.Metric] = $k.Before } }
+    $pick = {
+        param($Keys, $Reason)
+        foreach ($k in $Keys) {
+            if ($script:Kpi.Contains($k)) {
+                $row = Get-KpiRow -Name $k -Pages $Pages
+                if ($before.ContainsKey($k) -and "$($before[$k])" -ne "$($script:Kpi[$k])") { $row.Basis = ("$($row.Basis); was $($before[$k])$(if ($k -match '%$') { '%' })").TrimStart(';', ' ') }
+                return $row
+            }
+        }
+        $label = if ($KpiInfo.ContainsKey([string]$Keys[0])) { [string]$KpiInfo[[string]$Keys[0]].Label } else { [string]$Keys[0] }
+        return @{ Label = $label; Value = 'Not read'; Basis = $Reason; State = ''; Definition = ''; Href = '' }
+    }
+    $estate = @((& $pick @('Environments') 'The environment inventory was not read.'), (& $pick @('Agents') 'The agent inventory was not read.'))
+    $exposure = @((& $pick @('Unauthenticated agents (published)', 'Unauthenticated agents') 'The agent inventory was not read.'), (& $pick @('Orphaned assets') 'The owner lookup in Microsoft Graph did not run or was refused.'))
+    $capacity = @((& $pick @('Highest Dataverse capacity use %') 'Tenant capacity was not read (api.powerplatform.com licensing).'), (& $pick @('Unused apps (distinct, Advisor 60d)', 'Unused apps (Advisor, 60d)') 'Advisor returned no unused-app scenario, or usage was skipped. It covers managed environments with usage analytics only.'))
+    $headline = Get-HtmlLedger -Groups @(@{ Title = 'Estate'; Rows = $estate }, @{ Title = 'Exposure'; Rows = $exposure }, @{ Title = 'Capacity and usage'; Rows = $capacity })
+    $all = Get-HtmlLedger -Groups (Get-KpiLedgerGroup -Pages $Pages)
+    return $head + $headline + "<details class='fold'><summary>All numbers</summary>$all</details>"
+}
+
+# Two folds near the bottom: what is working (so reassurance has a home) and what we could not see (so humility has one). Each is one line until it is opened.
+function Get-HtmlBriefFold {
     param($M)
     $o = $M.Overall
     $c = $o.Counts
-    $scoreTxt = if ($null -ne $o.Score) { "$($o.Score)" } else { '&ndash;' }
-    $pctMark = if ($null -ne $o.Score) { '<small>%</small>' } else { '' }
-    $ringP = if ($null -ne $o.Score) { [int]$o.Score } else { 0 }
-    $cap = if ($o.Band.Capped) { "<div class='cap'>Rated no higher than Developing while a Critical gap is open.</div>" } else { '' }
-    if (-not $o.Rated) { $cap += "<div class='cap'><b>Not rated:</b> only $(Get-PluralText $o.Scored 'automated check') returned a result (at least $MinScoredChecks are needed), so no maturity band is shown. Fix the access or data problems listed in the appendix and run again.</div>" }
-    elseif ($o.Provisional) { $cap += "<div class='cap'><b>Provisional:</b> $($o.UnverifiedAll) of $($o.Scored + $o.UnverifiedAll) checks could not be verified, so this rating may change once the data is available.</div>" }
-    $parts = New-Object System.Collections.ArrayList
-    $gapCount = [int]$o.CriticalFail + [int]$o.HighFail
-    if (-not $o.Rated) { [void]$parts.Add('Most checks could not be verified in this run, so no conclusion about the tenant should be drawn yet.') }
-    elseif ($gapCount -gt 0) { [void]$parts.Add("<b>$($o.CriticalFail) Critical</b> and <b>$($o.HighFail) High</b> $(Get-PluralText $gapCount 'gap' -NoCount) $(if ($gapCount -eq 1) { 'is' } else { 'are' }) open.") }
-    else { [void]$parts.Add('No Critical or High gaps were found by the automated checks.') }
-    if ($o.CriticalWarn -gt 0) { [void]$parts.Add("$(Get-PluralText $o.CriticalWarn 'Critical control') $(if ($o.CriticalWarn -eq 1) { 'is' } else { 'are' }) only partly met.") }
-    if ($o.Unverified -gt 0) { [void]$parts.Add("$(Get-PluralText $o.Unverified 'Critical or High check') could not be verified.") }
-    if ($o.Accepted -gt 0) {
-        $accSev = if ($o.AcceptedCritical -gt 0 -or $o.AcceptedHigh -gt 0) { " ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High)" } else { '' }
-        [void]$parts.Add("$(Get-PluralText $o.Accepted 'accepted risk')$accSev $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score; see <a href='#accepted'>Accepted risks</a>.")
-    }
-    $headline = $parts -join ' '
-    $pageNote = ''
-    $pg = @($M.Pages | Where-Object { $_ })
-    if ($pg.Count -gt 0) { $pageNote = "<p class='small docnote'>Also in this folder: " + ((@($pg | ForEach-Object { $note = if ($_.File -eq 'executive-overview.html') { ' (a short page for leadership)' } else { ' (what changed since earlier runs)' }; "<a href='$($_.File)'>$(Format-Html $_.Label)</a>$note" })) -join ' &middot; ') + '.</p>' }
-    $statusKey = Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') })
+    $areas = @($M.Areas | Where-Object { $_.Band -in @('Established', 'Leading') })
+    $passing = @($script:Findings | Where-Object { $_.Status -eq 'Pass' } | Sort-Object @{ Expression = { $SeverityOrder.IndexOf([string]$_.Severity) } }, @{ Expression = { [version]($_.Id + '.0') } } | Select-Object -First 5)
+    $areaWord = if ($areas.Count -eq 0) { 'no area is Established or Leading yet' } else { "$(Get-PluralText $areas.Count 'area') $(if ($areas.Count -eq 1) { 'is' } else { 'are' }) Established or Leading" }
+    $workSum = if ([int]$c.Pass -eq 0) { 'nothing passes yet' } else { "$(Get-PluralText ([int]$c.Pass) 'control') $(if ([int]$c.Pass -eq 1) { 'passes' } else { 'pass' }); $areaWord" }
+    $work = ''
+    if ($areas.Count -gt 0) { $work += "<p class='small'>Areas at Established or Leading</p><ul>" + ((@($areas | Select-Object -First 6 | ForEach-Object { "<li><a href='#area-$($_.Topic)'>$(Format-Html $_.Name)</a>: $(Format-Html $_.Band) $($_.Score)%</li>" })) -join '') + '</ul>' }
+    if ($passing.Count -gt 0) { $work += "<p class='small'>The most important controls that pass</p><ul>" + ((@($passing | ForEach-Object { "<li>$(Format-SeverityChip $_.Severity) <a href='#f-$($_.Key)'>$(Format-Html $_.Title)</a></li>" })) -join '') + '</ul>' }
+    if (-not $work) { $work = Get-HtmlEmpty -Reason 'No control has passed an automated test yet.' -Next 'Work through the fixes above, then run the review again.' }
+    $capped = @($script:CoverageRecords | Where-Object { $_.Truncated }).Count
+    $seeBits = New-Object System.Collections.ArrayList
+    if ([int]$c.Unavailable -gt 0) { [void]$seeBits.Add("$(Get-PluralText ([int]$c.Unavailable) 'check') could not be verified") }
+    if ($capped -gt 0) { [void]$seeBits.Add("$(Get-PluralText $capped 'scan limit') cut a step short") }
+    $seeSum = if ($seeBits.Count -gt 0) { $seeBits -join '; ' } else { 'everything the review tried to read came back' }
+    $gaps = @($M.Gaps | Where-Object { $_ } | Select-Object -First 5)
+    if ($gaps.Count -gt 0) { $see = "<p class='small'>What is blocking, and the one thing to do about it</p><ul>" + ((@($gaps | ForEach-Object { "<li><b>$(Format-Html $_.Service): $(Format-Html $_.Cause)</b> $(Format-Html $_.WhatToDo)</li>" })) -join '') + "</ul><p class='small'>The Appendix lists every group, the scan limits and why each call failed.</p>" }
+    else { $see = "<p class='small'>Nothing was left unread, so there is nothing to add. Results are a point-in-time, read-only snapshot.</p>" }
+    return "<div class='folds'><details class='fold' id='brief-working'><summary>What is working <span class='sum'>$(Format-Html $workSum)</span></summary>$work</details><details class='fold' id='brief-notseen'><summary>What we could not see <span class='sum'>$(Format-Html $seeSum)</span></summary>$see</details></div>"
+}
 
-    $matrix = New-Object System.Text.StringBuilder
-    [void]$matrix.Append("<table class='matrix'><thead><tr><th scope='col'>Severity</th><th scope='col'>Fail</th><th scope='col'>Warning</th><th scope='col'>Not verified</th></tr></thead><tbody>")
-    foreach ($sev in $SeverityOrder) {
-        [void]$matrix.Append("<tr><td>$(Format-SeverityChip $sev)</td>")
-        $i = 0
-        foreach ($st in @('Fail', 'Warning', 'Unavailable')) {
-            $i++
-            $n = @($script:Findings | Where-Object { $_.Severity -eq $sev -and $_.Status -eq $st }).Count
-            $cls = if ($n -eq 0) { 'h0' } else { "h$i" }
-            [void]$matrix.Append("<td class='$cls'>$n</td>")
-        }
-        [void]$matrix.Append('</tr>')
-    }
-    [void]$matrix.Append('</tbody></table>')
-
-    $legend = ''
-    foreach ($p in @(@('Fail', 'i-fail', 'Fail'), @('Warning', 'i-warn', 'Warning'), @('Pass', 'i-pass', 'Pass'), @('Info', 'i-info', 'Info'), @('Unavailable', 'i-na', 'Not verified'), @('Accepted', 'i-acc', 'Accepted risk'))) {
-        if ($p[0] -eq 'Accepted' -and [int]$c['Accepted'] -eq 0) { continue }
-        $legend += "<li><i class='$($p[1])'></i><b>$($c[$p[0]])</b> $($p[2])</li>"
-    }
-
-    $kpiBefore = @{}
-    if ($M.Diff) { foreach ($k in @($M.Diff.Kpis)) { $kpiBefore[[string]$k.Metric] = $k.Before } }
-    $tiles = ''
-    foreach ($k in $script:Kpi.Keys) {
-        $v = $script:Kpi[$k]
-        $cls = Get-KpiClass $k $v
-        $pct = if ($k -match '%$') { '%' } else { '' }
-        $label = ($k -replace '\s*%$', '')
-        $was = if ($kpiBefore.ContainsKey($k) -and "$($kpiBefore[$k])" -ne "$v") { " <span class='delta'>was $(Format-Html $kpiBefore[$k])$pct</span>" } else { '' }
-        $tiles += Format-Tile -ValueHtml "$(Format-Html $v)$pct" -LabelHtml (Format-Html $label) -Class $cls -ExtraHtml $was
-    }
-    if ($tiles) { $tiles = "<div class='tiles' aria-label='Governance KPIs'>$tiles</div>" }
-
-    $fix = ''
-    $rank = 0
-    foreach ($e in @($M.Actions | Select-Object -First 8)) {
-        $rank++
-        $f = $e.Finding
-        $related = ''
-        if (@($e.Related).Count -gt 1) { $related = " <span class='small'>Also counted in $(Format-Html ((@($e.Related | Select-Object -Skip 1)) -join ', '))</span>" }
-        $val = Get-ShortText $(if ($f.Value) { $f.Value } else { $f.Detail }) 190
-        $act = Get-FirstSentence $f.Recommendation 220
-        $actHtml = if ($act) { "<div class='a'>$(Format-Html $act)</div>" } else { '' }
-        $whyTxt = Get-WhyText $f
-        if ($act -and $whyTxt) { $actHtml += "<div class='w'>$(Format-Html $whyTxt)</div>" }
-        $fixRoute = Get-OwnerRoute $f
-        $actHtml += "<div class='rt'><b>Suggested owner:</b> $(Format-Html $fixRoute.Role) &middot; <b>Effort:</b> $(Format-Html $fixRoute.Effort)</div>"
-        $fix += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $f.Status) $(Format-SeverityChip $f.Severity) <a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
-    }
-    $actionCount = @($M.Actions).Count
-    $fixHtml = if ($fix) { "<ol class='fixlist'>$fix</ol><p class='small'>$(Get-PluralText $actionCount 'item') $(if ($actionCount -eq 1) { 'needs' } else { 'need' }) action or verification. The <a href='#roadmap'>roadmap</a> groups all of them.</p>" } else { '<p>No open gaps were found by the automated checks.</p>' }
-
+# Scope and confidence, folded: how much of the checklist automation covers, how many calls worked, how sure each finding is, the checks by status and the limitations to keep in mind.
+function Get-HtmlBriefScope {
+    param($M)
+    $o = $M.Overall
+    $c = $o.Counts
     $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
     $covTotal = @($M.Coverage).Count
     $covPct = if ($covTotal -gt 0) { [int][math]::Round(100 * $autoCov / $covTotal, 0) } else { 0 }
@@ -10595,6 +11418,11 @@ function Get-HtmlSummary {
     }
     $manualCount = $covTotal - $autoCov
     $covNote = if ($covTotal -eq 0) { "<p class='small'>Checklist file not found, so coverage is not calculated.</p>" } else { "<p class='small'>$(Get-PluralText $manualCount 'checklist item') $(if ($manualCount -eq 1) { 'needs' } else { 'need' }) a manual review (see <a href='#manual'>Manual checks</a>).</p>" }
+    $legend = ''
+    foreach ($p in @(@('Fail', 'i-fail', 'Fail'), @('Warning', 'i-warn', 'Warning'), @('Pass', 'i-pass', 'Pass'), @('Info', 'i-info', 'Info'), @('Unavailable', 'i-na', 'Not verified'), @('Accepted', 'i-acc', 'Accepted risk'))) {
+        if ($p[0] -eq 'Accepted' -and [int]$c['Accepted'] -eq 0) { continue }
+        $legend += "<li><i class='$($p[1])'></i><b>$($c[$p[0]])</b> $($p[2])</li>"
+    }
     $lims = New-Object System.Collections.ArrayList
     [void]$lims.Add('Point-in-time, read-only snapshot. A Pass means the specific automated test passed, not that the whole checklist item is met.')
     [void]$lims.Add('Advisor-based usage covers managed environments only; flow runs and app sharing counts are sampled.')
@@ -10602,19 +11430,35 @@ function Get-HtmlSummary {
     if ($c.Unavailable -gt 0) { [void]$lims.Add("$(Get-PluralText $c.Unavailable 'finding') could not be verified; treat $(if ($c.Unavailable -eq 1) { 'it' } else { 'them' }) as unknown, not as passes (see Data collection health in the appendix).") }
     $limHtml = '<ul>' + ((@($lims | Select-Object -First 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul>'
     if ($lims.Count -gt 8) { $limHtml += "<details><summary class='small'>$($lims.Count - 8) more</summary><ul>" + ((@($lims | Select-Object -Skip 8) | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '') + '</ul></details>' }
+    return "<details class='fold' id='brief-scope'><summary>Scope and confidence <span class='sum'>how complete this picture is, and what to keep in mind</span></summary><div class='grid g2 scope'><div class='box'><h3>How complete is this picture</h3><div class='meter'><div class='row'><span>Checklist items covered by automation</span>$covMeter</div><div class='row'><span>API calls that succeeded</span>$apiMeter</div>$confRows</div>$covNote<h3>Checks by status</h3><ul class='legend'>$legend</ul></div><div class='box'><h3>Limitations to keep in mind</h3>$limHtml</div></div></details>"
+}
 
+function Get-HtmlSummary {
+    param($M)
+    $o = $M.Overall
+    $c = $o.Counts
+    $pages = Get-BriefPageSet $M
+    $verdict = Get-VerdictSentence $M
+    $trust = Get-RunTrustNote $o
+    $fix = $null
+    if ($M.Exec) { $fix = $M.Exec.Fix } elseif ($null -ne $M.Actions) { $fix = Get-FixSummary -Entries $M.Actions -Rated ([bool]$o.Rated) }
+    $pageNote = ''
+    $pg = @($M.Pages | Where-Object { $_ })
+    if ($pg.Count -gt 0) { $pageNote = "<p class='small bnote alsoin'>Also in this folder: " + ((@($pg | ForEach-Object { $note = if ($_.File -eq 'executive-overview.html') { ' (a short page for leadership)' } else { ' (what changed since earlier runs)' }; "<a href='$($_.File)'>$(Format-Html $_.Label)</a>$note" })) -join ' &middot; ') + '.</p>' }
+    $statusKey = Get-HtmlStatusLine -Status $(if ([int]$c['Accepted'] -gt 0) { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable', 'Accepted') } else { @('Fail', 'Warning', 'Pass', 'Info', 'Unavailable') })
     return @"
-<section class='panel' id='summary'><h2>Executive summary</h2><p class='lead'>Where the tenant stands, what to fix first, and how much to trust the result.</p>$pageNote$(Get-HtmlCoverageNotice)$statusKey
-<div class='grid g3'>
-<div class='box'><h3>Overall maturity</h3><div class='verdict b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><div><div class='big bandtxt'>$(Format-Html $o.Band.Name)</div>$cap<div class='small'>Score = points / (2 x scored checks): Pass 2, Warning 1, Fail 0. Bands: At risk below 40, Developing 40-69, Established 70-89, Leading 90+.</div></div></div><p class='headline'>$headline</p></div>
-<div class='box'><h3>Findings by status</h3><div class='donutbox'>$(Format-DonutSvg $c $o.Total)<ul class='legend'>$legend</ul></div></div>
-<div class='box'><h3>Open items by severity</h3>$($matrix.ToString())</div>
-</div>
-$tiles
-<h3>Fix these first</h3>$fixHtml
-<h3>Scope and confidence</h3>
-<div class='grid g2 scope'><div class='box'><h3>How complete is this picture</h3><div class='meter'><div class='row'><span>Checklist items covered by automation</span>$covMeter</div><div class='row'><span>API calls that succeeded</span>$apiMeter</div>$confRows</div>$covNote</div>
-<div class='box'><h3>Limitations to keep in mind</h3>$limHtml</div></div>
+<section class='panel' id='summary'><h2>Summary</h2><p class='lead'>How we are doing, what to do first and who does it. The rest of this report is the evidence behind it.</p>
+$(Get-HtmlBriefVerdict $M $verdict $trust $fix)
+$(Get-HtmlCoverageNotice)
+$statusKey
+$(Get-HtmlBriefColumn $M $verdict $fix)
+$(Get-HtmlBriefDoor $pages)
+$(Get-HtmlBriefDate $M)
+$(Get-HtmlBriefDecision $M)
+$(Get-HtmlBriefNumber $M $pages)
+$(Get-HtmlBriefFold $M)
+$(Get-HtmlBriefScope $M)
+$pageNote
 </section>
 "@
 }
@@ -11330,6 +12174,18 @@ function Get-HtmlManual {
     return $sb.ToString()
 }
 
+# Terms and numbers, for the Appendix: every number the report shows (what it counts, what it is out of, how its state word is decided and its name in run-summary.json) and the terms
+# of the report in plain words. Both lists come from $KpiInfo, $KpiRules and $Glossary, the tables the Summary, the Word report and the deck read, so they cannot differ.
+function Get-HtmlTermsAndNumber {
+    $numberRows = @(Get-KpiDictionaryRow | ForEach-Object {
+            [pscustomobject]@{ Number = $_.Number; Group = $_.Group; 'What it counts' = $_.Counts; 'Out of' = $_.Out; 'State rule' = $_.Rule; 'Name in run-summary.json' = $_.Key }
+        })
+    $html = "<h3 id='terms'>Terms and numbers</h3><p class='small bnote'>What each number in the report counts, what it is out of and how its state word is decided, then the terms the report uses. N stands for a count from your tenant.</p>"
+    $html += "<h4 class='subh'>Numbers</h4>" + (Get-HtmlRegister -Id 'kpi-dictionary' -Rows $numberRows -Columns @('Number', 'Group', 'What it counts', 'Out of', 'State rule', 'Name in run-summary.json') -WideColumns @('What it counts') -Noun 'numbers' -SearchLabel 'Search numbers')
+    $html += "<h4 class='subh'>Terms</h4>" + (Get-HtmlRegister -Id 'glossary' -Rows $Glossary -Columns @('Term', 'Meaning') -WideColumns @('Meaning') -Noun 'terms' -SearchLabel 'Search terms')
+    return $html
+}
+
 function Get-HtmlAppendix {
     param($M)
     $h = $M.Health
@@ -11353,6 +12209,7 @@ function Get-HtmlAppendix {
 <tr><th>Risk ratings</th><td>Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.</td></tr>
 </tbody></table>
 '@)
+    [void]$sb.Append((Get-HtmlTermsAndNumber))
     $hostRows = @($h.Hosts | Select-Object @{ n = 'Service'; e = { $_.Host } }, Calls, Succeeded, Failed, @{ n = 'Success rate'; e = { "$($_.SuccessRate)%" } })
     $capRecords = @($script:CoverageRecords | Where-Object { $_.Truncated })
     if ($capRecords.Count -gt 0) {
@@ -11386,6 +12243,9 @@ function Get-HtmlAppendix {
     $officeRows = ''
     if ($script:OfficeFiles.Contains('Docx')) { $officeRows += '<tr><th>report.docx</th><td>The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and this appendix. Built from the same results, so the numbers match this report.</td></tr>' }
     if ($script:OfficeFiles.Contains('Pptx')) { $officeRows += '<tr><th>report.pptx</th><td>The same results as a PowerPoint deck with speaker notes, for a readout with leadership.</td></tr>' }
+    $briefRows = ''
+    if (@($script:BriefFiles) -contains 'important-dates.csv') { $briefRows += '<tr><th>important-dates.csv</th><td>Every dated change on the Summary, including the dates that are further away: what happens, what it hits, how many of your environments it hits, the Microsoft Learn page and the day it was checked, and the expiry of each accepted risk.</td></tr>' }
+    if (@($script:BriefFiles) -contains 'decisions.csv') { $briefRows += '<tr><th>decisions.csv</th><td>Every optional decision on the Summary: where the tenant stands on it (adopted, not adopted, to review or not read), the suggested owner and effort, and the check that reads it.</td></tr>' }
     [void]$sb.Append((@'
 <h3>Files in this folder</h3>
 <table class="legendtbl"><tbody>
@@ -11395,14 +12255,14 @@ function Get-HtmlAppendix {
 <tr><th>findings.csv, findings.json</th><td>Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).</td></tr>
 <tr><th>findings-register.csv</th><td>Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.</td></tr>
 <tr><th>agent-risk-register.csv, environment-profile.csv</th><td>Full risk views behind the Agents and Environments sections.</td></tr>
-<tr><th>owner-outreach.csv</th><td>One row per asset owner with the assets that need attention and the recommended action, so an admin can notify makers. Assets with no usable owner are in one No owner row.</td></tr>
+<tr><th>owner-outreach.csv</th><td>One row per asset owner with the assets that need attention and the recommended action, so an admin can notify makers. Assets with no usable owner are in one No owner row.</td></tr><!--brief-files-->
 <tr><th>workitems-azure-devops.csv, workitems-jira.csv</th><td>The open Fail and Warning findings as work items for CSV import into Azure DevOps or Jira, with priority, suggested owner and effort. Not written with -SkipHandoff.</td></tr>
 <tr><th>usage-*.csv, evidence\*.csv</th><td>Full lists behind the usage tables and the evidence shown under each finding.</td></tr>
 <tr><th>checklist-coverage.csv</th><td>Every checklist item with its coverage: automated, attempted but unavailable, or manual.</td></tr>
 <tr><th>accepted-risks.csv</th><td>Every row of the exceptions file with its state, the findings it accepted, owner, approver and expiry (only with -ExceptionsPath).</td></tr>
 <tr><th>run-summary.json, api-log.csv</th><td>Scores, KPIs, limitations and parameters for this run, and the log of every API call.</td></tr>
 </tbody></table>
-'@).Replace('<!--office-files-->', $officeRows))
+'@).Replace('<!--office-files-->', $officeRows).Replace('<!--brief-files-->', $briefRows))
     $log = @($script:ApiLog | Sort-Object @{ Expression = { if ($_.Ok) { 1 } else { 0 } } }, Name | Select-Object Name, Method, Endpoint, Status, Ok, Rows, Ms, Error, RequestId)
     [void]$sb.Append("<h3>Related tools</h3>" + (Get-HtmlRelatedTool))
     if ($log.Count -gt 0) { [void]$sb.Append("<details style='margin-top:14px'><summary>API call log ($($log.Count) calls, failures first)</summary>$(Format-HtmlTable -Rows $log -Columns @('Name', 'Method', 'Endpoint', 'Status', 'Ok', 'Rows', 'Ms', 'Error', 'RequestId') -Limit 25 -MoreLabel 'calls')</details>") }
@@ -11612,21 +12472,29 @@ function Get-HtmlExecutive {
     $drift = $M.Drift
     $prev = $null
     if ($drift -and $drift.Used -gt 0) { $prev = $drift.Previous }
-    $levelName = if ($f.Level -eq 'Unrated') { 'Not rated' } else { $f.Level }
-    $scoreTxt = if ($null -ne $o.Score) { "$($o.Score)" } else { '&ndash;' }
-    $pctMark = if ($null -ne $o.Score) { '<small>%</small>' } else { '' }
-    $ringP = if ($null -ne $o.Score) { [int]$o.Score } else { 0 }
-    if ($f.Level -eq 'Unrated') { $headline = "Only $(Get-PluralText $o.Scored 'automated check') returned a result, so the tenant cannot be rated yet." }
+    $sentence = Get-VerdictSentence $M
+    $trust = Get-RunTrustNote $o
+    $blocked = [bool]($trust -and $trust.Class -in @('NOT RELIABLE', 'FAILED'))
+    $levelName = if ($f.Level -eq 'Unrated' -or $blocked) { 'Not rated' } else { $f.Level }
+    $riskKey = if ($blocked) { 'unrated' } else { $f.Key }
+    $showScore = ($null -ne $o.Score -and -not $blocked)
+    $scoreTxt = if ($showScore) { "$($o.Score)" } else { '&ndash;' }
+    $pctMark = if ($showScore) { '<small>%</small>' } else { '' }
+    $ringP = if ($showScore) { [int]$o.Score } else { 0 }
+    $maturityText = if ($blocked) { "Maturity: not rated$(if ($null -ne $o.Score) { " (for reference only: $($o.Score)%)" })" } else { "Maturity: $($o.Band.Name)" }
+    if ($f.Level -eq 'Unrated' -or $blocked) { $headline = '' }
     elseif ($f.Fixes -eq 0) { $headline = 'The automated checks found no open gaps, so no fixes are recommended.' }
     else {
         $headline = "<b>$($f.UrgentOrHigh) of $($f.Fixes)</b> recommended fixes ($($f.Share)%) are urgent or high risk: <b>$($f.Urgent) urgent</b> ($($f.UrgentFail) failing, $($f.UrgentWarn) partly met) and <b>$($f.High) high risk</b> ($($f.HighFail) failing, $($f.HighWarn) partly met)."
         if (@($x.Hot).Count -gt 0) { $headline += " $($x.QuickWins) of them are quick wins that an administrator can finish by changing a setting." }
     }
     $cautions = New-Object System.Collections.ArrayList
-    if ($o.Provisional) { [void]$cautions.Add("Provisional: $($o.UnverifiedAll) of $($o.Scored + $o.UnverifiedAll) checks could not be verified, so this result may change once the data is available.") }
-    if ($f.Verify -gt 0) { [void]$cautions.Add("$(Get-PluralText $f.Verify 'Critical or High check') could not be verified. The real risk could be higher until $(if ($f.Verify -eq 1) { 'it is' } else { 'they are' }) checked.") }
+    if ($trust) { [void]$cautions.Add("$($trust.Label) $($trust.Text)") }
+    elseif ($f.Verify -gt 0) { [void]$cautions.Add("$(Get-PluralText $f.Verify 'Critical or High check') could not be verified. The real risk could be higher until $(if ($f.Verify -eq 1) { 'it is' } else { 'they are' }) checked.") }
     if ($o.Accepted -gt 0) { [void]$cautions.Add("$(Get-PluralText $o.Accepted 'accepted risk') ($($o.AcceptedCritical) Critical, $($o.AcceptedHigh) High) $(if ($o.Accepted -eq 1) { 'is' } else { 'are' }) left out of these numbers.") }
     $cautionHtml = if ($cautions.Count -gt 0) { "<ul class='cautions'>" + ((@($cautions | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '') + '</ul>' } else { '' }
+    $sentenceHtml = Format-Html $sentence.Text
+    $detailHtml = if ($f.Level -eq 'Unrated' -or $blocked) { '' } else { "<p class='small'>$headline</p>" }
 
     $tileRows = New-Object System.Collections.ArrayList
     [void]$tileRows.Add(@($f.Urgent, 'Urgent fixes (Critical)', $(if ($f.Urgent -gt 0) { 'bad' } else { 'good' }), $(if ($prev) { Format-Delta $prev.Fix.Urgent $f.Urgent 'down' } else { '' })))
@@ -11637,9 +12505,9 @@ function Get-HtmlExecutive {
     $tiles = "<div class='tiles' aria-label='Key numbers'>" + ((@($tileRows | ForEach-Object { Format-Tile -ValueHtml "$($_[0])" -LabelHtml (Format-Html $_[1]) -Class $_[2] -ExtraHtml $_[3] })) -join '') + '</div>'
     $verdict = @"
 <section class='panel' id='overview'><h2>Overall risk</h2><p class='lead'>The overall level of risk and how much of the recommended work is urgent. Every number comes from the same findings as the full report.</p>
-<div class='riskhero rk-$($f.Key)'><div class='riskbadge'><span class='k'>Overall risk</span><span class='v'>$(Format-Html $levelName)</span></div>
-<div><p class='riskmean'>$headline</p><p class='small'>$(Format-Html $RiskMeaning[$f.Level])</p>$cautionHtml</div>
-<div class='ringbox b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><span>Maturity: $(Format-Html $o.Band.Name)</span></div></div>
+<div class='riskhero rk-$riskKey'><div class='riskbadge'><span class='k'>Overall risk</span><span class='v'>$(Format-Html $levelName)</span></div>
+<div><p class='riskmean'>$sentenceHtml</p>$detailHtml<p class='small'>$(Format-Html $RiskMeaning[$f.Level])</p>$cautionHtml</div>
+<div class='ringbox b-$($o.Band.Key)'><div class='ring' style='--p:$ringP'><span>$scoreTxt$pctMark</span></div><span>$(Format-Html $maturityText)</span></div></div>
 $tiles</section>
 "@
 
@@ -12407,25 +13275,26 @@ function Get-DocxCellLine {
 function Get-OfficeHeadline {
     param($O)
     $parts = New-Object System.Collections.ArrayList
+    $gaps = [int]$O.CriticalFail + [int]$O.HighFail
     if (-not $O.Rated) { [void]$parts.Add('Most checks could not be verified in this run, so no conclusion about the tenant should be drawn yet.') }
-    elseif ($O.CriticalFail -gt 0 -or $O.HighFail -gt 0) { [void]$parts.Add("$($O.CriticalFail) Critical and $($O.HighFail) High gap(s) are open.") }
+    elseif ($gaps -gt 0) { [void]$parts.Add("$($O.CriticalFail) Critical and $($O.HighFail) High $(Get-PluralText $gaps 'gap' -NoCount) $(if ($gaps -eq 1) { 'is' } else { 'are' }) open.") }
     else { [void]$parts.Add('No Critical or High gaps were found by the automated checks.') }
-    if ($O.CriticalWarn -gt 0) { [void]$parts.Add("$($O.CriticalWarn) Critical control(s) are only partly met.") }
-    if ($O.Unverified -gt 0) { [void]$parts.Add("$($O.Unverified) Critical or High check(s) could not be verified.") }
+    if ($O.CriticalWarn -gt 0) { [void]$parts.Add("$(Get-PluralText $O.CriticalWarn 'Critical control') $(if ($O.CriticalWarn -eq 1) { 'is' } else { 'are' }) only partly met.") }
+    if ($O.Unverified -gt 0) { [void]$parts.Add("$(Get-PluralText $O.Unverified 'Critical or High check') could not be verified.") }
     if ($O.Accepted -gt 0) {
         $accSev = if ($O.AcceptedCritical -gt 0 -or $O.AcceptedHigh -gt 0) { " ($($O.AcceptedCritical) Critical, $($O.AcceptedHigh) High)" } else { '' }
-        [void]$parts.Add("$($O.Accepted) accepted risk(s)$accSev are left out of the score.")
+        [void]$parts.Add("$(Get-PluralText $O.Accepted 'accepted risk')$accSev $(if ($O.Accepted -eq 1) { 'is' } else { 'are' }) left out of the score.")
     }
     return ($parts -join ' ')
 }
 
-# The notes under the score: capped by a Critical gap, not rated, or provisional. Each item is @{ Tone; Label; Text }.
+# The notes under the score: capped by a Critical gap, and how far to trust the run (the same note the Summary page shows, from Get-RunTrustNote). Each item is @{ Tone; Label; Text }.
 function Get-OfficeScoreNote {
     param($O)
     $notes = New-Object System.Collections.ArrayList
     if ($O.Band.Capped) { [void]$notes.Add(@{ Tone = 'Warning'; Label = 'Capped.'; Text = 'Rated no higher than Developing while a Critical gap is open.' }) }
-    if (-not $O.Rated) { [void]$notes.Add(@{ Tone = 'Unavailable'; Label = 'Not rated.'; Text = "Only $($O.Scored) automated check(s) returned a result (at least $MinScoredChecks are needed), so no maturity band is shown. Fix the access or data problems listed in the appendix and run again." }) }
-    elseif ($O.Provisional) { [void]$notes.Add(@{ Tone = 'Unavailable'; Label = 'Provisional.'; Text = "$($O.UnverifiedAll) of $($O.Scored + $O.UnverifiedAll) checks could not be verified, so this rating may change once the data is available." }) }
+    $trust = Get-RunTrustNote $O
+    if ($trust) { [void]$notes.Add(@{ Tone = $(if ($trust.Class -eq 'INCOMPLETE') { 'Unavailable' } else { 'Warning' }); Label = $trust.Label; Text = $trust.Text }) }
     return @($notes)
 }
 
@@ -12542,25 +13411,35 @@ function Get-DocxSummary {
     $o = $M.Overall
     $c = $o.Counts
     $oc = $script:OfficeColor
+    $verdict = Get-VerdictSentence $M
+    $trust = Get-RunTrustNote $o
+    $blocked = [bool]($trust -and $trust.Class -in @('NOT RELIABLE', 'FAILED'))
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append((Get-DocxHeading 'Executive summary' 1))
-    [void]$sb.Append((Get-DocxText 'Where the tenant stands, what to fix first, and how much to trust the result.' -Style 'Lead'))
+    [void]$sb.Append((Get-DocxText 'How we are doing, what to do first and who does it. The rest of this report is the evidence behind it.' -Style 'Lead'))
     $fix = if ($M.Exec) { $M.Exec.Fix } else { $null }
-    $scoreText = if ($null -ne $o.Score) { "$($o.Score)%" } else { 'n/a' }
-    $level = if ($fix) { [string]$fix.Level } else { 'Unrated' }
+    [void]$sb.Append((Get-DocxText $verdict.Text -Bold -Size 30 -After 80 -KeepNext))
+    if ($fix -and $verdict.Rated) { [void]$sb.Append((Get-DocxText $RiskMeaning[$fix.Level] -After 120)) }
+    $scoreText = if ($null -ne $o.Score -and -not $blocked) { "$($o.Score)%" } else { 'n/a' }
+    $maturityLabel = if ($blocked) { "Overall maturity: not rated$(if ($null -ne $o.Score) { " (for reference only: $($o.Score)%)" })" } else { "Overall maturity: $($o.Band.Name)" }
+    $level = if ($fix -and $verdict.Rated) { [string]$fix.Level } else { 'Unrated' }
     $tiles = @(
-        @{ Value = $scoreText; Label = "Overall maturity: $($o.Band.Name)"; Tone = $o.Band.Name }
+        @{ Value = $scoreText; Label = $maturityLabel; Tone = $(if ($blocked) { 'Not rated' } else { $o.Band.Name }) }
         @{ Value = $(if ($level -eq 'Unrated') { 'Not rated' } else { $level }); Label = 'Overall risk level'; Tone = $level; Size = 32 }
         @{ Value = "$($o.CriticalFail)"; Label = 'Critical gaps (Fail)'; Tone = $(if ($o.CriticalFail -gt 0) { 'Fail' } else { 'Pass' }) }
         @{ Value = "$($o.HighFail)"; Label = 'High gaps (Fail)'; Tone = $(if ($o.HighFail -gt 0) { 'Warning' } else { 'Pass' }) }
     )
     [void]$sb.Append((Get-DocxTile -Tiles $tiles -Caption 'Key results'))
+    if (-not $blocked) {
+        $delta = Get-BriefDelta $M
+        [void]$sb.Append((Get-DocxText $(if ($delta.Kind -eq 'delta') { "Maturity change: $($delta.Text)." } else { $delta.Text }) -Style 'Small'))
+    }
     foreach ($n in @(Get-OfficeScoreNote $o)) { [void]$sb.Append((Get-DocxNote -Tone $n.Tone -Label $n.Label -Text $n.Text)) }
     foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated })) { [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label 'Coverage.' -Text "$($r.Summary) $($r.WhatToDo)")) }
-    [void]$sb.Append((Get-DocxText (Get-OfficeHeadline $o) -Bold -After 120))
-    if ($fix) {
-        [void]$sb.Append((Get-DocxText $RiskMeaning[$fix.Level] -After 80))
-        if ($fix.Level -ne 'Unrated') { [void]$sb.Append((Get-DocxText "$($fix.Urgent) urgent (Critical) and $($fix.High) high-risk (High) fix(es) among $($fix.Fixes) recommended; $($fix.Verify) more could not be verified." -Style 'Small')) }
+    [void]$sb.Append((Get-DocxText (Get-OfficeHeadline $o) -After 120))
+    if ($fix -and $verdict.Rated) {
+        $verifyText = if ($fix.Verify -gt 0) { " $(Get-PluralText $fix.Verify 'more check') could not be verified." } else { '' }
+        [void]$sb.Append((Get-DocxText "$(Get-PluralText $fix.Fixes 'fix' 'fixes') recommended: $($fix.Urgent) urgent (Critical) and $($fix.High) high risk (High).$verifyText" -Style 'Small'))
     }
     [void]$sb.Append((Get-DocxScoreText))
 
@@ -12590,15 +13469,17 @@ function Get-DocxSummary {
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Severity'; Width = 2000 }, @{ Title = 'Fail'; Width = 1800; Align = 'center' }, @{ Title = 'Warning'; Width = 1800; Align = 'center' }, @{ Title = 'Not verified'; Width = 1800; Align = 'center' }) -Rows $matrix -Caption 'Open items by severity' -Description 'Number of Fail, Warning and Not verified findings at each severity.'))
 
     if ($script:Kpi.Count -gt 0) {
-        [void]$sb.Append((Get-DocxHeading 'Governance KPIs' 3))
-        $kpiTone = @{ good = 'Pass'; warn = 'Warning'; bad = 'Fail'; neutral = 'Info' }
-        $kpiWord = @{ good = 'On track'; warn = 'Watch'; bad = 'Needs attention'; neutral = 'Context' }
-        $kpiRows = @(foreach ($k in $script:Kpi.Keys) {
-                $cls = Get-KpiClass $k $script:Kpi[$k]
-                $pct = if ($k -match '%$') { '%' } else { '' }
-                , @(($k -replace '\s*%$', ''), @{ Text = "$($script:Kpi[$k])$pct"; Bold = $true; Align = 'right' }, (Get-DocxToneCell $kpiTone[$cls] $kpiWord[$cls]))
-            })
-        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 6000 }, @{ Title = 'Value'; Width = 1500; Align = 'right' }, @{ Title = 'Signal'; Width = 2580 }) -Rows $kpiRows -Caption 'Governance KPIs' -Description 'Governance measures from this run with a signal for each.'))
+        [void]$sb.Append((Get-DocxHeading 'Key numbers' 3))
+        [void]$sb.Append((Get-DocxText 'Each number says what it is out of. The appendix defines every number and term.' -Style 'Small'))
+        $stateTone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass'; 'No rule' = 'Info' }
+        $kpiRows = @()
+        foreach ($g in @(Get-KpiLedgerGroup -Pages (Get-BriefPageSet $M))) {
+            $kpiRows += , @(@{ Text = [string]$g.Title; Bold = $true; Span = 4; Fill = $oc.Soft; KeepNext = $true })
+            foreach ($r in @($g.Rows)) {
+                $kpiRows += , @(@{ Text = $r.Label; Max = 120 }, @{ Text = $r.Value; Bold = $true; Align = 'right'; Max = 40 }, @{ Text = $r.Basis; Color = $oc.Muted; Max = 200 }, (Get-DocxToneCell $stateTone[[string]$r.State] ([string]$r.State)))
+            }
+        }
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Number'; Width = 3500 }, @{ Title = 'Value'; Width = 1300; Align = 'right' }, @{ Title = 'Out of'; Width = 3480 }, @{ Title = 'State'; Width = 1800 }) -Rows $kpiRows -NoBand -Caption 'Key numbers' -Description 'Governance numbers from this run in three groups, each with what it is out of and a state word.'))
     }
 
     [void]$sb.Append((Get-DocxHeading 'Fix these first' 2))
@@ -12623,7 +13504,7 @@ function Get-DocxSummary {
     }
     if ($fixRows.Count -gt 0) {
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = '#'; Width = 350; Align = 'center' }, @{ Title = 'Finding'; Width = 3300 }, @{ Title = 'Status'; Width = 900 }, @{ Title = 'Severity'; Width = 850 }, @{ Title = 'Recommended action'; Width = 3400 }, @{ Title = 'Suggested owner'; Width = 1500 }) -Rows $fixRows -Caption 'Fix these first' -Description 'The highest-priority open findings with the recommended action and the suggested owner.'))
-        [void]$sb.Append((Get-DocxText "$(@($M.Actions).Count) item(s) need action or verification. The roadmap groups all of them." -Style 'Small'))
+        [void]$sb.Append((Get-DocxText "$(Get-PluralText @($M.Actions).Count 'item') $(if (@($M.Actions).Count -eq 1) { 'needs' } else { 'need' }) action or verification. The roadmap groups all of them." -Style 'Small'))
     }
     else { [void]$sb.Append((Get-DocxText 'No open gaps were found by the automated checks.')) }
 
@@ -12633,23 +13514,94 @@ function Get-DocxSummary {
     $confCounts = [ordered]@{ Configuration = 0; Sample = 0; Heuristic = 0; NotVerified = 0 }
     foreach ($f in $script:Findings) { if ($confCounts.Contains([string]$f.Confidence)) { $confCounts[[string]$f.Confidence] = 1 + [int]$confCounts[[string]$f.Confidence] } }
     $scopeRows = @(
-        , @('Checklist items covered by automation', "$autoCov of $covTotal")
-        , @('API calls that succeeded', "$($M.Health.Ok) of $($M.Health.Total)")
+        , @('Checklist items covered by automation', $(if ($covTotal -gt 0) { "$autoCov of $covTotal" } else { 'Not read' }))
+        , @('API calls that succeeded', $(if ($M.Health.Total -gt 0) { "$($M.Health.Ok) of $($M.Health.Total)" } else { 'Not read' }))
         , @('Confirmed by configuration', "$($confCounts['Configuration'])")
         , @('Confirmed by sample (covers part of the tenant)', "$($confCounts['Sample'])")
         , @('Heuristic (pattern-based, verify before reporting)', "$($confCounts['Heuristic'])")
         , @('Not verified', "$($confCounts['NotVerified'])")
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'How complete is this picture'; Width = 7000 }, @{ Title = 'Findings'; Width = 3080; Align = 'right' }) -Rows $scopeRows -Caption 'Scope and confidence' -Description 'Automation coverage, API success and the confidence of the findings.'))
-    if ($covTotal -gt 0) { [void]$sb.Append((Get-DocxText "$($covTotal - $autoCov) checklist item(s) need a manual review (see Manual checks)." -Style 'Small')) }
+    if ($covTotal -gt 0) { [void]$sb.Append((Get-DocxText "$(Get-PluralText ($covTotal - $autoCov) 'checklist item') $(if (($covTotal - $autoCov) -eq 1) { 'needs' } else { 'need' }) a manual review (see Manual checks)." -Style 'Small')) }
     [void]$sb.Append((Get-DocxText 'Limitations to keep in mind' -Bold -KeepNext -After 60))
     $lims = New-Object System.Collections.ArrayList
     [void]$lims.Add('Point-in-time, read-only snapshot. A Pass means the specific automated test passed, not that the whole checklist item is met.')
     [void]$lims.Add('Advisor-based usage covers managed environments only; flow runs and app sharing counts are sampled.')
     foreach ($l in @($script:Limitations | Group-Object Text | ForEach-Object { $_.Group[0] })) { [void]$lims.Add("$($l.Area): $($l.Text)") }
-    if ($c.Unavailable -gt 0) { [void]$lims.Add("$($c.Unavailable) finding(s) could not be verified; treat them as unknown, not as passes (see Data collection health in the appendix).") }
+    if ($c.Unavailable -gt 0) { [void]$lims.Add("$(Get-PluralText $c.Unavailable 'finding') could not be verified; treat $(if ($c.Unavailable -eq 1) { 'it' } else { 'them' }) as unknown, not as passes (see Data collection health in the appendix).") }
     foreach ($l in @($lims | Select-Object -First 8)) { [void]$sb.Append((Get-DocxText $l -Style 'ListBullet' -Num 1 -Max 600)) }
-    if ($lims.Count -gt 8) { [void]$sb.Append((Get-DocxText "$($lims.Count - 8) more limitation(s) are listed in the appendix." -Style 'Small')) }
+    if ($lims.Count -gt 8) { [void]$sb.Append((Get-DocxText "$(Get-PluralText ($lims.Count - 8) 'more limitation') $(if (($lims.Count - 8) -eq 1) { 'is' } else { 'are' }) listed in the appendix." -Style 'Small')) }
+    return $sb.ToString()
+}
+
+# Dates that matter, for the Word report: the same rows as the Summary page (the next 180 days and the last 30), each with the Microsoft Learn page it comes from and the day it was checked.
+function Get-DocxDate {
+    param($M)
+    $rows = if ($null -ne $M.Dates) { @($M.Dates) } else { @(Get-ImportantDateRow -Started $M.Started) }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Dates that matter' 1))
+    [void]$sb.Append((Get-DocxText 'Dated changes that hit the environments we read: the next 180 days and the last 30. Microsoft dates come from Microsoft Learn and can move, so confirm a date on the linked page before you plan around it.' -Style 'Lead'))
+    $shown = @(@($rows | Where-Object { $_.State -eq 'Upcoming' } | Sort-Object Date) + @($rows | Where-Object { $_.State -eq 'Passed' } | Sort-Object Date -Descending))
+    $csv = if (@($script:BriefFiles) -contains 'important-dates.csv') { ' Every date, including the ones further away, is in important-dates.csv.' } else { '' }
+    if ($shown.Count -eq 0) {
+        $why = if ($null -eq $M.Started -and $rows.Count -eq 0) { 'The run date is not known, so no dated change is listed.' } else { 'No dated change affects the environments we read in the next 180 days.' }
+        [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Nothing to plan for.' -Text "$why$csv"))
+        return $sb.ToString()
+    }
+    $tableRows = @(foreach ($r in $shown) {
+            $when = [string]$r.When
+            $rel = if ($r.State -eq 'Passed') { "Passed $when" } else { $when.Substring(0, 1).ToUpperInvariant() + $when.Substring(1) }
+            $whenXml = Get-DocxCellLine -Width 1900 -Lines @(@{ Text = $r.Date.ToString('d MMM yyyy', $inv); Bold = $true }, @{ Text = $rel; Color = $oc.Muted })
+            $whatXml = Get-DocxCellLine -Width 5400 -Lines @(@{ Text = $r.Event; Bold = $true; Max = 240 }, @{ Text = $r.Hits; Color = $oc.Muted; Max = 240 }, @{ Text = $(if ($r.InYourTenant) { "In your tenant: $($r.InYourTenant)" } else { '' }); Max = 240 }, @{ Text = $r.Note; Color = $oc.Muted; Size = 15; Max = 240 })
+            if ([string]$r.Source -match '^https://learn\.microsoft\.com/') {
+                $srcXml = (Get-DocxPara -Runs (Get-DocxRun 'Microsoft Learn' -Size 17 -Link ([string]$r.Source)) -Style 'TableText' -Chars 15 -Points 8.5 -Width 2620) + (Get-DocxPara -Runs (Get-DocxRun "Checked $($r.Verified)" -Size 15 -Color $oc.Muted) -Style 'TableText' -Chars 20 -Points 8.5 -Width 2620)
+            }
+            else { $srcXml = Get-DocxCellLine -Width 2780 -Lines @(@{ Text = $(if ($r.Kind -eq 'Accepted risk') { 'Your exceptions file' } else { '' }); Color = $oc.Muted }) }
+            , @(@{ Xml = $whenXml }, @{ Xml = $whatXml }, @{ Xml = $srcXml })
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'When'; Width = 1900 }, @{ Title = 'What happens'; Width = 5400 }, @{ Title = 'Source'; Width = 2780 }) -Rows $tableRows -Caption 'Dates that matter' -Description 'Dated changes that affect the environments we read, with what each one hits and where the date comes from.'))
+    if ($csv) { [void]$sb.Append((Get-DocxText $csv.Trim() -Style 'Small')) }
+    return $sb.ToString()
+}
+
+# Decisions for you, for the Word report: every optional decision with where the tenant stands (the Summary page shows the first six). They are information and change no score.
+function Get-DocxDecision {
+    param($M)
+    $rows = if ($null -ne $M.Decisions) { @($M.Decisions) } else { @(Get-DecisionRow) }
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Decisions for you' 1))
+    [void]$sb.Append((Get-DocxText 'Optional choices that each customer makes. Microsoft documents them, none of them is a gap, and none changes the score or the fix lists.' -Style 'Lead'))
+    if ($rows.Count -eq 0) {
+        [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'None evaluated.' -Text 'No optional decision was evaluated in this run. The checks behind these decisions need reads that were skipped or refused; the appendix says which.'))
+        return $sb.ToString()
+    }
+    $by = @{ 'Adopted' = 0; 'Not adopted' = 0; 'To review' = 0; 'Not read' = 0 }
+    foreach ($r in $rows) { $by[[string]$r.State] = 1 + [int]$by[[string]$r.State] }
+    $csv = if (@($script:BriefFiles) -contains 'decisions.csv') { ' The same list is in decisions.csv.' } else { '' }
+    [void]$sb.Append((Get-DocxText "$($by['Adopted']) adopted, $($by['Not adopted']) not adopted, $($by['To review']) to review, $($by['Not read']) not read.$csv" -Style 'Small'))
+    $tone = @{ 'Adopted' = 'Pass'; 'Not adopted' = 'Info'; 'To review' = 'Manual'; 'Not read' = 'Unavailable' }
+    $tableRows = @(foreach ($r in $rows) {
+            , @(@{ Text = $r.Decision; Max = 170 }, (Get-DocxToneCell $tone[[string]$r.State] ([string]$r.State)), @{ Text = $r.Found; Color = $oc.Muted; Max = 170 }, @{ Xml = (Get-DocxCellLine -Width 1700 -Lines @(@{ Text = $r.Owner }, @{ Text = $r.Effort; Color = $oc.Muted })) }, @{ Text = $r.CheckId; Align = 'center' })
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Decision'; Width = 3300 }, @{ Title = 'Where we stand'; Width = 1300 }, @{ Title = 'What we read'; Width = 3000 }, @{ Title = 'Suggested owner'; Width = 1700 }, @{ Title = 'Check'; Width = 780; Align = 'center' }) -Rows $tableRows -Caption 'Decisions for you' -Description 'Optional decisions with where the tenant stands, the suggested owner and effort, and the check that reads each one.'))
+    return $sb.ToString()
+}
+
+# Terms and numbers, for the appendix of the Word report: the same dictionary and glossary as the HTML report.
+function Get-DocxTermsAndNumber {
+    $oc = $script:OfficeColor
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Terms and numbers' 2))
+    [void]$sb.Append((Get-DocxText 'What each number in the report counts, what it is out of and how its state word is decided, then the terms the report uses. N stands for a count from your tenant.' -Style 'Small'))
+    $numberRows = @(Get-KpiDictionaryRow | ForEach-Object {
+            , @(@{ Xml = (Get-DocxCellLine -Width 2300 -Lines @(@{ Text = $_.Number; Bold = $true; Max = 120 }, @{ Text = $_.Key; Color = $oc.Muted; Size = 15; Max = 120 })) }, @{ Text = $_.Counts; Max = 420 }, @{ Text = $_.Out; Max = 140 }, @{ Text = $_.Rule; Max = 180 })
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Number'; Width = 2300 }, @{ Title = 'What it counts'; Width = 4000 }, @{ Title = 'Out of'; Width = 1800 }, @{ Title = 'State rule'; Width = 1980 }) -Rows $numberRows -Caption 'Numbers' -Description 'Every number in the report with what it counts, what it is out of and how its state word is decided.'))
+    $termRows = @($Glossary | ForEach-Object { , @(@{ Text = $_.Term; Bold = $true; Max = 80 }, @{ Text = $_.Meaning; Max = 420 }) })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Term'; Width = 2300 }, @{ Title = 'Meaning'; Width = 7780 }) -Rows $termRows -Caption 'Terms' -Description 'The terms of the report in plain words.'))
     return $sb.ToString()
 }
 
@@ -13294,6 +14246,8 @@ function Get-ReportFileRow {
     [void]$rows.Add(@('findings.csv, findings.json', 'Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).'))
     [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
     [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
+    if (@($script:BriefFiles) -contains 'important-dates.csv') { [void]$rows.Add(@('important-dates.csv', 'The dated Microsoft changes that hit environments this review reads, with the count in this tenant, the Microsoft Learn page and the day each date was checked, and the expiry of each accepted risk.')) }
+    if (@($script:BriefFiles) -contains 'decisions.csv') { [void]$rows.Add(@('decisions.csv', 'The optional decisions the review evaluates (Managed Environments, sharing limits, the IP firewall, Copilot policies and more): where the tenant stands, the suggested owner and effort, and the finding behind each. Information only; it never changes the score.')) }
     if ($script:PolicyModel) { [void]$rows.Add(@('data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv, data-policy-effective-connectors.csv', 'The data behind the Data policies page: every data policy and advanced connector policy, the connectors and rules in them, where each is assigned, the policies that apply to each environment and the combined result for each policy set.')) }
     foreach ($r in @(Get-EstateFileRow)) { [void]$rows.Add($r) }
     if ($script:HandoffEnabled) {
@@ -13334,6 +14288,7 @@ function Get-DocxAppendix {
         , @(@{ Text = 'Risk ratings'; Bold = $true; Fill = $oc.Soft }, 'Agent and environment ratings add points for each signal that is present; the points are listed beside every row so the rating can be challenged.')
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = ''; Width = 1500 }, @{ Title = ''; Width = 8580 }) -Rows $score -NoHeader -NoBand -Caption 'Severity, confidence and scoring'))
+    [void]$sb.Append((Get-DocxTermsAndNumber))
     $capRecords = @($script:CoverageRecords | Where-Object { $_.Truncated })
     if ($capRecords.Count -gt 0) {
         [void]$sb.Append((Get-DocxHeading 'Scan coverage' 2))
@@ -13427,6 +14382,8 @@ function Write-DocxReport {
     Add-DocxPageBreak
     $plan = New-Object System.Collections.ArrayList
     [void]$plan.Add(@('Executive summary', { Get-DocxSummary $Model }))
+    [void]$plan.Add(@('Dates that matter', { Get-DocxDate $Model }))
+    [void]$plan.Add(@('Decisions for you', { Get-DocxDecision $Model }))
     if ($Model.Diff) { [void]$plan.Add(@('Since the last run', { Get-DocxChange $Model })) }
     if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$plan.Add(@('Tenant configuration drift', { Get-DocxDrift $Model })) }
     [void]$plan.Add(@('Start here', { Get-DocxStartHere $Model }))
@@ -13844,7 +14801,7 @@ function Add-PptxAgendaSlide {
     $oc = $script:OfficeColor
     $shapes = ''
     $perCol = [Math]::Max(1, [int][Math]::Ceiling($Items.Count / 2.0))
-    $pitch = if ($perCol -gt 8) { 0.58 } else { 0.66 }
+    $pitch = if ($perCol -gt 10) { 0.5 } elseif ($perCol -gt 8) { 0.58 } else { 0.66 }
     for ($i = 0; $i -lt $Items.Count; $i++) {
         $col = [Math]::Floor($i / $perCol)
         $row = $i % $perCol
@@ -13860,13 +14817,22 @@ function Add-PptxSummarySlide {
     param($M)
     $oc = $script:OfficeColor
     $o = $M.Overall
+    $verdict = Get-VerdictSentence $M
+    $trust = Get-RunTrustNote $o
+    $blocked = [bool]($trust -and $trust.Class -in @('NOT RELIABLE', 'FAILED'))
     $fix = if ($M.Exec) { $M.Exec.Fix } else { $null }
-    $level = if ($fix) { [string]$fix.Level } else { 'Unrated' }
-    $shapes = Get-PptxGauge -X 0.8 -Y 1.5 -Size 4.4 -Score $o.Score -Band $o.Band.Name -Tone $o.Band.Name
-    $under = (Get-PptxText 'Overall maturity' -Size 12 -Bold -Color $oc.Muted -Align 'ctr' -After 4) + (Get-PptxText (Get-OfficeHeadline $o) -Size 14 -Bold -Color $oc.Ink -Align 'ctr' -After 6 -Max 230)
-    foreach ($n in @(Get-OfficeScoreNote $o)) { $under += Get-PptxText "$($n.Label) $($n.Text)" -Size 11 -Color $oc.Muted -Align 'ctr' -Max 200 }
+    $level = if ($fix -and $verdict.Rated) { [string]$fix.Level } else { 'Unrated' }
+    $gaugeBand = if ($blocked) { $(if ($null -ne $o.Score) { "For reference only: $($o.Score)%" } else { 'Not rated' }) } else { $o.Band.Name }
+    $shapes = Get-PptxGauge -X 0.8 -Y 1.5 -Size 4.4 -Score $(if ($blocked) { $null } else { $o.Score }) -Band $gaugeBand -Tone $(if ($blocked) { 'Not rated' } else { $o.Band.Name })
+    $under = Get-PptxText 'Overall maturity' -Size 12 -Bold -Color $oc.Muted -Align 'ctr' -After 4
+    if (-not $blocked) {
+        $delta = Get-BriefDelta $M
+        $under += Get-PptxText $(if ($delta.Kind -eq 'delta') { "Change: $($delta.Text)" } else { $delta.Text }) -Size 12 -Bold -Color $oc.Ink -Align 'ctr' -After 6 -Max 120
+    }
+    foreach ($n in @(Get-OfficeScoreNote $o)) { $under += Get-PptxText "$($n.Label) $($n.Text)" -Size 11 -Color $oc.Muted -Align 'ctr' -Max 230 }
     foreach ($r in @($script:CoverageRecords | Where-Object { $_.Truncated } | Select-Object -First 2)) { $under += Get-PptxText "Coverage. $($r.Summary) $($r.WhatToDo)" -Size 11 -Color $oc.Ink -Align 'ctr' -Max 220 }
-    $shapes += Get-PptxShape -X 0.8 -Y 3.85 -W 4.4 -H 2.9 -Name 'Headline' -Paras $under -TextBox -Inset 0
+    $shapes += Get-PptxShape -X 0.8 -Y 3.85 -W 4.4 -H 2.9 -Name 'Maturity notes' -Paras $under -TextBox -Inset 0
+    $shapes += Get-PptxShape -X 5.9 -Y 1.45 -W 6.88 -H 1.0 -Name 'Verdict' -Descr $verdict.Text -Paras (Get-PptxText $verdict.Text -Size 20 -Bold -Color $oc.Ink -Max 170) -Anchor 'ctr' -TextBox -Inset 0
     $open = [int]$o.Counts.Fail + [int]$o.Counts.Warning
     $tiles = @(
         @{ V = $(if ($level -eq 'Unrated') { 'Not rated' } else { $level }); L = 'Overall risk level'; T = $level; S = 26 }
@@ -13876,19 +14842,88 @@ function Add-PptxSummarySlide {
     )
     for ($i = 0; $i -lt 4; $i++) {
         $x = 5.9 + ($i % 2) * 3.45
-        $y = 1.5 + [Math]::Floor($i / 2) * 1.6
-        $shapes += Get-PptxTile -X $x -Y $y -W 3.25 -H 1.4 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize $tiles[$i].S
+        $y = 2.6 + [Math]::Floor($i / 2) * 1.5
+        $shapes += Get-PptxTile -X $x -Y $y -W 3.25 -H 1.35 -Value $tiles[$i].V -Label $tiles[$i].L -Tone $tiles[$i].T -ValueSize $tiles[$i].S
     }
-    $meaning = if ($fix) { $RiskMeaning[$fix.Level] } else { '' }
-    $detail = (Get-PptxText $meaning -Size 13 -Color $oc.Ink -After 6 -Max 230)
-    if ($fix -and $fix.Level -ne 'Unrated') { $detail += Get-PptxText "$($fix.Urgent) urgent (Critical) and $($fix.High) high-risk (High) fix(es) among $($fix.Fixes) recommended; $($fix.Verify) more could not be verified." -Size 12 -Color $oc.Muted -Max 200 }
-    $shapes += Get-PptxShape -X 5.9 -Y 4.8 -W 6.7 -H 1.9 -Name 'Risk summary' -Paras $detail -TextBox -Inset 0
-    $scoreWord = if ($null -ne $o.Score) { "$($o.Score) percent, $($o.Band.Name)" } else { 'not rated' }
+    if ($fix -and $verdict.Rated) {
+        $verifyText = if ($fix.Verify -gt 0) { " $(Get-PluralText $fix.Verify 'more check') could not be verified." } else { '' }
+        $detail = (Get-PptxText $RiskMeaning[$fix.Level] -Size 13 -Color $oc.Ink -After 6 -Max 230) + (Get-PptxText "$(Get-PluralText $fix.Fixes 'fix' 'fixes') recommended: $($fix.Urgent) urgent (Critical) and $($fix.High) high risk (High).$verifyText" -Size 12 -Color $oc.Muted -Max 200)
+        $shapes += Get-PptxShape -X 5.9 -Y 5.65 -W 6.88 -H 1.25 -Name 'Risk summary' -Paras $detail -TextBox -Inset 0
+    }
+    $scoreWord = if ($null -ne $o.Score -and -not $blocked) { "$($o.Score) percent, $($o.Band.Name)" } else { 'not rated' }
     Add-PptxSlide -Title 'Executive summary' -Shapes $shapes -Notes @(
-        "So the headline: the overall maturity score is $scoreWord, and the overall risk level is $(if ($level -eq 'Unrated') { 'not rated' } else { $level }).",
-        "That comes from $($o.Scored) automated checks scored the same way every time: pass is 2 points, warning is 1, fail is 0.",
-        "There are $($o.CriticalFail) critical and $($o.HighFail) high gaps open right now. Those are the ones to talk about first.",
-        'The score cannot go above Developing while a critical gap is open, so it is not something we can argue our way around.'
+        "The one-line answer: $($verdict.Text)",
+        "The overall maturity score is $scoreWord. That comes from $($o.Scored) automated checks scored the same way every time: pass is 2 points, warning is 1, fail is 0.",
+        "Open right now: $($o.CriticalFail) critical and $($o.HighFail) high-severity gaps. Those are the ones to talk about first.",
+        $(if ($trust) { "One caution before we go on: $($trust.Label) $($trust.Text)" } else { 'The score cannot go above Developing while a critical gap is open, so it is not something we can argue our way around.' })
+    )
+}
+
+# Dates that matter, for the deck: the next dated changes (and any from the last 30 days) with what each one means for this tenant and the Microsoft Learn page it comes from.
+function Add-PptxDatesSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $rows = if ($null -ne $M.Dates) { @($M.Dates) } else { @(Get-ImportantDateRow -Started $M.Started) }
+    $shown = @(@($rows | Where-Object { $_.State -eq 'Upcoming' } | Sort-Object Date) + @($rows | Where-Object { $_.State -eq 'Passed' } | Sort-Object Date -Descending))
+    $shapes = ''
+    $first = $null
+    if ($shown.Count -eq 0) {
+        $why = if ($null -eq $M.Started -and $rows.Count -eq 0) { 'The run date is not known, so no dated change is listed.' } else { 'No dated change affects the environments we read in the next 180 days.' }
+        $shapes += Get-PptxShape -X 0.55 -Y 1.5 -W 12.23 -H 1.6 -Name 'No dated change' -Paras ((Get-PptxText $why -Size 22 -Bold -Color $oc.Ink -After 8) + (Get-PptxText 'Microsoft dates come from Microsoft Learn and can move. The dates that are further away are in important-dates.csv.' -Size 13 -Color $oc.Muted)) -TextBox -Inset 0
+    }
+    else { $first = $shown[0] }
+    $i = 0
+    foreach ($r in @($shown | Select-Object -First 5)) {
+        $y = 1.4 + $i * 1.03
+        $when = [string]$r.When
+        $rel = if ($r.State -eq 'Passed') { "Passed $when" } else { $when.Substring(0, 1).ToUpperInvariant() + $when.Substring(1) }
+        $mine = if ($r.InYourTenant) { "In your tenant: $($r.InYourTenant)" } else { [string]$r.Hits }
+        $shapes += Get-PptxShape -X 0.55 -Y $y -W 12.23 -H 0.93 -Name 'Date card' -Fill $oc.Band -Line $oc.Line
+        $shapes += Get-PptxShape -X 0.75 -Y ($y + 0.07) -W 2.4 -H 0.79 -Name 'Date' -Paras ((Get-PptxText $r.Date.ToString('d MMM yyyy', $inv) -Size 16 -Bold -Color $(if ($r.State -eq 'Passed') { $oc.Muted } else { $oc.Ink }) -After 2) + (Get-PptxText $rel -Size 11 -Color $oc.Muted)) -Anchor 'ctr' -TextBox -Inset 0
+        $shapes += Get-PptxShape -X 3.3 -Y ($y + 0.07) -W 6.9 -H 0.79 -Name 'What happens' -Paras ((Get-PptxText $r.Event -Size 13 -Bold -Color $oc.Ink -Max 130 -After 2) + (Get-PptxText $mine -Size 11 -Color $oc.Muted -Max 140)) -Anchor 'ctr' -TextBox -Inset 0
+        $src = ''
+        if ([string]$r.Source -match '^https://learn\.microsoft\.com/') { $src = (Get-PptxPara -Runs (Get-PptxRun 'Microsoft Learn' -Size 12 -Link ([string]$r.Source)) -Size 12 -After 2) + (Get-PptxText "Checked $($r.Verified)" -Size 11 -Color $oc.Muted) }
+        elseif ($r.Kind -eq 'Accepted risk') { $src = Get-PptxText 'Your exceptions file' -Size 11 -Color $oc.Muted }
+        if ($src) { $shapes += Get-PptxShape -X 10.4 -Y ($y + 0.07) -W 2.25 -H 0.79 -Name 'Source' -Paras $src -Anchor 'ctr' -TextBox -Inset 0 }
+        $i++
+    }
+    $foot = 'Microsoft dates come from Microsoft Learn and can move: confirm a date on the linked page before you plan around it.'
+    if ($shown.Count -gt 5) { $foot = "$(Get-PluralText ($shown.Count - 5) 'more date') in important-dates.csv. $foot" }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.56 -W 12.23 -H 0.3 -Name 'Dates note' -Paras (Get-PptxText $foot -Size 11 -Color $oc.Muted -Max 190) -Anchor 'ctr' -TextBox -Inset 0
+    $nextLine = if ($first) { "The nearest one is $($first.Date.ToString('d MMMM yyyy', $inv)): $($first.Event)$(if ($first.InYourTenant) { " In your tenant: $($first.InYourTenant)" })" } else { 'Nothing dated is coming up for the environments we read.' }
+    Add-PptxSlide -Title 'Dates that matter' -Shapes $shapes -Notes @(
+        'These are dated changes from Microsoft that hit the kinds of environments we found, plus anything that took effect in the last 30 days.',
+        $nextLine,
+        'Microsoft dates come from Microsoft Learn and can move, so check the linked page before you plan around one. Every date, including the later ones, is in important-dates.csv.'
+    )
+}
+
+# Decisions for you, for the deck: the first eight optional decisions with where the tenant stands. They are information and change no score.
+function Add-PptxDecisionsSlide {
+    param($M)
+    $oc = $script:OfficeColor
+    $rows = if ($null -ne $M.Decisions) { @($M.Decisions) } else { @(Get-DecisionRow) }
+    $shapes = ''
+    $by = @{ 'Adopted' = 0; 'Not adopted' = 0; 'To review' = 0; 'Not read' = 0 }
+    foreach ($r in $rows) { $by[[string]$r.State] = 1 + [int]$by[[string]$r.State] }
+    if ($rows.Count -eq 0) {
+        $shapes += Get-PptxShape -X 0.55 -Y 1.5 -W 12.23 -H 1.6 -Name 'No decisions' -Paras ((Get-PptxText 'No optional decision was evaluated in this run.' -Size 22 -Bold -Color $oc.Ink -After 8) + (Get-PptxText 'The checks behind these decisions need reads that were skipped or refused. The appendix says which.' -Size 13 -Color $oc.Muted)) -TextBox -Inset 0
+    }
+    else {
+        $tone = @{ 'Adopted' = 'Pass'; 'Not adopted' = 'Info'; 'To review' = 'Manual'; 'Not read' = 'Unavailable' }
+        $tableRows = @(foreach ($r in @($rows | Select-Object -First 8)) {
+                $t = $script:OfficeTone[$tone[[string]$r.State]]
+                , @([string]$r.Decision, @{ Text = [string]$r.State; Fill = $t.Fill; Color = $t.Text; Bold = $true }, [string]$r.Found, [string]$r.Owner)
+            })
+        $shapes += Get-PptxTable -X 0.55 -Y 1.4 -Widths @(4.6, 1.6, 4.1, 1.93) -Headers @('Decision', 'Where we stand', 'What we read', 'Suggested owner') -Rows $tableRows -RowHeight 0.56 -Size 11 -Name 'Decisions for you' -Descr 'Optional decisions with where the tenant stands, what was read and the suggested owner.' -CellLines @(2, 1, 2, 2)
+        $more = if ($rows.Count -gt 8) { " $(Get-PluralText ($rows.Count - 8) 'more decision') $(if (($rows.Count - 8) -eq 1) { 'is' } else { 'are' }) in decisions.csv." } else { '' }
+        $shapes += Get-PptxShape -X 0.55 -Y 6.4 -W 12.23 -H 0.5 -Name 'Decisions note' -Paras (Get-PptxText "$($by['Adopted']) adopted, $($by['Not adopted']) not adopted, $($by['To review']) to review, $($by['Not read']) not read.$more None of them is a gap, and none changes the score." -Size 11 -Color $oc.Muted -Max 220) -Anchor 'ctr' -TextBox -Inset 0
+    }
+    Add-PptxSlide -Title 'Decisions for you' -Shapes $shapes -Notes @(
+        'These are the optional choices every customer makes: things like Managed Environments, the IP firewall and the Copilot settings. Microsoft documents them, and none of them is a gap.',
+        "Where the tenant stands today: $($by['Adopted']) adopted, $($by['Not adopted']) not adopted, $($by['To review']) to review and $($by['Not read']) we could not read.",
+        'They never change the score or the fix lists. They are here so you can decide on purpose instead of by default.'
     )
 }
 
@@ -14492,7 +15527,7 @@ function Write-PptxReport {
     Initialize-PptxSlide
     $usage = @($script:Usage.Keys).Count -gt 0
     $agenda = New-Object System.Collections.ArrayList
-    foreach ($a in @('Executive summary', 'What to fix first', 'Suggested 30/60/90-day roadmap', 'Start here: the highest-value checks', 'Scorecard by assessment area')) { [void]$agenda.Add($a) }
+    foreach ($a in @('Executive summary', 'Dates that matter', 'Decisions for you', 'What to fix first', 'Suggested 30/60/90-day roadmap', 'Start here: the highest-value checks', 'Scorecard by assessment area')) { [void]$agenda.Add($a) }
     if ($Model.Diff) { [void]$agenda.Add('Since the last run') }
     if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$agenda.Add('Tenant configuration drift') }
     if ($script:ExceptionsLoaded) { [void]$agenda.Add('Accepted risks') }
@@ -14508,6 +15543,8 @@ function Write-PptxReport {
     [void]$plan.Add(@('title', { Add-PptxTitleSlide $Model }))
     [void]$plan.Add(@('agenda', { Add-PptxAgendaSlide -Items @($agenda) }))
     [void]$plan.Add(@('executive summary', { Add-PptxSummarySlide $Model }))
+    [void]$plan.Add(@('dates that matter', { Add-PptxDatesSlide $Model }))
+    [void]$plan.Add(@('decisions for you', { Add-PptxDecisionsSlide $Model }))
     [void]$plan.Add(@('findings at a glance', { Add-PptxGlanceSlide $Model }))
     [void]$plan.Add(@('what to fix first', { Add-PptxFixSlide $Model }))
     [void]$plan.Add(@('roadmap', { Add-PptxRoadmapSlide $Model }))
