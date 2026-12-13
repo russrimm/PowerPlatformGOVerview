@@ -11098,6 +11098,9 @@ $DriftTables = @(
     @{ Label = 'Solution checker setting'; Id = '7.6'; Title = '^Solution checker enforcement'; Key = @('Environment') }
 )
 
+# A long table of the drift report prints its first rows only (the screen has Show all for the rest); the rows after this many are left out of the printed page and a line under the table says so.
+$DriftPrintRows = 15
+
 # The columns of environment-profile.csv and agent-risk-register.csv. The exports and the in-memory copy of this run (used for drift) both use these lists, so they always match.
 $EnvProfileColumns = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'Apps', 'Flows', 'Agents', 'Sites', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'RiskScore', 'Rating', 'Flags', 'EnvironmentId', 'Creator', 'Created', 'LastModified', 'Description', 'ReleaseChannel', 'KeyManagement', 'EarliestBackup', 'SecurityGroupName', 'CreditsAllocated')
 $AgentRiskColumns = @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'RiskScore', 'Rating', 'Signals', 'Credits30d', 'OwnerId', 'AgentId', 'EnvironmentId', 'CreatedIn', 'Harness', 'Orchestration', 'Model', 'EntraAgentIdentity', 'Creator', 'Editors', 'Viewers', 'ToolOperations', 'Connectors')
@@ -11765,11 +11768,11 @@ html:not(.js) nav.top{position:static}
 nav.top a.gl{padding:var(--s-2) var(--s-1) 6px;border-bottom:2px solid transparent;font-size:var(--t-xs);font-weight:650;letter-spacing:.08em;text-transform:uppercase;text-decoration:none;color:var(--muted);white-space:nowrap}
 nav.top a.gl:hover,.navgroup.on>a.gl{color:var(--ink)}
 .navgroup.on>a.gl{border-bottom-color:var(--brand)}
-.navpages{display:flex;flex-wrap:wrap;gap:2px var(--s-1)}
+.navpages{display:flex;flex-wrap:wrap;gap:var(--s-1)}
 .navpages a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
 .navpages a:hover{background:var(--soft);color:var(--ink)}
 .navpages a.on{background:var(--soft);color:var(--brand)}
-nav.top .links{display:flex;flex-wrap:wrap;gap:2px var(--s-1);padding:var(--s-2) 0}
+nav.top .links{display:flex;flex-wrap:wrap;gap:var(--s-1);padding:var(--s-2) 0}
 nav.top .links a{padding:5px var(--s-3);border-radius:var(--r-ctl);font-size:var(--t-sm);font-weight:600;text-decoration:none;color:var(--muted);white-space:nowrap}
 nav.top .links a:hover{background:var(--soft);color:var(--ink)}
 nav.top .links a.on{background:var(--soft);color:var(--brand)}
@@ -12111,12 +12114,12 @@ table.data th:focus-visible{outline-offset:-3px}
 .tablewrap{position:relative;scroll-padding:var(--s-2)}
 nav.top .tools[hidden]{display:none}
 .printid{display:none}
-.ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:2px var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
+.ghost{display:inline-flex;align-items:center;min-height:1.75rem;padding:var(--s-1) var(--s-2);border:1px solid transparent;border-radius:var(--r-ctl);background:none;color:var(--brand);font:600 var(--t-xs)/1.4 var(--font-ui);text-decoration:none;white-space:nowrap;cursor:pointer}
 .ghost:hover{background:var(--soft);border-color:var(--line)}
 .acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
 .fixlist .acts{margin-top:var(--s-2)}
 .ticketbox{display:block;width:100%;margin:var(--s-2) 0;padding:var(--s-2) var(--s-3);border:1px solid var(--na-line);border-radius:var(--r-ctl);background:var(--card);color:var(--ink);font:var(--t-xs)/1.45 var(--font-mono)}
-.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:6px;font-weight:700}
+.chipbtn[aria-pressed=true]:before{content:"\2713";margin-right:var(--s-2);font-weight:700}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before{transition:none!important}.finding.flash{animation:none;box-shadow:0 0 0 3px var(--c-warn)}}
 @media (prefers-contrast:more){
 :root{--line:#6f7d8f;--muted:#27384a;--na-line:#566376;--fail-line:#b42318;--warn-line:#8f4300;--pass-line:#05683f}
@@ -14290,16 +14293,19 @@ function Get-HtmlBriefDoor {
 }
 
 # "Dates that matter": the dated changes in the next 180 days and in the last 30, each with what it hits, how many of your own environments it hits and the Microsoft Learn page it comes from.
-# -Max keeps the first dates only (the executive overview shows a strip and links to the rest); -NoHeading leaves the h3 out, for a page that writes its own heading.
+# -Max keeps the first dates only (the executive overview shows a strip and links to the rest); -NoHeading leaves the h3 out, for a page that writes its own heading. -PrintMax marks the dates after
+# the first N as left out of the printed page (class pxrow) and adds the line that says so, which only the printed page shows (class prnote).
 function Get-HtmlBriefDate {
-    param($M, [int]$Max = 0, [switch]$NoHeading)
+    param($M, [int]$Max = 0, [switch]$NoHeading, [int]$PrintMax = 0)
     $rows = if ($null -ne $M.Dates) { @($M.Dates) } else { @(Get-ImportantDateRow -Started $M.Started) }
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $items = ''
     # What is coming first, soonest first; what already took effect in the last 30 days after it.
     $shown = @(@($rows | Where-Object { $_.State -eq 'Upcoming' } | Sort-Object Date) + @($rows | Where-Object { $_.State -eq 'Passed' } | Sort-Object Date -Descending))
+    $total = $shown.Count
     $more = 0
     if ($Max -gt 0 -and $shown.Count -gt $Max) { $more = $shown.Count - $Max; $shown = @($shown | Select-Object -First $Max) }
+    $n = 0
     foreach ($r in $shown) {
         $when = [string]$r.When
         $rel = if ($r.State -eq 'Passed') { "Passed $when" } else { $when.Substring(0, 1).ToUpperInvariant() + $when.Substring(1) }
@@ -14308,13 +14314,16 @@ function Get-HtmlBriefDate {
         elseif ($r.Kind -eq 'Accepted risk') { $src = 'Your exceptions file' }
         $mine = if ($r.InYourTenant) { " <b>In your tenant:</b> $(Format-Html $r.InYourTenant)" } else { '' }
         $note = if ($r.Note) { "<p class='small'>$(Format-Html $r.Note)</p>" } else { '' }
-        $items += "<li class='$(if ($r.State -eq 'Passed') { 'passed' } else { 'upcoming' })'><div class='dwhen'><b>$(Format-Html $r.Date.ToString('d MMM yyyy', $inv))</b><span>$(Format-Html $rel)</span></div><div class='dwhat'><p>$(Format-Html $r.Event)</p><p class='small'><span class='dhits'>$(Format-Html $r.Hits)</span>$mine</p>$note</div><div class='dsrc'>$src</div></li>"
+        $left = if ($PrintMax -gt 0 -and $n -ge $PrintMax) { ' pxrow' } else { '' }
+        $n++
+        $items += "<li class='$(if ($r.State -eq 'Passed') { 'passed' } else { 'upcoming' })$left'><div class='dwhen'><b>$(Format-Html $r.Date.ToString('d MMM yyyy', $inv))</b><span>$(Format-Html $rel)</span></div><div class='dwhat'><p>$(Format-Html $r.Event)</p><p class='small'><span class='dhits'>$(Format-Html $r.Hits)</span>$mine</p>$note</div><div class='dsrc'>$src</div></li>"
     }
     $csv = if (@($script:BriefFiles) -contains 'important-dates.csv') { ' Every date, including later ones, is in important-dates.csv.' } else { '' }
     $title = if ($NoHeading) { '' } else { "<h3 id='brief-dates'>Dates that matter</h3>" }
     $head = "$title<p class='small bnote intro'>Dated changes that hit the environments we read: the next 180 days and the last 30. Microsoft dates come from Microsoft Learn and can move, so confirm a date on the linked page before you plan around it.$csv</p>"
     if ($items) {
         $tail = if ($more -gt 0) { "<p class='small bnote'>$(Get-PluralText $more 'more date') $(if ($more -eq 1) { 'is' } else { 'are' }) in the <a href='report.html#brief-dates'>Summary of the full report</a>.</p>" } else { '' }
+        if ($PrintMax -gt 0 -and $total -gt $PrintMax) { $tail += "<p class='small prnote'>Showing $PrintMax of $total dates; the full list is in report.html.</p>" }
         return $head + "<ol class='dates'>$items</ol>" + $tail
     }
     if ($null -eq $M.Started -and $rows.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'The run date is not known, so no dated change is listed.') }
@@ -14322,9 +14331,10 @@ function Get-HtmlBriefDate {
 }
 
 # "Decisions for you": the optional choices the review already evaluates, with where the tenant stands. The first six show; the register discloses the rest. They are information and change no score.
-# -Max shows a short list of the decisions that still ask something (not adopted, to review, not read) instead of the register, with a link to the rest; -NoHeading leaves the h3 out.
+# -Max shows a short list of the decisions that still ask something (not adopted, to review, not read) instead of the register, with a link to the rest; -NoHeading leaves the h3 out. -PrintMax marks
+# the decisions after the first N as left out of the printed page (class pxrow) and adds the line that says so, which only the printed page shows (class prnote).
 function Get-HtmlBriefDecision {
-    param($M, [int]$Max = 0, [switch]$NoHeading)
+    param($M, [int]$Max = 0, [switch]$NoHeading, [int]$PrintMax = 0)
     $rows = if ($null -ne $M.Decisions) { @($M.Decisions) } else { @(Get-DecisionRow) }
     $head = if ($NoHeading) { '' } else { "<h3 id='brief-decisions'>Decisions for you</h3>" }
     if ($rows.Count -eq 0) { return $head + (Get-HtmlEmpty -Reason 'No optional decision was evaluated in this run.' -Next 'The checks behind these decisions need reads that were skipped or refused; What we could not see says which.') }
@@ -14340,9 +14350,11 @@ function Get-HtmlBriefDecision {
     if ($Max -gt 0) {
         $open = @($rows | Where-Object { [string]$_.State -ne 'Adopted' })
         if ($open.Count -eq 0) { return $head + $intro + (Get-HtmlEmpty -Reason 'Every decision we could read is adopted.') }
-        $list = ((@($open | Select-Object -First $Max | ForEach-Object { "<li>$($word[[string]$_.State])<span class='dc-what'>$(Format-Html $_.Decision)</span><span class='dc-who'>$(Format-Html $_.Owner)</span></li>" })) -join '')
+        $n = 0
+        $list = ((@($open | Select-Object -First $Max | ForEach-Object { $px = if ($PrintMax -gt 0 -and $n -ge $PrintMax) { " class='pxrow'" } else { '' }; $n++; "<li$px>$($word[[string]$_.State])<span class='dc-what'>$(Format-Html $_.Decision)</span><span class='dc-who'>$(Format-Html $_.Owner)</span></li>" })) -join '')
         $left = $open.Count - [math]::Min($Max, $open.Count)
         $tail = if ($left -gt 0) { "<p class='small bnote'>$(Get-PluralText $left 'more decision') $(if ($left -eq 1) { 'is' } else { 'are' }) in the <a href='report.html#brief-decisions'>Summary of the full report</a>.</p>" } else { '' }
+        if ($PrintMax -gt 0 -and $open.Count -gt $PrintMax) { $tail += "<p class='small prnote'>Showing $PrintMax of $($open.Count) open decisions; the full list is in report.html.</p>" }
         return $head + $intro + "<ul class='dec-strip'>$list</ul>" + $tail
     }
     $view = @($rows | ForEach-Object {
@@ -16000,7 +16012,7 @@ function Get-HtmlAppendix {
 # Two standalone pages that share the report's look and are written next to report.html: executive-overview.html (every run) and drift-report.html
 # (when earlier runs of the tenant were found). Both link back to report.html and to each other.
 function Get-InsightCss {
-    return @'
+    return (@'
 .dochead{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:var(--s-3) var(--s-6);margin:0 0 var(--s-6);padding-bottom:var(--s-4);border-bottom:1px solid var(--line)}
 .dh-id,.pr-only{display:none}
 .dh-title{margin:0;font-family:var(--font-display);font-size:var(--t-lg);font-weight:700;line-height:1.2;overflow-wrap:anywhere}
@@ -16016,6 +16028,7 @@ body.exec section.panel+section.panel,body.drift section.panel+section.panel{pad
 .xpair{display:grid;grid-template-columns:minmax(0,1fr)}
 .xtop>section.panel,.xpair>section.panel,.xcol>section.panel{padding-top:var(--s-6);border-top:1px solid var(--line)}
 .sevwhen{display:block;margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted)}
+.prnote{display:none}
 @media (min-width:1101px){
 .xpair{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-7)}
 .xpair>:only-child{grid-column:1/-1}
@@ -16051,6 +16064,7 @@ details.sub{margin:var(--s-3) 0}details.sub>summary{cursor:pointer;font-weight:6
 @page{margin:11mm 12mm}
 @media print{
 body.exec,body.drift{--t-xs:8.5pt;--t-sm:9pt;--t-base:9.5pt;--t-md:11pt;--t-lg:12pt;--t-xl:15pt;--t-2xl:17pt;--s-1:2px;--s-2:4px;--s-3:6px;--s-4:8px;--s-5:10px;--s-6:12px;--s-7:16px;--s-8:20px;background:#fff;color:#000;font-size:var(--t-base);line-height:1.3}
+body.exec.fx-few{--t-xs:8pt;--t-sm:8.5pt;--t-base:9pt;--t-md:10.5pt;--t-lg:11.5pt;--t-xl:14pt;line-height:1.22}
 body.exec nav.top,body.exec .skip,body.exec .docmap,body.exec .jsonly,body.exec button,body.exec .lead,body.exec dialog,
 body.drift nav.top,body.drift .skip,body.drift .docmap,body.drift .jsonly,body.drift button,body.drift dialog{display:none!important}
 body.exec .hero,body.drift .hero{display:block!important;margin:0 0 var(--s-3);padding:0;background:none!important;color:#000}
@@ -16061,7 +16075,8 @@ body.exec .pr-only,body.drift .pr-only{display:inline}
 body.exec .dh-id,body.drift .dh-id{display:block}
 body.exec main.wrap,body.drift main.wrap{max-width:none;padding:0}
 body.exec footer.page,body.drift footer.page{width:auto;max-width:none;margin:var(--s-2) 0 0;padding:var(--s-2) 0 0;font-size:var(--t-xs)}
-body.exec .aboutcard{display:none}
+body.exec footer.page{display:none}
+body.exec .aboutcard,body.drift .aboutcard{display:none}
 body.exec .dochead,body.drift .dochead{margin:0 0 var(--s-3);padding-bottom:var(--s-2);border-bottom:1px solid #000}
 body.exec .dh-title,body.drift .dh-title{font-size:var(--t-xl)}
 body.exec .dh-meta,body.drift .dh-meta{font-size:var(--t-xs);color:#000}
@@ -16084,12 +16099,12 @@ body.exec #overview .lgrow dt{font-size:var(--t-xs);font-weight:650}
 body.exec #overview .lgrow .v{text-align:left;font-size:var(--t-xl)}
 body.exec #overview .lgrow .basis{font-size:0;line-height:0}body.exec #overview .lgrow .basis .dl{font-size:var(--t-xs);line-height:1.3}
 body.exec #overview .ledger{margin:0}
-body.exec .xrest{column-count:2;column-gap:var(--s-4)}
-body.exec .xpair,body.exec .xcol{display:contents}
 body.exec .xtop>section.panel{margin-bottom:var(--s-3);padding-top:var(--s-2)}
+body.exec .xrest{column-count:2;column-gap:var(--s-5)}
+body.exec:not(.fx-few) .xrest{break-before:page}
+body.exec .xpair,body.exec .xcol{display:contents}
 body.exec .xrest section.panel{margin-bottom:var(--s-3);padding-top:var(--s-2);break-inside:avoid}
-body.exec #areas{column-span:all}
-body.exec #top .fixlist{display:block;column-count:2;column-gap:var(--s-4)}
+body.exec #top .fixlist{display:block;column-count:2;column-gap:var(--s-5)}
 body.exec #plan .lg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-4)}
 body.exec #plan .lgrow{display:block;border-bottom:0;padding:var(--s-1) 0}body.exec #plan .lgrow .v{text-align:left}body.exec #plan .lgrow .basis{display:none}
 body.exec #plan .ledger{margin:0}
@@ -16097,26 +16112,33 @@ body.exec #owners .lg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))
 body.exec #owners .lgrow{display:block;border-bottom:0;padding:var(--s-1) 0}body.exec #owners .lgrow .v{text-align:left}body.exec #owners .lgrow dt{font-size:var(--t-xs)}
 body.exec #owners .ledger,body.exec #owners .lg-title{margin:0}body.exec #owners .lg-title{display:none}
 body.exec #fixes .tablewrap{display:none}
-body.exec .sevwhen,body.exec .dsrc,body.exec .xrest p.bnote,body.exec .dhits,body.exec .vform{display:none}
+body.exec .sevwhen,body.exec .sevnote,body.exec .dsrc,body.exec .xrest p.bnote,body.exec .dhits,body.exec .vform{display:none}
+body.exec .pxrow{display:none!important}
+body.exec .prnote,body.drift .prnote{display:block;margin:var(--s-1) 0 0;font-size:var(--t-xs);line-height:1.25;color:#000}
 body.exec .legend{display:flex;flex-wrap:wrap;column-gap:var(--s-4)}
 body.exec .legend li{margin:0}
-body.exec .dates li{grid-template-columns:minmax(0,1fr);padding:var(--s-2) 0}
-body.exec .dates .dwhen b{font-size:var(--t-base)}
+body.exec .dates li{grid-template-columns:4.6rem minmax(0,1fr);gap:var(--s-3);padding:var(--s-2) 0}
+body.exec .dates .dwhen b{font-size:var(--t-sm)}body.exec .dates .dwhen span{font-size:var(--t-xs)}
+body.exec .dates .dwhat p{margin:0}body.exec .dates .dwhat .small{font-size:var(--t-xs)}
 body.exec .dec-strip li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);padding:var(--s-2) 0}
 body.exec .dec-strip li>.stx{grid-column:1;grid-row:1}
 body.exec .dec-strip .dc-who{grid-column:2;grid-row:1;text-align:right}
 body.exec .dec-strip .dc-what{grid-column:1/-1;grid-row:2}
-body.exec .fixlist li{padding:var(--s-2) 0;break-inside:avoid;grid-template-columns:1.5rem minmax(0,1fr)}
+body.exec .fixlist li{padding:var(--s-2) 0;break-inside:avoid;grid-template-columns:1.25rem minmax(0,1fr);gap:var(--s-2)}
+body.exec .fixlist .t{display:block;font-size:var(--t-sm);line-height:1.25}body.exec .fixlist .t>*{margin-right:var(--s-2)}
 body.exec .fixlist .t .stx{min-width:0}
-body.exec .fixlist .n{width:1.5rem;height:1.5rem}
+body.exec .fixlist .n{width:1.25rem;height:1.25rem}
 body.exec .fixlist .v,body.exec .fixlist .a,body.exec .fixlist .w,body.exec .fixlist .rt{max-width:none;margin-top:var(--s-1)}
+body.exec .fixlist .a,body.exec .fixlist .rt{font-size:var(--t-xs);line-height:1.25}
+body.exec .fixlist .rt b:first-child{font-size:0}body.exec .fixlist .rt b:first-child:before{content:"Owner:";font-size:var(--t-xs)}
 body.exec .fixlist .w,body.exec .fixlist .v{display:none}
-body.exec #scope li:not(.keep),body.exec #scope .small,body.exec #scope>h2,body.exec #overview>h2,body.exec #areas>p.small,body.exec #plan>p.small{display:none}
+body.exec #scope li:not(.keep),body.exec #scope .small,body.exec #scope>h2,body.exec #overview>h2,body.exec #plan>p.small{display:none}
 body.exec #scope ul.notes{padding-left:0;list-style:none}
-body.exec.fx-few #owners .ledger,body.exec.fx-few .dates li:nth-child(n+2),body.exec.fx-few .dec-strip li:nth-child(n+4),body.exec.fx-few #areas,body.exec.fx-few #trend,body.exec.fx-few #plan{display:none}
+body.exec.fx-few #scope{margin:var(--s-2) 0 0;padding-top:var(--s-1)}body.exec.fx-few #scope ul.notes,body.exec.fx-few #scope li.keep{margin:0}
+body.exec.fx-few #owners .ledger,body.exec.fx-few #areas,body.exec.fx-few #trend,body.exec.fx-few #plan{display:none}
 body.exec #owners .lgrow .basis{display:none}
 body.exec #trend table.data tbody tr:nth-child(n+7){display:none}
-body.exec #trend table.data{table-layout:fixed;width:100%}body.exec #trend table.data th,body.exec #trend table.data td{padding:var(--s-1) var(--s-1);min-width:0}
+body.exec #trend table.data{width:100%}body.exec #trend table.data th,body.exec #trend table.data td{padding:var(--s-1) var(--s-1);min-width:0}
 body.exec #areas table.data td:nth-child(n+2){white-space:nowrap}
 body.exec #owners table.data th,body.exec #owners table.data td{padding:var(--s-1) var(--s-1);min-width:0}body.exec #owners table.data th{white-space:nowrap}
 body.exec #owners table.data th:nth-child(4),body.exec #owners table.data td:nth-child(4){display:none}
@@ -16128,10 +16150,17 @@ body.exec .tablewrap,body.drift .tablewrap{overflow:visible;margin-top:var(--s-2
 body.exec .stack.big{height:.6rem}
 body.drift .lgrow{grid-template-columns:minmax(0,1.3fr) 5rem minmax(0,2.4fr) 4.5rem}
 body.drift .twocol{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4)}
+body.drift svg.chart{max-height:7.5rem}
 body.drift details.sub>summary{color:#000}
 body.drift section.panel{break-inside:auto}
+body.drift section.panel>.lead{display:none}body.drift #glance>.lead{display:block}
+body.drift table.data tr.xrow{display:none}
+body.drift table.data[data-limit] tbody tr:nth-child(n+<<rows>>){display:none}
+body.drift td.wide{min-width:4.5rem}
+body.drift #trend .tablewrap{break-inside:avoid}
+body.drift .tablewrap:not(:has(tbody tr:nth-child(n+9))){break-inside:avoid}
 body.drift table.data tr,body.exec table.data tr,body.exec .dates li,body.exec .dec-strip li{break-inside:avoid}}
-'@
+'@).Replace('<<rows>>', [string]($DriftPrintRows + 1))
 }
 
 # Change text with an arrow, colored by whether the change is an improvement ($Good is 'up', 'down' or '' when the direction has no meaning).
@@ -16306,6 +16335,15 @@ function Get-HtmlDocHead {
     return "<header class='dochead'><div class='dh-id'><p class='dh-title'>$(Format-Html $Title)$who</p><p class='dh-meta'>Run on $($M.Started.ToString('d MMMM yyyy', $inv)) at $($M.Started.ToString('HH:mm', $inv)) &middot; read-only snapshot$print</p></div>$(Get-HtmlDocMap $M $Current)</header>"
 }
 
+# The line under a table of the drift report that says how much of it the printed page shows (the same "Showing N of M" as the registers); only the printed page shows it (class prnote). A table
+# prints its first rows only: its own Limit or $DriftPrintRows, whichever is smaller. It says nothing when every row prints.
+function Get-HtmlPrintNote {
+    param([int]$Total, [int]$Limit, [string]$Noun, [string]$Where)
+    $shown = [math]::Min($Limit, $DriftPrintRows)
+    if ($Total -le $shown) { return '' }
+    return "<p class='small prnote'>Showing the first $shown of $Total $(Format-Html $Noun); $(Format-Html $Where)</p>"
+}
+
 # ---- executive overview
 function Get-HtmlExecutive {
     param($M)
@@ -16313,6 +16351,8 @@ function Get-HtmlExecutive {
     $f = $x.Fix
     $o = $M.Overall
     $drift = $M.Drift
+    # Six urgent or high-risk fixes or fewer: the printed page is one sheet and leaves out the blocks that only add detail (fx-few); with more, it is two sheets and shows the first ten fixes.
+    $few = (@($x.Top).Count -le 6)
     $prev = $null
     if ($drift -and $drift.Used -gt 0) { $prev = $drift.Previous }
     $sentence = Get-VerdictSentence $M
@@ -16344,7 +16384,7 @@ function Get-HtmlExecutive {
 
     $seg = { param($n, $cls, $label) if ([int]$n -gt 0) { "<i class='$cls' style='flex:$([int]$n)' title='$($label): $([int]$n)'></i>" } else { '' } }
     $bar = "<div class='stack big' role='img' aria-label='Urgent $($f.Urgent), high risk $($f.High), medium $($f.Medium), low $($f.Low)'>$(& $seg $f.Urgent 'u' 'Urgent')$(& $seg $f.High 'h' 'High risk')$(& $seg $f.Medium 'm' 'Medium')$(& $seg $f.Low 'l' 'Low')</div>"
-    $legend = "<ul class='legend'><li><i class='i-fail'></i><b>$($f.Urgent)</b> Urgent (Critical severity)</li><li><i class='i-warn'></i><b>$($f.High)</b> High risk (High severity)</li><li><i class='i-mod'></i><b>$($f.Medium)</b> Medium</li><li><i class='i-info'></i><b>$($f.Low)</b> Low</li></ul>"
+    $legend = "<ul class='legend'><li><i class='i-fail'></i><b>$($f.Urgent)</b> Urgent<span class='sevnote'> (Critical severity)</span></li><li><i class='i-warn'></i><b>$($f.High)</b> High risk<span class='sevnote'> (High severity)</span></li><li><i class='i-mod'></i><b>$($f.Medium)</b> Medium</li><li><i class='i-info'></i><b>$($f.Low)</b> Low</li></ul>"
     $sevMeaning = @{ Critical = 'Urgent: contain within 30 days'; High = 'High risk: standardize within 60 days'; Medium = 'Plan within 90 days'; Low = 'Improve when convenient' }
     $sevRows = @(foreach ($s in $SeverityOrder) {
             $fails = @($M.Actions | Where-Object { $_.Finding.Status -eq 'Fail' -and $_.Finding.Severity -eq $s }).Count
@@ -16369,8 +16409,8 @@ function Get-HtmlExecutive {
         $actHtml += "<div class='rt'><b>Suggested owner:</b> $(Format-Html $r.Role) &middot; <b>Effort:</b> $(Format-Html $r.Effort)</div>"
         $li += "<li><span class='n'>$rank</span><div><div class='t'>$(Format-StatusText $fd.Status) $(Format-SeverityChip $fd.Severity) <a href='report.html#f-$($fd.Key)'>$(Format-Html $fd.Title)</a> <span class='fid'>$(Format-Html $fd.Id)</span>$related</div><div class='v'>$(Format-Html $val)</div>$actHtml</div></li>"
     }
-    $more = @($x.Hot).Count - $rank
-    if ($li) { $topBody = "<ol class='fixlist'>$li</ol>" + $(if ($more -gt 0) { "<p class='small'>$(Get-PluralText $more 'more urgent or high-risk fix' 'more urgent or high-risk fixes') $(if ($more -eq 1) { 'is' } else { 'are' }) listed in the roadmap of the <a href='report.html#roadmap'>full report</a>.</p>" } else { '' }) }
+    $all = @($x.Hot).Count
+    if ($li) { $topBody = "<ol class='fixlist'>$li</ol>" + $(if ($all -gt $rank) { "<p class='small'>Showing $rank of $all urgent or high-risk fixes; the full list is in the <a href='report.html#roadmap'>roadmap of the full report</a> (report.html).</p>" } else { '' }) }
     else { $topBody = '<p>No urgent or high-risk fixes are open.</p>' }
     $top = "<section class='panel' id='top'><h2>Urgent and high-risk fixes</h2><p class='lead'>The most important fixes first: urgent (Critical) before high risk (High), failed controls before partly met ones. Each title opens the finding in the full report.</p>$topBody</section>"
 
@@ -16381,8 +16421,8 @@ function Get-HtmlExecutive {
     $ownersBody = if ($roleRows.Count -gt 0) { "<div class='twocol'><div>$effortLedger</div><div>$(Format-HtmlTable -Rows $roleRows -Columns @('Suggested owner', 'Urgent', 'High risk', 'Total', 'Quick wins') -BarColumn 'Total')</div></div>" } else { '<p class=''small''>No urgent or high-risk fixes, so no one needs to act urgently.</p>' }
     $owners = "<section class='panel' id='owners'><h2>Who needs to act</h2><p class='lead'>The urgent and high-risk fixes by the role best placed to make them, and how much work they are. The suggested owner is a starting point; adjust it for your organization.</p>$ownersBody</section>"
 
-    $dates = "<section class='panel' id='dates'><h2>Dates that matter</h2>$(Get-HtmlBriefDate $M -Max 3 -NoHeading)</section>"
-    $decisions = "<section class='panel' id='decisions'><h2>Decisions for you</h2>$((Get-HtmlBriefDecision $M -Max 5 -NoHeading).Replace("href='#f-", "href='report.html#f-"))</section>"
+    $dates = "<section class='panel' id='dates'><h2>Dates that matter</h2>$(Get-HtmlBriefDate $M -Max 3 -NoHeading -PrintMax $(if ($few) { 2 } else { 3 }))</section>"
+    $decisions = "<section class='panel' id='decisions'><h2>Decisions for you</h2>$((Get-HtmlBriefDecision $M -Max 5 -NoHeading -PrintMax $(if ($few) { 3 } else { 5 })).Replace("href='#f-", "href='report.html#f-"))</section>"
 
     $areaRows = @($x.ByArea | Select-Object -First 8 | ForEach-Object { [pscustomobject]@{ Area = "$($_.Topic). $($_.Name)"; Urgent = $_.Urgent; 'High risk' = $_.High; Total = $_.Total; Maturity = $(if ($null -ne $_.Score) { "$($_.Band) $($_.Score)%" } else { 'Not scored' }) } })
     $areasBody = if ($areaRows.Count -gt 0) { (Format-HtmlTable -Rows $areaRows -Columns @('Area', 'Urgent', 'High risk', 'Total', 'Maturity') -BarColumn 'Total') + "<p class='small'>Every area, with its biggest gap and owner, is on the <a href='report.html#scorecard'>Scorecard</a> of the full report.</p>" } else { "<p class='small'>No area has an urgent or high-risk fix.</p>" }
@@ -16401,7 +16441,8 @@ function Get-HtmlExecutive {
     if ($drift -and $drift.Used -gt 0) {
         $trendRows = @($drift.History | Select-Object -Last 8 | ForEach-Object { [pscustomobject]@{ Run = $_.Run; 'Risk level' = $_.RiskLevel; Urgent = $_.UrgentFixes; 'High risk' = $_.HighRiskFixes; 'Recommended fixes' = $_.RecommendedFixes; 'Maturity %' = $_.Maturity } })
         [array]::Reverse($trendRows)
-        $trend = "<section class='panel' id='trend'><h2>Trend</h2><p class='lead'>This run against the $(Get-PluralText $drift.Used 'earlier run') of this tenant found next to it. The <a href='drift-report.html'>tenant configuration drift report</a> shows what changed.</p>$(Format-HtmlTable -Rows $trendRows -Columns @('Run', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Maturity %') -ChipColumns @('Risk level') -Class 'st')</section>"
+        $trendNote = if ($trendRows.Count -gt 6) { "<p class='small prnote'>Showing the newest 6 of $($trendRows.Count) runs; every run is in the drift report (drift-report.html).</p>" } else { '' }
+        $trend = "<section class='panel' id='trend'><h2>Trend</h2><p class='lead'>This run against the $(Get-PluralText $drift.Used 'earlier run') of this tenant found next to it. The <a href='drift-report.html'>tenant configuration drift report</a> shows what changed.</p>$(Format-HtmlTable -Rows $trendRows -Columns @('Run', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Maturity %') -ChipColumns @('Risk level') -Class 'st')$trendNote</section>"
     }
 
     $autoCov = @($M.Coverage | Where-Object { $_.Coverage -like 'Automated*' }).Count
@@ -16419,8 +16460,8 @@ function Get-HtmlExecutive {
     foreach ($p in @($M.Pages | Where-Object { $_ -and $_.File -ne 'executive-overview.html' })) { [void]$items.Add(@([string]$p.File, [string]$p.Label)) }
     # The fix list is the headline, so it comes first and, on a wide page, runs in two columns; the numbers that frame it follow in rows of two (the single column on a small page keeps the same order).
     $body = $head + $overview + "<div class='xtop'>$top</div><div class='xrest'><div class='xpair'>$fixes$dates</div><div class='xpair'>$owners$decisions</div><div class='xpair'><div class='xcol'>$areas</div><div class='xcol'>$plan$trend</div></div></div><div class='xpair'>$scope</div>"
-    # A run with six fixes or fewer prints on one sheet: the print rules leave out the secondary tables for it (fx-few), and every run prints on two sheets at most.
-    $bodyClass = if (@($x.Top).Count -le 6) { 'exec fx-few' } else { 'exec' }
+    # A run with six fixes or fewer prints on one sheet: the print rules leave out the secondary blocks for it (fx-few), and every run prints on three sheets at most (two with up to ten fixes).
+    $bodyClass = if ($few) { 'exec fx-few' } else { 'exec' }
     return (Get-HtmlPage -Title 'Executive overview' -Hero (Get-HtmlPageHero 'Executive overview' $M) -Nav (Get-HtmlNavBar $items) -Body $body -BodyClass $bodyClass)
 }
 
@@ -16498,7 +16539,7 @@ function Get-HtmlDriftTrend {
             }
         })
     [array]::Reverse($rows)
-    $tbl = Format-HtmlTable -Rows $rows -Columns @('Run', 'Script', 'Maturity %', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Fail', 'Warning', 'Pass', 'Not verified', 'API calls ok %', 'Scope', 'This run') -ChipColumns @('Risk level') -Class 'st' -Limit 12 -MoreLabel 'runs'
+    $tbl = (Format-HtmlTable -Rows $rows -Columns @('Run', 'Script', 'Maturity %', 'Risk level', 'Urgent', 'High risk', 'Recommended fixes', 'Fail', 'Warning', 'Pass', 'Not verified', 'API calls ok %', 'Scope', 'This run') -ChipColumns @('Risk level') -Class 'st' -Limit 12 -MoreLabel 'runs') + (Get-HtmlPrintNote -Total $rows.Count -Limit 12 -Noun 'runs' -Where 'all of them are in drift-history.csv.')
     return "<section class='panel' id='trend'><h2>Trend across $($runs.Count) runs</h2><p class='lead'>The statistics of each run side by side. Each run is read from its own folder: run-summary.json and findings.json. The same table is in drift-history.csv.</p><div class='twocol'><div><h3 class='first'>Maturity score</h3>$scoreChart</div><div><h3 class='first'>Recommended fixes</h3>$fixChart$legend</div></div><h3>Run history</h3>$tbl</section>"
 }
 
@@ -16511,8 +16552,9 @@ function Get-HtmlDriftControl {
         $rows = @($events | Sort-Object @{ Expression = $order }, Id | ForEach-Object {
                 [pscustomobject]@{ Control = $_.Item; Severity = $_.Severity; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After }
             })
-        if ($values) { return (Format-HtmlTable -Rows $rows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -HtmlColumns @('Change') -WideColumns @('Control', 'Was', 'Now') -Limit 15 -MoreLabel 'changes') }
-        return (Format-HtmlTable -Rows $rows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -HtmlColumns @('Change') -WideColumns @('Control') -Limit 15 -MoreLabel 'changes')
+        $printNote = Get-HtmlPrintNote -Total $rows.Count -Limit 15 -Noun 'changes' -Where 'the full list is on screen (Show all) and in drift-changes.csv.'
+        if ($values) { return ((Format-HtmlTable -Rows $rows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -HtmlColumns @('Change') -WideColumns @('Control', 'Was', 'Now') -Limit 15 -MoreLabel 'changes') + $printNote) }
+        return ((Format-HtmlTable -Rows $rows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -HtmlColumns @('Change') -WideColumns @('Control') -Limit 15 -MoreLabel 'changes') + $printNote)
     }
     $groups = @(
         @('Got worse or new problems', @($ctl | Where-Object { $_.Direction -eq 'worse' }), $false, $true),
@@ -16534,7 +16576,7 @@ function Get-HtmlDriftControl {
     $cov = @($D.Latest | Where-Object { $_.Kind -eq 'Coverage' })
     if ($cov.Count -gt 0) {
         $covRows = @($cov | Sort-Object @{ Expression = $order }, Id | ForEach-Object { [pscustomobject]@{ Control = $_.Item; Severity = $_.Severity; Change = $_.Change; Was = $_.Before; Now = $_.After } })
-        [void]$sb.Append("<details class='sub'><summary>Coverage changes, not drift ($($cov.Count))</summary><p class='small'>A control that could not be read (or was not run) in one of the two runs. Check the scope of each run in the run history before you read these as changes in the tenant.</p>$(Format-HtmlTable -Rows $covRows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -WideColumns @('Control') -Limit 15 -MoreLabel 'changes')</details>")
+        [void]$sb.Append("<details class='sub'><summary>Coverage changes, not drift ($($cov.Count))</summary><p class='small'>A control that could not be read (or was not run) in one of the two runs. Check the scope of each run in the run history before you read these as changes in the tenant.</p>$(Format-HtmlTable -Rows $covRows -Columns @('Control', 'Severity', 'Change', 'Was', 'Now') -ChipColumns @('Severity') -WideColumns @('Control') -Limit 15 -MoreLabel 'changes')$(Get-HtmlPrintNote -Total $covRows.Count -Limit 15 -Noun 'changes' -Where 'the full list is on screen (Show all) and in drift-changes.csv.')</details>")
     }
     [void]$sb.Append('</section>')
     return $sb.ToString()
@@ -16547,7 +16589,7 @@ function Get-HtmlDriftConfig {
     $body = ''
     if ($ev.Count -gt 0) {
         $rows = @($ev | Sort-Object Kind, Item | ForEach-Object { [pscustomobject]@{ Type = $_.Kind; Item = $_.Item; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After } })
-        $body = Format-HtmlTable -Rows $rows -Columns @('Type', 'Item', 'Change', 'Was', 'Now') -HtmlColumns @('Change') -WideColumns @('Item', 'Was', 'Now') -Limit 20 -MoreLabel 'changes'
+        $body = (Format-HtmlTable -Rows $rows -Columns @('Type', 'Item', 'Change', 'Was', 'Now') -HtmlColumns @('Change') -WideColumns @('Item', 'Was', 'Now') -Limit 20 -MoreLabel 'changes') + (Get-HtmlPrintNote -Total $rows.Count -Limit 20 -Noun 'changes' -Where 'the full list is on screen (Show all) and in drift-changes.csv.')
     }
     else { $body = '<p>No change was found in the configuration tables that both runs could read.</p>' }
     $cmp = Format-HtmlTable -Rows @($D.Tables | ForEach-Object { [pscustomobject]@{ Table = $_.Table; 'Compared in both runs' = $(if ($_.Compared -gt 0) { 'Yes' } else { 'Not in both runs' }); 'Rows now' = $(if ($_.Compared -gt 0) { $_.Rows } else { '' }); Changes = $(if ($_.Compared -gt 0) { $_.Changes } else { '' }) } }) -Columns @('Table', 'Compared in both runs', 'Rows now', 'Changes')
@@ -16560,7 +16602,7 @@ function Get-HtmlDriftEntity {
     if ($ev.Count -eq 0) { $body = "<p>No $($Kind.ToLower()) was added, removed or changed since the previous run, or the earlier run has no $($Kind.ToLower()) export to compare.</p>" }
     else {
         $rows = @($ev | Sort-Object @{ Expression = { switch ($_.Direction) { 'worse' { 0 } 'better' { 2 } default { 1 } } } }, Item | ForEach-Object { [pscustomobject]@{ $Kind = $_.Item; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After; Rating = $_.Severity } })
-        $body = Format-HtmlTable -Rows $rows -Columns @($Kind, 'Change', 'Was', 'Now', 'Rating') -HtmlColumns @('Change') -ChipColumns @('Rating') -WideColumns @('Was', 'Now') -Limit 20 -MoreLabel 'changes'
+        $body = (Format-HtmlTable -Rows $rows -Columns @($Kind, 'Change', 'Was', 'Now', 'Rating') -HtmlColumns @('Change') -ChipColumns @('Rating') -WideColumns @('Was', 'Now') -Limit 20 -MoreLabel 'changes') + (Get-HtmlPrintNote -Total $rows.Count -Limit 20 -Noun 'changes' -Where 'the full list is on screen (Show all) and in drift-changes.csv.')
     }
     return "<section class='panel' id='$Id'><h2>$(Format-Html $Heading)</h2><p class='lead'>$(Format-Html $Lead)</p>$body</section>"
 }
@@ -16570,7 +16612,7 @@ function Get-HtmlDriftRecurring {
     $rec = @($D.Recurring)
     if ($rec.Count -eq 0) { return '' }
     $rows = @($rec | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Control = $_.Control; Severity = $_.Severity; 'Slipped back' = $_.SlippedBack; 'Results over the runs' = $_.Trail; 'Latest result' = $_.Latest } })
-    return "<section class='panel' id='recurring'><h2>Controls that keep drifting</h2><p class='lead'>Controls that were fixed and then slipped back at least once across the runs. A fix that does not stay fixed needs an owner, a policy or automation, not another one-off change.</p>$(Format-HtmlTable -Rows $rows -Columns @('Id', 'Control', 'Severity', 'Slipped back', 'Results over the runs', 'Latest result') -ChipColumns @('Severity') -WideColumns @('Control') -Limit 15 -MoreLabel 'controls')</section>"
+    return "<section class='panel' id='recurring'><h2>Controls that keep drifting</h2><p class='lead'>Controls that were fixed and then slipped back at least once across the runs. A fix that does not stay fixed needs an owner, a policy or automation, not another one-off change.</p>$(Format-HtmlTable -Rows $rows -Columns @('Id', 'Control', 'Severity', 'Slipped back', 'Results over the runs', 'Latest result') -ChipColumns @('Severity') -WideColumns @('Control') -Limit 15 -MoreLabel 'controls')$(Get-HtmlPrintNote -Total $rows.Count -Limit 15 -Noun 'controls' -Where 'the full list is on screen (Show all).')</section>"
 }
 
 function Get-HtmlDriftKpi {
@@ -16625,7 +16667,7 @@ function Get-HtmlDriftHistory {
     $rows = @($ev | ForEach-Object { [pscustomobject]@{ Run = (Format-RunDate $_.Run -DateOnly); Type = $_.Kind; Item = $_.Item; Change = (Format-ChangeChip $_.Change $_.Direction); Was = $_.Before; Now = $_.After } })
     $total = @($D.Events | Where-Object { $_.Kind -ne 'Coverage' }).Count
     $cap = if ($total -gt $ev.Count) { " The newest $($ev.Count) of $total are shown; all of them are in drift-changes.csv." } else { ' The same list is in drift-changes.csv.' }
-    return "<section class='panel' id='history'><h2>Every change between runs</h2><p class='lead'>All the changes found between each pair of consecutive runs, newest first. Run is the date of the later run of the pair.$cap</p>$(Format-HtmlTable -Rows $rows -Columns @('Run', 'Type', 'Item', 'Change', 'Was', 'Now') -HtmlColumns @('Change') -WideColumns @('Item', 'Was', 'Now') -Class 'st' -Limit 25 -MoreLabel 'changes')</section>"
+    return "<section class='panel' id='history'><h2>Every change between runs</h2><p class='lead'>All the changes found between each pair of consecutive runs, newest first. Run is the date of the later run of the pair.$cap</p>$(Format-HtmlTable -Rows $rows -Columns @('Run', 'Type', 'Item', 'Change', 'Was', 'Now') -HtmlColumns @('Change') -WideColumns @('Item', 'Was', 'Now') -Class 'st' -Limit 25 -MoreLabel 'changes')$(Get-HtmlPrintNote -Total $total -Limit 25 -Noun 'changes' -Where 'all of them are in drift-changes.csv.')</section>"
 }
 
 function Get-HtmlDriftNote {
