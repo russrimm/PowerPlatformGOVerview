@@ -200,6 +200,7 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   - **The Power Apps admin module is opt-in.** Its sign-in fallback for the data policies needs `-UseAdminModules`, so an unattended run never waits for a window nobody can see.
   - **A refused or empty inventory asks first.** At a terminal the script prints the role, PIM and wrong-tenant advice and asks `Continue anyway? [y/N]`; in a pipeline it goes on, and the result says NOT RELIABLE.
   - **`-OpenReport` opens `report.html` only,** and a Heuristic confidence reads Pattern match in the HTML report (the CSV, JSON, Word and PowerPoint files still say Heuristic).
+  - **An unread capacity number is absent, not 0.** When no Database, File or Log type returns both a total and a use, `Highest Dataverse capacity use %` is not in `run-summary.json` (it was 0 and rated OK) and the Summary says Not read. A script that reads that key must handle its absence; a value that was read is unchanged.
 - **Parameters must be named, numbers are range-checked, and a mistyped tenant, path or format is refused before sign-in with a sentence.**
 
   <details>
