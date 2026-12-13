@@ -20573,7 +20573,7 @@ function Write-FilesBlock {
     }
     $first = ''
     if ($Html) { $first = 'report.html' } elseif ($script:OfficeFiles.Contains('Docx')) { $first = 'report.docx' } elseif ($script:OfficeFiles.Contains('Pptx')) { $first = 'report.pptx' }
-    if ($first -eq 'report.html') { & $line @('report.html') 'open this first (Summary > Start here)' }
+    if ($first -eq 'report.html') { & $line @('report.html') 'open this first (it opens on the Summary)' }
     elseif ($first) { & $line @($first) 'open this first' }
     $exec = if ($script:Executive) { " (overall risk: $($script:Executive.Fix.Level))" } else { '' }
     & $line @('executive-overview.html') "one page for leaders$exec"
