@@ -8436,7 +8436,7 @@ if(ad&&ab){ab.addEventListener('click',function(){if(ad.showModal)ad.showModal()
 if(ac)ac.addEventListener('click',function(){if(ad.close)ad.close();else ad.removeAttribute('open')});
 ad.addEventListener('click',function(e){if(e.target===ad&&ad.close)ad.close()})}
 var pb=$('#printBtn');if(pb)pb.addEventListener('click',function(){window.print()});
-function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase();r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
+function initRegister(box){var t=$('table.data',box),q=$('input.regq',box);if(!t)return;if(q)q.addEventListener('input',function(){var s=q.value.toLowerCase().trim();$$('tr',t.tBodies[0]).forEach(function(r){if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');r.hidden=!!s&&r._t.indexOf(s)<0});t.classList.toggle('filtered',!!s);var b=$('button.more',box);if(b)b.hidden=!!s;regCount(t)});regCount(t)}
 var nm=$('details.navmenu');
 if(nm&&window.matchMedia){var mq=window.matchMedia('(max-width:720px)'),syncMenu=function(){nm.open=!mq.matches};syncMenu();if(mq.addEventListener)mq.addEventListener('change',syncMenu);else if(mq.addListener)mq.addListener(syncMenu);$$('a[href]',nm).forEach(function(a){a.addEventListener('click',function(){if(mq.matches)nm.open=false})})}
 $$('table[data-limit]').forEach(applyLimit);$$('.register').forEach(initRegister);applyFilters();
@@ -10387,13 +10387,14 @@ function Get-HtmlEnvironments {
     param($M)
     $rows = @($M.EnvProfile)
     if ($rows.Count -eq 0) { return '' }
-    # A setting that could not be read says Not read; it is never drawn as "n/a / n/a".
+    # A setting that could not be read says Not read; it is never drawn as "n/a / n/a". The slashes are joined with no-break spaces so a short combined value stays on one line.
+    $nb = [string][char]0xA0
     $view = @($rows | ForEach-Object {
             $ca = [string]$_.ConversationAudit; $da = [string]$_.DataverseAudit
-            $audit = if (($ca -eq 'n/a' -or -not $ca) -and ($da -eq 'n/a' -or -not $da)) { '' } else { "$(if ($ca -eq 'n/a' -or -not $ca) { 'Not read' } else { $ca }) / $(if ($da -eq 'n/a' -or -not $da) { 'Not read' } else { $da })" }
+            $audit = if (($ca -eq 'n/a' -or -not $ca) -and ($da -eq 'n/a' -or -not $da)) { '' } else { "$(if ($ca -eq 'n/a' -or -not $ca) { 'Not read' } else { $ca })$nb/$nb$(if ($da -eq 'n/a' -or -not $da) { 'Not read' } else { $da })" }
             [pscustomobject]@{
                 Environment = $_.Environment; Type = $_.Type; Managed = $_.Managed; 'Security group' = $_.SecurityGroup
-                Assets = "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)"; Audit = $audit
+                Assets = "$($_.Apps)$nb/$nb$($_.Flows)$nb/$nb$($_.Agents)$nb/$nb$($_.Sites)"; Audit = $audit
                 Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags
             }
         })
