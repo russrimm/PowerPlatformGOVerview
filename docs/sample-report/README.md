@@ -15,7 +15,11 @@ GitHub shows HTML files as source, not rendered. **Download the folder** (or clo
 | `findings.csv`, `findings.json`, `run-summary.json`, `api-log.csv` | The data behind the report. |
 | `owner-outreach.csv`, `workitems-azure-devops.csv`, `workitems-jira.csv`, `findings-register.csv` | The hand-off files. |
 | `accepted-risks.csv`, `drift-history.csv`, `drift-changes.csv` | Accepted risks and drift. |
-| `usage-*.csv`, `data-polic*.csv`, `environment-*.csv`, `agent-risk-register.csv` | The usage lists, the Data policies page and the environment and agent registers. |
+| `usage-*.csv`, `data-polic*.csv`, `environment-effective-policies.csv`, `environment-profile.csv`, `agent-risk-register.csv` | The usage lists, the Data policies page and the environment and agent registers. |
+| `important-dates.csv`, `decisions.csv` | The Summary: the dates that matter and the decisions for you. |
+| `makers.csv`, `asset-register.csv`, `connector-usage.csv` | The Estate page: makers, assets and connectors. They appear when the Estate state is filled in (see below). |
+| `privileged-access.csv` | The People and access page: who can administer or change production. It appears when the People state is filled in. |
+| `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv` | The Spend and capacity page. They appear when the Spend state is filled in. |
 | `evidence\` | One CSV for each finding that has evidence. |
 
 [Output files](../../README.md#output-files) in the README describes every file.
@@ -53,11 +57,16 @@ What it does, in order:
 
 ## Extending it after a page lands
 
-The tool has one function for each page that a later stage adds, called once per run just before the report is written: `Set-SampleEstateState`, `Set-SampleSpendState` and `Set-SamplePeopleState`. They do nothing until the page's model (`Get-EstateModel`, `Get-SpendModel` and `Get-PeopleModel` in `Invoke-PPCSReview.ps1`) reads data. When a page is merged, fill its function with made-up data in the shape the model reads, then regenerate:
+The Summary, Estate, Spend and capacity, People and access, Agents and Environments pages are now in `Invoke-PPCSReview.ps1`. Three of them need data of their own, and the tool has one function for each, called once per run just before the report is written: `Set-SampleEstateState`, `Set-SampleSpendState` and `Set-SamplePeopleState`. They are still empty, and a page whose model reads nothing is left out, so a sample made today has no Estate, Spend and capacity or People and access page and none of their files. Fill each function with made-up data in the shape the model reads (`Get-EstateModel`, `Get-SpendModel` and `Get-PeopleModel` in `Invoke-PPCSReview.ps1`), then regenerate:
 
 - **Estate** reads the inventory (`$script:Inventory`: apps, flows, agents and sites), the owner names (`$script:OwnerNames`, `$script:OwnerUpns`), the data policy model and the usage lists.
 - **Spend and capacity** reads the tenant capacity, the credit entitlements of each environment, the Copilot Credit usage report, the license SKUs and the billing and spending policies.
-- **People and access** reads the evidence of the Entra role, Dataverse administrator, maker, guest, application user and transcript viewer findings, and `$script:EnvFacts`.
+- **People and access** reads `$script:AccessRows` (the holders of Entra admin roles and of Dataverse administrator, maker, application user and transcript viewer roles, which the checks 2.1, 2.2, 3.3, 5.4, 6.1 and 6.5 hand over while they run), the teams that hold a role and `$script:EnvFacts`.
+
+Also check these after you regenerate:
+
+- **Summary.** Its Dates that matter come from the dates in the script (`$ImportantDates`, each with the day it was checked on Microsoft Learn, `$ImportantDatesChecked`) and from the accepted risks. The tool's fixed clock must not be earlier than that day, or the page shows a check date after the run date.
+- **Agents and Environments.** The Agents page reads the build fields of each agent (created in, harness, orchestration, model, Entra Agent ID, creator, editors, viewers) and the Environments page reads the creator, dates, release channel, key management, earliest backup, security group and credits allocated of each environment (the lists `$AgentRiskColumns` and `$EnvProfileColumns`). A field the sample does not set says Not reported or Not read, which is correct but shows less than a real tenant does.
 
 The story of the findings is a list in the tool (`Get-SampleStory`, one row for each check); change a row there to change what the sample says, and keep the numbers that appear in more than one place as `{name}` tokens, which come from the estate. The tool warns when a row matches no check in `docs\check-reference.csv`, and says how many checks fell back to the default text.
 

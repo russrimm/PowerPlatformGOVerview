@@ -11,36 +11,40 @@ Read the first word of the RESULT block:
 | It says | It means | Do this |
 |---|---|---|
 | `OK` | No Critical or High check was left unverified. | Go to step 2. |
-| `INCOMPLETE` | Critical or High checks could not be verified, or a scan limit cut a step short. | Open **Appendix > Getting more coverage**, fix the first group (a role, a consent, a switch, a limit) and run again. The numbers you have are real but partial. |
+| `INCOMPLETE` | Critical or High checks could not be verified, 25% or more of the checks could not be verified, too few checks returned a result to rate the tenant, or a scan limit cut a step short. | Open **Appendix > Getting more coverage**, fix the first group (a role, a consent, a switch, a limit) and run again. The numbers you have are real but partial, and a verdict is a lower bound: a check that could not be verified can only add risk. |
 | `FAILED` | Most calls failed, so no score is shown. | Fix the connection or the access first: [troubleshooting](troubleshooting.md). |
 | `NOT RELIABLE` | The inventory was empty or refused, so most checks had nothing to look at. The score is for reference only. | Check the role (activate PIM first), the tenant and `-TenantId`: [troubleshooting](troubleshooting.md). |
 
-Then check **Summary**. When 25% or more of the checks could not be verified, the rating is marked Provisional: fix the access and run again before you share anything. **Not verified** means unknown, never a pass.
+Then open the **Summary**. When the run is not OK, a note under the verdict repeats the word (**Incomplete**, **Not reliable** or **Failed**) with the reasons: fix the access and run again before you share anything. With fewer than 10 checks scored there is no maturity band and the verdict says **Not rated**. **Not verified** means unknown, never a pass, and **Not read** means the data was not read, never that the number is 0.
 
 ## 2. Read the headline (5 minutes)
 
-1. Open `report.html` (it opens first if you used `-OpenReport`). **Summary** shows the maturity band, the numbers that matter and **Fix these first**; **Start here** shows the 16 highest-value checks.
-2. Give leaders `executive-overview.html` or the first slides of `report.pptx`: the overall risk level, how many fixes are urgent (Critical) or high risk (High), who has to act and how much work it is.
-3. **Roadmap** puts the same open items in four phases: Contain (days 0-30), Standardize (31-60), Automate and measure, and Optimize.
+1. Open `report.html` (it opens first if you used `-OpenReport`). The **Summary** answers first: one sentence with the overall risk (for example `Critical risk: 8 urgent fixes cannot wait, 3 of them are quick wins.`), the maturity band with its change since the last run, and three columns. **How are we doing** counts the urgent fixes, the high-risk fixes, the controls in place and what could not be checked. **What do I do** lists the five fixes that come first, each with its suggested owner role and effort. **Who does it** groups the urgent and high-risk fixes by role and effort.
+2. Under **Start with your question** open the door for your role (CIO and leadership, Security, Platform admin and CoE, Compliance and audit, Cost and licensing; Service desk and Architect are under More). Each door lists the pages that answer that question; [the reading guide](reading-guide.md) says what each page and file holds.
+3. Read **Dates that matter**: dated Microsoft changes (for example the suspension of unmanaged developer environments) with how many of your own environments each one hits, a Microsoft Learn link and the day the date was checked, plus the expiry dates of your accepted risks. Microsoft dates can move, so confirm a date on the linked page before you plan around it. `important-dates.csv` holds every date.
+4. Read **Decisions for you**: optional choices the review already evaluates, with where your tenant stands (the first six are shown; `decisions.csv` holds them all). A decision is information, never a gap, and it changes no score.
+5. Give leaders `executive-overview.html` or the first slides of `report.pptx`: the overall risk level, how many fixes are urgent (Critical) or high risk (High), who has to act and how much work it is.
+6. **Start here** shows the 16 highest-value checks. **Roadmap** puts the same open items in four phases: Contain (days 0-30), Standardize (31-60), Automate and measure, and Optimize.
 
 ## 3. Hand the fixes to their owners
 
-1. On the **Summary**, **Fix these first** ranks the open gaps. Each one names a suggested owner role and an effort level (Quick win, Policy or process change, Project): a starting point, so adjust it for your organization.
+1. On the **Summary**, **What do I do** ranks the open gaps and **Who does it** groups them by owner role. Each fix names a suggested owner role and an effort level (Quick win, Policy or process change, Project): a starting point, so adjust it for your organization.
 2. Import the open Fail and Warning findings into your tracker: `workitems-azure-devops.csv` (up to 1,000 work items per file) or `workitems-jira.csv`. One work item per finding, in priority order, with the value, the recommended action, why, the owner role, the effort and Microsoft Learn links.
 3. Tell the people who own the at-risk assets: `owner-outreach.csv` has one row per owner with their assets (agents, apps, flows), the reasons and a recommended action. Assets whose owner is unknown or deleted are in one `No owner` row, and owners of disabled accounts come with a reassign step first.
+4. To see who owns what, use the **Estate** page (`makers.csv` lists every maker with their assets, `asset-register.csv` every asset with its owner, flags and connectors). To see who can administer or change production, use **People and access** (`privileged-access.csv`: the person or application, where, which role and how it is held).
 
-These files name people. Store and share them like the rest of the folder. `-SkipHandoff` and `-Profile Quick` do not write them.
+These files name people. Store and share them like the rest of the folder. `-SkipHandoff` and `-Profile Quick` do not write the work item and owner files.
 
 ## 4. Decide on each gap: fix it or accept it
 
 - **Fix it**: follow the finding's Do text and its Microsoft Learn links in **All findings**.
-- **Accept it on purpose** (for example a public FAQ agent that does not ask users to sign in): record it in an exceptions file with a reason, an owner and an expiry date, and run again with `-ExceptionsPath`. Start from [exceptions-template.csv](exceptions-template.csv) and copy each `Id` and `Title` from `findings.csv`. The finding leaves the score, Fix these first and the roadmap, and stays visible in **Accepted risks** and `accepted-risks.csv` until it expires. See [Accepting a risk](../README.md#accepting-a-risk).
+- **Accept it on purpose** (for example a public FAQ agent that does not ask users to sign in): record it in an exceptions file with a reason, an owner and an expiry date, and run again with `-ExceptionsPath`. Start from [exceptions-template.csv](exceptions-template.csv) and copy each `Id` and `Title` from `findings.csv`. The finding leaves the score, the **What do I do** list on the Summary and the roadmap, and stays visible in **Accepted risks** and `accepted-risks.csv` until it expires. Its expiry date also appears under **Dates that matter** on the Summary. See [Accepting a risk](../README.md#accepting-a-risk).
 
 An accepted risk is a decision, not a fix. Review the file at least every quarter and keep it under version control.
 
 ## 5. Track change over time
 
-Run the review again each month and keep the `PPCS-Review-*` folders side by side in one parent folder. At the end of each run the script finds the earlier runs of the same tenant and writes `drift-report.html`: the score and risk trends, controls that got worse, and changes to tenant settings, data policies, admin role members, environments and agents. For a single comparison with one earlier run, pass it with `-BaselinePath` to get **Since last run**. See [Tenant configuration drift](../README.md#tenant-configuration-drift).
+Run the review again each month and keep the `PPCS-Review-*` folders side by side in one parent folder. At the end of each run the script finds the earlier runs of the same tenant and writes `drift-report.html`: the score and risk trends, controls that got worse, and changes to tenant settings, data policies, admin role members, environments and agents. The maturity band on the **Summary** then shows the change in points since the last run. For a single comparison with one earlier run, pass it with `-BaselinePath` to get **Since last run**. See [Tenant configuration drift](../README.md#tenant-configuration-drift).
 
 ## 6. Share safely
 
@@ -59,7 +63,9 @@ See [Sharing a report safely](../README.md#sharing-a-report-safely).
 | You see | What it means | Do |
 |---|---|---|
 | **Not verified** | The data could not be read. | Open **Appendix > Getting more coverage**; the first group adds the most coverage. Do not read it as a pass. |
-| **Provisional** or **Not rated** | 25% or more checks could not be verified, or fewer than 10 checks were scored. | Fix access and run again. |
+| **Not read** (Estate, Spend and capacity, People and access) | The page could not read that source, or the service does not return it. It is never counted as 0. | Open **What this page read** at the end of the page: it lists each source, whether it was read and what is missing. |
+| A number with a plus sign (for example `12+`) | A floor: at least that many, because a source was only partly read or the service cuts a count. | Treat it as a minimum. |
+| **Incomplete**, **Not reliable**, **Failed** or **Not rated** | The run could not read enough: 25% or more of the checks could not be verified, Critical or High checks could not be verified, the inventory was empty or refused, most calls failed, or fewer than 10 checks were scored. | Fix access and run again: step 1 above and [troubleshooting](troubleshooting.md). |
 | **Sample** (confidence) | A scan limit or sampling covered only part of the tenant. | Run again with the limit at `0` (the default) to scan everything. |
 | **Heuristic** (Pattern match in the HTML report) | Pattern-based detection, such as secret scanning. | Verify before you report it. |
 | **Accepted risk** | A gap the customer accepted. | Check its owner and expiry in **Accepted risks**. |

@@ -12,8 +12,8 @@
       4. every tools\Test-*.ps1, each in its own PowerShell 7 process, and with -WindowsPowerShell also on Windows PowerShell 5.1
          (a test that needs PowerShell 7 is skipped there).
 
-    No test needs a tenant. The whole list takes about 15 minutes; -Quick runs only the documentation checks (the check tables,
-    tools\Test-ReadmeCoverage.ps1 and tools\Test-Checklist.ps1) in a few seconds. A step that fails prints the end of its output
+    No test needs a tenant. The whole list takes about 15 minutes; -Quick runs only the documentation checks (the check tables and
+    the glossary, tools\Test-ReadmeCoverage.ps1, tools\Test-ReadmeFiles.ps1 and tools\Test-Checklist.ps1) in a few seconds. A step that fails prints the end of its output
     after the table, and -LogPath keeps the full output of every step.
 
 .PARAMETER Only
@@ -117,7 +117,7 @@ function Test-NeedsPowerShell7 {
 
 $total = [Diagnostics.Stopwatch]::StartNew()
 $tests = @(Get-ChildItem -LiteralPath $toolsDir -Filter 'Test-*.ps1' -File | Sort-Object Name)
-$docTests = @('Test-ReadmeCoverage', 'Test-Checklist')
+$docTests = @('Test-ReadmeCoverage', 'Test-ReadmeFiles', 'Test-Checklist')
 
 if ($Only.Count -gt 0) {
     $tests = @($tests | Where-Object { $n = $_.BaseName; @($Only | Where-Object { $n -like "*$_*" }).Count -gt 0 })
