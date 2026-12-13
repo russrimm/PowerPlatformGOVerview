@@ -1234,6 +1234,22 @@ function Add-EnvFact {
     $script:EnvFacts[$k][$Name] = $Value
 }
 
+# What the BAP environment read returns beyond the Dataverse URL and the governance settings: description, creator, dates, release channel, key management and the earliest
+# backup. Only a field the response carries is stored, so a field it left out stays Not read in the Environments profile, and a source that was not read stays empty, not zero.
+function Add-BapEnvironmentFact {
+    param($Environment)
+    $id = [string](Get-Prop $Environment 'name' '')
+    if (-not $id) { return }
+    Add-EnvFact $id 'BapRead' $true
+    foreach ($f in @(
+            @('Description', 'properties.description'), @('CreatorName', 'properties.createdBy.displayName'), @('BapCreated', 'properties.createdTime'), @('BapModified', 'properties.lastModifiedTime')
+            @('ReleaseChannel', 'properties.updateCadence.id'), @('KeyManagedBy', 'properties.protectionStatus.keyManagedBy'), @('BapBackupsFrom', 'properties.retentionDetails.backupsAvailableFromDateTime')
+        )) {
+        $v = Get-Prop $Environment $f[1] $null
+        if ($null -ne $v -and "$v" -ne '') { Add-EnvFact $id $f[0] $v }
+    }
+}
+
 # CSV cells that start with = + - @ (or a control character) can run as formulas when opened in a spreadsheet.
 # Names of apps, flows and agents are chosen by makers, so every exported string cell is neutralized.
 function ConvertTo-SafeCsvCell {
@@ -1818,6 +1834,8 @@ function Merge-Environments {
             DataverseId = ''; Retention = ''; Cmk = $false; Vnet = $false; ProtectionLevel = ''; AzureRegion = ''
             CreatedById = ''; CreatedByType = ''; AdminMode = ''; Apps = 0; Flows = 0; Agents = 0; Sites = 0; InMgmtApi = $false
         }
+        $createdBy = Get-Prop $r 'properties.createdBy' ''
+        if ($createdBy -is [string] -and $createdBy) { Add-EnvFact $id 'CreatedByInventory' $createdBy }
     }
     foreach ($e in (Get-OkRows $Inv.EnvMgmt)) {
         $id = ([string]$e.id).ToLower()
@@ -1838,6 +1856,8 @@ function Merge-Environments {
         $m.Url = [string](Get-Prop $e 'url' '')
         $m.DataverseId = [string](Get-Prop $e 'dataverseId' '')
         $m.Retention = [string](Get-Prop $e 'retentionDetails.retentionPeriod' '')
+        $backupFrom = Get-Prop $e 'retentionDetails.availableFromDateTime' $null
+        if ($null -ne $backupFrom -and "$backupFrom" -ne '') { Add-EnvFact $id 'BackupsFrom' $backupFrom }
         $m.ProtectionLevel = [string](Get-Prop $e 'protectionLevel' '')
         $m.AzureRegion = [string](Get-Prop $e 'azureRegion' '')
         $m.CreatedById = [string](Get-Prop $e 'createdBy.id' '')
@@ -1855,6 +1875,7 @@ function Merge-Environments {
         $bid = ([string](Get-Prop $b 'name' '')).ToLower()
         $burl = [string](Get-Prop $b 'properties.linkedEnvironmentMetadata.instanceUrl' '')
         if ($bid -and $burl -and $map.ContainsKey($bid) -and -not $map[$bid].Url) { $map[$bid].Url = $burl; $viaBap++ }
+        if ($bid -and $map.ContainsKey($bid)) { Add-BapEnvironmentFact $b }
     }
     if ($viaBap -gt 0) { Add-Limitation 'Dataverse' "The environment management API did not return Dataverse URLs for this sign-in, so $viaBap URL(s) were read from the BAP environment list instead. Details that only the environment management API returns, such as the security group, stay unknown." }
     return $map
@@ -2371,6 +2392,7 @@ function Test-ManagedEnvironmentConfiguration {
         foreach ($x in @($list.Data)) {
             $k = ([string](Get-Prop $x 'name' '')).ToLower()
             $gc = Get-Prop $x 'properties.governanceConfiguration' $null
+            if ($k) { Add-BapEnvironmentFact $x }
             if ($k -and $null -ne $gc) { $cfg[$k] = $gc }
         }
     }
@@ -2387,6 +2409,7 @@ function Test-ManagedEnvironmentConfiguration {
         Step-LoopProgress $progress
         $d = Invoke-Api -Name "BAP: environment ($($e.Name))" -Uri "https://$BapApiHost/providers/Microsoft.BusinessAppPlatform/scopes/admin/environments/$($e.Id)?api-version=$bapVersion" -Resource $BapResource
         if (-not $d.Ok) { $last = $d; continue }
+        Add-BapEnvironmentFact $d.Data
         $gc = Get-Prop $d.Data 'properties.governanceConfiguration' $null
         if ($null -ne $gc) { $cfg[$e.Id] = $gc }
     }
@@ -3373,6 +3396,8 @@ function Test-Agents {
         $p = $a.properties
         $conn = @(Get-Prop $p 'powerPlatformConnectors' @())
         $ops = foreach ($c in $conn) { foreach ($o in @(Get-Prop $c 'operations' @())) { [pscustomobject]@{ Connector = [string]$c.connectorId; Operation = [string](Get-Prop $o 'operationId' (Get-Prop $o 'OperationId' '')); UsedAs = [string](Get-Prop $o 'usedAs' ''); Enabled = Get-Prop $o 'isEnabled' $true; Consent = Get-Prop $o 'requiresEndUserConsent' $null; When = [string](Get-Prop $o 'whenCanBeUsed' ''); Provider = [string](Get-Prop $o 'connectionProvider' ''); CreatedBy = [string](Get-Prop $o 'createdBy' '') } } }
+        $createdBy = Get-Prop $p 'createdBy' ''
+        if ($createdBy -isnot [string]) { $createdBy = '' }
         [pscustomobject]@{
             Agent = [string](Get-Prop $p 'displayName' $a.name); Id = [string]$a.name; EnvironmentId = [string](Get-Prop $p 'environmentId' ''); Environment = (Get-EnvLabel $EnvMap (Get-Prop $p 'environmentId' ''))
             Owner = [string](Get-Prop $p 'ownerId' ''); CreatedIn = [string](Get-Prop $p 'createdIn' ''); Harness = [string](Get-Prop $p 'harness' ''); Orchestration = [string](Get-Prop $p 'orchestration' '')
@@ -3381,6 +3406,12 @@ function Test-Agents {
             EditorUsers = [int](Get-Prop $p 'sharedWithEditors.userCount' 0); EditorGroups = [int](Get-Prop $p 'sharedWithEditors.groupCount' 0)
             WebSearch = [bool](Get-Prop $p 'IsWebSearchEnabledForKnowledge' (Get-Prop $p 'isWebSearchEnabledForKnowledge' $false)); Quarantined = [bool](Get-Prop $p 'isQuarantined' $false)
             IsManagedSolution = Get-Prop $p 'isManaged' $null; Ops = @($ops)
+            # Fields the inventory documents and nothing read before: the model, whether the agent has an Entra Agent ID, who created it, the capability totals (a preview field that keeps counting past
+            # the 200 resources of each type the inventory lists) and whether the connector list and the sharing counts were reported at all, so a missing one is never shown as zero.
+            Model = [string](Get-Prop $p 'model' ''); EntraAgentId = [string](Get-Prop $p 'entraAgentId' ''); CreatedBy = $createdBy
+            CapabilityOperations = Get-Prop $p 'capabilitiesCounts.distinctPowerPlatformConnectorsOperations' $null; CapabilityConnectors = Get-Prop $p 'capabilitiesCounts.distinctPowerPlatformConnectors' $null
+            ConnectorsReported = [bool]($p.PSObject.Properties['powerPlatformConnectors'] -and $null -ne $p.powerPlatformConnectors); ConnectorsListed = @($conn | Where-Object { $_ }).Count
+            ViewersReported = ($null -ne (Get-Prop $p 'sharedWithViewers' $null)); EditorsReported = ($null -ne (Get-Prop $p 'sharedWithEditors' $null))
         }
     }
     $view = @($view)
@@ -3393,6 +3424,7 @@ function Test-Agents {
     $script:Kpi['Agents (published)'] = $publishedCount
     $script:Kpi['Agents (not published)'] = $view.Count - $publishedCount
     # 1.7 registry
+    $script:Kpi['Agents with an Entra Agent ID'] = @($view | Where-Object { $_.EntraAgentId }).Count
     $byIn = ($view | Group-Object CreatedIn | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'unknown' })=$($_.Count)" }) -join ', '
     $byHarness = ($view | Group-Object Harness | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'unknown' })=$($_.Count)" }) -join ', '
     Add-Finding -Id '1.7' -Title 'Agent registry from inventory' -Status Info -Source $src -Value "$($view.Count) agents; created in: $byIn; harness: $byHarness" `
@@ -3698,6 +3730,7 @@ function Test-Entra {
         $active = @($a.Data)
         $e = Invoke-Api -Name "Graph: eligible assignments ($($ro.Name))" -Uri "https://$GraphHost/v1.0/roleManagement/directory/roleEligibilitySchedules?`$filter=roleDefinitionId eq '$($ro.Id)'" -Resource "https://$GraphHost" -Paged
         $elig = if ($e.Ok) { @($e.Data).Count } else { -1 }
+        Add-EntraAccess -Role $ro.Name -Active $active -Eligible $(if ($e.Ok) { @($e.Data) } else { $null })
         $users = @($active | Where-Object { (Get-Prop $_ 'principal.@odata.type' '') -match 'user' })
         foreach ($u in $users) { $pid_ = [string](Get-Prop $u 'principal.id' ''); if ($pid_) { $script:AdminPrincipalIds[$pid_] = $ro.Name } }
         $st = if ($users.Count -gt $ro.Max) { 'Fail' } elseif ($users.Count -gt 3 -and $ro.Name -ne 'Global Administrator') { 'Warning' } else { 'Pass' }
@@ -3778,7 +3811,7 @@ function Test-Dataverse {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
                     if ($u.isdisabled -or $u.applicationid -or $u.accessmode -eq 4) { continue }
                     $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
-                    if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }) }
+                    if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }); Add-AccessRow '6.1' $e ([string]$u.fullname) ([string]$u.domainname) 'User' 'System Administrator' 'Direct' }
                 }
             }
             Add-EnvFact $e.Id 'SysAdmins' $seen.Count
@@ -3791,6 +3824,7 @@ function Test-Dataverse {
                     if ($seen.ContainsKey($key)) { continue }
                     $seen[$key] = 1; $viaTeam++
                     [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                    Add-AccessRow '6.1' $e ([string]$x.User) ([string]$x.Upn) 'User' 'System Administrator' 'Via team' ([string]$x.Team)
                 }
                 Add-EnvFact $e.Id 'SysAdmins' $seen.Count
             }
@@ -3809,6 +3843,7 @@ function Test-Dataverse {
     }
     $src = 'Dataverse Web API per environment (needs access to each environment)'
     $note = "$($targets.Count) environment(s) targeted" + $(if ($blocked -gt 0) { "; $blocked not accessible" } else { '' })
+    Add-AccessSource '6.1' -Read $adminRead -Total $audit.Count -Partial $teamPartial
     if ($blocked -gt 0) { Add-Limitation 'Dataverse' "$blocked of $($targets.Count) targeted environments were not accessible to the signed-in user, so auditing, admin counts, transcripts and solutions are unknown for them." }
     if ($audit.Count -eq 0) { Add-Finding -Id '6.4' -Title 'Dataverse checks' -Status Unavailable -Detail "No environment was accessible ($note). Sign in with a user that has a role in the target environments." -Source $src; return }
     $offAudit = @($audit | Where-Object { -not $_.AuditEnabled })
@@ -5287,9 +5322,10 @@ function Test-DataverseAccess {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
                     if ($u.isdisabled) { continue }
                     $isApp = ($u.applicationid -or $u.accessmode -eq 4)
-                    if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }) }
+                    if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }); Add-AccessRow '5.4' $e ([string]$u.fullname) ([string]$u.applicationid) 'Application' 'System Administrator' 'Direct' }
                     elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) {
                         [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' })
+                        Add-AccessRow '3.3' $e ([string]$u.fullname) ([string]$u.domainname) 'User' ([string]$role.name) 'Direct'
                         $have["$($role.name)|$(if ($u.domainname) { $u.domainname } else { $u.fullname })"] = 1
                     }
                 }
@@ -5304,6 +5340,7 @@ function Test-DataverseAccess {
                         if ($have.ContainsKey($k)) { continue }
                         $have[$k] = 1
                         [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $x.Role; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                        Add-AccessRow '3.3' $e ([string]$x.User) ([string]$x.Upn) 'User' ([string]$x.Role) 'Via team' ([string]$x.Team)
                     }
                 }
                 catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
@@ -5334,6 +5371,7 @@ function Test-DataverseAccess {
                     $seen["U|$key"] = 1
                     $holder = if ($u.applicationid -or $u.accessmode -eq 4) { 'Application user' } else { 'User' }
                     [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname; Members = '' })
+                    Add-AccessRow '6.5' $e ([string]$u.fullname) $(if ($u.applicationid) { [string]$u.applicationid } else { [string]$u.domainname }) $(if ($holder -eq 'User') { 'User' } else { 'Application' }) 'Bot Transcript Viewer' 'Direct'
                 }
                 foreach ($tm in @(Get-Prop $role 'teamroles_association' @())) {
                     if ($null -eq $tm) { continue }
@@ -5349,10 +5387,13 @@ function Test-DataverseAccess {
                         catch { $viewerSnap = $null; Write-Verbose "Transcript viewer team counts could not be read in $($e.Name): $($_.Exception.Message)" }
                     }
                     [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = [string]$tm.name; Account = [string]$tm.azureactivedirectoryobjectid; Members = (Get-TeamMemberText $viewerSnap $tid) })
+                    Add-AccessRow '6.5' $e ([string]$tm.name) '' $(if ([string]$tm.teamtype -in @('2', '3')) { 'Group' } else { 'Team' }) 'Bot Transcript Viewer' 'Direct' '' $tid
                 }
             }
         }
     }
+    Add-AccessSource '3.3' -Read $ok -Total $targets.Count -Partial $makerTeamPartial
+    Add-AccessSource '6.5' -Read $viewersRead -Total $targets.Count -Partial $viewersNoTeams
     if ($viewersRead -gt 0) {
         $viewerUsers = @($viewers | Where-Object { $_.Holder -in @('User', 'Application user') })
         $viewerTeams = @($viewers | Where-Object { $_.Holder -notin @('User', 'Application user') })
@@ -5778,6 +5819,7 @@ function Test-DataverseApplicationUser {
             foreach ($u in @($r.Data)) {
                 $names = @(@(Get-Prop $u 'systemuserroles_association' @()) | ForEach-Object { [string]$_.name } | Where-Object { $_ } | Sort-Object)
                 if ($withRoles -and $names.Count -eq 0 -and -not $u.isdisabled) { $noRoles++ }
+                Add-ApplicationUserAccess -Env $e -User $u -RoleName $names
                 [void]$rows.Add([pscustomobject]@{
                         Environment = $e.Name; Type = $e.Type; ApplicationUser = [string]$u.fullname; ApplicationId = [string]$u.applicationid
                         Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' }); Roles = $(if ($withRoles) { $names -join ', ' } else { 'Not read' })
@@ -5786,6 +5828,7 @@ function Test-DataverseApplicationUser {
         }
         catch { Write-Verbose "Application users in $($e.Name) could not be read: $($_.Exception.Message)" }
     }
+    Add-AccessSource '5.4' -Read $read -Total $targets.Count -Partial $cut
     if ($read -eq 0) { Add-Finding -Id '5.4' -Title 'Application users and the roles they hold' -Status Unavailable -Source $src -Detail "Application users could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users and security roles."; return }
     $enabled = @($rows | Where-Object Disabled -eq 'No')
     $admin = @($enabled | Where-Object { $_.Roles -match '(^|, )System Administrator(,|$)' })
@@ -7168,6 +7211,42 @@ function Get-StartHereRows {
 }
 
 # ------------------------------------------------------------------ report model: agent risk register and environment profile
+# Agent fields the inventory documents as optional or in preview. A field the inventory did not return is Not reported; it is never worked out from another field.
+function Get-AgentReportedText {
+    param($Value)
+    if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return 'Not reported' }
+    return [string]$Value
+}
+
+# Who an agent is shared with, from the counts the inventory returned. A missing sharing block is Not reported, not 0 users. The parameters are not typed: an agent record built without
+# these fields (a test, an older caller) hands over $null, which a typed [bool] parameter refuses.
+function Get-AgentShareText {
+    param($Reported, $Users, $Groups, $Tenant = $false)
+    if ([bool]$Tenant) { return 'Entire tenant' }
+    if (-not [bool]$Reported) { return 'Not reported' }
+    return "$(Get-PluralText ([int]$Users) 'user'), $(Get-PluralText ([int]$Groups) 'group')"
+}
+
+# A count the inventory reports about an agent: the capability total when it was returned (it keeps counting past the 200 resources of each type the inventory lists), else the
+# number of items the agent record lists when it listed any, else Not reported.
+function Get-AgentCountText {
+    param($Total, $Listed, $Count)
+    $n = 0
+    if ($null -ne $Total -and [int]::TryParse([string]$Total, [ref]$n)) { return $n }
+    if ([bool]$Listed) { return [int]$Count }
+    return 'Not reported'
+}
+
+# The agents counted by model as one line of text for the HTML page, the Word report and the deck: the largest groups first, Not reported for an agent whose record has no model.
+function Get-AgentModelText {
+    param($Rows)
+    $models = @(@($Rows) | Group-Object { if ([string]$_.Model -and [string]$_.Model -ne 'Not reported') { [string]$_.Model } else { 'Not reported' } } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name)
+    $shown = @($models | Select-Object -First 8 | ForEach-Object { "$($_.Name): $($_.Count)" })
+    $rest = ''
+    if ($models.Count -gt 8) { $rest = " and $($models.Count - 8) more" }
+    return ($shown -join '; ') + $rest
+}
+
 # Transparent additive scoring from signals the script already collected. Each signal is listed so the score can be challenged.
 function Get-AgentRiskRegister {
     $view = @($script:AgentView)
@@ -7225,16 +7304,652 @@ function Get-AgentRiskRegister {
             Agent = $a.Agent; Environment = $a.Environment; Owner = (Resolve-OwnerLabel $a.Owner); Authentication = $(if ($a.Auth) { $a.Auth } else { 'not reported' }); Channels = $a.Channels
             Published = $(if ($published) { 'Yes' } else { 'No' }); RiskScore = $score; Rating = $rating; Signals = (($sigs | ForEach-Object { $_.T }) -join '; ')
             Credits30d = $credits; OwnerId = $a.Owner; AgentId = $a.Id; EnvironmentId = $a.EnvironmentId
+            CreatedIn = (Get-AgentReportedText $a.CreatedIn); Harness = (Get-AgentReportedText $a.Harness); Orchestration = (Get-AgentReportedText $a.Orchestration); Model = (Get-AgentReportedText $a.Model)
+            EntraAgentIdentity = $(if ($a.EntraAgentId) { 'Yes' } else { 'No' }); Creator = $(if ($a.CreatedBy) { Resolve-OwnerLabel $a.CreatedBy } else { 'Not reported' })
+            Editors = (Get-AgentShareText $a.EditorsReported $a.EditorUsers $a.EditorGroups); Viewers = (Get-AgentShareText $a.ViewersReported $a.ViewerUsers $a.ViewerGroups $a.EntireTenant)
+            ToolOperations = (Get-AgentCountText $a.CapabilityOperations $a.ConnectorsReported @($a.Ops).Count); Connectors = (Get-AgentCountText $a.CapabilityConnectors $a.ConnectorsReported $a.ConnectorsListed)
         }
     }
     return @($rows | Sort-Object @{ Expression = 'RiskScore'; Descending = $true }, @{ Expression = { if ($null -ne $_.Credits30d) { $_.Credits30d } else { -1 } }; Descending = $true }, Agent)
 }
 
-# ------------------------------------------------------------------ People and access page (Stage 3c fills this block): model, files, run-summary block and appendix file rows.
-function Get-PeopleModel { return $null }
-function Export-PeopleFile { param([string]$Dir, $Model) return @() }
-function Get-PeopleSummary { param($Model) return $null }
-function Get-PeopleFileRow { return @() }
+# ------------------------------------------------------------------ People and access page (Stage 3c): who can administer or change production
+# The checks that read who holds an Entra admin role (2.1, 2.2) and who holds an administrator, build or transcript role in an environment (6.1, 3.3, 5.4, 6.5) hand every holder to
+# Add-AccessRow while they read it, and the teams that hold such a role come from the shared team read ($script:DvTeams). The page is built from that structured data, never from the
+# evidence tables (which stop at -EvidenceRowLimit rows) and never from HTML. Nothing here calls a service: a source that was not read is Not read, never zero.
+$script:AccessRows = New-Object System.Collections.ArrayList
+$script:AccessSource = @{}
+$script:AccessLevelOf = @{}
+$script:PeopleModel = $null
+# The most rows the register in report.html holds (100 are shown and the rest sit behind Show all); privileged-access.csv always holds every row.
+$script:PeopleHtmlRows = 2000
+
+# What a role lets its holder do: Admin (administer), Build (create and change apps and agents), Transcripts (read conversation transcripts), or an empty string for a role this page does not follow.
+function Get-AccessLevel {
+    param([string]$Role)
+    if ($Role -eq 'Global Administrator' -or $Role -eq 'Power Platform Administrator' -or $Role -eq 'Dynamics 365 Administrator') { return 'Admin' }
+    $kind = Get-TeamRoleKind $Role
+    if ($kind) { return $kind }
+    if ($Role -eq 'Bot Transcript Viewer') { return 'Transcripts' }
+    return ''
+}
+
+# One holder of one role in one place. Env is the environment object, or $null for a role that covers the tenant. Kind is User, Application, Group or Team (a user whose account name
+# carries #EXT# is a guest). How is Direct, Via team or PIM eligible.
+function Get-AccessRowObject {
+    param([string]$Source, $Env, [string]$Principal, [string]$Account, [string]$Kind, [string]$Role, [string]$How, [string]$Team = '', [string]$PrincipalId = '', [string]$Members = '')
+    if ($Kind -eq 'User' -and $Account.IndexOf('#EXT#', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $Kind = 'Guest' }
+    $envType = ''
+    if ($Env) { $envType = [string]$Env.Type }
+    return [pscustomobject]@{
+        Source = $Source; Scope = $(if ($Env) { 'Environment' } else { 'Tenant' }); EnvId = $(if ($Env) { ([string]$Env.Id).ToLower() } else { '' }); Env = $(if ($Env) { [string]$Env.Name } else { '' }); EnvType = $envType
+        Tier = $(if (-not $Env) { 'tenant' } elseif ($envType -eq 'Production' -or $envType -eq 'Default') { 'prod' } else { 'other' })
+        Principal = $Principal; Account = $Account; PrincipalId = $PrincipalId.ToLower(); Kind = $Kind; Role = $Role; How = $How; Team = $Team; Members = $Members; Level = (Get-AccessLevel $Role)
+    }
+}
+
+function Add-AccessRow {
+    param([string]$Source, $Env, [string]$Principal, [string]$Account, [string]$Kind, [string]$Role, [string]$How, [string]$Team = '', [string]$PrincipalId = '')
+    # Built inline, not through Get-AccessRowObject: a large tenant hands over tens of thousands of rows, and every extra call costs more than the work in it.
+    if ($Kind -eq 'User' -and $Account.IndexOf('#EXT#', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $Kind = 'Guest' }
+    $level = $script:AccessLevelOf[$Role]
+    if ($null -eq $level) { $level = Get-AccessLevel $Role; $script:AccessLevelOf[$Role] = $level }
+    $scope = 'Tenant'; $tier = 'tenant'; $envId = ''; $envName = ''; $envType = ''
+    if ($Env) {
+        $scope = 'Environment'; $envId = ([string]$Env.Id).ToLower(); $envName = [string]$Env.Name; $envType = [string]$Env.Type
+        $tier = 'other'
+        if ($envType -eq 'Production' -or $envType -eq 'Default') { $tier = 'prod' }
+    }
+    [void]$script:AccessRows.Add([pscustomobject]@{
+            Source = $Source; Scope = $scope; EnvId = $envId; Env = $envName; EnvType = $envType; Tier = $tier
+            Principal = $Principal; Account = $Account; PrincipalId = $PrincipalId.ToLower(); Kind = $Kind; Role = $Role; How = $How; Team = $Team; Members = ''; Level = $level
+        })
+}
+
+# What a step read: Read environments (or roles) out of the Total it was asked for, and Partial of them in which a team list was cut, so the people there are a lower bound.
+function Add-AccessSource {
+    param([string]$Id, [int]$Read, [int]$Total, [int]$Partial = 0)
+    $script:AccessSource[$Id] = [pscustomobject]@{ Id = $Id; Read = $Read; Total = $Total; Partial = $Partial }
+}
+
+# The holders of one Entra admin role: the people, groups and service principals with a standing assignment (the assignments come with their principal) and the account IDs of the
+# eligible (PIM) assignments, which the eligibility read returns without names.
+function Add-EntraAccess {
+    param([string]$Role, $Active, $Eligible)
+    foreach ($x in @($Active)) {
+        $type = [string](Get-Prop $x 'principal.@odata.type' '')
+        $kind = 'User'
+        if ($type -match 'servicePrincipal') { $kind = 'Application' } elseif ($type -match 'group') { $kind = 'Group' }
+        $upn = [string](Get-Prop $x 'principal.userPrincipalName' '')
+        $name = [string](Get-Prop $x 'principal.displayName' '')
+        if (-not $name) { $name = $upn }
+        Add-AccessRow '2.1' $null $name $upn $kind $Role 'Direct' '' ([string](Get-Prop $x 'principal.id' ''))
+    }
+    if ($null -eq $Eligible) { return }
+    foreach ($x in @($Eligible)) {
+        $id = [string](Get-Prop $x 'principalId' '')
+        if ($id) { Add-AccessRow '2.2' $null '' '' 'User' $Role 'PIM eligible' '' $id }
+    }
+}
+
+# The roles one Dataverse application user holds in one environment (a disabled user holds nothing), for the roles this page follows.
+function Add-ApplicationUserAccess {
+    param($Env, $User, [string[]]$RoleName)
+    if ($null -eq $User -or $User.isdisabled) { return }
+    foreach ($rn in @($RoleName)) {
+        if (-not (Get-AccessLevel $rn)) { continue }
+        Add-AccessRow '5.4' $Env ([string]$User.fullname) $(if ($User.applicationid) { [string]$User.applicationid } else { [string]$User.fullname }) 'Application' $rn 'Direct'
+    }
+}
+
+# The teams that hold an admin, build or transcript role, from the shared team read. A team is one row for each role it holds, with its member count.
+function Get-AccessTeamRow {
+    $out = New-Object System.Collections.ArrayList
+    foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {
+        $snap = $script:DvTeams[$k]
+        if (-not $snap.PrivRead) { continue }
+        $env = $script:EnvMap[$k]
+        if (-not $env) { $env = [pscustomobject]@{ Id = $k; Name = $k; Type = '' } }
+        foreach ($t in @($snap.Teams | Sort-Object Name, Id)) {
+            $members = Get-TeamMemberText $snap $t.Id
+            foreach ($role in @($t.Roles | Sort-Object)) {
+                if (-not (Get-AccessLevel $role)) { continue }
+                $kind = 'Team'
+                if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
+                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role ([string]$role) -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
+            }
+        }
+    }
+    return @($out)
+}
+
+# How many environments have Dataverse, how many of them refused the read and how many the Dataverse scan limit left out.
+function Get-AccessDataverseScope {
+    $capable = 0; $refused = 0
+    foreach ($e in @($script:EnvMap.Values)) {
+        if (-not $e.Url) { continue }
+        $capable++
+        $f = $script:EnvFacts[([string]$e.Id).ToLower()]
+        if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ }
+    }
+    $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq 'dataverse' } | Select-Object -First 1)
+    $capped = 0
+    if ($rec.Count -gt 0 -and $rec[0].Truncated) { $capped = [Math]::Max(0, [int]$rec[0].Total - [int]$rec[0].Scanned) }
+    return [pscustomobject]@{ Capable = $capable; Refused = $refused; Capped = $capped }
+}
+
+function Get-AccessSourceObject {
+    param([string]$Id, [string]$Check, [string]$Label, [bool]$Attempted, [int]$Read, [int]$Total, [string]$Why, [int]$Partial = 0)
+    $state = 'Read'
+    if (-not $Attempted -or $Read -le 0) { $state = 'Not read' } elseif ($Read -lt $Total -or $Partial -gt 0) { $state = 'Partly read' }
+    return [pscustomobject]@{ Id = $Id; Check = $Check; Label = $Label; State = $state; Read = $Read; Total = $Total; Why = $(if ($state -eq 'Read') { '' } else { $Why }); Attempted = $Attempted }
+}
+
+# Why a source was not read in full, from how many environments it covered and what stopped it. Counts only: never a name.
+function Get-AccessReadWhy {
+    param([int]$Read, [int]$Total, $Scope, [int]$Partial, [string]$PartialText)
+    $bits = New-Object System.Collections.ArrayList
+    if ($Read -lt $Total) {
+        $left = $Total - $Read
+        $detail = New-Object System.Collections.ArrayList
+        if ($Scope.Refused -gt 0) { [void]$detail.Add("$($Scope.Refused) did not allow the read"); $left -= $Scope.Refused }
+        if ($Scope.Capped -gt 0) { [void]$detail.Add("$($Scope.Capped) are beyond the scan limit (-MaxDataverseEnvironments)"); $left -= $Scope.Capped }
+        if ($left -gt 0) { [void]$detail.Add("$left could not be read") }
+        $tail = ''
+        if ($detail.Count -gt 0) { $tail = ': ' + ($detail -join ', ') }
+        [void]$bits.Add("Read in $Read of $(Get-PluralText $Total 'environment')$tail.")
+    }
+    if ($Partial -gt 0 -and $PartialText) { [void]$bits.Add($PartialText) }
+    return ($bits -join ' ')
+}
+
+# The service's answer to the first refused call of a kind, as a short cause (for example Permission denied (403)).
+function Get-AccessCauseText {
+    param([string]$NamePattern)
+    $bad = @($script:ApiLog | Where-Object { -not $_.Ok -and ([string]$_.Name) -like $NamePattern } | Select-Object -First 1)
+    if ($bad.Count -eq 0) { return '' }
+    return ' Cause: ' + (Get-FailureCause $bad[0].Status) + '.'
+}
+
+# What each source read: Read, Partly read or Not read, with the reason in words. The Entra sources are judged from the findings the check raised for each role (a Not verified finding
+# for a role it could not read); the Dataverse sources from what the steps recorded, the environments that refused the read and the Dataverse scan limit.
+function Get-AccessSourceState {
+    $dv = Get-AccessDataverseScope
+    $noDv = 'This step did not run.'
+    if ($SkipDataverse) { $noDv = 'Skipped (-SkipDataverse).' } elseif ($dv.Capable -eq 0) { $noDv = 'No environment reported a Dataverse URL, so no environment role could be read.' }
+    $noEntra = 'This step did not run.'
+    if ($SkipEntra) { $noEntra = 'Skipped (-SkipEntra).' } elseif ($AuthMethod -eq 'Token') { $noEntra = 'Microsoft Graph is not covered by -AuthMethod Token.' }
+    $out = New-Object System.Collections.ArrayList
+    $f21 = @($script:Findings | Where-Object { [string]$_.Id -eq '2.1' })
+    $roleOk = @($f21 | Where-Object { [string]$_.Status -ne 'Unavailable' -and [string]$_.Title -like '*: active members' }).Count
+    $roleBad = @($f21 | Where-Object { [string]$_.Status -eq 'Unavailable' -and [string]$_.Title -like 'Admin role members: *' }).Count
+    $eligOk = @($script:Findings | Where-Object { [string]$_.Id -eq '2.2' -and [string]$_.Title -like '*: PIM just-in-time usage' }).Count
+    $roles = $roleOk + $roleBad
+    $why = $noEntra
+    if ($roles -gt 0) { $why = "Read for $roleOk of $(Get-PluralText $roles 'role')." + (Get-AccessCauseText 'Graph: role assignments (*') }
+    [void]$out.Add((Get-AccessSourceObject 'entra' '2.1' 'Entra admin roles: standing assignments' ($roles -gt 0) $roleOk $roles $why))
+    $why = $noEntra
+    if ($roles -gt 0) { $why = "Read for $eligOk of $(Get-PluralText $roles 'role')." + (Get-AccessCauseText 'Graph: eligible assignments (*') }
+    [void]$out.Add((Get-AccessSourceObject 'pim' '2.2' 'Entra admin roles: PIM eligible assignments' ($roles -gt 0) $eligOk $roles $why))
+    $spec = @(
+        @{ Id = '6.1'; Label = 'System Administrators in each environment'; Partial = 'Teams could not be read in full in {0}, so people who hold the role only through a team may be missing there.' }
+        @{ Id = '3.3'; Label = 'Maker and customizer roles in each environment'; Partial = 'Teams could not be read in full in {0}, so people who hold a role only through a team may be missing there.' }
+        @{ Id = '5.4'; Label = 'Application users and their roles'; Partial = 'The list was cut in {0}, so counts there are lower bounds.' }
+        @{ Id = '6.5'; Label = 'Who can read conversation transcripts'; Partial = 'Team assignments could not be read in {0}, so only direct assignments are listed there.' }
+    )
+    foreach ($d in $spec) {
+        $s = $script:AccessSource[$d.Id]
+        if ($null -eq $s) { [void]$out.Add((Get-AccessSourceObject $d.Id $d.Id $d.Label $false 0 0 $noDv)); continue }
+        $total = $dv.Capable
+        if ($total -le 0) { $total = [int]$s.Total }
+        $read = [Math]::Min([int]$s.Read, $total)
+        $why = Get-AccessReadWhy $read $total $dv ([int]$s.Partial) ($d.Partial -f (Get-PluralText ([int]$s.Partial) 'environment'))
+        if ($read -le 0) {
+            $un = @($script:Findings | Where-Object { [string]$_.Id -eq $d.Id -and [string]$_.Status -eq 'Unavailable' } | Select-Object -First 1)
+            if ($un.Count -gt 0 -and $un[0].Detail) { $why = Get-FirstSentence ([string]$un[0].Detail) 240 }
+        }
+        [void]$out.Add((Get-AccessSourceObject $d.Id $d.Id $d.Label $true $read $total $why ([int]$s.Partial)))
+    }
+    $snaps = @($script:DvTeams.Values)
+    $teamRead = [Math]::Min(@($snaps | Where-Object { $_.PrivRead }).Count, [Math]::Max($dv.Capable, $snaps.Count))
+    $teamTotal = $dv.Capable
+    if ($teamTotal -le 0) { $teamTotal = $snaps.Count }
+    $why = Get-AccessReadWhy $teamRead $teamTotal $dv 0 ''
+    if ($snaps.Count -gt 0 -and $teamRead -eq 0) { $why = 'The roles of teams could not be read in any environment.' }
+    if ($snaps.Count -eq 0) { $why = $noDv }
+    [void]$out.Add((Get-AccessSourceObject 'teams' '6.2' 'Teams that hold an admin, build or transcript role' ($snaps.Count -gt 0) $teamRead $teamTotal $why))
+    return @($out)
+}
+
+# The report finding that holds the evidence behind a source, so a number or a row can link to it. Entra findings are one for each role.
+function Get-AccessFindingMap {
+    $map = @{}
+    foreach ($f in @($script:Findings)) {
+        $id = [string]$f.Id
+        $title = [string]$f.Title
+        if ($id -eq '2.1' -or $id -eq '2.2') {
+            $role = ($title -split ': ')[0]
+            if ($role -and $role -ne 'Admin role members' -and -not $map.ContainsKey("$id|$role")) { $map["$id|$role"] = [string]$f.Key }
+            if ($role -ne 'Admin role members' -and -not $map.ContainsKey($id)) { $map[$id] = [string]$f.Key }
+            continue
+        }
+        if ($id -eq '5.4' -and $title -like 'Application users and the roles*') { $map['5.4'] = [string]$f.Key; continue }
+        if ($id -eq '6.2' -and $title -like 'Teams that hold*') { $map['6.2'] = [string]$f.Key; continue }
+        if (-not $map.ContainsKey($id)) { $map[$id] = [string]$f.Key }
+    }
+    return $map
+}
+
+# The rows in the order the register shows them: the tenant first, then production, then the other environments; administrator roles before build roles before transcripts; then by
+# place, role, kind and name. The keys are built once and sorted by the framework, because a register can have 100,000 rows.
+function Get-AccessSortedRow {
+    param($Rows)
+    $items = @($Rows)
+    if ($items.Count -le 1) { return $items }
+    $tier = @{ tenant = '0'; prod = '1'; other = '2' }
+    $level = @{ Admin = '0'; Build = '1'; Transcripts = '2' }
+    $kindOrder = @{ User = '0'; Guest = '1'; Application = '2'; Group = '3'; Team = '4' }
+    $keys = New-Object 'string[]' $items.Count
+    $idx = New-Object 'int[]' $items.Count
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $r = $items[$i]
+        $t = $tier[[string]$r.Tier]; if ($null -eq $t) { $t = '3' }
+        $l = $level[[string]$r.Level]; if ($null -eq $l) { $l = '3' }
+        $k = $kindOrder[[string]$r.Kind]; if ($null -eq $k) { $k = '5' }
+        $keys[$i] = $t + $l + '|' + ([string]$r.Place).ToLowerInvariant() + '|' + ([string]$r.Role).ToLowerInvariant() + '|' + $k + '|' + ([string]$r.Principal).ToLowerInvariant() + '|' + $i.ToString('D8')
+        $idx[$i] = $i
+    }
+    [System.Array]::Sort($keys, $idx, [System.StringComparer]::Ordinal)
+    $sorted = New-Object 'object[]' $items.Count
+    for ($i = 0; $i -lt $idx.Length; $i++) { $sorted[$i] = $items[$idx[$i]] }
+    return $sorted
+}
+
+# A count with the plus sign the script uses for a lower bound, or Not read when no source for it was read.
+function Format-AccessNumber {
+    param($Number, [bool]$Known, [bool]$Partial)
+    if (-not $Known) { return 'Not read' }
+    return (Format-AtLeast $Number $Partial)
+}
+
+function Get-PeopleModel {
+    $script:PeopleModel = $null
+    $sources = @(Get-AccessSourceState)
+    if (@($sources | Where-Object { $_.Attempted }).Count -eq 0) { return $null }
+    $state = @{}
+    foreach ($s in $sources) { $state[$s.Id] = [string]$s.State }
+    $tenantKnown = ($state['entra'] -ne 'Not read')
+    $tenantPartial = ($state['entra'] -ne 'Read' -or $state['pim'] -ne 'Read')
+    $envKnown = ($state['6.1'] -ne 'Not read' -or $state['3.3'] -ne 'Not read')
+    $envPartial = ($state['6.1'] -ne 'Read' -or $state['3.3'] -ne 'Read')
+
+    # ---- every holder, once: what the checks handed over plus the teams that hold a role. An eligible assignment comes with an account ID and no name, so it is named from the same
+    # account in a standing assignment or from the owner lookup, and stays unnamed when neither knows it.
+    $raw = New-Object System.Collections.ArrayList
+    foreach ($r in $script:AccessRows) { [void]$raw.Add($r) }
+    foreach ($r in @(Get-AccessTeamRow)) { [void]$raw.Add($r) }
+    $named = @{}
+    foreach ($r in $raw) { if ($r.PrincipalId -and ($r.Principal -or $r.Account) -and -not $named.ContainsKey($r.PrincipalId)) { $named[$r.PrincipalId] = $r } }
+    $all = New-Object System.Collections.ArrayList
+    $seen = @{}
+    # Names, accounts, teams and places come from the tenant: control characters and line breaks are replaced and a very long value is cut, once for each distinct value.
+    $clean = @{}
+    $cap = $script:PolicyCap.Text
+    foreach ($r in $raw) {
+        $name = [string]$r.Principal; $account = [string]$r.Account; $kind = [string]$r.Kind
+        if (-not $name -and -not $account -and $r.PrincipalId) {
+            $hit = $named[$r.PrincipalId]
+            if ($null -ne $hit) { $name = [string]$hit.Principal; $account = [string]$hit.Account; $kind = [string]$hit.Kind }
+            elseif ($script:OwnerNames.ContainsKey($r.PrincipalId)) { $name = [string]$script:OwnerNames[$r.PrincipalId]; $account = [string]$script:OwnerUpns[$r.PrincipalId] }
+            else { $kind = 'Not read' }
+        }
+        if ($account) { $ident = $account.ToLower() } elseif ($r.PrincipalId) { $ident = [string]$r.PrincipalId } else { $ident = ($kind + '|' + $name).ToLower() }
+        $dedupe = $ident + '|' + $r.EnvId + '|' + $r.Role + '|' + $r.How + '|' + $r.Team
+        # The same holder of the same role can reach the model twice (a team from the check that found it and from the team read); the copy with a member count keeps it.
+        $prev = $seen[$dedupe]
+        if ($null -ne $prev) {
+            if (-not $prev.Members -and $r.Members) { $prev.Members = [string]$r.Members }
+            continue
+        }
+        $place = 'Tenant'
+        if ($r.Scope -ne 'Tenant') { $place = $(if ($r.Env) { [string]$r.Env } else { [string]$r.EnvId }) }
+        $nameC = $clean[$name]; if ($null -eq $nameC) { $nameC = ConvertTo-PolicyText $name $cap; $clean[$name] = $nameC }
+        $accountC = $clean[$account]; if ($null -eq $accountC) { $accountC = ConvertTo-PolicyText $account $cap; $clean[$account] = $accountC }
+        $placeC = $clean[$place]; if ($null -eq $placeC) { $placeC = ConvertTo-PolicyText $place $cap; $clean[$place] = $placeC }
+        $teamC = $clean[[string]$r.Team]; if ($null -eq $teamC) { $teamC = ConvertTo-PolicyText ([string]$r.Team) $cap; $clean[[string]$r.Team] = $teamC }
+        $roleC = $clean[[string]$r.Role]; if ($null -eq $roleC) { $roleC = ConvertTo-PolicyText ([string]$r.Role) 80; $clean[[string]$r.Role] = $roleC }
+        $typeC = $clean[[string]$r.EnvType]; if ($null -eq $typeC) { $typeC = ConvertTo-PolicyText ([string]$r.EnvType) 40; $clean[[string]$r.EnvType] = $typeC }
+        $row = [pscustomobject]@{
+            Key = $ident; Principal = $(if ($nameC) { $nameC } elseif ($accountC) { $accountC } else { 'Name not read' }); Named = [bool]($nameC -or $accountC); Kind = $kind; Place = $placeC; Scope = [string]$r.Scope; Tier = [string]$r.Tier
+            EnvId = [string]$r.EnvId; EnvType = $typeC; Role = $roleC; How = [string]$r.How; Team = $teamC; Members = [string]$r.Members; Source = [string]$r.Source
+            Account = $accountC; PrincipalId = [string]$r.PrincipalId; Level = [string]$r.Level
+        }
+        $seen[$dedupe] = $row
+        [void]$all.Add($row)
+    }
+    $rowsAll = @(Get-AccessSortedRow $all)
+
+    # ---- the register shows eligible accounts that have no name as one row for each role, so it is not a wall of "Name not read"; the CSV keeps every account
+    $view = New-Object System.Collections.ArrayList
+    $unnamedRole = [ordered]@{}
+    foreach ($r in $rowsAll) {
+        if ($r.How -eq 'PIM eligible' -and -not $r.Named) {
+            if (-not $unnamedRole.Contains($r.Role)) { $unnamedRole[$r.Role] = 0 }
+            $unnamedRole[$r.Role] = 1 + [int]$unnamedRole[$r.Role]
+            continue
+        }
+        [void]$view.Add($r)
+    }
+    foreach ($role in $unnamedRole.Keys) {
+        $n = [int]$unnamedRole[$role]
+        [void]$view.Add([pscustomobject]@{
+                Key = "unnamed|$role"; Principal = (Get-PluralText $n 'account') + ' (names not read)'; Named = $false; Kind = 'Not read'; Place = 'Tenant'; Scope = 'Tenant'; Tier = 'tenant'; EnvId = ''; EnvType = ''; Role = $role; How = 'PIM eligible'
+                Team = ''; Members = ''; Source = '2.2'; Account = ''; PrincipalId = ''; Level = (Get-AccessLevel $role)
+            })
+    }
+    $rowsView = @(Get-AccessSortedRow $view)
+
+    # ---- who is who: each person, application or team once, however many places and roles it appears in (a transcript role alone does not make a privileged person)
+    $who = @{}
+    $rank = @{ Guest = 0; User = 1; Application = 2; Group = 3; Team = 4 }
+    foreach ($o in $rowsAll) {
+        if ($o.Level -ne 'Admin' -and $o.Level -ne 'Build') { continue }
+        $w = $who[$o.Key]
+        if ($null -eq $w) {
+            $w = [pscustomobject]@{
+                Key = $o.Key; Name = ''; Kind = $o.Kind; Places = (New-Object 'System.Collections.Generic.HashSet[string]'); PlaceNames = (New-Object System.Collections.ArrayList)
+                Roles = (New-Object 'System.Collections.Generic.HashSet[string]'); Tenant = $false; TenantDirect = $false; Env = $false; Eligible = $false
+            }
+            $who[$o.Key] = $w
+        }
+        if (-not $w.Name -and $o.Named) { $w.Name = $o.Principal }
+        if ($rank.ContainsKey($o.Kind) -and (-not $rank.ContainsKey($w.Kind) -or $rank[$o.Kind] -lt $rank[$w.Kind])) { $w.Kind = $o.Kind }
+        $pk = 'Tenant'
+        if ($o.Scope -ne 'Tenant') { $pk = 'env:' + $o.EnvId }
+        if ($w.Places.Add($pk)) { [void]$w.PlaceNames.Add($o.Place) }
+        [void]$w.Roles.Add($o.Role)
+        if ($o.Scope -eq 'Tenant') { $w.Tenant = $true; if ($o.How -eq 'Direct') { $w.TenantDirect = $true } } else { $w.Env = $true }
+        if ($o.How -eq 'PIM eligible') { $w.Eligible = $true }
+    }
+    $holders = @($who.Values)
+    $people = @($holders | Where-Object { $_.Kind -eq 'User' -or $_.Kind -eq 'Guest' })
+    $sysCount = 0; $over5 = 0; $over10 = 0
+    foreach ($e in @($script:EnvMap.Values)) {
+        $f = $script:EnvFacts[([string]$e.Id).ToLower()]
+        if ($null -eq $f -or -not $f.ContainsKey('SysAdmins')) { continue }
+        $sysCount++
+        if ([int]$f['SysAdmins'] -gt 10) { $over10++ }
+        if ([int]$f['SysAdmins'] -gt 5) { $over5++ }
+    }
+    $num = [pscustomobject]@{
+        People = $people.Count; TenantWide = @($people | Where-Object { $_.Tenant }).Count; EnvLevel = @($people | Where-Object { $_.Env }).Count; Both = @($people | Where-Object { $_.Tenant -and $_.Env }).Count
+        Guests = @($people | Where-Object { $_.Kind -eq 'Guest' }).Count; AppUsers = @($holders | Where-Object { $_.Kind -eq 'Application' }).Count
+        TeamGroup = @($holders | Where-Object { $_.Kind -eq 'Team' -or $_.Kind -eq 'Group' }).Count
+        Standing = @($people | Where-Object { $_.TenantDirect }).Count; Eligible = @($holders | Where-Object { $_.Eligible }).Count
+        Over5 = $over5; Over10 = $over10; EnvironmentsRead = $sysCount; Unnamed = @($holders | Where-Object { $_.Kind -eq 'Not read' }).Count
+    }
+    $known = [pscustomobject]@{
+        People = ($tenantKnown -or $envKnown); TenantWide = $tenantKnown; EnvLevel = $envKnown; Both = ($tenantKnown -and $envKnown); Guests = ($tenantKnown -or $envKnown)
+        AppUsers = ($tenantKnown -or $state['5.4'] -ne 'Not read' -or $state['3.3'] -ne 'Not read'); TeamGroup = ($tenantKnown -or $state['teams'] -ne 'Not read')
+        Standing = $tenantKnown; Eligible = ($state['pim'] -ne 'Not read'); Over5 = ($sysCount -gt 0)
+    }
+    $partial = [pscustomobject]@{
+        People = ($tenantPartial -or $envPartial); TenantWide = $tenantPartial; EnvLevel = $envPartial; Both = ($tenantPartial -or $envPartial); Guests = ($tenantPartial -or $envPartial)
+        AppUsers = ($state['entra'] -ne 'Read' -or $state['5.4'] -ne 'Read'); TeamGroup = ($state['entra'] -ne 'Read' -or $state['teams'] -ne 'Read')
+        Standing = ($state['entra'] -ne 'Read'); Eligible = ($state['pim'] -ne 'Read'); Over5 = ($state['6.1'] -ne 'Read')
+    }
+
+    # ---- the numbers at the top of the page (the page, the Word report and the deck all read these rows)
+    $fk = Get-AccessFindingMap
+    $ledger = New-Object System.Collections.ArrayList
+    $sideT = 'tenant-wide not read'
+    if ($known.TenantWide) { $sideT = (Format-AtLeast $num.TenantWide $partial.TenantWide) + ' tenant-wide' }
+    $sideE = 'environments not read'
+    if ($known.EnvLevel) { $sideE = (Format-AtLeast $num.EnvLevel $partial.EnvLevel) + ' in environments' }
+    $sideB = ''
+    if ($known.Both) { $sideB = (Format-AtLeast $num.Both $partial.Both) + ' in both' }
+    $guestState = ''
+    if ($known.Guests) { if ($num.Guests -gt 0) { $guestState = 'Watch' } elseif (-not $partial.Guests) { $guestState = 'OK' } }
+    $adminState = ''
+    if ($known.Over5) { if ($num.Over10 -gt 0) { $adminState = 'Needs action' } elseif ($num.Over5 -gt 0) { $adminState = 'Watch' } elseif (-not $partial.Over5) { $adminState = 'OK' } }
+    $eligBasis = 'PIM eligible assignments not read'
+    if ($known.Eligible) { $eligBasis = (Format-AtLeast $num.Eligible $partial.Eligible) + ' accounts are PIM eligible' }
+    $overBasis = 'System Administrator counts not read'
+    if ($known.Over5) { $overBasis = "$($num.Over10) with more than 10, of $(Get-PluralText $num.EnvironmentsRead 'environment') read" }
+    $rowsDef = @(
+        @{ Group = 'Who holds privileged access'; Label = 'People with privileged access'; Key = 'People'; Basis = (@($sideT, $sideE, $sideB) | Where-Object { $_ }) -join ', '; State = $(if ($known.People) { 'No rule' } else { '' })
+            Definition = 'People, not accounts: someone who holds an Entra admin role (Global, Power Platform or Dynamics 365 Administrator, standing or PIM eligible) or a Dataverse System Administrator, System Customizer or Environment Maker role, directly or through a team. A person with several roles counts once. Accounts that are only PIM eligible and have no name in the data this run read are not counted here, and neither are people who hold Bot Contributor or Bot Author directly: check 9.8 counts them but does not name them.'; Href = '' }
+        @{ Group = 'Who holds privileged access'; Label = 'Guests with a privileged role'; Key = 'Guests'; Basis = 'external accounts among those people'; State = $guestState
+            Definition = 'Guest accounts (a user name that contains #EXT#) that hold a role counted above. Guests can sign in from another organization, so each one should be intentional.'; Href = $(if ($fk.ContainsKey('5.7')) { '#f-' + $fk['5.7'] } else { '' }) }
+        @{ Group = 'Who holds privileged access'; Label = 'Application users with an admin or build role'; Key = 'AppUsers'; Basis = 'Dataverse application users and Entra service principals'; State = $(if ($known.AppUsers) { 'No rule' } else { '' })
+            Definition = 'Applications (service principals) that act without a person signing in and hold an administrator or build role in an environment, or an Entra admin role. Each application counts once.'; Href = $(if ($fk.ContainsKey('5.4')) { '#f-' + $fk['5.4'] } else { '' }) }
+        @{ Group = 'How and where it is held'; Label = 'Environments with more than 5 System Administrators'; Key = 'Over5'; Basis = $overBasis; State = $adminState
+            Definition = 'Environments where more than 5 people hold System Administrator (directly or through a team); more than 10 is the point where finding 6.1 fails. Each person counts once per environment.'; Href = $(if ($fk.ContainsKey('6.1')) { '#f-' + $fk['6.1'] } else { '' }) }
+        @{ Group = 'How and where it is held'; Label = 'Teams and groups with an admin or build role'; Key = 'TeamGroup'; Basis = 'Dataverse teams and Entra groups'; State = $(if ($known.TeamGroup) { 'No rule' } else { '' })
+            Definition = 'A role held by a team or group reaches every member, so the register lists the team and, where the checks read them, its members too.'; Href = $(if ($fk.ContainsKey('6.2')) { '#f-' + $fk['6.2'] } else { '' }) }
+        @{ Group = 'How and where it is held'; Label = 'Standing Entra admin assignments'; Key = 'Standing'; Basis = $eligBasis; State = $(if ($known.Standing) { 'No rule' } else { '' })
+            Definition = 'People who hold Global, Power Platform or Dynamics 365 Administrator all the time. An eligible (PIM) assignment has to be activated first, so it is listed separately.'; Href = $(if ($fk.ContainsKey('2.1')) { '#f-' + $fk['2.1'] } else { '' }) }
+    )
+    foreach ($d in $rowsDef) {
+        $k = [string]$d.Key
+        [void]$ledger.Add([pscustomobject]@{
+                Group = $d.Group; Label = $d.Label; Key = $k; Value = (Format-AccessNumber $num.$k $known.$k $partial.$k); Basis = $d.Basis; State = $d.State; Definition = $d.Definition; Href = $d.Href
+            })
+    }
+
+    # ---- people who hold access in the most places
+    $top = @($holders | Where-Object { ($_.Kind -eq 'User' -or $_.Kind -eq 'Guest' -or $_.Kind -eq 'Application') -and $_.Name -and $_.Places.Count -ge 2 } |
+            Sort-Object @{ Expression = { $_.Places.Count }; Descending = $true }, @{ Expression = { $_.Roles.Count }; Descending = $true }, Name | Select-Object -First 10 | ForEach-Object {
+                $more = $_.PlaceNames.Count - 3
+                $roleList = @($_.Roles | Sort-Object)
+                [pscustomobject]@{
+                    Person = $_.Name; Kind = $_.Kind; Scopes = $_.Places.Count; Roles = ((@($roleList | Select-Object -First 3) -join '; ') + $(if ($roleList.Count -gt 3) { " and $($roleList.Count - 3) more" } else { '' }))
+                    Place = ((@($_.PlaceNames | Select-Object -First 3) -join '; ') + $(if ($more -gt 0) { " and $more more" } else { '' }))
+                }
+            })
+
+    # ---- each tenant-wide Entra role: who holds it all the time and who is eligible
+    $roleNames = New-Object System.Collections.ArrayList
+    foreach ($f in @($script:Findings | Where-Object { [string]$_.Id -eq '2.1' -or [string]$_.Id -eq '2.2' })) {
+        $t = [string]$f.Title
+        $rn = ''
+        if ($t -like '*: active members' -or $t -like '*: PIM just-in-time usage') { $rn = ($t -split ': ')[0] } elseif ($t -like 'Admin role members: *') { $rn = $t.Substring('Admin role members: '.Length) }
+        if ($rn -and -not $roleNames.Contains($rn)) { [void]$roleNames.Add($rn) }
+    }
+    $entraRows = foreach ($rn in $roleNames) {
+        $activeOk = @($script:Findings | Where-Object { [string]$_.Id -eq '2.1' -and [string]$_.Status -ne 'Unavailable' -and [string]$_.Title -eq "$rn`: active members" }).Count -gt 0
+        $eligOk = @($script:Findings | Where-Object { [string]$_.Id -eq '2.2' -and [string]$_.Title -eq "$rn`: PIM just-in-time usage" }).Count -gt 0
+        $mine = @($rowsAll | Where-Object { $_.Role -eq $rn -and $_.Scope -eq 'Tenant' })
+        $standing = @($mine | Where-Object { $_.How -eq 'Direct' })
+        [pscustomobject]@{
+            Role = $rn
+            Standing = $(if ($activeOk) { @($standing | Where-Object { $_.Kind -eq 'User' -or $_.Kind -eq 'Guest' } | Select-Object -ExpandProperty Key -Unique).Count } else { $null })
+            GroupsAndApplications = $(if ($activeOk) { @($standing | Where-Object { $_.Kind -eq 'Group' -or $_.Kind -eq 'Application' } | Select-Object -ExpandProperty Key -Unique).Count } else { $null })
+            Eligible = $(if ($eligOk) { @($mine | Where-Object { $_.How -eq 'PIM eligible' } | Select-Object -ExpandProperty Key -Unique).Count } else { $null })
+        }
+    }
+
+    # ---- each environment with Dataverse: the System Administrators the check counted and who else holds an admin or build role there
+    $agg = @{}
+    foreach ($o in $rowsAll) {
+        if ($o.Scope -ne 'Environment' -or ($o.Level -ne 'Admin' -and $o.Level -ne 'Build')) { continue }
+        $a = $agg[$o.EnvId]
+        if ($null -eq $a) {
+            $a = @{ Others = (New-Object 'System.Collections.Generic.HashSet[string]'); Teams = (New-Object 'System.Collections.Generic.HashSet[string]'); Apps = (New-Object 'System.Collections.Generic.HashSet[string]'); Guests = (New-Object 'System.Collections.Generic.HashSet[string]') }
+            $agg[$o.EnvId] = $a
+        }
+        if ($o.Kind -eq 'Team' -or $o.Kind -eq 'Group') { [void]$a.Teams.Add($o.Key) }
+        elseif ($o.Kind -eq 'Application') { [void]$a.Apps.Add($o.Key) }
+        else {
+            if ($o.Kind -eq 'Guest') { [void]$a.Guests.Add($o.Key) }
+            if ($o.Role -ne 'System Administrator') { [void]$a.Others.Add($o.Key) }
+        }
+    }
+    $envRows = @()
+    if ($envKnown -or $state['teams'] -ne 'Not read' -or $state['5.4'] -ne 'Not read') {
+        $envRows = @(foreach ($e in @($script:EnvMap.Values | Where-Object { $_.Url })) {
+                $k = ([string]$e.Id).ToLower()
+                $f = $script:EnvFacts[$k]
+                $a = $agg[$k]
+                [pscustomobject]@{
+                    Environment = (ConvertTo-PolicyText $e.Name $script:PolicyCap.Text); Type = (ConvertTo-PolicyText $e.Type 40)
+                    SystemAdministrators = $(if ($null -ne $f -and $f.ContainsKey('SysAdmins')) { [int]$f['SysAdmins'] } else { $null })
+                    OtherAdminOrBuildRoles = $(if ($a) { $a.Others.Count } else { 0 }); TeamsAndGroups = $(if ($a) { $a.Teams.Count } else { 0 })
+                    ApplicationUsers = $(if ($a) { $a.Apps.Count } else { 0 }); Guests = $(if ($a) { $a.Guests.Count } else { 0 })
+                }
+            })
+        $envRows = @($envRows | Sort-Object @{ Expression = { if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { -1 } }; Descending = $true }, Environment)
+    }
+
+    $model = [pscustomobject]@{
+        Rows = $rowsAll; ViewRows = $rowsView; Sources = $sources; Numbers = $num; Known = $known; Partial = $partial; Ledger = @($ledger); Top = $top; EntraRoles = @($entraRows); EnvRows = $envRows
+        Unnamed = $num.Unnamed; FindingMap = $fk
+    }
+    $script:PeopleModel = $model
+    if ($script:Redaction.Active) { Register-PeopleRedaction $model }
+    return $model
+}
+
+# The names the page holds that -Redact must replace: people, applications and teams, with the account name next to a person's name so both get the same pseudonym, and the environments.
+function Register-PeopleRedaction {
+    param($Model)
+    if (-not $Model) { return }
+    if (-not $script:Redaction.Ready) { Initialize-Redaction }
+    $done = @{}
+    foreach ($r in @($Model.Rows)) {
+        $sk = "$($r.Kind)|$($r.Principal)|$($r.Account)|$($r.Team)|$($r.Place)"
+        if ($done.ContainsKey($sk)) { continue }
+        $done[$sk] = 1
+        $row = [ordered]@{ Environment = $(if ($r.Scope -eq 'Tenant') { '' } else { $r.Place }); Team = $r.Team }
+        if ($r.Named) {
+            if ($r.Kind -eq 'Team' -or $r.Kind -eq 'Group') { $row['Team'] = $r.Principal }
+            elseif ($r.Kind -eq 'Application') { $row['ApplicationUser'] = $r.Principal }
+            else { $row['User'] = $r.Principal; $row['Upn'] = $r.Account }
+        }
+        Register-RedactionRow ([pscustomobject]$row)
+    }
+}
+
+# privileged-access.csv: every row of the register, one for each principal, place, role and way. The file is written like the data policy files (line by line, formula safe, -Redact applied).
+function Export-PeopleFile {
+    param([string]$Dir, $Model)
+    if (-not $Model -or @($Model.Rows).Count -eq 0) { return @() }
+    $csv = foreach ($r in $Model.Rows) {
+        [pscustomobject][ordered]@{
+            Principal = $r.Principal; Kind = $r.Kind; Where = $r.Place; Role = $r.Role; How = $r.How; Team = $r.Team; Members = $r.Members; SourceCheck = $r.Source
+            Account = $r.Account; PrincipalId = $r.PrincipalId; EnvironmentType = $r.EnvType; EnvironmentId = $r.EnvId
+        }
+    }
+    Write-PolicyCsv -Rows @($csv) -Path (Join-Path $Dir 'privileged-access.csv')
+    return @('privileged-access.csv')
+}
+
+# The block of run-summary.json: the numbers (null when no source for them was read), what each source read and the file.
+function Get-PeopleSummary {
+    param($Model)
+    if (-not $Model) { return $null }
+    $n = $Model.Numbers; $k = $Model.Known
+    $val = { param($key) if ($k.$key) { $n.$key } else { $null } }
+    $sources = [ordered]@{}
+    foreach ($s in @($Model.Sources)) { $sources[[string]$s.Label] = [string]$s.State }
+    return [ordered]@{
+        PrivilegedPeople = (& $val 'People'); TenantWidePeople = (& $val 'TenantWide'); EnvironmentLevelPeople = (& $val 'EnvLevel'); PeopleInBoth = (& $val 'Both'); PrivilegedGuests = (& $val 'Guests')
+        ApplicationUsers = (& $val 'AppUsers'); TeamsAndGroups = (& $val 'TeamGroup'); StandingEntraAssignments = (& $val 'Standing'); EligibleEntraAccounts = (& $val 'Eligible')
+        EnvironmentsOverFiveSystemAdministrators = (& $val 'Over5'); EnvironmentsOverTenSystemAdministrators = $(if ($k.Over5) { $n.Over10 } else { $null })
+        Rows = @($Model.Rows).Count; Sources = $sources; Files = @($(if (@($Model.Rows).Count -gt 0) { 'privileged-access.csv' }))
+    }
+}
+
+function Get-PeopleFileRow {
+    $m = $script:PeopleModel
+    if (-not $m -or @($m.Rows).Count -eq 0) { return @() }
+    return @(, @('privileged-access.csv', 'Who can administer or change production: every holder of an Entra admin role (standing or PIM eligible) or of a Dataverse administrator, build or transcript role, directly or through a team, with the place, the role, how it is held and the check that read it. The data behind the People and access page.'))
+}
+
+# How a row reads in the register on the page and in the Word report: a team or group with its member count, and the team a person holds a role through. The CSV keeps both in columns of their own.
+function Get-PeopleWhoText {
+    param($Row)
+    $who = [string]$Row.Principal
+    $members = [string]$Row.Members
+    if (($Row.Kind -eq 'Team' -or $Row.Kind -eq 'Group') -and $members) {
+        if ($members -eq 'Not read') { return "$who (members not read)" }
+        if ($members -eq '1') { return "$who (1 member)" }
+        return "$who ($members members)"
+    }
+    return $who
+}
+
+function Get-PeopleHowText {
+    param($Row)
+    if ($Row.How -eq 'Via team' -and $Row.Team) { return "Via team: $($Row.Team)" }
+    return [string]$Row.How
+}
+
+# ---- Environments v2: what an environment shows in the admin center beyond its risk signals. Every value comes from a read the review already made; a field the services did not return is
+# Not read, and a value is never worked out from another one.
+function Get-EnvFact {
+    param($Facts, [string]$Name)
+    if ($null -ne $Facts -and $Facts.ContainsKey($Name)) { return $Facts[$Name] }
+    return $null
+}
+
+# Who created the environment: the name the owner lookup has for the creator's ID, else the name the BAP read returned, else the ID itself, else Not read.
+function Get-EnvCreatorText {
+    param($Env, $Facts)
+    $id = [string]$Env.CreatedById
+    if (-not $id) { $id = [string](Get-EnvFact $Facts 'CreatedByInventory') }
+    if ($id -and $script:OwnerNames.ContainsKey($id.ToLower())) { return [string]$script:OwnerNames[$id.ToLower()] }
+    $name = [string](Get-EnvFact $Facts 'CreatorName')
+    if ($name) { return $name }
+    if ($id) { return $id }
+    return 'Not read'
+}
+
+function Get-EnvDateText {
+    param($Primary, $Fallback)
+    foreach ($v in @($Primary, $Fallback)) {
+        $t = Format-IsoDate $v
+        if ($t) { return $t }
+    }
+    return 'Not read'
+}
+
+# The purpose text the admin center shows. It is free text, so a run with -Redact does not carry it (a name in it could not be found and replaced), and long text is cut.
+function Get-EnvDescriptionText {
+    param($Facts)
+    $d = [string](Get-EnvFact $Facts 'Description')
+    $d = ($d -replace '\s+', ' ').Trim()
+    if (-not $d) { return 'Not read' }
+    if ($script:Redaction.Active) { return 'Hidden by -Redact' }
+    if ($d.Length -gt 300) { $d = $d.Substring(0, 297) + '...' }
+    return $d
+}
+
+# Who holds the keys: the BAP protection status first, then the customer-managed key the environment management read reported. Microsoft-managed is never assumed.
+function Get-EnvKeyManagementText {
+    param($Env, $Facts)
+    $by = [string](Get-EnvFact $Facts 'KeyManagedBy')
+    if ($by -ieq 'Microsoft') { return 'Microsoft-managed' }
+    if ($by -ieq 'Customer') { return 'Customer-managed' }
+    if ($by) { return $by }
+    if ($Env.Cmk) { return 'Customer-managed' }
+    return 'Not read'
+}
+
+# The name of the group that limits who can use the environment, when a Dataverse team of that Microsoft Entra group was read there. The environment reads return only the group's
+# ID and this review makes no directory call for the name, so a group with no such team stays Not read.
+function Get-EnvSecurityGroupNameText {
+    param($Env)
+    if (-not $Env.DataverseId) { return 'n/a' }
+    $gid = ([string]$Env.SecurityGroupId).ToLower()
+    if (-not $gid) { return 'No security group' }
+    $snap = $script:DvTeams[([string]$Env.Id).ToLower()]
+    if ($null -ne $snap) {
+        $t = @($snap.Teams | Where-Object { ($_.Type -eq 2 -or $_.Type -eq 3) -and $_.Name -and ([string]$_.GroupId).ToLower() -eq $gid } | Select-Object -First 1)
+        if ($t.Count -gt 0) { return [string]$t[0].Name }
+    }
+    return 'Not read'
+}
 
 function Get-EnvironmentProfile {
     $envs = @($script:EnvMap.Values)
@@ -7290,6 +8005,10 @@ function Get-EnvironmentProfile {
             DataverseAudit = $(if ($null -ne $facts -and $facts.ContainsKey('DvAudit')) { & $onOff $facts['DvAudit'] } else { 'n/a' })
             SystemAdmins = $(if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $facts['SysAdmins'] } else { $null })
             RiskScore = $score; Rating = $rating; Flags = (($flags | ForEach-Object { $_.T }) -join '; '); EnvironmentId = $e.Id
+            Creator = (Get-EnvCreatorText $e $facts); Created = (Get-EnvDateText $e.CreatedAt (Get-EnvFact $facts 'BapCreated')); LastModified = (Get-EnvDateText $e.LastModifiedAt (Get-EnvFact $facts 'BapModified'))
+            Description = (Get-EnvDescriptionText $facts); ReleaseChannel = $(if (Get-EnvFact $facts 'ReleaseChannel') { [string](Get-EnvFact $facts 'ReleaseChannel') } else { 'Not read' })
+            KeyManagement = (Get-EnvKeyManagementText $e $facts); EarliestBackup = (Get-EnvDateText (Get-EnvFact $facts 'BackupsFrom') (Get-EnvFact $facts 'BapBackupsFrom'))
+            SecurityGroupName = (Get-EnvSecurityGroupNameText $e); CreditsAllocated = $(if ($null -ne (Get-EnvFact $facts 'CreditAllocated')) { Get-EnvFact $facts 'CreditAllocated' } else { 'Not read' })
         }
     }
     return @($rows | Sort-Object @{ Expression = 'RiskScore'; Descending = $true }, Environment)
@@ -8405,6 +9124,8 @@ $KpiInfo = @{
         Definition = 'Agents that were published at least once, so people can reach them.' }
     'Agents (not published)' = @{ Group = 'Estate'; Label = 'Agents never published'; Basis = 'of {Agents} agents'; Page = 'agents'
         Definition = 'Agents that were never published (drafts).' }
+    'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents; an agent that does not report one counts as without'; Page = 'agents'
+        Definition = 'Agents that report a Microsoft Entra Agent ID, an identity of their own that Conditional Access and access reviews can see. A preview field: an agent that does not report it may still have one.' }
     'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
         Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
     'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'
@@ -10202,8 +10923,8 @@ $DriftTables = @(
 )
 
 # The columns of environment-profile.csv and agent-risk-register.csv. The exports and the in-memory copy of this run (used for drift) both use these lists, so they always match.
-$EnvProfileColumns = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'Apps', 'Flows', 'Agents', 'Sites', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'RiskScore', 'Rating', 'Flags', 'EnvironmentId')
-$AgentRiskColumns = @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'RiskScore', 'Rating', 'Signals', 'Credits30d', 'OwnerId', 'AgentId', 'EnvironmentId')
+$EnvProfileColumns = @('Environment', 'Type', 'Managed', 'Group', 'SecurityGroup', 'Geo', 'Retention', 'State', 'Apps', 'Flows', 'Agents', 'Sites', 'ConversationAudit', 'DataverseAudit', 'SystemAdmins', 'RiskScore', 'Rating', 'Flags', 'EnvironmentId', 'Creator', 'Created', 'LastModified', 'Description', 'ReleaseChannel', 'KeyManagement', 'EarliestBackup', 'SecurityGroupName', 'CreditsAllocated')
+$AgentRiskColumns = @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'RiskScore', 'Rating', 'Signals', 'Credits30d', 'OwnerId', 'AgentId', 'EnvironmentId', 'CreatedIn', 'Harness', 'Orchestration', 'Model', 'EntraAgentIdentity', 'Creator', 'Editors', 'Viewers', 'ToolOperations', 'Connectors')
 
 # Environments and agents come from the CSV exports, matched on their ID. Config lists the columns that count as configuration.
 $DriftEntities = @(
@@ -11420,6 +12141,8 @@ window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all
 
 function Get-ReportJs {
     $base = Get-ReportJsBase
+    # The People and access page adds the few lines of its register filters to the same inline script.
+    if ($script:PeopleModel -and (Get-ReportFormat).Html) { $base += "`n" + (Get-PeopleScript) }
     # The Data policies page adds its own script to the same inline script, so the page keeps the two inline scripts the content security policy allows by hash.
     if ($script:PolicyModel -and (Get-ReportFormat).Html) { return $base + "`n" + (Get-PolicyScript) }
     return $base
@@ -13992,33 +14715,287 @@ function Get-HtmlAgents {
     $view = @($rows | Select-Object -First 100 | Select-Object Agent, Environment, Owner, Authentication, Channels, Published, Rating, RiskScore, Signals, Credits30d)
     $tbl = Get-HtmlRegister -Id 'agents-register' -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'Rating', 'RiskScore', 'Signals', 'Credits30d') -Limit 15 -BarColumn 'RiskScore' -ChipColumns @('Rating') -WideColumns @('Signals') -Noun 'agents' -SearchLabel 'Search agents' -SortedBy 'RiskScore' -NotRead @{ Credits30d = 'The 30-day Copilot credit use was not read for this agent (the credit report was not requested or returned nothing).' }
     $more = if ($rows.Count -gt 100) { " Showing the 100 highest of $($rows.Count); the full register is in agent-risk-register.csv." } else { " The full register is in agent-risk-register.csv." }
-    return "<section class='panel' id='agents'><h2>Agent risk register</h2><p class='lead'>Every agent scored from the signals the script collected: authentication, channels, sharing, tool credentials, autonomy, knowledge and ownership. Compounding signals add up, so the top of the list is where exposure, reach and action risk meet. Credits show 30-day Copilot credit use, a proxy for how much the agent is used.</p>$tiles$tbl<p class='small'>Points per signal are listed in the Signals column (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium.$more</p><p class='small'>To decide which Microsoft tools and admin centers govern these agents, see the independent $(Get-NavigatorLink).</p></section>"
+    $build = Get-HtmlAgentBuild $rows
+    return "<section class='panel' id='agents'><h2>Agent risk register</h2><p class='lead'>Every agent scored from the signals the script collected: authentication, channels, sharing, tool credentials, autonomy, knowledge and ownership. Compounding signals add up, so the top of the list is where exposure, reach and action risk meet. Credits show 30-day Copilot credit use, a proxy for how much the agent is used.</p>$tiles$tbl<p class='small'>Points per signal are listed in the Signals column (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium.$more</p>$build<p class='small'>To decide which Microsoft tools and admin centers govern these agents, see the independent $(Get-NavigatorLink).</p></section>"
+}
+
+# How the agents are built and shared: the fields of the agent register that were added after the risk score (the score does not use them). The model counts come from the same rows.
+function Get-HtmlAgentBuild {
+    param($Rows)
+    $rows = @($Rows)
+    if ($rows.Count -eq 0) { return '' }
+    $columns = @('Agent', 'Environment', 'CreatedIn', 'Harness', 'Orchestration', 'Model', 'EntraAgentIdentity', 'Creator', 'Editors', 'Viewers', 'ToolOperations', 'Connectors')
+    $view = @($rows | Select-Object -First 100 | Select-Object -Property $columns)
+    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
+    $byModel = Get-HtmlCallout -Kind info -Title 'Agents by model.' -Html "$(Format-Html (Get-AgentModelText $rows)). $withId of $($rows.Count) agents have an Entra Agent ID."
+    $none = @($columns | Where-Object { $c = $_; $c -notin @('Agent', 'Environment', 'EntraAgentIdentity') -and @($rows | Where-Object { [string]$_.$c -and [string]$_.$c -ne 'Not reported' }).Count -eq 0 })
+    $gap = ''
+    if ($none.Count -gt 0) { $gap = "<p class='small'>The inventory returned no value for $(Format-Html ((@($none | ForEach-Object { Get-ColumnLabel $_ })) -join ', ')) for any agent.</p>" }
+    $tbl = Get-HtmlRegister -Id 'agents-build' -Rows $view -Columns $columns -Labels @{ EntraAgentIdentity = 'Entra Agent ID' } -Noun 'agents' -SearchLabel 'Search agent details' -Limit 15
+    return "<div class='sechead'><h3>How each agent is built and shared</h3></div><p class='small'>Fields the inventory returns about each agent. Several are in preview, and a field the inventory does not return says Not reported; it is never worked out from another field. Entra Agent ID says only whether the agent has one. Editors and Viewers count the users and groups the agent is shared with. Tool operations and Connectors are the totals the inventory reports.</p>$byModel$tbl$gap"
 }
 
 function Get-HtmlPeople {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'People and access is the name of the page; the function builds that one page.')]
     param($M)
     if (-not $M.People) { return '' }
-    return ''
+    $p = $M.People
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("<section class='panel' id='people'><h2>People and access</h2><p class='lead'>Who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application, with each person counted once however many places they appear in.</p>")
+    $gaps = @($p.Sources | Where-Object { $_.State -ne 'Read' })
+    if ($gaps.Count -gt 0) {
+        $items = (@($gaps | Select-Object -First 4 | ForEach-Object { "<li>$(Format-Html $_.Label): $(Format-Html (($_.State + '. ' + $_.Why).Trim()))</li>" })) -join ''
+        $more = ''
+        if ($gaps.Count -gt 4) { $more = "<p class='small'>And $($gaps.Count - 4) more under What this page read.</p>" }
+        [void]$sb.Append((Get-HtmlCallout -Kind warn -Title 'Not everything was read.' -Html "A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.<ul>$items</ul>$more"))
+    }
+    if ($p.Unnamed -gt 0) {
+        [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'Some accounts have no name.' -Html "$(Format-Html (Get-PluralText $p.Unnamed 'account')) hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the register shows them as one row for each role and they are not counted as people; privileged-access.csv lists every account ID."))
+    }
+    $groups = foreach ($title in @($p.Ledger | ForEach-Object { $_.Group } | Select-Object -Unique)) {
+        @{ Title = $title; Rows = @($p.Ledger | Where-Object { $_.Group -eq $title } | ForEach-Object { @{ Label = $_.Label; Value = $_.Value; Basis = $_.Basis; State = $_.State; Definition = $_.Definition; Href = $_.Href } }) }
+    }
+    [void]$sb.Append((Get-HtmlLedger -Groups @($groups)))
+
+    [void]$sb.Append("<div class='sechead'><h3>People with the most access</h3></div>")
+    if (@($p.Top).Count -gt 0) {
+        [void]$sb.Append("<p class='small'>People, applications and groups that hold access in more than one place, most places first. The tenant counts as one place and each environment as another.</p>")
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-top' -Rows $p.Top -Columns @('Person', 'Kind', 'Scopes', 'Roles', 'Place') -Labels @{ Person = 'Who'; Place = 'Where' } -Noun 'holders' -SearchLabel 'Search people and applications'))
+    }
+    elseif ($p.Known.People) { [void]$sb.Append((Get-HtmlEmpty -Reason 'Nobody holds privileged access in more than one place in what was read.' -Next 'The register below lists every holder.')) }
+    else { [void]$sb.Append((Get-HtmlEmpty -Reason 'Not read: no source of people with privileged access was read in this run.' -Next 'See What this page read for why, then run the review again.')) }
+
+    if (@($p.EntraRoles).Count -gt 0) {
+        [void]$sb.Append("<div class='sechead'><h3>Tenant-wide Entra admin roles</h3></div><p class='small'>Standing people hold the role all the time; PIM eligible accounts have to activate it first. A role the run could not read says Not read.</p>")
+        $nr = 'This role could not be read in this run.'
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-entra' -Rows $p.EntraRoles -Columns @('Role', 'Standing', 'GroupsAndApplications', 'Eligible') -Labels @{ Standing = 'Standing (people)'; GroupsAndApplications = 'Standing (groups and applications)'; Eligible = 'PIM eligible (accounts)' } -Noun 'roles' -NotRead @{ Standing = $nr; GroupsAndApplications = $nr; Eligible = 'The PIM eligible assignments of this role could not be read in this run.' }))
+    }
+
+    [void]$sb.Append("<div class='sechead'><h3>Who holds what</h3></div>")
+    $total = @($p.ViewRows).Count
+    if ($total -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'No holder of a privileged role was found in what was read.' -Next 'See What this page read for what was not read.')) }
+    else {
+        $shown = @($p.ViewRows | Select-Object -First $script:PeopleHtmlRows)
+        $linkMap = $p.FindingMap
+        $rows = @(foreach ($r in $shown) { [pscustomobject]@{ Who = (Get-PeopleWhoText $r); Kind = $r.Kind; Place = $r.Place; Type = $r.EnvType; Role = $r.Role; How = (Get-PeopleHowText $r); Check = (Get-AccessCheckLink $linkMap $r.Source $r.Role) } })
+        $attr = @(foreach ($r in $shown) { Get-PeopleRowAttribute $r })
+        $table = Get-HtmlRegister -Id 'people-register' -Rows $rows -Columns @('Who', 'Kind', 'Place', 'Type', 'Role', 'How', 'Check') -Labels @{ Place = 'Where' } -HtmlColumns @('Check') -Limit 100 -Noun 'rows' -SearchLabel 'Search the register (name, role, place)'
+        [void]$sb.Append("<p class='small'>One row for each person, application or team, place, role and way it is held. Select a column heading to sort.</p>")
+        [void]$sb.Append((Get-PeopleChipBar $shown))
+        [void]$sb.Append((Add-PeopleRowAttribute $table $attr))
+        $cut = ''
+        if ($total -gt $shown.Count) { $cut = " report.html holds the first $($shown.Count) of them." }
+        [void]$sb.Append("<p class='small'>$(Format-Html (Get-PluralText $total 'row')) in all.$(Format-Html $cut) The complete register is in privileged-access.csv.</p>")
+    }
+
+    if (@($p.EnvRows).Count -gt 0) {
+        [void]$sb.Append("<div class='sechead'><h3>Environments by System Administrators</h3></div><p class='small'>System Administrators is the count finding 6.1 made (people who hold the role directly or through a team). The other columns count who else holds an admin or build role there.</p>")
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-environments' -Rows $p.EnvRows -Columns @('Environment', 'Type', 'SystemAdministrators', 'OtherAdminOrBuildRoles', 'TeamsAndGroups', 'ApplicationUsers', 'Guests') -Labels @{ SystemAdministrators = 'System Administrators'; OtherAdminOrBuildRoles = 'Other admin or build roles'; TeamsAndGroups = 'Teams and groups'; ApplicationUsers = 'Application users' } -Limit 15 -Noun 'environments' -SearchLabel 'Search environments' -NotRead @{ SystemAdministrators = 'The System Administrators of this environment could not be read.' }))
+    }
+
+    $how = @(
+        'Privileged means a role that lets someone administer (Global, Power Platform and Dynamics 365 Administrator in Microsoft Entra; System Administrator and System Customizer in Dataverse) or build (Environment Maker; Bot Contributor and Bot Author are listed for teams and applications, because the check that counts their people does not name them). The register also lists who can read conversation transcripts (Bot Transcript Viewer); they are not counted as privileged people.'
+        'Kind: User, Guest (an external account), Application (a service principal or a Dataverse application user), Team (a Dataverse team) or Group (a Microsoft Entra group, or a Dataverse team backed by one). A team or group reaches every member.'
+        'How: Direct means the role is assigned to the account; Via team means the person is a member of a team that holds the role (shown once, with the first team); PIM eligible means the person can activate the role in Microsoft Entra Privileged Identity Management but does not hold it now.'
+        'People are counted once however many roles and places they appear in. Scopes counts places: the tenant is one and each environment is another.'
+        'Not covered: custom Dataverse roles, Entra roles other than the three above, Azure roles, Power Platform role-based access control, who owns a site or a Teams team, and who an individual app, flow or agent is shared with.'
+    )
+    [void]$sb.Append("<details class='callout k-info'><summary class='ct'>How to read this page</summary><ul>$((@($how | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '')</ul></details>")
+    $readItems = @(foreach ($s in @($p.Sources)) {
+            $txt = [string]$s.State
+            if ($s.Why) { $txt += '. ' + $s.Why }
+            "<li><b>$(Format-Html $s.Label)</b> (check $(Format-Html $s.Check)): $(Format-Html $txt)</li>"
+        })
+    [void]$sb.Append("<p class='small'><b>What this page read.</b> It uses only what the checks already read, so it makes no call of its own.</p><ul class='small'>$($readItems -join '')</ul></section>")
+    return $sb.ToString()
+}
+
+# The link from a row to the finding that holds its evidence: the check ID, as a link to the finding card when the report has it.
+function Get-AccessCheckLink {
+    param($Map, [string]$Source, [string]$Role)
+    $key = ''
+    if ($Source -eq '2.1' -or $Source -eq '2.2') { $key = [string]$Map["$Source|$Role"] }
+    if (-not $key) { $key = [string]$Map[$Source] }
+    if ($key -match '^F\d+$') { return "<a href='#f-$key'>$(Format-Html $Source)</a>" }
+    return (Format-Html $Source)
+}
+
+# The data attributes the register filters read. Only fixed words go in them, never a name from the tenant.
+function Get-PeopleRowAttribute {
+    param($Row)
+    $kind = 'Other'
+    if (@('User', 'Guest', 'Application', 'Team', 'Group', 'Not read') -contains $Row.Kind) { $kind = [string]$Row.Kind }
+    $where = 'other'
+    if ($Row.Tier -eq 'tenant' -or $Row.Tier -eq 'prod') { $where = [string]$Row.Tier }
+    $how = 'Other'
+    if (@('Direct', 'Via team', 'PIM eligible') -contains $Row.How) { $how = [string]$Row.How }
+    return " data-kind='$kind' data-where='$where' data-how='$how'"
+}
+
+# Adds the attributes to the rows of a register table (one string for each row, in row order), without changing anything else in the table.
+function Add-PeopleRowAttribute {
+    param([string]$Html, $Attributes)
+    $list = @($Attributes)
+    $tb = $Html.IndexOf('<tbody>', [System.StringComparison]::Ordinal)
+    if ($tb -lt 0 -or $list.Count -eq 0) { return $Html }
+    $sb = New-Object System.Text.StringBuilder
+    $pos = $tb
+    # Substring, not Append(string, start, length): on a large string PowerShell binds that overload by copying the whole string for every call.
+    [void]$sb.Append($Html.Substring(0, $tb))
+    $n = 0
+    while ($n -lt $list.Count) {
+        $t = $Html.IndexOf('<tr', $pos, [System.StringComparison]::Ordinal)
+        if ($t -lt 0) { break }
+        $gt = $Html.IndexOf('>', $t, [System.StringComparison]::Ordinal)
+        if ($gt -lt 0) { break }
+        [void]$sb.Append($Html.Substring($pos, $gt - $pos)).Append($list[$n])
+        $pos = $gt
+        $n++
+    }
+    [void]$sb.Append($Html.Substring($pos))
+    return $sb.ToString()
+}
+
+# The filter buttons above the register: kind, place and way, each with how many rows it holds. They need JavaScript (Get-PeopleScript), so without it they are not shown and the whole register reads as a table.
+function Get-PeopleChipBar {
+    param($Rows)
+    $items = @($Rows)
+    $kinds = @(@('User', 'People'), @('Guest', 'Guests'), @('Application', 'Applications'), @('Team', 'Teams'), @('Group', 'Groups'), @('Not read', 'Not named'))
+    $wheres = @(@('tenant', 'Tenant-wide'), @('prod', 'Production and default'), @('other', 'Other environments'))
+    $hows = @(@('Direct', 'Direct'), @('Via team', 'Via team'), @('PIM eligible', 'PIM eligible'))
+    $count = { param($prop, $value) @($items | Where-Object { $_.$prop -eq $value }).Count }
+    $group = {
+        param($Title, $Key, $Prop, $Options)
+        $html = "<div role='group' aria-labelledby='pk-$Key'><label id='pk-$Key'>$(Format-Html $Title)</label><button type='button' class='chipbtn on' aria-pressed='true' data-pk='$Key' data-pv='all'>All <span>$($items.Count)</span></button>"
+        foreach ($o in $Options) {
+            $n = & $count $Prop $o[0]
+            if ($n -gt 0) { $html += "<button type='button' class='chipbtn' aria-pressed='false' data-pk='$Key' data-pv='$(Format-Html $o[0])'>$(Format-Html $o[1]) <span>$n</span></button>" }
+        }
+        return $html + '</div>'
+    }
+    return "<div class='filters jsonly' role='group' aria-label='Filter the register'>$(& $group 'Kind' 'kind' 'Kind' $kinds)$(& $group 'Where' 'where' 'Tier' $wheres)$(& $group 'How' 'how' 'How' $hows)</div>"
+}
+
+# The few lines that make the register filters work, added to the report script (the report keeps exactly two inline scripts). They read only the fixed words in the rows' data
+# attributes and the text of the rows, and write only text, so nothing from the tenant is ever treated as markup or script.
+function Get-PeopleScript {
+    return @'
+(function(){
+'use strict';
+var box=document.getElementById('people-register');if(!box)return;
+var t=box.querySelector('table.data');if(!t||!t.tBodies[0])return;
+var q=box.querySelector('input.regq'),n=box.querySelector('.regcount'),live=document.getElementById('pageStatus');
+var chips=Array.prototype.slice.call(document.querySelectorAll('#people .chipbtn[data-pk]')),sel={kind:'all',where:'all',how:'all'};
+function apply(){var s=q?q.value.toLowerCase().trim():'',rows=Array.prototype.slice.call(t.tBodies[0].rows),shown=0,any=!!s||sel.kind!=='all'||sel.where!=='all'||sel.how!=='all',i,r,ok;
+for(i=0;i<rows.length;i++){r=rows[i];if(r._t===undefined)r._t=r.textContent.toLowerCase().replace(/\u00a0/g,' ');
+ok=(sel.kind==='all'||r.getAttribute('data-kind')===sel.kind)&&(sel.where==='all'||r.getAttribute('data-where')===sel.where)&&(sel.how==='all'||r.getAttribute('data-how')===sel.how)&&(!s||r._t.indexOf(s)>=0);
+r.hidden=!ok;if(ok&&(any||!r.classList.contains('xrow')))shown++}
+t.classList.toggle('filtered',any);
+var b=box.querySelector('button.more');if(b)b.hidden=any;
+if(n){n.textContent='Showing '+shown+' of '+rows.length+' '+(box.getAttribute('data-noun')||'rows');if(live)live.textContent=n.textContent}}
+chips.forEach(function(c){c.addEventListener('click',function(){var k=c.getAttribute('data-pk');sel[k]=c.getAttribute('data-pv');chips.forEach(function(x){if(x.getAttribute('data-pk')===k){var on=(x===c);x.classList.toggle('on',on);x.setAttribute('aria-pressed',on?'true':'false')}});apply()})});
+if(q)q.addEventListener('input',apply);
+})();
+'@
 }
 
 function Get-HtmlEnvironments {
     param($M)
     $rows = @($M.EnvProfile)
     if ($rows.Count -eq 0) { return '' }
-    # A setting that could not be read says Not read; it is never drawn as "n/a / n/a". The slashes are joined with no-break spaces so a short combined value stays on one line.
-    $nb = [string][char]0xA0
+    # A setting or detail that could not be read is left blank in the row data, so the table says Not read in that cell (with the reason) and hides a column that is empty for nearly every row.
+    $unread = { param($v) $s = [string]$v; if ($s -eq 'Not read') { '' } else { $s } }
+    $unreadNa = { param($v) $s = [string]$v; if ($s -eq 'Not read' -or $s -eq 'n/a') { '' } else { $s } }
+    $related = Get-EnvironmentRelatedLink $M
+    # Three registers, because fifteen columns do not fit a page: the risk signals (the register this page always had), what each environment holds and audits, and who made it and how it is kept.
     $view = @($rows | ForEach-Object {
-            $ca = [string]$_.ConversationAudit; $da = [string]$_.DataverseAudit
-            $audit = if (($ca -eq 'n/a' -or -not $ca) -and ($da -eq 'n/a' -or -not $da)) { '' } else { "$(if ($ca -eq 'n/a' -or -not $ca) { 'Not read' } else { $ca })$nb/$nb$(if ($da -eq 'n/a' -or -not $da) { 'Not read' } else { $da })" }
             [pscustomobject]@{
                 Environment = $_.Environment; Type = $_.Type; Managed = $_.Managed; 'Security group' = $_.SecurityGroup
-                Assets = "$($_.Apps)$nb/$nb$($_.Flows)$nb/$nb$($_.Agents)$nb/$nb$($_.Sites)"; Audit = $audit
-                Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags
+                Admins = $_.SystemAdmins; Rating = $_.Rating; Risk = $_.RiskScore; Flags = $_.Flags; Related = $related[([string]$_.EnvironmentId).ToLower()]
             }
         })
-    $tbl = Get-HtmlRegister -Id 'environments-register' -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk', 'Flags') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Risk' -NotRead @{ Audit = 'The audit settings could not be read for this environment (no Dataverse access, or the setting was not returned).'; Admins = 'The System Administrator count could not be read for this environment.' }
-    return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>Every environment on one line with the signals that decide its risk: management, security group, audit, admin count, assets and agent exposure. Sorted by risk; select a column heading to re-sort. Assets shows apps / flows / agents / sites. Audit shows Copilot Studio conversation audit logging / Dataverse auditing (Not read when the environment could not be read). Admins counts interactive System Administrators.</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.</p></section>"
+    $tbl = Get-HtmlRegister -Id 'environments-register' -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Admins', 'Rating', 'Risk', 'Flags', 'Related') -HtmlColumns @('Related') -Limit 20 -ChipColumns @('Rating') -BarColumn 'Risk' -WideColumns @('Flags') -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Risk' -NotRead @{ Admins = 'The System Administrator count could not be read for this environment.' }
+    $held = @($rows | ForEach-Object {
+            [pscustomobject]@{
+                Environment = $_.Environment; Type = $_.Type; Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites
+                'Conversation audit' = (& $unreadNa $_.ConversationAudit); 'Dataverse audit' = (& $unreadNa $_.DataverseAudit); CreditsAllocated = (& $unread $_.CreditsAllocated)
+            }
+        })
+    $auditWhy = 'The audit settings could not be read for this environment (no Dataverse access, or the setting was not returned).'
+    $heldTable = Get-HtmlRegister -Id 'environments-assets' -Rows $held -Columns @('Environment', 'Type', 'Apps', 'Flows', 'Agents', 'Sites', 'Conversation audit', 'Dataverse audit', 'CreditsAllocated') -Labels @{ CreditsAllocated = 'Copilot credits allocated' } -Limit 20 -Noun 'environments' -SearchLabel 'Search assets and audit' -NotRead @{ 'Conversation audit' = $auditWhy; 'Dataverse audit' = $auditWhy; CreditsAllocated = 'The Copilot credit entitlement of this environment was not read (the check covers environments with Dataverse and honors -MaxEntitlementEnvironments).' }
+    $detail = @($rows | ForEach-Object {
+            [pscustomobject]@{
+                Environment = $_.Environment; Type = $_.Type; Creator = (& $unread $_.Creator); Created = (& $unread $_.Created); LastModified = (& $unread $_.LastModified); Description = (& $unread $_.Description)
+                ReleaseChannel = (& $unread $_.ReleaseChannel); KeyManagement = (& $unread $_.KeyManagement); EarliestBackup = (& $unread $_.EarliestBackup); SecurityGroupName = (& $unread $_.SecurityGroupName)
+            }
+        })
+    $dateWhy = 'The environment reads the review made did not return this date for this environment.'
+    $why = @{
+        Creator = 'The creator was not returned for this environment.'; Created = $dateWhy; LastModified = $dateWhy
+        Description = 'The environment has no description, or the Business Application Platform environment read, which returns it, was not available for this environment.'
+        ReleaseChannel = 'The release channel comes from the Business Application Platform environment read, which was not available for this environment.'
+        KeyManagement = 'Who manages the encryption key comes from the Business Application Platform environment read, which was not available for this environment, and the environment management read reported no customer-managed key.'
+        EarliestBackup = 'The earliest backup comes from the environment management read, which did not return it for this environment (environments without Dataverse have none).'
+        SecurityGroupName = 'The name is shown only when a Dataverse team of the security group was read in this environment. The environment reads return the group ID, and this review makes no directory call for its name.'
+    }
+    $detailTable = Get-HtmlRegister -Id 'environments-details' -Rows $detail -Columns @('Environment', 'Type', 'Creator', 'Created', 'LastModified', 'Description', 'ReleaseChannel', 'KeyManagement', 'EarliestBackup', 'SecurityGroupName') -Labels @{ SecurityGroupName = 'Security group name'; ReleaseChannel = 'Release channel'; KeyManagement = 'Key management'; EarliestBackup = 'Earliest backup' } -WideColumns @('Description') -Limit 20 -Noun 'environments' -SearchLabel 'Search environment details' -NotRead $why
+    $lead = 'Every environment with the signals that decide its risk: management, security group, admin count and agent exposure. Sorted by risk; select a column heading to re-sort. Admins counts interactive System Administrators (Not read when the environment could not be read). Related links to the environment on the Data policies page and to open findings whose evidence names it.'
+    $heldLead = 'What each environment holds (apps, flows, agents and Power Pages sites), whether Copilot Studio conversation audit logging and Dataverse auditing are on (Not read when the environment could not be read) and the Copilot credits allocated to it.'
+    $detailLead = 'Who created each environment and when, what it is for, who holds its keys and the earliest backup the service holds. Each value comes from an environment read the review already made; a value no read returned says Not read, and the review fills none in from other fields.'
+    return "<section class='panel' id='environments'><h2>Environment profile</h2><p class='lead'>$(Format-Html $lead)</p>$tbl<p class='small'>Rating: 50+ Critical, 30+ High, 15+ Medium. Findings are matched to an environment by its name, so two environments with the same name show the same findings. The full profile is in environment-profile.csv.</p><div class='sechead'><h3>What each environment holds and audits</h3></div><p class='small'>$(Format-Html $heldLead)</p>$heldTable<div class='sechead'><h3>Who created each environment and how it is kept</h3></div><p class='small'>$(Format-Html $detailLead)</p>$detailTable</section>"
+}
+
+# The links in the Related column of the Environments register, one cell of markup for each environment ID (lower case): the environment's row on the Data policies page and the open
+# findings (Fail or Warning) whose evidence has an Environment column with its name, the Fail ones first: one link for each check number, three at most. Only the numbers and anchors the report
+# wrote are used, never tenant text, and the titles are encoded.
+function Get-EnvironmentRelatedLink {
+    param($M)
+    $anchor = @{}
+    if ($M.Policies) { foreach ($pe in @($M.Policies.Environments)) { if ($pe.Anchor -match '^polenv-\d+$') { $anchor[([string]$pe.Id).ToLower()] = [string]$pe.Anchor } } }
+    $byName = @{}
+    foreach ($f in @($script:Findings)) {
+        $st = [string]$f.Status
+        if (($st -ne 'Fail' -and $st -ne 'Warning') -or [string]$f.Key -notmatch '^F\d+$') { continue }
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($row in @($f.Evidence)) {
+            if ($null -eq $row -or $row -is [string] -or $row -is [ValueType]) { continue }
+            $p = $row.PSObject.Properties['Environment']
+            if ($null -eq $p -or $p.Value -isnot [string] -or -not $p.Value) { continue }
+            if (-not $seen.Add($p.Value)) { continue }
+            if (-not $byName.ContainsKey($p.Value)) { $byName[$p.Value] = New-Object System.Collections.ArrayList }
+            [void]$byName[$p.Value].Add($f)
+        }
+    }
+    $out = @{}
+    foreach ($e in @($M.EnvProfile)) {
+        $id = ([string]$e.EnvironmentId).ToLower()
+        $parts = New-Object System.Collections.ArrayList
+        if ($anchor.ContainsKey($id)) { [void]$parts.Add("<a href='#$($anchor[$id])'>Data policies</a>") }
+        $list = @()
+        if ($byName.ContainsKey([string]$e.Environment)) { $list = @($byName[[string]$e.Environment] | Sort-Object @{ Expression = { if ([string]$_.Status -eq 'Fail') { 0 } else { 1 } } }, @{ Expression = { [string]$_.Key } }) }
+        $links = New-Object System.Collections.ArrayList
+        $shownIds = New-Object 'System.Collections.Generic.HashSet[string]'
+        $skipped = 0
+        foreach ($f in $list) {
+            # One link for each check number (the first finding of the check), so the narrow column stays short; the title is read aloud only, as text and never as an attribute: a title can hold text from the tenant.
+            $fid = [string]$f.Id
+            if ($shownIds.Contains($fid)) { continue }
+            if ($links.Count -ge 3) { $skipped++; [void]$shownIds.Add($fid); continue }
+            [void]$shownIds.Add($fid)
+            $short = [string]$f.Title
+            if ($short.Length -gt 60) { $short = $short.Substring(0, 57) + '...' }
+            [void]$links.Add("<a href='#f-$($f.Key)'>$(Format-Html $fid)<span class='sr'> $(Format-Html $short)</span></a>")
+        }
+        if ($links.Count -gt 0) {
+            $label = 'Checks'
+            if ($links.Count -eq 1 -and $skipped -eq 0) { $label = 'Check' }
+            $more = ''
+            if ($skipped -gt 0) { $more = " <span class='small'>and $skipped more</span>" }
+            [void]$parts.Add("$label $($links -join ', ')$more")
+        }
+        if ($parts.Count -gt 0) { $out[$id] = $parts -join '<br>' }
+    }
+    return $out
 }
 
 # The Estate, People and access, and Spend and capacity pages are filled in by later stages. Until a page has a model it returns an empty string, so it has no navigation entry and no page.
@@ -16623,15 +17600,65 @@ function Get-DocxAgent {
     $more = if ($rows.Count -gt 40) { "Showing the 40 highest of $($rows.Count); the full register is in agent-risk-register.csv." } else { 'The full register is in agent-risk-register.csv.' }
     [void]$sb.Append((Get-DocxText "Points per signal are listed in each Signals line (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium. $more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Sign-in', 'Published', 'Rating', 'Score') -DetailColumn 'Signals' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Score') -Size 17 -Caption 'Agent risk register' -Description 'Agents sorted by risk score; the signals behind each score are listed under each agent.'))
+    [void]$sb.Append((Get-DocxHeading 'How the agents are built and shared' 2))
+    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
+    [void]$sb.Append((Get-DocxText "Fields the inventory returns about each agent; several are in preview, and a field the inventory does not return says Not reported. Agents by model: $(Get-AgentModelText $rows). $withId of $($rows.Count) agents have an Entra Agent ID. The first 25 are shown; the rest are in agent-risk-register.csv." -Style 'Small' -KeepNext))
+    $build = @($rows | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Agent = $_.Agent; 'Created in' = $_.CreatedIn; Model = $_.Model; 'Entra Agent ID' = $_.EntraAgentIdentity; Creator = $_.Creator; Editors = $_.Editors; Viewers = $_.Viewers; 'Tool operations' = $_.ToolOperations; Connectors = $_.Connectors } })
+    [void]$sb.Append((Get-DocxDataTable -Rows $build -Columns @('Agent', 'Created in', 'Model', 'Entra Agent ID', 'Creator', 'Editors', 'Viewers', 'Tool operations', 'Connectors') -MaxChars 40 -RightColumns @('Tool operations', 'Connectors') -Size 16 -Caption 'How the agents are built and shared' -Description 'Where each agent was created, its model, whether it has an Entra Agent ID, who created it, who it is shared with, and how many tool operations and connectors it uses.'))
     return $sb.ToString()
 }
 
-# The Word section of the People and access page (Stage 3c fills it). It returns nothing while the model is $null.
+# The Word section of the People and access page. It returns nothing while the model is $null.
 function Get-DocxPeople {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'People and access is the name of the section; the function builds that one section.')]
     param($M)
     if (-not $M.People) { return '' }
-    return ''
+    $p = $M.People
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'People and access' 1))
+    [void]$sb.Append((Get-DocxText 'Who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application, with each person counted once however many places they appear in. The HTML report has the same data as a searchable page; privileged-access.csv holds every row.' -Style 'Lead'))
+    foreach ($s in @($p.Sources | Where-Object { $_.State -ne 'Read' } | Select-Object -First 5)) {
+        [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label "$($s.State)." -Text ("$($s.Label): " + $s.Why)))
+    }
+    if ($p.Unnamed -gt 0) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Accounts with no name.' -Text "$(Get-PluralText $p.Unnamed 'account') hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so they are not counted as people; privileged-access.csv lists every account ID.")) }
+    $tone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass' }
+    $ledger = @(foreach ($r in @($p.Ledger)) {
+            $stateCell = ''
+            if ($r.State -and $tone.ContainsKey([string]$r.State)) { $stateCell = Get-DocxToneCell $tone[[string]$r.State] ([string]$r.State) }
+            , @(@{ Text = $r.Label; Bold = $true }, @{ Text = $r.Value; Align = 'right'; Bold = $true }, @{ Text = $r.Basis; Max = 120 }, $stateCell)
+        })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 3500 }, @{ Title = 'Value'; Width = 1000; Align = 'right' }, @{ Title = 'Basis'; Width = 4000 }, @{ Title = 'State'; Width = 1580 }) -Rows $ledger -Caption 'People and access: the numbers' -Description 'Who holds privileged access, with the basis of each number. A plus sign after a number means at least; Not read means no source for it was read.'))
+    [void]$sb.Append((Get-DocxText 'A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.' -Style 'Small'))
+    if (@($p.Top).Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'People with the most access' 2))
+        $top = @($p.Top | ForEach-Object { [pscustomobject]@{ Who = $_.Person; Kind = $_.Kind; Places = $_.Scopes; Roles = $_.Roles; Where = $_.Place } })
+        [void]$sb.Append((Get-DocxDataTable -Rows $top -Columns @('Who', 'Kind', 'Places', 'Roles', 'Where') -MaxChars 70 -RightColumns @('Places') -WideColumns @('Roles', 'Where') -Caption 'People with the most access' -Description 'People, applications and groups that hold privileged access in more than one place; the tenant counts as one place and each environment as another.'))
+    }
+    if (@($p.EntraRoles).Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Tenant-wide Entra admin roles' 2))
+        $roles = @(foreach ($r in @($p.EntraRoles)) {
+                $nr = 'Not read'
+                , @(@{ Text = $r.Role; Bold = $true }, $(if ($null -ne $r.Standing) { [string]$r.Standing } else { $nr }), $(if ($null -ne $r.GroupsAndApplications) { [string]$r.GroupsAndApplications } else { $nr }), $(if ($null -ne $r.Eligible) { [string]$r.Eligible } else { $nr }))
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Role'; Width = 3800 }, @{ Title = 'Standing (people)'; Width = 2000; Align = 'right' }, @{ Title = 'Standing (groups, applications)'; Width = 2300; Align = 'right' }, @{ Title = 'PIM eligible (accounts)'; Width = 1980; Align = 'right' }) -Rows $roles -Caption 'Tenant-wide Entra admin roles' -Description 'For each tenant-wide admin role, who holds it all the time and which accounts are eligible through Privileged Identity Management.'))
+    }
+    [void]$sb.Append((Get-DocxHeading 'Who holds what' 2))
+    $rowsAll = @($p.ViewRows)
+    if ($rowsAll.Count -eq 0) { [void]$sb.Append((Get-DocxText 'No holder of a privileged role was found in what was read.' -Style 'Small')) }
+    else {
+        $view = @($rowsAll | Select-Object -First 40 | ForEach-Object { [pscustomobject]@{ Who = (Get-PeopleWhoText $_); Kind = $_.Kind; Where = $_.Place; Role = $_.Role; How = (Get-PeopleHowText $_) } })
+        $more = if ($rowsAll.Count -gt 40) { "Showing the first 40 of $($rowsAll.Count) rows. " } else { '' }
+        [void]$sb.Append((Get-DocxText "${more}The complete register is in privileged-access.csv." -Style 'Small' -KeepNext))
+        [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Who', 'Kind', 'Where', 'Role', 'How') -MaxChars 60 -Size 17 -Caption 'Who holds what' -Description 'One row for each person, application or team, place, role and way it is held.'))
+    }
+    $envs = @($p.EnvRows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; 'System Administrators' = $(if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { 'Not read' }); 'Other admin or build roles' = $_.OtherAdminOrBuildRoles; 'Teams and groups' = $_.TeamsAndGroups; 'Application users' = $_.ApplicationUsers; Guests = $_.Guests } })
+    if ($envs.Count -gt 0) {
+        [void]$sb.Append((Get-DocxHeading 'Environments by System Administrators' 2))
+        [void]$sb.Append((Get-DocxDataTable -Rows $envs -Columns @('Environment', 'Type', 'System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -MaxChars 50 -RightColumns @('System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -Caption 'Environments by System Administrators' -Description 'The ten environments with the most System Administrators, and who else holds an admin or build role there.'))
+    }
+    [void]$sb.Append((Get-DocxHeading 'What this section read' 3 -NoToc))
+    foreach ($s in @($p.Sources)) { [void]$sb.Append((Get-DocxText ("$($s.Label) (check $($s.Check)): $($s.State)." + $(if ($s.Why) { ' ' + $s.Why } else { '' })) -Style 'Small')) }
+    return $sb.ToString()
 }
 
 function Get-DocxEnvironment {
@@ -16651,6 +17678,10 @@ function Get-DocxEnvironment {
     $more = if ($rows.Count -gt 40) { " Showing the 40 highest of $($rows.Count)." } else { '' }
     [void]$sb.Append((Get-DocxText "Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.$more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk') -DetailColumn 'Flags' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Admins', 'Risk') -Size 17 -Caption 'Environment profile' -Description 'Environments sorted by risk; the flags behind each rating are listed under each environment.'))
+    [void]$sb.Append((Get-DocxHeading 'Who created each environment and how it is kept' 2))
+    [void]$sb.Append((Get-DocxText 'Each value comes from an environment read the review already made; a value no read returned says Not read. The description, security group name and credits allocated are in environment-profile.csv.' -Style 'Small' -KeepNext))
+    $kept = @($rows | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; Creator = $_.Creator; Created = $_.Created; 'Last modified' = $_.LastModified; 'Release channel' = $_.ReleaseChannel; 'Key management' = $_.KeyManagement; 'Earliest backup' = $_.EarliestBackup } })
+    [void]$sb.Append((Get-DocxDataTable -Rows $kept -Columns @('Environment', 'Type', 'Creator', 'Created', 'Last modified', 'Release channel', 'Key management', 'Earliest backup') -MaxChars 40 -Size 16 -Caption 'Who created each environment and how it is kept' -Description 'For each environment, who created it and when, when it was last modified, its release channel, who manages its key and the earliest backup the service holds.'))
     return $sb.ToString()
 }
 
@@ -18080,19 +19111,55 @@ function Add-PptxAgentSlide {
             $t = $script:OfficeTone[[string]$_.Rating]; if (-not $t) { $t = $script:OfficeTone['Info'] }
             , @($_.Agent, $_.Environment, $_.Authentication, @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Signals)
         })
-    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.9, 1.15, 0.95, 0.65, 5.68) -Headers @('Agent', 'Environment', 'Sign-in', 'Rating', 'Score', 'Signals') -Rows $top -RowHeight 0.72 -Size 10.5 -Name 'Highest-risk agents' -Descr 'The five agents with the highest risk score and the signals behind each score.' -CellLines @(2, 2, 1, 1, 1, 3)
+    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.9, 1.15, 0.95, 0.65, 5.68) -Headers @('Agent', 'Environment', 'Sign-in', 'Rating', 'Score', 'Signals') -Rows $top -RowHeight 0.66 -Size 10.5 -Name 'Highest-risk agents' -Descr 'The five agents with the highest risk score and the signals behind each score.' -CellLines @(2, 2, 1, 1, 1, 3)
+    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
+    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Agents by model' -Paras (Get-PptxText "Agents by model: $(Get-AgentModelText $rows). $withId of $($rows.Count) agents have an Entra Agent ID." -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
     $worst = if ($rows.Count -gt 0) { [string]$rows[0].Agent } else { '' }
     Add-PptxSlide -Title 'Agent risk register' -Shapes $shapes -Notes @(
         "We scored all $($rows.Count) agents from the signals we could see: sign-in, channels, sharing, tool credentials, autonomy, knowledge and ownership.",
         $(if ($worst) { "The riskiest right now is $worst. The signals column shows exactly why, so you can challenge any score." } else { '' }),
-        'Compounding is the key idea. An agent with no sign-in on an open channel that also uses maker credentials is much worse than any one of those alone.'
+        'Compounding is the key idea. An agent with no sign-in on an open channel that also uses maker credentials is much worse than any one of those alone.',
+        'The line under the table counts the agents by model and says how many have an Entra Agent ID. Fields the inventory does not return are Not reported in the register; none is worked out from another field.'
     )
 }
 
-# The slide of the People and access page (Stage 3c fills it). It adds nothing while the model is $null.
+# The slide of the People and access page. It adds nothing while the model is $null.
 function Add-PptxPeopleSlide {
     param($M)
     if (-not $M.People) { return }
+    $p = $M.People
+    $oc = $script:OfficeColor
+    $tone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass' }
+    $labels = @{ People = 'People with privileged access'; Guests = 'Guests with a privileged role'; AppUsers = 'Application users with a role'; Over5 = 'Environments with over 5 System Administrators' }
+    $shapes = ''
+    $i = 0
+    foreach ($key in @('People', 'Guests', 'AppUsers', 'Over5')) {
+        $r = @($p.Ledger | Where-Object { $_.Key -eq $key })[0]
+        $t = 'Info'
+        if ($r.State -and $tone.ContainsKey([string]$r.State)) { $t = $tone[[string]$r.State] }
+        $shapes += Get-PptxTile -X (0.55 + $i * 3.07) -Y 1.45 -W 2.9 -H 1.15 -Value ([string]$r.Value) -Label $labels[$key] -Tone $t -ValueSize 28
+        $i++
+    }
+    $top = @($p.Top | Select-Object -First 5 | ForEach-Object { , @($_.Person, $_.Kind, @{ Text = $_.Scopes; Align = 'r' }, $_.Place, $_.Roles) })
+    if ($top.Count -gt 0) {
+        $shapes += Get-PptxShape -X 0.55 -Y 2.8 -W 12.23 -H 0.35 -Name 'Most access heading' -Paras (Get-PptxText 'People with the most access (places: the tenant is one, each environment another)' -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0
+        $shapes += Get-PptxTable -X 0.55 -Y 3.2 -Widths @(2.3, 1.2, 0.8, 4.0, 3.93) -Headers @('Who', 'Kind', 'Places', 'Where', 'Roles') -Rows $top -RowHeight 0.5 -Size 10.5 -Name 'People with the most access' -Descr 'The people, applications and groups that hold privileged access in the most places, with the places and roles.' -CellLines @(2, 1, 1, 2, 2)
+    }
+    else {
+        $none = if ($p.Known.People) { 'Nobody holds privileged access in more than one place in what was read.' } else { 'Not read: no source of people with privileged access was read in this run.' }
+        $shapes += Get-PptxShape -X 0.55 -Y 3.0 -W 12.23 -H 0.8 -Name 'Nothing to show' -Paras (Get-PptxText $none -Size 16 -Color $oc.Ink) -TextBox -Inset 0
+    }
+    $gaps = @($p.Sources | Where-Object { $_.State -ne 'Read' })
+    $foot = 'Everything this section follows was read.'
+    if ($gaps.Count -gt 0) { $foot = 'A + means at least. Not fully read: ' + ((@($gaps | Select-Object -First 3 | ForEach-Object { "$($_.Label) ($($_.State))" })) -join '; ') + $(if ($gaps.Count -gt 3) { " and $($gaps.Count - 3) more" } else { '' }) + '. The register is in privileged-access.csv.' }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.3 -W 12.23 -H 0.55 -Name 'What was read' -Paras (Get-PptxText $foot -Size 11 -Color $oc.Muted -Max 300) -TextBox -Inset 0
+    $peopleValue = @($p.Ledger | Where-Object { $_.Key -eq 'People' })[0].Value
+    Add-PptxSlide -Title 'People and access' -Shapes $shapes -Notes @(
+        "This slide answers who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application. People with privileged access: $peopleValue. Each person is counted once however many places they appear in.",
+        'The table ranks the people and applications that hold access in the most places. The tenant counts as one place and each environment as another, so one person who is an administrator in five environments and in Entra shows six places.',
+        $(if ($gaps.Count -gt 0) { 'Some sources were not read in full, so the numbers marked with a plus sign are a floor and a Not read is unknown, never zero.' } else { 'Every source was read, so the numbers are complete for the roles this review follows.' }),
+        'The full register, one row for each person, place and role, is privileged-access.csv, and the HTML report has it as a searchable page.'
+    )
 }
 
 function Add-PptxEnvironmentSlide {
@@ -18110,12 +19177,15 @@ function Add-PptxEnvironmentSlide {
             $t = $script:OfficeTone[[string]$_.Rating]; if (-not $t) { $t = $script:OfficeTone['Info'] }
             , @($_.Environment, $_.Type, $_.Managed, "$($_.Apps) / $($_.Flows) / $($_.Agents) / $($_.Sites)", @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Flags)
         })
-    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.1, 0.85, 1.7, 0.95, 0.6, 5.13) -Headers @('Environment', 'Type', 'Managed', 'Assets (apps / flows / agents / sites)', 'Rating', 'Risk', 'Flags') -Rows $top -RowHeight 0.72 -Size 10.5 -Name 'Highest-risk environments' -Descr 'The five environments with the highest risk score and the flags behind each score. Assets shows apps, flows, agents and sites.' -CellLines @(2, 1, 1, 1, 1, 1, 3)
+    $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.1, 0.85, 1.7, 0.95, 0.6, 5.13) -Headers @('Environment', 'Type', 'Managed', 'Assets (apps / flows / agents / sites)', 'Rating', 'Risk', 'Flags') -Rows $top -RowHeight 0.66 -Size 10.5 -Name 'Highest-risk environments' -Descr 'The five environments with the highest risk score and the flags behind each score. Assets shows apps, flows, agents and sites.' -CellLines @(2, 1, 1, 1, 1, 1, 3)
     $managed = @($rows | Where-Object { $_.Managed -eq 'Yes' }).Count
+    $keys = @($rows | Group-Object { if ($_.KeyManagement) { [string]$_.KeyManagement } else { 'Not read' } } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | ForEach-Object { "$($_.Name): $($_.Count)" })
+    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Key management' -Paras (Get-PptxText ("Key management: $($keys -join '; '). The creator, dates, release channel and earliest backup of every environment are in environment-profile.csv.") -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
     Add-PptxSlide -Title 'Environment profile' -Shapes $shapes -Notes @(
         "There are $($rows.Count) environments, and $managed of them are managed.",
         'Environments are the boundary for security and for the lifecycle, so this table is where weak separation shows up first.',
-        'Managed Environments are a recommendation, not a mandate, so an unmanaged environment is flagged for you to decide, not marked as a failure.'
+        'Managed Environments are a recommendation, not a mandate, so an unmanaged environment is flagged for you to decide, not marked as a failure.',
+        'The line under the table counts who manages the encryption key. Not read means no environment read returned it; the review never assumes Microsoft-managed.'
     )
 }
 
@@ -18544,6 +19614,7 @@ $script:RedactionGenericWords = @(
     'teams', 'user', 'users', 'admin', 'admins', 'administrator', 'owner', 'system', 'tenant', 'name', 'group', 'groups', 'policy', 'policies', 'agent', 'agents'
     'app', 'apps', 'flow', 'flows', 'site', 'sites', 'environment', 'environments', 'copilot', 'dataverse', 'microsoft', 'sharepoint', 'power', 'platform'
     'yes', 'no', 'none', 'n/a', 'unknown', 'other', 'all', 'any', 'general', 'standard', 'personal', 'public', 'private', 'internal', 'external', 'main', 'primary'
+    'not read', 'not reported', 'name not read', 'no security group', 'hidden by -redact'
     'global administrator', 'power platform administrator', 'dynamics 365 administrator'
     'system administrator', 'system customizer', 'environment maker', 'bot contributor', 'bot transcript viewer', 'bot author (deprecated)', 'bot author'
 )
@@ -18559,6 +19630,7 @@ $script:RedactionColumns = @(
     @{ Name = 'Group'; Kind = 'Group' }
     @{ Name = 'SecurityGroup'; Kind = 'SecurityGroup' }
     @{ Name = 'Security group'; Kind = 'SecurityGroup' }
+    @{ Name = 'SecurityGroupName'; Kind = 'SecurityGroup' }
     @{ Name = 'Team'; Kind = 'Team' }
     @{ Name = 'BusinessUnit'; Kind = 'BusinessUnit' }
     @{ Name = 'ParentBusinessUnit'; Kind = 'BusinessUnit' }
@@ -18578,7 +19650,7 @@ $script:RedactionColumns = @(
     @{ Name = 'HttpHosts'; Kind = 'Host'; Split = $true }
     @{ Name = 'ExternalHosts'; Kind = 'Host'; Split = $true }
 )
-$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator', 'Maker', 'LastModifiedBy')
+$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator', 'Maker', 'LastModifiedBy', 'Creator')
 
 # Catch-all patterns, tried on every string: SharePoint sites (host and path), Dataverse and Dynamics hosts, tenant domains,
 # Power Pages portals, environment- and tenant-specific Power Platform API hosts, email addresses and GUIDs.
@@ -18817,6 +19889,9 @@ function Register-RedactionSource {
         [void](Add-RedactionValue ([string]$e.SecurityGroupId) 'SecurityGroup')
         [void](Add-RedactionValue ([string]$e.GroupId) 'Group')
         [void](Add-RedactionValue ([string]$e.CreatedById) 'User')
+        # The creator's name from the BAP read and the creator ID from the inventory (Environments profile).
+        $fx = $script:EnvFacts[([string]$e.Id).ToLower()]
+        if ($null -ne $fx) { foreach ($cn in @($fx['CreatorName'], $fx['CreatedByInventory'])) { if ($cn) { [void](Add-RedactionUser ([string]$cn)) } } }
     }
     foreach ($g in @($envs | ForEach-Object { [string]$_.Group } | Where-Object { $_ } | Sort-Object -Unique)) { [void](Add-RedactionValue $g 'Group') }
     # ---- inventory: groups, agents, apps, flows and Power Pages sites
@@ -18840,6 +19915,7 @@ function Register-RedactionSource {
         [void](Add-RedactionValue ([string]$a.Agent) 'Agent')
         [void](Add-RedactionValue ([string]$a.Id) 'Agent')
         [void](Add-RedactionValue ([string]$a.Owner) 'User')
+        [void](Add-RedactionValue ([string]$a.CreatedBy) 'User')
     }
     # ---- Dataverse teams, business units and team administrators read by the team checks (names that may not reach an evidence row)
     foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {

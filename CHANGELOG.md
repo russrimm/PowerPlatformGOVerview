@@ -16,6 +16,15 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
 
+- **A People and access page shows who can administer or change production, and the Agents and Environments pages show more: `privileged-access.csv`, new `agent-risk-register.csv` and `environment-profile.csv` columns at the end, and a `People` block in `run-summary.json`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A People and access page, and more on the Agents and Environments pages.** `report.html`, `report.docx` and `report.pptx` gain a **People and access** page, and `privileged-access.csv` lists who can administer or change production (directly, through a team, as a standing or PIM eligible Entra role, or as an application) from what the Entra and Dataverse checks already read, with no new call and Not read (never 0) for a source that was not read. The Agents page adds how each agent is built and shared, the Environments page splits Assets and Audit into columns, links to Data policies and findings, and adds creator, dates, key management and backups; `agent-risk-register.csv` and `environment-profile.csv` gain columns at the end, `run-summary.json` gains a `People` block, and `tools/Test-PeoplePage.ps1` tests it all (PowerShell 7, in CI).
+
+  </details>
+
 - **A Spend and capacity page shows whether the tenant is close to running out of capacity or credits, where credit use comes from and which license seats sit idle, with `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv` and `billing-policies.csv`.**
 
   <details>
