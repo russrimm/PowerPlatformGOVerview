@@ -724,6 +724,58 @@ foreach ($mode in 'Failed', 'Read') {
     finally { $script:Redaction.Active = $false }
 }
 
+# ---- 8: one of each: a count of 1 reads right in every output
+# A count of 1 takes the singular noun and the singular verb ("1 asset has", "1 connector is in use"), a pair of brackets is never empty, and the plural is written as before.
+function Get-PlainText {
+    param([string]$Markup)
+    return (([System.Net.WebUtility]::HtmlDecode(([regex]::Replace($Markup, '<[^>]*>', ' ')))) -replace '\s+', ' ').Trim()
+}
+$sE1 = 'e5555555-0000-0000-0000-000000000001'; $sU1 = 'a5555555-0000-0000-0000-000000000001'
+function New-SingularTenant {
+    $envs = @{}
+    $e = New-Env $sE1 'Lone Environment' 'Production'
+    $envs[$e.Id] = $e
+    $apps = @((New-Asset 'one-app' 'microsoft.powerapps/canvasapps' @{ displayName = 'Lone App'; environmentId = $sE1; ownerId = $sU1; isQuarantined = $true; lastModifiedAt = '2026-12-01T10:00:00Z'; powerPlatformConnectors = (New-Conn @('shared_sharepointonline')) }))
+    $owners = New-Owners -Ran $true -Names @{ $sU1 = 'Lone Maker' } -Upns @{ $sU1 = 'lone.maker@tenantcorp.test' } -Checked @{}
+    [pscustomobject]@{
+        Envs = $envs; Owners = $owners; Policy = $null
+        Inv = @{ Apps = (New-Result $apps); Flows = (New-Result @()); Agents = (New-Result @()); Sites = (New-Result @()); Connectors = (New-Catalog @(, @('shared_sharepointonline', 'SharePoint', 'Microsoft', 'Standard', $false, 'Production'))) }
+    }
+}
+$badCount = '(?<![\w.,/-])1 (?:assets|makers|connectors|environments|rows|agents|apps|flows|sites|Power Pages sites|users|groups|days|owners|policies)\b'
+$badVerb = '\b1 (?:asset|maker|connector|environment|agent or app|app|flow|site|row|owner) (?:have|are|were|show|report)\b'
+Initialize-ReportState (New-SingularTenant)
+$script:AppReach = [pscustomobject]@{ Rows = @([pscustomobject]@{ App = 'Lone App'; AppId = 'one-app'; SharedUsers = 1; SharedGroups = 0 }); Environments = 1; Failed = 0 }
+$dirS = Join-Path $root 'singular'
+New-Item -ItemType Directory -Force -Path $dirS | Out-Null
+$htmlS = [System.IO.File]::ReadAllText((Write-Report -Dir $dirS -Started (Get-Date)))
+$modelS = Get-EstateModel
+Assert-That ($modelS.Assets.Total -eq 1 -and $modelS.Makers.Total -eq 1 -and $modelS.Connectors.Total -eq 1 -and $modelS.Environments.Total -eq 1 -and $modelS.Assets.Flagged -eq 1) 'One of each: the tenant has 1 environment, 1 asset, 1 maker, 1 connector and 1 flagged asset.'
+$pageS = Get-PlainText ([regex]::Match($htmlS, "(?s)<section class='panel' id='estate'>(.*?)</section><nav").Groups[1].Value)
+$wordS = Get-PlainText (Get-DocxEstate @{ Estate = $modelS })
+$pptS = [regex]::Match((Get-OfficeXml (Join-Path $dirS 'report.pptx')), 'The inventory returned[^<]*').Value
+foreach ($pair in @(@('page', $pageS), @('Word section', $wordS), @('deck notes', $pptS))) {
+    Assert-That ($pair[1].Length -gt 100) "One of each: the text of the $($pair[0]) should be found."
+    Assert-That ($pair[1] -notmatch $badCount) "One of each: the $($pair[0]) writes a count of 1 with a plural noun ('$([regex]::Match($pair[1], $badCount).Value)')."
+    Assert-That ($pair[1] -notmatch $badVerb) "One of each: the $($pair[0]) writes a count of 1 with a plural verb ('$([regex]::Match($pair[1], $badVerb).Value)')."
+    Assert-That ($pair[1] -notmatch '\(\)') "One of each: the $($pair[0]) has an empty pair of brackets."
+}
+Assert-That ($pageS -match 'The only maker is listed here and in makers\.csv\.' -and $pageS -match 'The only asset is listed here and in asset-register\.csv' -and $pageS -match 'The only connector is listed here and in connector-usage\.csv\.') 'One of each: the page says that the only maker, asset and connector is listed.'
+Assert-That ($pageS -match '1 asset has at least one flag\.' -and $wordS -match '1 asset has at least one flag\.') 'One of each: the page and the Word section say "1 asset has at least one flag".'
+Assert-That ($pageS -match '1 connector in the catalog' -and $wordS -match '1 connector in the catalog') 'One of each: the connector catalog line says "1 connector in the catalog".'
+Assert-That ($pageS -match '0 of 1 maker has a known status' -and $wordS -match '0 of 1 maker has a known status') 'One of each: the owner line says "0 of 1 maker has a known status".'
+Assert-That ($pageS -match '1 of 1 agent or app reports it' -and $wordS -match '1 of 1 agent or app reports it') 'One of each: the sharing line says "1 of 1 agent or app reports it".'
+Assert-That ($wordS -match 'Every maker is in makers\.csv \(1 row\)\.' -and $wordS -match 'Every connector is in connector-usage\.csv \(1 row\)\.') 'One of each: the Word section says "(1 row)".'
+Assert-That ($pptS -eq 'The inventory returned 1 asset (apps, flows, agents and Power Pages sites), owned by 1 maker, across 1 environment. 1 connector is in use.') "One of each: the notes of the slide should read in the singular (found '$pptS')."
+Assert-That ($htmlS -match "class='regcount'[^>]*>1 maker<" -and $htmlS -match "class='regcount'[^>]*>1 asset<" -and $htmlS -match "class='regcount'[^>]*>1 connector<") 'One of each: the count above each register says 1 maker, 1 asset and 1 connector.'
+# the plural is written as before, with the noun and the thousands separator
+$flaggedText = if ($model.Assets.Flagged -eq 1) { '1 asset has at least one flag.' } else { "$(Format-EstateNumber $model.Assets.Flagged) assets have at least one flag." }
+Assert-That ($page.Contains($flaggedText)) "The page should say '$flaggedText'."
+Assert-That ($page -match 'All 7 assets are listed here and in asset-register\.csv' -and $page -match 'All 2 makers are listed here and in makers\.csv\.' -and $page -match 'All 2 connectors are listed here and in connector-usage\.csv\.') 'The plural is written as before: All 7 assets, All 2 makers, All 2 connectors.'
+# a stale limit of 1 day (-StaleDays 1) reads in the singular too
+$staleHtml = Get-PlainText (Get-HtmlEstate @{ Estate = (ConvertTo-EstateModel -Inventory (New-BaseInventory) -EnvMap (New-BaseEnvMap) -Owners (New-BaseOwners) -PolicyModel $null -Usage @{} -AgentCredits @{} -AppReach $null -StaleAfter 1 -Today $today); EnvProfile = @(); Policies = $null })
+Assert-That ($staleHtml -match 'older than 1 day\b' -and $staleHtml -match 'more than 1 day ago' -and $staleHtml -notmatch $badCount) 'With -StaleDays 1 the page says "older than 1 day".'
+
 # ---- 9: a large tenant
 $rand = New-Object System.Random(11)
 $assetCount = if ($Full) { 100000 } else { 5000 }
