@@ -4100,10 +4100,13 @@ function Test-Capacity {
         $st = if ($worst -gt 100) { 'Fail' } elseif ($worst -gt 85) { 'Warning' } else { 'Pass' }
         Add-Finding -Id '15.3' -Title 'Dataverse capacity (database, file, log)' -Status $st -Source $src -Value "Highest consumption of database/file/log capacity: $worst%" -Evidence $ev.ToArray() `
             -Recommendation $(if ($st -ne 'Pass') { 'Reclaim storage (transcripts, audit, attachments) or purchase capacity; over-capacity can block backups and environment operations.' } else { '' })
-        $script:Kpi['Highest Dataverse capacity use %'] = $worst
+        # The KPI exists only when a use was worked out (a Database, File or Log type with a total above zero and a use): a number that was not returned is not 0 percent. The Spend and
+        # capacity page works the figure out from the same answer with the same function, so the Summary and the page cannot disagree.
+        $headline = Get-SpendCapacityHeadline (Get-SpendCapacityModel $r)
+        if ($headline.Read) { $script:Kpi['Highest Dataverse capacity use %'] = $headline.Value }
         # The capacity type behind that percentage with its size, so a number above 100 says which capacity is over and by how much (the unit is the one the service returns).
         $topCap = @($ev | Where-Object { $_.CapacityType -in @('Database', 'File', 'Log') -and $null -ne $_.PercentUsed } | Sort-Object PercentUsed -Descending | Select-Object -First 1)
-        if ($topCap.Count -gt 0) {
+        if ($headline.Read -and $topCap.Count -gt 0) {
             $script:Kpi['Highest capacity use: type'] = $topCap[0].CapacityType
             $script:Kpi['Highest capacity use: used'] = $topCap[0].Consumed
             $script:Kpi['Highest capacity use: total'] = $topCap[0].Total
@@ -4903,13 +4906,19 @@ function Get-DataverseTeamMember {
 }
 
 # The member count of a team as text: the number (with + when the service cut the count at 5,000), or Not read.
+function Get-TeamMemberCountText {
+    param($Team)
+    if ($null -eq $Team -or $null -eq $Team.MemberCount) { return 'Not read' }
+    if ($Team.MemberCountCapped) { return "$($Team.MemberCount)+" }
+    return [string]$Team.MemberCount
+}
+
+# The member count of the team with this ID in a snapshot, as text. It scans the whole team list, so a caller that has many teams to look up builds its own index of the list instead (Get-AccessTeamRow).
 function Get-TeamMemberText {
     param($Snapshot, [string]$TeamId)
     if ($null -eq $Snapshot -or -not $TeamId) { return 'Not read' }
     $t = @($Snapshot.Teams | Where-Object { $_.Id -eq $TeamId.ToLower() }) | Select-Object -First 1
-    if ($null -eq $t -or $null -eq $t.MemberCount) { return 'Not read' }
-    if ($t.MemberCountCapped) { return "$($t.MemberCount)+" }
-    return [string]$t.MemberCount
+    return (Get-TeamMemberCountText $t)
 }
 
 # The enabled people who hold one of the given roles through a team (every member of every team that holds the role). Read says the roles of the
@@ -5327,6 +5336,7 @@ function Test-DataverseAccess {
         $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
         if ($r.Ok) {
             $ok++
+            Add-AccessEnvironment '3.3' $e
             $have = @{}
             foreach ($role in @(Get-Prop $r.Data 'value' @())) {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
@@ -5825,6 +5835,7 @@ function Test-DataverseApplicationUser {
             if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
             if (-not $r.Ok) { continue }
             $read++
+            Add-AccessEnvironment '5.4' $e
             if ($r.Truncated) { $cut++ }
             foreach ($u in @($r.Data)) {
                 $names = @(@(Get-Prop $u 'systemuserroles_association' @()) | ForEach-Object { [string]$_.name } | Where-Object { $_ } | Sort-Object)
@@ -7257,6 +7268,17 @@ function Get-AgentModelText {
     return ($shown -join '; ') + $rest
 }
 
+# How many agents report a Microsoft Entra Agent ID, as one sentence for the page, the Word report and the deck. The field is in preview, so an agent whose record does not return it is not
+# counted as one without an ID: the sentence says how many report one, and the verb follows the count.
+function Get-AgentEntraText {
+    param($Rows)
+    $all = @($Rows)
+    $n = @($all | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
+    $verb = 'report'
+    if ($n -eq 1) { $verb = 'reports' }
+    return "$n of $(Get-PluralText $all.Count 'agent') $verb an Entra Agent ID."
+}
+
 # Transparent additive scoring from signals the script already collected. Each signal is listed so the score can be challenged.
 function Get-AgentRiskRegister {
     $view = @($script:AgentView)
@@ -7315,7 +7337,7 @@ function Get-AgentRiskRegister {
             Published = $(if ($published) { 'Yes' } else { 'No' }); RiskScore = $score; Rating = $rating; Signals = (($sigs | ForEach-Object { $_.T }) -join '; ')
             Credits30d = $credits; OwnerId = $a.Owner; AgentId = $a.Id; EnvironmentId = $a.EnvironmentId
             CreatedIn = (Get-AgentReportedText $a.CreatedIn); Harness = (Get-AgentReportedText $a.Harness); Orchestration = (Get-AgentReportedText $a.Orchestration); Model = (Get-AgentReportedText $a.Model)
-            EntraAgentIdentity = $(if ($a.EntraAgentId) { 'Yes' } else { 'No' }); Creator = $(if ($a.CreatedBy) { Resolve-OwnerLabel $a.CreatedBy } else { 'Not reported' })
+            EntraAgentIdentity = $(if ($a.EntraAgentId) { 'Yes' } else { 'Not reported' }); Creator = $(if ($a.CreatedBy) { Resolve-OwnerLabel $a.CreatedBy } else { 'Not reported' })
             Editors = (Get-AgentShareText $a.EditorsReported $a.EditorUsers $a.EditorGroups); Viewers = (Get-AgentShareText $a.ViewersReported $a.ViewerUsers $a.ViewerGroups $a.EntireTenant)
             ToolOperations = (Get-AgentCountText $a.CapabilityOperations $a.ConnectorsReported @($a.Ops).Count); Connectors = (Get-AgentCountText $a.CapabilityConnectors $a.ConnectorsReported $a.ConnectorsListed)
         }
@@ -7329,6 +7351,7 @@ function Get-AgentRiskRegister {
 # evidence tables (which stop at -EvidenceRowLimit rows) and never from HTML. Nothing here calls a service: a source that was not read is Not read, never zero.
 $script:AccessRows = New-Object System.Collections.ArrayList
 $script:AccessSource = @{}
+$script:AccessEnvRead = @{}
 $script:AccessLevelOf = @{}
 $script:PeopleModel = $null
 # The most rows the register in report.html holds (100 are shown and the rest sit behind Show all); privileged-access.csv always holds every row.
@@ -7382,6 +7405,12 @@ function Add-AccessSource {
     $script:AccessSource[$Id] = [pscustomobject]@{ Id = $Id; Read = $Read; Total = $Total; Partial = $Partial }
 }
 
+# One environment a step read, so the environment table can tell an environment nobody could read (refused, or beyond the scan limit) from one that was read and has no such holder.
+function Add-AccessEnvironment {
+    param([string]$Source, $Env)
+    $script:AccessEnvRead["$Source|$(([string]$Env.Id).ToLower())"] = $true
+}
+
 # The holders of one Entra admin role: the people, groups and service principals with a standing assignment (the assignments come with their principal) and the account IDs of the
 # eligible (PIM) assignments, which the eligibility read returns without names.
 function Add-EntraAccess {
@@ -7412,7 +7441,9 @@ function Add-ApplicationUserAccess {
     }
 }
 
-# The teams that hold an admin, build or transcript role, from the shared team read. A team is one row for each role it holds, with its member count.
+# The teams that hold an admin, build or transcript role, from the shared team read. A team is one row for each role it holds, with its member count. The count comes from an index of
+# the snapshot (built once for each environment) and only for a team that holds a role this page follows: a team list can be long (a maker who owns a developer environment decides how
+# many teams it has), and a scan of the whole list for the count of every team takes the square of that number.
 function Get-AccessTeamRow {
     $out = New-Object System.Collections.ArrayList
     foreach ($k in @($script:DvTeams.Keys | Sort-Object)) {
@@ -7420,13 +7451,26 @@ function Get-AccessTeamRow {
         if (-not $snap.PrivRead) { continue }
         $env = $script:EnvMap[$k]
         if (-not $env) { $env = [pscustomobject]@{ Id = $k; Name = $k; Type = '' } }
+        # The first team of each ID, which is the one a lookup by ID has always found.
+        $byId = @{}
+        foreach ($x in @($snap.Teams)) { $xid = [string]$x.Id; if ($xid -and -not $byId.ContainsKey($xid)) { $byId[$xid] = $x } }
         foreach ($t in @($snap.Teams | Sort-Object Name, Id)) {
-            $members = Get-TeamMemberText $snap $t.Id
-            foreach ($role in @($t.Roles | Sort-Object)) {
-                if (-not (Get-AccessLevel $role)) { continue }
-                $kind = 'Team'
-                if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
-                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role ([string]$role) -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
+            # The roles this page follows, in the order the register has always listed them (a team that holds one role needs no sort).
+            $roles = @($t.Roles)
+            if ($roles.Count -gt 1) { $roles = @($roles | Sort-Object) }
+            $held = $null
+            foreach ($role in $roles) {
+                $rn = [string]$role
+                $level = $script:AccessLevelOf[$rn]
+                if ($null -eq $level) { $level = Get-AccessLevel $rn; $script:AccessLevelOf[$rn] = $level }
+                if ($level) { if ($null -eq $held) { $held = New-Object System.Collections.ArrayList }; [void]$held.Add($rn) }
+            }
+            if ($null -eq $held) { continue }
+            $members = Get-TeamMemberCountText $byId[([string]$t.Id).ToLower()]
+            $kind = 'Team'
+            if ($t.Type -eq 2 -or $t.Type -eq 3) { $kind = 'Group' }
+            foreach ($rn in $held) {
+                [void]$out.Add((Get-AccessRowObject -Source '6.2' -Env $env -Principal ([string]$t.Name) -Account '' -Kind $kind -Role $rn -How 'Direct' -Team '' -PrincipalId ([string]$t.Id) -Members $members))
             }
         }
     }
@@ -7463,7 +7507,7 @@ function Get-AccessReadWhy {
         $left = $Total - $Read
         $detail = New-Object System.Collections.ArrayList
         if ($Scope.Refused -gt 0) { [void]$detail.Add("$($Scope.Refused) did not allow the read"); $left -= $Scope.Refused }
-        if ($Scope.Capped -gt 0) { [void]$detail.Add("$($Scope.Capped) are beyond the scan limit (-MaxDataverseEnvironments)"); $left -= $Scope.Capped }
+        if ($Scope.Capped -gt 0) { [void]$detail.Add("$($Scope.Capped) $(if ($Scope.Capped -eq 1) { 'is' } else { 'are' }) beyond the scan limit (-MaxDataverseEnvironments)"); $left -= $Scope.Capped }
         if ($left -gt 0) { [void]$detail.Add("$left could not be read") }
         $tail = ''
         if ($detail.Count -gt 0) { $tail = ': ' + ($detail -join ', ') }
@@ -7723,7 +7767,11 @@ function Get-PeopleModel {
     $adminState = ''
     if ($known.Over5) { if ($num.Over10 -gt 0) { $adminState = 'Needs action' } elseif ($num.Over5 -gt 0) { $adminState = 'Watch' } elseif (-not $partial.Over5) { $adminState = 'OK' } }
     $eligBasis = 'PIM eligible assignments not read'
-    if ($known.Eligible) { $eligBasis = (Format-AtLeast $num.Eligible $partial.Eligible) + ' accounts are PIM eligible' }
+    if ($known.Eligible) {
+        $eligWords = 'accounts are'
+        if ($num.Eligible -eq 1 -and -not $partial.Eligible) { $eligWords = 'account is' }
+        $eligBasis = (Format-AtLeast $num.Eligible $partial.Eligible) + " $eligWords PIM eligible"
+    }
     $overBasis = 'System Administrator counts not read'
     if ($known.Over5) { $overBasis = "$($num.Over10) with more than 10, of $(Get-PluralText $num.EnvironmentsRead 'environment') read" }
     $rowsDef = @(
@@ -7748,8 +7796,9 @@ function Get-PeopleModel {
     }
 
     # ---- people who hold access in the most places
-    $top = @($holders | Where-Object { ($_.Kind -eq 'User' -or $_.Kind -eq 'Guest' -or $_.Kind -eq 'Application') -and $_.Name -and $_.Places.Count -ge 2 } |
-            Sort-Object @{ Expression = { $_.Places.Count }; Descending = $true }, @{ Expression = { $_.Roles.Count }; Descending = $true }, Name | Select-Object -First 10 | ForEach-Object {
+    $topAll = @($holders | Where-Object { ($_.Kind -eq 'User' -or $_.Kind -eq 'Guest' -or $_.Kind -eq 'Application') -and $_.Name -and $_.Places.Count -ge 2 } |
+            Sort-Object @{ Expression = { $_.Places.Count }; Descending = $true }, @{ Expression = { $_.Roles.Count }; Descending = $true }, Name)
+    $top = @($topAll | Select-Object -First 10 | ForEach-Object {
                 $more = $_.PlaceNames.Count - 3
                 $roleList = @($_.Roles | Sort-Object)
                 [pscustomobject]@{
@@ -7801,18 +7850,32 @@ function Get-PeopleModel {
                 $k = ([string]$e.Id).ToLower()
                 $f = $script:EnvFacts[$k]
                 $a = $agg[$k]
+                # A column is a number only when the step that fills it read this environment: an environment that refused the read, or that the Dataverse scan limit left out, was read by none
+                # of them and says Not read, never 0. Guests come from two reads (System Administrators and the maker roles), so with only one of them the number is a floor.
+                $read61 = ($null -ne $f -and $f.ContainsKey('SysAdmins'))
+                $read33 = $script:AccessEnvRead.ContainsKey("3.3|$k")
+                $read54 = $script:AccessEnvRead.ContainsKey("5.4|$k")
+                $ts = $script:DvTeams[$k]
+                $readTeams = ($null -ne $ts -and [bool]$ts.PrivRead)
+                $nOthers = $null; $nTeams = $null; $nApps = $null; $nGuests = $null
+                if ($read33) { $nOthers = $(if ($a) { $a.Others.Count } else { 0 }) }
+                if ($readTeams) { $nTeams = $(if ($a) { $a.Teams.Count } else { 0 }) }
+                if ($read54) { $nApps = $(if ($a) { $a.Apps.Count } else { 0 }) }
+                if ($read61 -or $read33) {
+                    $nGuests = $(if ($a) { $a.Guests.Count } else { 0 })
+                    if (-not ($read61 -and $read33)) { $nGuests = Format-AtLeast $nGuests $true }
+                }
                 [pscustomobject]@{
                     Environment = (ConvertTo-PolicyText $e.Name $script:PolicyCap.Text); Type = (ConvertTo-PolicyText $e.Type 40)
-                    SystemAdministrators = $(if ($null -ne $f -and $f.ContainsKey('SysAdmins')) { [int]$f['SysAdmins'] } else { $null })
-                    OtherAdminOrBuildRoles = $(if ($a) { $a.Others.Count } else { 0 }); TeamsAndGroups = $(if ($a) { $a.Teams.Count } else { 0 })
-                    ApplicationUsers = $(if ($a) { $a.Apps.Count } else { 0 }); Guests = $(if ($a) { $a.Guests.Count } else { 0 })
+                    SystemAdministrators = $(if ($read61) { [int]$f['SysAdmins'] } else { $null })
+                    OtherAdminOrBuildRoles = $nOthers; TeamsAndGroups = $nTeams; ApplicationUsers = $nApps; Guests = $nGuests
                 }
             })
         $envRows = @($envRows | Sort-Object @{ Expression = { if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { -1 } }; Descending = $true }, Environment)
     }
 
     $model = [pscustomobject]@{
-        Rows = $rowsAll; ViewRows = $rowsView; Sources = $sources; Numbers = $num; Known = $known; Partial = $partial; Ledger = @($ledger); Top = $top; EntraRoles = @($entraRows); EnvRows = $envRows
+        Rows = $rowsAll; ViewRows = $rowsView; Sources = $sources; Numbers = $num; Known = $known; Partial = $partial; Ledger = @($ledger); Top = $top; TopTotal = $topAll.Count; EntraRoles = @($entraRows); EnvRows = $envRows
         Unnamed = $num.Unnamed; FindingMap = $fk
     }
     $script:PeopleModel = $model
@@ -7893,6 +7956,14 @@ function Get-PeopleHowText {
     param($Row)
     if ($Row.How -eq 'Via team' -and $Row.Team) { return "Via team: $($Row.Team)" }
     return [string]$Row.How
+}
+
+# The note about eligible accounts that have no name, for the page and the Word report: the verb follows the count, and the rest of the text holds for one account as well as for many.
+function Get-PeopleUnnamedText {
+    param([int]$Count)
+    $verb = 'hold'
+    if ($Count -eq 1) { $verb = 'holds' }
+    return "$(Get-PluralText $Count 'account') $verb an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the register shows an account without a name as one row for each role and does not count it as a person; privileged-access.csv lists every account ID."
 }
 
 # ---- Environments v2: what an environment shows in the admin center beyond its risk signals. Every value comes from a read the review already made; a field the services did not return is
@@ -8146,11 +8217,14 @@ function Get-EstateFileRow {
 }
 
 # Names the Estate files hold that the rest of the run does not register for -Redact (the pattern of Register-PolicyRedaction): the accounts that created or last changed an
-# asset, and a connector that is not in the connector catalog, because its name is chosen by a maker. Owners, assets and environments are registered from the inventory.
+# asset, and a connector that is not in the connector catalog, because its name is chosen by a maker (the ID of a custom connector holds that name). Owners, assets and environments
+# are registered from the inventory. With the catalog unread nothing tells a Microsoft connector from a custom one, and the page lists every connector by its ID, so then every
+# connector ID on an asset is registered: a Microsoft connector shows as a pseudonym too, which is the price of the unread catalog and is better than a custom name in the clear.
 function Register-EstateRedaction {
     $inv = $script:Inventory
     if (-not $inv) { return }
     $catalog = Get-EstateCatalog (Get-Prop $inv 'Connectors')
+    $catalogRead = ($catalog.PSBase.Count -gt 0)
     $ctl = $script:PolicyCtlRegex
     # The page and the files show a name without its control characters, which is not the text the rest of the run registered, so that text is registered too, with the same pseudonym.
     $clean = {
@@ -8163,27 +8237,32 @@ function Register-EstateRedaction {
     }
     $people = New-Object 'System.Collections.Generic.HashSet[string]'
     $custom = New-Object 'System.Collections.Generic.HashSet[string]'
+    $seenId = @{}
     foreach ($spec in @(@('Apps', 'App'), @('Flows', 'Flow'), @('Agents', 'Agent'), @('Sites', 'Site'))) {
         foreach ($r in @(Get-OkRows (Get-Prop $inv $spec[0]))) {
             $p = $r.properties
             if ($null -eq $p) { continue }
             & $clean ([string]$p.displayName) $spec[1]
             foreach ($who in @($p.createdBy, $p.lastModifiedBy)) { $s = [string]$who; if ($s) { [void]$people.Add($s) } }
-            if ($catalog.PSBase.Count -eq 0 -or $null -eq $p.powerPlatformConnectors) { continue }
+            if ($null -eq $p.powerPlatformConnectors) { continue }
             foreach ($c in $p.powerPlatformConnectors) {
-                $id = ([string]$c.connectorId).Trim()
+                # An ID is looked at once (an index lookup is much cheaper than the method calls below, and the same few IDs repeat on every asset).
+                $id = [string]$c.connectorId
+                if ($id.Length -eq 0 -or $seenId[$id]) { continue }
+                $seenId[$id] = $true
+                $id = $id.Trim()
                 if (-not $id) { continue }
                 $k = $id.ToLowerInvariant()
                 $slash = $k.LastIndexOf('/')
                 if ($slash -ge 0) { $k = $k.Substring($slash + 1) }
-                if (-not $catalog.ContainsKey($k)) { [void]$custom.Add($id); [void]$custom.Add($k) }
+                if (-not $catalogRead -or -not $catalog.ContainsKey($k)) { [void]$custom.Add($id); [void]$custom.Add($k) }
             }
         }
     }
     foreach ($e in @($script:EnvMap.Values)) { & $clean ([string]$e.Name) 'Environment' }
     foreach ($n in @($script:OwnerNames.Values)) { & $clean ([string]$n) 'User' }
     foreach ($s in @($people | Sort-Object)) { [void](Add-RedactionValue $s 'User') }
-    foreach ($s in @($custom | Sort-Object)) { [void](Add-RedactionValue $s 'Item') }
+    foreach ($s in @($custom | Sort-Object)) { [void](Add-RedactionValue $s 'Item'); & $clean $s 'Item' }
 }
 
 # What the Estate page is built from: the inventory this run already downloaded (apps, flows, agents, Power Pages sites and the connector catalog), the owner lookup and
@@ -8196,7 +8275,7 @@ $script:EstateAssetColumn = @('Type', 'Subtype', 'Name', 'Environment', 'Environ
 $script:EstateLimit = @(
     'A built-in action is not a connector. A flow that calls an outside service with the HTTP action shows no connector for that call.'
     'A connector used as a data source (SharePoint, Dataverse, SQL Server, Excel Online) is listed, but it reports no operations, so the page counts it as used and cannot say which operations.'
-    'Code apps, App Builder apps and Power Pages sites do not report connectors, and model-driven apps rarely do, so their Connectors cell says Not read.'
+    'Code apps, App Builder apps and Power Pages sites do not report connectors, and model-driven apps rarely do (the inventory records a connector on the canvas page embedded in a model-driven app, not on the app). The Connectors cell of these assets says Not read unless the inventory returned a list for the asset; an empty list is 0.'
     'The inventory lists the connectors an asset is built with, not its connections, so it cannot say whose credentials a connection uses.'
     'The inventory does not mark custom connectors. A connector that is not in the connector catalog is counted as custom.'
     'A maker is an owner account. One person with two accounts counts twice, and a person who built an asset that someone else now owns is not counted.'
@@ -8402,8 +8481,10 @@ function ConvertTo-EstateModel {
         $reachById = @{}
         foreach ($row in @($AppReach.Rows)) { if ($row.AppId) { $reachById[([string]$row.AppId).ToLowerInvariant()] = $row } }
     }
+    # The second value says whether the type always reports its connectors, so that no list means none (a canvas app, a flow). For the others no list means Not read: a code app and an App Builder
+    # app do not report connectors, and a model-driven app rarely does (the inventory records a connector on the canvas page embedded in the app, not on the app).
     $typeInfo = @{
-        'microsoft.powerapps/canvasapps' = @('Canvas app', $true); 'microsoft.powerapps/modeldrivenapps' = @('Model-driven app', $true); 'microsoft.powerapps/codeapps' = @('Code app', $false)
+        'microsoft.powerapps/canvasapps' = @('Canvas app', $true); 'microsoft.powerapps/modeldrivenapps' = @('Model-driven app', $false); 'microsoft.powerapps/codeapps' = @('Code app', $false)
         'microsoft.powerapps/apps' = @('App', $false); 'microsoft.powerautomate/cloudflows' = @('Cloud flow', $true); 'microsoft.powerautomate/agentflows' = @('Agent flow', $true)
         'microsoft.powerautomate/m365agentflows' = @('Workflow agent flow', $true)
     }
@@ -8568,7 +8649,8 @@ function ConvertTo-EstateModel {
                 }
             }
             $connText = ''
-            if ($count -gt 0) { $connText = [string]$count } elseif ($emits) { $connText = '0' }
+            # A list the inventory returned, even an empty one, is what the asset says: 0 means it lists none. With no list, 0 only for a type that always reports its connectors.
+            if ($count -gt 0) { $connText = [string]$count } elseif ($null -ne $cn -or $emits) { $connText = '0' }
 
             # the maker
             if ($ownerRaw.Length -gt 0) {
@@ -8688,9 +8770,13 @@ function ConvertTo-EstateModel {
     $statusText = (@($statusCount.Keys | Where-Object { $statusCount[$_] -gt 0 -and $_ -ne 'Unknown' -and $_ -ne 'Not read' } | ForEach-Object { "$($statusCount[$_]) $($_.ToLowerInvariant())" }) -join ', ')
     $ownerText = if (-not $Owners.Ran) { "Not read: $ownerReason. Makers show their account ID and no status." }
     elseif ($statusCount['Unknown'] -eq 0 -and $statusCount['Not read'] -eq 0) { "Microsoft Graph owner lookup: every maker has a status ($statusText). The check for disabled accounts reads at most 500 user accounts." }
-    else { "Microsoft Graph owner lookup: $(Format-EstateNumber ($makerRows.Count - $statusCount['Unknown'] - $statusCount['Not read'])) of $(Get-PluralText $makerRows.Count 'maker') have a known status ($statusText). The check for disabled accounts reads at most 500 user accounts and only asks about the owners of apps, flows and agents, so $(Get-PluralText ($statusCount['Unknown'] + $statusCount['Not read']) 'maker') show$(if (($statusCount['Unknown'] + $statusCount['Not read']) -eq 1) { 's' }) Unknown." }
+    else {
+        $unknownMakers = $statusCount['Unknown'] + $statusCount['Not read']
+        $statusPart = if ($statusText) { " ($statusText)" } else { '' }
+        "Microsoft Graph owner lookup: $(Format-EstateNumber ($makerRows.Count - $unknownMakers)) of $(Get-PluralText $makerRows.Count 'maker') $(if ($makerRows.Count -eq 1) { 'has' } else { 'have' }) a known status$statusPart. The check for disabled accounts reads at most 500 user accounts and only asks about the owners of apps, flows and agents, so $(Get-PluralText $unknownMakers 'maker') $(if ($unknownMakers -eq 1) { 'shows' } else { 'show' }) Unknown."
+    }
     [void]$sources.Add([pscustomobject]@{ Name = 'Owners'; State = $lookupState; Text = $ownerText })
-    [void]$sources.Add([pscustomobject]@{ Name = 'Connector catalog'; State = $(if ($catalogRead) { 'Read' } else { 'Not read' }); Text = $(if ($catalogRead) { "$(Format-EstateNumber $catalog.PSBase.Count) connectors in the catalog (tier, publisher, release stage and deprecation)." } else { 'The connector catalog returned nothing, so tier, publisher, deprecation and preview are not shown and no connector is called custom.' }) })
+    [void]$sources.Add([pscustomobject]@{ Name = 'Connector catalog'; State = $(if ($catalogRead) { 'Read' } else { 'Not read' }); Text = $(if ($catalogRead) { "$(Format-Count $catalog.PSBase.Count 'connector') in the catalog (tier, publisher, release stage and deprecation)." } else { 'The connector catalog returned nothing, so tier, publisher, deprecation and preview are not shown and no connector is called custom.' + $(if ($script:Redaction.Active) { ' With -Redact every connector is shown by a pseudonym, because without the catalog a custom connector cannot be told from a Microsoft one.' } else { '' }) }) })
     $dpState = if (-not $PolicyModel) { 'Not read' } elseif ($policyIx.Classic) { 'Read' } else { 'Not read' }
     [void]$sources.Add([pscustomobject]@{ Name = 'Data policies'; State = $dpState; Text = $(if ($dpState -eq 'Read') { "Data policy class comes from the data policies the Data policies page read ($(Get-PluralText (@($PolicyModel.Policies).Count) 'policy' 'policies'), $(Get-PluralText (@($PolicyModel.Acps).Count) 'advanced connector policy' 'advanced connector policies'))." } else { 'The data policies were not read, so the data policy class of every connector is Not read.' }) })
     $usageBits = New-Object System.Collections.ArrayList
@@ -8703,7 +8789,7 @@ function ConvertTo-EstateModel {
     $usageAll = ($null -ne $usageIx.Apps -and $null -ne $usageIx.Sites -and $null -ne $usageIx.Flows -and $usageIx.Agents)
     [void]$sources.Add([pscustomobject]@{ Name = 'Not used flag'; State = $(if ($usageAll) { 'Read' } elseif ($usageAny) { 'Partly read' } else { 'Not read' }); Text = "The Usage lists: $($usageBits -join '; '). Advisor covers managed environments only and the flow run sample covers part of the flows, so an asset without the flag is not proven to be in use." })
     [void]$sources.Add([pscustomobject]@{ Name = 'Sharing'; State = $(if ($sharedNeeded -gt 0 -and $sharedRead -eq $sharedNeeded) { 'Read' } elseif ($sharedRead -gt 0) { 'Partly read' } else { 'Not read' })
-            Text = "Shared with is read for agents (inventory, preview fields) and apps (admin apps API) and says who can use the asset: $(Format-EstateNumber $sharedRead) of $(Format-EstateNumber $sharedNeeded) agents and apps report it. For flows it is not read, and for sites it says whether anonymous visitors are allowed." })
+            Text = "Shared with is read for agents (inventory, preview fields) and apps (admin apps API) and says who can use the asset: $(Format-EstateNumber $sharedRead) of $(Format-Count $sharedNeeded 'agent or app' 'agents and apps') $(if ($sharedNeeded -eq 1) { 'reports' } else { 'report' }) it. For flows it is not read, and for sites it says whether anonymous visitors are allowed." })
 
     return [pscustomobject]@{
         Environments = [pscustomobject]@{ Total = $envList.Count; ByType = $typeRows }
@@ -9052,12 +9138,13 @@ function Get-BaselineDiff {
 # Good / bad direction for each governance KPI, used to color the tiles and the drift trend. A rule has a direction (Dir):
 #   zero / zerowarn  any value above zero is Needs action / Watch; high and low  thresholds (Good, Warn) in percent;
 #   rate  judged against the size of the group it is counted in (Of: the KPIs whose sum is the group; Bad: the share, in percent, from which it needs action),
-#         so 1 of 5,000 and 8 of 50 do not look the same; info  context only. Info = $true keeps a direction for the drift trend but shows no state
+#         so 1 of 5,000 and 8 of 50 do not look the same; capacity  the state the Spend and capacity page gives the number (Get-SpendCapacityHeadline), so the two cannot disagree;
+#         info  context only. Info = $true keeps a direction for the drift trend but shows no state
 #         (optional features are never gaps).
 $KpiRules = @{
     'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40; Info = $true }
     'Managed environments %' = @{ Dir = 'info' }
-    'Highest Dataverse capacity use %' = @{ Dir = 'low'; Good = 70; Warn = 85 }
+    'Highest Dataverse capacity use %' = @{ Dir = 'capacity' }
     'Unauthenticated agents' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 5 }
     'Unauthenticated agents (published)' = @{ Dir = 'rate'; Of = @('Agents (published)'); Bad = 5 }
     'Agents shared with entire tenant' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 10 }
@@ -9086,6 +9173,7 @@ function Get-KpiClass {
         'zerowarn' { if ($v -eq 0) { return 'good' } else { return 'warn' } }
         'high' { if ($v -ge $r.Good) { return 'good' } elseif ($v -ge $r.Warn) { return 'warn' } else { return 'bad' } }
         'low' { if ($v -le $r.Good) { return 'good' } elseif ($v -le $r.Warn) { return 'warn' } else { return 'bad' } }
+        'capacity' { return (Get-KpiCapacityClass $v) }
         'rate' {
             if ($v -le 0) { return 'good' }
             $size = 0.0
@@ -9134,7 +9222,7 @@ $KpiInfo = @{
         Definition = 'Agents that were published at least once, so people can reach them.' }
     'Agents (not published)' = @{ Group = 'Estate'; Label = 'Agents never published'; Basis = 'of {Agents} agents'; Page = 'agents'
         Definition = 'Agents that were never published (drafts).' }
-    'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents; an agent that does not report one counts as without'; Page = 'agents'
+    'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents report one; an agent that does not report it is not counted as without one'; Page = 'agents'
         Definition = 'Agents that report a Microsoft Entra Agent ID, an identity of their own that Conditional Access and access reviews can see. A preview field: an agent that does not report it may still have one.' }
     'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
         Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
@@ -9230,6 +9318,9 @@ function Get-KpiToken {
             $unit = if ($k.Contains('Highest capacity use: unit') -and [string]$k['Highest capacity use: unit']) { ' ' + [string]$k['Highest capacity use: unit'] } else { '' }
             $text = "$($k['Highest capacity use: type']): $(Format-KpiNumber $k['Highest capacity use: used']) of $(Format-KpiNumber $k['Highest capacity use: total'])$unit used"
             if ($k.Contains('Highest capacity use: over entitlement') -and [double]$k['Highest capacity use: over entitlement'] -gt 0) { $text += "; $(Format-KpiNumber $k['Highest capacity use: over entitlement'])$unit over the entitlement" }
+            # The state looks at every capacity type, so another type that needs action is named here as it is on the Spend and capacity page.
+            $head = Get-SpendCapacityHeadline (Get-SpendCapacityModel $script:Spend.Capacity)
+            if ($head.Read -and $head.OtherCount -gt 0 -and [string]$head.Worst.Type -eq [string]$k['Highest capacity use: type']) { $text += "; also needs action: $($head.Other)" }
             return $text
         }
         default { if ($k.Contains($Key)) { return (Format-KpiNumber $k[$Key]) } else { return $null } }
@@ -9273,6 +9364,7 @@ function Get-KpiRuleText {
         'zerowarn' { return 'Watch when above zero.' }
         'high' { return "OK from $($r.Good) percent, Watch from $($r.Warn) percent, Needs action below." }
         'low' { return "OK up to $($r.Good) percent, Watch up to $($r.Warn) percent, Needs action above." }
+        'capacity' { return 'The state of the Spend and capacity page: Needs action when a capacity type is over its entitlement and the service does not report it as covered, Watch when it is covered or at 85 percent or more of its entitlement, OK below that.' }
         'rate' { return "Watch when above zero; Needs action from $($r.Bad) percent of the group it is out of." }
     }
     return 'Context only; it carries no state word.'
@@ -10142,16 +10234,32 @@ function Get-SpendUnitName {
     return 'units'
 }
 
-# "1,234.5 GB" or "40 units": one capacity amount with its unit.
+# "1,234.5 GB" or "40 units": one capacity amount with its unit; -NoUnit leaves the unit out for a table that has a column of its own for it. A size above zero that rounds to 0.00 GB
+# reads "<0.01", never zero. The page, Word and the deck all use this one function, so one number reads the same in every file.
 function Format-SpendQuantity {
+    param($Value, [string]$Units, [switch]$NoUnit)
+    $n = ConvertTo-SpendNumber $Value
+    if ($null -eq $n) { return 'Not read' }
+    $a = Get-SpendAmount $n $Units
+    if ($Units -eq 'MB' -and $n -gt 0 -and $a -eq 0) { $text = '<0.01' }
+    else {
+        $dec = 0
+        if ($Units -eq 'MB') { $dec = if ($a -ne 0 -and [math]::Abs($a) -lt 10) { 2 } else { 1 } }
+        elseif ($a -ne [math]::Floor($a)) { $dec = 2 }
+        $text = Format-SpendNumber $a $dec
+    }
+    $u = if ($NoUnit) { '' } else { Get-SpendUnitName $Units }
+    return ($text + $(if ($u) { " $u" } else { '' }))
+}
+
+# A capacity amount for a table cell that sorts as a number: the number of Get-SpendAmount (the cell says Not read when it is $null), or the text <0.01 for a size above zero that
+# rounds to nothing, so an amount that exists is never shown as 0.
+function Get-SpendCell {
     param($Value, [string]$Units)
-    $a = Get-SpendAmount $Value $Units
-    if ($null -eq $a) { return 'Not read' }
-    $dec = 0
-    if ($Units -eq 'MB') { $dec = if ($a -ne 0 -and [math]::Abs($a) -lt 10) { 2 } else { 1 } }
-    elseif ($a -ne [math]::Floor($a)) { $dec = 2 }
-    $u = Get-SpendUnitName $Units
-    return ((Format-SpendNumber $a $dec) + $(if ($u) { " $u" } else { '' }))
+    $n = ConvertTo-SpendNumber $Value
+    if ($null -eq $n) { return $null }
+    if ($Units -eq 'MB' -and $n -gt 0 -and (Get-SpendAmount $n $Units) -eq 0) { return '<0.01' }
+    return (Get-SpendAmount $n $Units)
 }
 
 # The plain name of a capacity type. The three Dataverse storage types have a fixed name; any other type is the service's own name split into words.
@@ -10197,6 +10305,25 @@ function Get-SpendNotRead {
     return [pscustomobject]@{ State = 'Not read'; Reason = $Reason; Next = $(if ($null -ne $Status) { Get-SpendNextStep $Status } else { '' }) }
 }
 
+# The clause for environments that answered with no Copilot credit entitlement, with the count in the right form: "The environment read returned no Copilot credit entitlement" for one,
+# "None of the 3 environments read returned a Copilot credit entitlement" for more. The caller adds the full stop.
+function Get-SpendNoCreditText {
+    param([int]$Read)
+    if ($Read -eq 1) { return 'The environment read returned no Copilot credit entitlement' }
+    return "None of the $Read environments read returned a Copilot credit entitlement"
+}
+
+# The one rule that rates the use of a capacity type, for the Spend and capacity page and for the Summary alike. Over means the use is above the total of the type; Covered means the
+# service reports the type as available (Microsoft Learn: unused capacity of another type can cover it). Over and not covered needs action; over and covered, or at 85 percent or more of the
+# total, is watch; below that is OK.
+function Get-SpendCapacityState {
+    param([double]$Percent, [bool]$Over, [bool]$Covered)
+    if ($Over -and $Covered) { return [pscustomobject]@{ State = 'Watch'; Note = 'Above its own entitlement; the service reports capacity as available (unused capacity of another type can cover it).' } }
+    if ($Over) { return [pscustomobject]@{ State = 'Needs action'; Note = 'Above its entitlement and not reported as covered.' } }
+    if ($Percent -ge 85) { return [pscustomobject]@{ State = 'Watch'; Note = 'At 85 percent or more of its entitlement.' } }
+    return [pscustomobject]@{ State = 'OK'; Note = 'Below 85 percent of its entitlement.' }
+}
+
 # Capacity by type from GET licensing/tenantCapacity (Microsoft Learn, Tenant Capacity Details - Get Tenant Capacity Details; tutorial: Create a daily capacity report): a
 # tenantCapacities list with capacityType, capacityUnits (MB, Unit or None), totalCapacity, consumption.actual, status (Available, AvailableByOverflow, NotAvailable or None) and
 # capacityEntitlements (where the total comes from, with maxNextLifecycleDate). Microsoft Learn (Dataverse capacity-based storage details): a tenant is over capacity only after file has
@@ -10223,12 +10350,7 @@ function Get-SpendCapacityModel {
         $state = ''
         $note = 'Not read: the total or the use was not returned.'
         if ($null -ne $total -and $null -ne $used -and $null -eq $pct) { $state = 'No rule'; $note = 'No entitlement was returned for this type, so no percentage can be worked out.' }
-        elseif ($null -ne $pct) {
-            if ($over -gt 0 -and $covered) { $state = 'Watch'; $note = 'Above its own entitlement; the service reports capacity as available (unused capacity of another type can cover it).' }
-            elseif ($over -gt 0) { $state = 'Needs action'; $note = 'Above its entitlement and not reported as covered.' }
-            elseif ($pct -ge 85) { $state = 'Watch'; $note = 'At 85 percent or more of its entitlement.' }
-            else { $state = 'OK'; $note = 'Below 85 percent of its entitlement.' }
-        }
+        elseif ($null -ne $pct) { $rated = Get-SpendCapacityState -Percent $pct -Over ($over -gt 0) -Covered $covered; $state = $rated.State; $note = $rated.Note }
         [void]$rows.Add([pscustomobject]@{
                 Type = $type; Label = (Get-SpendTypeLabel $type); Units = $units; Total = $total; Used = $used; Percent = $pct; Over = $over; ServiceStatus = $svc; State = $state; Note = $note
                 Core = ($type -eq 'Database' -or $type -eq 'File' -or $type -eq 'Log')
@@ -10263,6 +10385,36 @@ function Get-SpendCapacityModel {
     return $res
 }
 
+# The headline of the capacity section, worked out once for the Spend and capacity page and for the Summary: the highest use among the Database, File and Log types, with the state of all
+# capacity types together (the worst one, so a type that needs action is never hidden behind a fine one). Read is $false, with the Reason, when no use can be worked out; Answered says
+# whether the service answered at all. Other names the types that need action besides the one shown (two at most, then how many more).
+function Get-SpendCapacityHeadline {
+    param($Cap)
+    $res = [pscustomobject]@{ Read = $false; Answered = $false; Value = $null; State = ''; Worst = $null; Reason = ''; Other = ''; OtherCount = 0 }
+    if ($Cap.State -ne 'Read') { $res.Reason = $Cap.Reason; return $res }
+    $res.Answered = $true
+    if ($null -eq $Cap.Worst) { $res.Reason = 'No Database, File or Log type returned both a total above zero and a use, so the highest use cannot be worked out.'; return $res }
+    $res.Read = $true
+    $res.Worst = $Cap.Worst
+    $res.Value = $Cap.Worst.Percent
+    $rank = -1
+    foreach ($r in $Cap.Row) { $k = Get-SpendStateRank $r.State; if ($k -gt $rank) { $rank = $k; $res.State = $r.State } }
+    $others = @($Cap.Row | Where-Object { $_.State -eq 'Needs action' -and $_.Type -ne $Cap.Worst.Type })
+    $res.OtherCount = $others.Count
+    $res.Other = (@($others | Select-Object -First 2 | ForEach-Object { "$($_.Label) ($(Format-SpendQuantity $_.Over $_.Units) over)" }) -join '; ') + $(if ($others.Count -gt 2) { " and $($others.Count - 2) more" } else { '' })
+    return $res
+}
+
+# The class (good, warn or bad) of the capacity number on the Summary: the state the Spend and capacity page gives the same number. A number that was set without a capacity answer (a
+# test, a sample report) is rated by the same rule from the percentage alone, with the service status unknown, so a use above 100 percent is not taken as covered.
+function Get-KpiCapacityClass {
+    param([double]$Value)
+    $head = Get-SpendCapacityHeadline (Get-SpendCapacityModel $script:Spend.Capacity)
+    $state = if ($head.Read -and $head.Value -eq $Value) { $head.State } else { (Get-SpendCapacityState -Percent $Value -Over ($Value -gt 100) -Covered $false).State }
+    switch ($state) { 'Needs action' { return 'bad' } 'Watch' { return 'warn' } 'OK' { return 'good' } }
+    return 'neutral'
+}
+
 # Per-environment entitlement rows from GET licensing/environments/{id}/entitlements, kept by Test-CreditControls. The Copilot credit rows (entitlementId MCSMessages, first row of each
 # environment) use the same rules as finding 15.2, so the counts agree with it: in overage is a status that contains Overage, the pool is an enabled TenantPool rule, an environment with
 # no allocation draws from the pool without a defined limit, and pay-as-you-go is an enabled PayGo rule or pay-as-you-go consumption.
@@ -10280,7 +10432,7 @@ function Get-SpendEntitlementModel {
     $res.Cut = ($res.Total -gt 0 -and $res.Scanned -lt $res.Total)
     if ($res.Read -eq 0) {
         $causes = (@($Store.Failures.Keys | Sort-Object | ForEach-Object { "HTTP $_ x$($Store.Failures[$_])" }) -join ', ')
-        $res.Reason = "None of the $($res.Failed) $(Get-PluralText $res.Failed 'environment' -NoCount) answered$(if ($causes) { " ($causes)" })."
+        $res.Reason = if ($res.Failed -eq 1) { "The environment did not answer$(if ($causes) { " ($causes)" })." } else { "None of the $($res.Failed) environments answered$(if ($causes) { " ($causes)" })." }
         $res.Next = 'The environment entitlements endpoint may be unavailable for this tenant or role. Check api-log.csv, then run again.'
         return $res
     }
@@ -10425,7 +10577,7 @@ function Get-SpendPolicyModel {
     $res.Row = @($s.Policy.Rows)
     $bits = New-Object System.Collections.ArrayList
     if ($s.Policy.Truncated) { [void]$bits.Add('the policy list has more pages than the script reads') }
-    if ($s.Policy.Enabled -gt $s.Policy.Read) { [void]$bits.Add("only $($s.Policy.Read) of $($s.Policy.Enabled) enabled policies were read for services, groups and alerts") }
+    if ($s.Policy.Enabled -gt $s.Policy.Read) { [void]$bits.Add("services, groups and alerts were read for only $($s.Policy.Read) of $(Get-PluralText $s.Policy.Enabled 'enabled policy' 'enabled policies')") }
     if ($bits.Count -gt 0) { $res.Note = 'The list may be incomplete: ' + ($bits -join '; ') + '.' }
     return $res
 }
@@ -10578,28 +10730,24 @@ function Get-SpendLedger {
 
     # ---- storage
     $defCap = 'The highest share of its entitlement used by Dataverse database, file or log storage, the same figure as finding 15.3. The state looks at every capacity type: over its entitlement and not reported as covered needs action; covered, or at 85 percent or more, is watch.'
-    if ($Cap.State -ne 'Read') { $capRow = & $row 'Highest Dataverse storage use' 'Not read' $Cap.Reason '' '#spend-capacity' $defCap }
-    elseif ($null -eq $Cap.Worst) { $capRow = & $row 'Highest Dataverse storage use' 'Not read' 'No total capacity was returned for database, file or log, so no use can be worked out.' '' '#spend-capacity' $defCap }
+    $head = Get-SpendCapacityHeadline $Cap
+    if (-not $head.Read) { $capRow = & $row 'Highest Dataverse storage use' 'Not read' $head.Reason '' '#spend-capacity' $defCap }
     else {
-        $w = $Cap.Worst
+        $w = $head.Worst
         $basis = "$(Format-SpendQuantity $w.Used $w.Units) of $(Format-SpendQuantity $w.Total $w.Units) used"
         if ($w.Over -gt 0) { $basis += "; $(Format-SpendQuantity $w.Over $w.Units) over" }
         $basis += ". $($Cap.Over) of $($Cap.Row.Count) capacity $(Get-PluralText $Cap.Row.Count 'type' -NoCount) $(if ($Cap.Over -eq 1) { 'is above its' } else { 'are above their' }) own entitlement"
         if ($Cap.Covered -gt 0) { $basis += " ($($Cap.Covered) reported as covered by the service)" }
         $basis += '.'
         # A type that is over and not covered is named when it is not the one shown, so the headline never hides the one that needs action.
-        $needs = @($Cap.Row | Where-Object { $_.State -eq 'Needs action' -and $_.Type -ne $w.Type } | Select-Object -First 2)
-        if ($needs.Count -gt 0) { $basis += " Needs action: $((@($needs | ForEach-Object { "$($_.Label) ($(Format-SpendQuantity $_.Over $_.Units) over)" })) -join '; ')." }
-        $rank = -1
-        $state = ''
-        foreach ($r in $Cap.Row) { $k = Get-SpendStateRank $r.State; if ($k -gt $rank) { $rank = $k; $state = $r.State } }
-        $capRow = & $row "Highest Dataverse storage use ($($w.Type.ToLower()))" "$($w.Percent)%" $basis $state '#spend-capacity' $defCap
+        if ($head.OtherCount -gt 0) { $basis += " Needs action: $($head.Other)." }
+        $capRow = & $row "Highest Dataverse storage use ($($w.Type.ToLower()))" "$($w.Percent)%" $basis $head.State '#spend-capacity' $defCap
     }
 
     # ---- credits
     $defOver = 'Environments whose Copilot credit entitlement (MCSMessages) has a status that contains Overage, the same count as finding 15.2. An environment in overage has used more credits than it was allocated; covered overage is reported by the service as covered.'
     if ($Ent.State -ne 'Read') { $overRow = & $row 'Environments in overage (Copilot credits)' 'Not read' $Ent.Reason '' '#spend-environments' $defOver }
-    elseif ($Ent.Credit.Count -eq 0) { $overRow = & $row 'Environments in overage (Copilot credits)' 'Not read' "None of the $($Ent.Read) $(& $noun $Ent.Read 'environment' 'environments') read returned a Copilot credit entitlement, so overage cannot be worked out." '' '#spend-environments' $defOver }
+    elseif ($Ent.Credit.Count -eq 0) { $overRow = & $row 'Environments in overage (Copilot credits)' 'Not read' "$(Get-SpendNoCreditText $Ent.Read), so overage cannot be worked out." '' '#spend-environments' $defOver }
     else {
         $basis = "of $($Ent.Credit.Count) $(& $noun $Ent.Credit.Count 'environment' 'environments') with a Copilot credit entitlement"
         if ($Ent.OverOnly -gt 0 -or $Ent.Covered -gt 0) { $basis += " ($($Ent.OverOnly) in overage, $($Ent.Covered) covered)" }
@@ -10621,7 +10769,10 @@ function Get-SpendLedger {
     $defSeat = 'Seats assigned to people in the SKUs that include Microsoft 365 Copilot (Microsoft Graph subscribedSkus), the same count as finding 18.9. A seat that is bought but not assigned is idle. Whether an assigned seat is used is not read here.'
     if ($Lic.State -ne 'Read') { $seatRow = & $row 'Microsoft 365 Copilot seats assigned' 'Not read' $Lic.Reason '' '#spend-licenses' $defSeat }
     elseif (-not $Lic.Copilot.Known) { $seatRow = & $row 'Microsoft 365 Copilot seats assigned' 'Not read' 'Finding 18.9 did not finish, so the SKUs that include Microsoft 365 Copilot are not known.' '' '#spend-licenses' $defSeat }
-    elseif ($Lic.Copilot.Skus -eq 0) { $seatRow = & $row 'Microsoft 365 Copilot seats assigned' '0' "None of the $($Lic.Row.Count) license $(& $noun $Lic.Row.Count 'SKU' 'SKUs') in the tenant include Microsoft 365 Copilot." '' '#spend-licenses' $defSeat }
+    elseif ($Lic.Copilot.Skus -eq 0) {
+        $none = if ($Lic.Row.Count -eq 1) { 'The license SKU in the tenant does not include Microsoft 365 Copilot.' } else { "None of the $($Lic.Row.Count) license SKUs in the tenant include Microsoft 365 Copilot." }
+        $seatRow = & $row 'Microsoft 365 Copilot seats assigned' '0' $none '' '#spend-licenses' $defSeat
+    }
     else {
         $c = $Lic.Copilot
         $seatRow = & $row 'Microsoft 365 Copilot seats assigned' (Format-SpendNumber $c.Assigned 0) "of $(Format-SpendNumber $c.Purchased 0) purchased in $($c.Skus) $(& $noun $c.Skus 'SKU' 'SKUs'); $(Format-SpendNumber $c.NotAssigned 0) not assigned. Seats in use: not read." 'No rule' '#spend-licenses' $defSeat
@@ -10658,19 +10809,25 @@ function Get-SpendCallout {
     param($Cap, $Ent, $Use, $Lic)
     $out = New-Object System.Collections.ArrayList
     if ($Cap.State -eq 'Read') {
-        foreach ($r in @($Cap.Row | Where-Object { $_.State -eq 'Needs action' } | Select-Object -First 3)) {
+        $needsAll = @($Cap.Row | Where-Object { $_.State -eq 'Needs action' })
+        $watchAll = @($Cap.Row | Where-Object { $_.State -eq 'Watch' -and $null -ne $_.Over -and $_.Over -gt 0 })
+        foreach ($r in @($needsAll | Select-Object -First 3)) {
             [void]$out.Add(@{ Kind = 'warn'; Title = "$($r.Label) is over its entitlement."; Text = "$(Format-SpendQuantity $r.Used $r.Units) used of $(Format-SpendQuantity $r.Total $r.Units), $(Format-SpendQuantity $r.Over $r.Units) over, and the service does not report it as covered. Microsoft Learn lists these ways out: free storage, archive eligible data, add capacity, configure pay-as-you-go billing or request a capacity extension." })
         }
-        foreach ($r in @($Cap.Row | Where-Object { $_.State -eq 'Watch' -and $null -ne $_.Over -and $_.Over -gt 0 } | Select-Object -First 3)) {
+        foreach ($r in @($watchAll | Select-Object -First 3)) {
             [void]$out.Add(@{ Kind = 'info'; Title = "$($r.Label) is above its own entitlement."; Text = "$(Format-SpendQuantity $r.Used $r.Units) used of $(Format-SpendQuantity $r.Total $r.Units). The service reports capacity as available: Microsoft Learn says file can use unused log and database capacity and log can use unused database capacity before a tenant counts as over capacity. Use that room before it runs out." })
         }
+        # At most three of each are named; the others are counted, so a type over its entitlement is never left out silently.
+        $unnamed = [math]::Max(0, $needsAll.Count - 3) + [math]::Max(0, $watchAll.Count - 3)
+        if ($unnamed -gt 0) { [void]$out.Add(@{ Kind = 'info'; Title = 'More capacity types are above their entitlement.'; Text = "$unnamed more capacity $(if ($unnamed -eq 1) { 'type is above its' } else { 'types are above their' }) entitlement and not named here. The Capacity table lists every type." }) }
         if ($Cap.Temporary) { [void]$out.Add(@{ Kind = 'info'; Title = 'Temporary license.'; Text = $Cap.Temporary }) }
     }
     if ($Ent.State -eq 'Read' -and $Ent.Cut) {
         [void]$out.Add(@{ Kind = 'info'; Title = 'Part of the environments was read.'; Text = "Copilot credit entitlements were read for $($Ent.Scanned) of $($Ent.Total) Dataverse environments (-MaxEntitlementEnvironments $MaxEntitlementEnvironments), so the environment counts on this page are a floor. Run with -MaxEntitlementEnvironments 0 to read all of them." })
     }
     if ($Ent.State -eq 'Read' -and $Ent.Failed -gt 0) {
-        [void]$out.Add(@{ Kind = 'info'; Title = 'Some environments did not answer.'; Text = "$($Ent.Failed) of the $($Ent.Scanned) environments scanned did not return their entitlements, so they are not in the environment counts. api-log.csv has the status of each call." })
+        $one = ($Ent.Failed -eq 1)
+        [void]$out.Add(@{ Kind = 'info'; Title = 'Some environments did not answer.'; Text = "$($Ent.Failed) of the $($Ent.Scanned) environments scanned did not return $(if ($one) { 'its' } else { 'their' }) entitlements, so $(if ($one) { 'it is' } else { 'they are' }) not in the environment counts. api-log.csv has the status of each call." })
     }
     if ($Use.State -eq 'Read' -and $Use.Source -eq 'insight') { [void]$out.Add(@{ Kind = 'info'; Title = 'Credits came from the older call.'; Text = $Use.Route }) }
     if ($Lic.State -eq 'Read' -and $Lic.TrialsEnding -gt 0) {
@@ -10694,7 +10851,7 @@ function Get-SpendReadRow {
     $entDetail = if ($Ent.State -eq 'Read') { "Read for $($Ent.Read) of $($Ent.Total) Dataverse $(Get-PluralText $Ent.Total 'environment' -NoCount); $($Ent.Failed) did not answer; $(@($Ent.Row).Count) entitlement $(Get-PluralText @($Ent.Row).Count 'row' -NoCount) kept." + $(if ($Ent.Cut) { " The -MaxEntitlementEnvironments limit left out $($Ent.Total - $Ent.Scanned)." } else { '' }) } else { $Ent.Reason }
     & $add 'Entitlements of each environment' "$pp licensing/environments/{id}/entitlements" $adminAccess $(if ($Ent.State -eq 'Read' -and ($Ent.Cut -or $Ent.Failed -gt 0)) { 'Partly read' } else { $Ent.State }) $entDetail
     $credWhere = if ($Use.Source -eq 'insight') { "$pp licensing/entitlements/MCSMessages/resources (older call)" } else { "$pp copilotstudio/licensing/reports/FeatureDetailsPerResource (preview)" }
-    $credDetail = if ($Use.State -eq 'Read') { "$(Format-SpendNumber $Use.Rows 0) $(Get-PluralText $Use.Rows 'row' -NoCount) from $($Use.From) to $($Use.To). $($Use.Route)" + $(if ($Use.Unread -gt 0) { " $($Use.Unread) rows had no number and were not added." } else { '' }) } else { $Use.Reason + $(if ($Use.Next) { " $($Use.Next)" } else { '' }) }
+    $credDetail = if ($Use.State -eq 'Read') { "$(Format-SpendNumber $Use.Rows 0) $(Get-PluralText $Use.Rows 'row' -NoCount) from $($Use.From) to $($Use.To). $($Use.Route)" + $(if ($Use.Unread -gt 0) { " $($Use.Unread) $(if ($Use.Unread -eq 1) { 'row had no number and was' } else { 'rows had no number and were' }) not added." } else { '' }) } else { $Use.Reason + $(if ($Use.Next) { " $($Use.Next)" } else { '' }) }
     & $add 'Copilot credit consumption' $credWhere 'Global, Power Platform or Dynamics 365 Administrator, signed in as a user (the usage report does not accept a service principal).' $Use.State $credDetail
     & $add 'License SKUs' "$gh v1.0/subscribedSkus" 'Delegated LicenseAssignment.Read.All or Directory.Read.All, with a role that can read licenses.' $Lic.State $(if ($Lic.State -eq 'Read') { "$(@($Lic.Row).Count) $(Get-PluralText @($Lic.Row).Count 'SKU' -NoCount) returned." } else { $Lic.Reason })
     $subState = if ($Lic.State -ne 'Read' -and $Lic.SubscriptionState -ne 'Read') { 'Not read' } else { $Lic.SubscriptionState }
@@ -10741,6 +10898,16 @@ function Format-SpendYesNo {
     return 'No'
 }
 
+# A size in megabytes as gigabytes for a CSV column: two decimals, or four for a size above zero that two decimals would write as 0. $null for any other unit or a value that was not read.
+function Get-SpendGb {
+    param($Value, [string]$Units)
+    $n = ConvertTo-SpendNumber $Value
+    if ($Units -ne 'MB' -or $null -eq $n) { return $null }
+    $g = [math]::Round($n / 1024.0, 2)
+    if ($g -eq 0 -and $n -gt 0) { return [math]::Round($n / 1024.0, 4) }
+    return $g
+}
+
 # The rows of the CSV files, by file. A number that was not read is an empty cell (never zero); the State and Note columns say why. Credits are exact to two decimals here, while the page
 # shows whole credits.
 function Get-SpendCsvRow {
@@ -10750,16 +10917,15 @@ function Get-SpendCsvRow {
     if ($cap.State -eq 'Read') {
         $rows = New-Object System.Collections.ArrayList
         foreach ($r in $cap.Row) {
-            $gb = { param($v) if ($r.Units -eq 'MB' -and $null -ne $v) { [math]::Round($v / 1024.0, 2) } else { $null } }
             [void]$rows.Add([pscustomobject][ordered]@{
                     Kind = 'Capacity type'; CapacityType = $r.Type; Capacity = $r.Label; Source = ''; Units = $r.Units; Total = $r.Total; Used = $r.Used; PercentUsed = $r.Percent; Over = $r.Over
-                    TotalGB = (& $gb $r.Total); UsedGB = (& $gb $r.Used); OverGB = (& $gb $r.Over); ServiceStatus = $r.ServiceStatus; State = $r.State; NextLifecycle = ''; Note = $r.Note
+                    TotalGB = (Get-SpendGb $r.Total $r.Units); UsedGB = (Get-SpendGb $r.Used $r.Units); OverGB = (Get-SpendGb $r.Over $r.Units); ServiceStatus = $r.ServiceStatus; State = $r.State; NextLifecycle = ''; Note = $r.Note
                 })
         }
         foreach ($x in $cap.Source) {
             [void]$rows.Add([pscustomobject][ordered]@{
                     Kind = 'Entitlement source'; CapacityType = $x.Type; Capacity = $x.Label; Source = $x.Source; Units = $x.Units; Total = $x.Total; Used = $null; PercentUsed = $null; Over = $null
-                    TotalGB = $(if ($x.Units -eq 'MB' -and $null -ne $x.Total) { [math]::Round($x.Total / 1024.0, 2) } else { $null }); UsedGB = $null; OverGB = $null; ServiceStatus = ''; State = ''; NextLifecycle = (Format-SpendDate $x.NextLifecycle)
+                    TotalGB = (Get-SpendGb $x.Total $x.Units); UsedGB = $null; OverGB = $null; ServiceStatus = ''; State = ''; NextLifecycle = (Format-SpendDate $x.NextLifecycle)
                     Note = 'Part of the total of this capacity type; the date is when the latest of the licenses behind it ends or changes state.'
                 })
         }
@@ -14221,7 +14387,13 @@ function Get-HtmlBriefNumber {
     }
     $estate = @((& $pick @('Environments') 'The environment inventory was not read.'), (& $pick @('Agents') 'The agent inventory was not read.'))
     $exposure = @((& $pick @('Unauthenticated agents (published)', 'Unauthenticated agents') 'The agent inventory was not read.'), (& $pick @('Orphaned assets') 'The owner lookup in Microsoft Graph did not run or was refused.'))
-    $capacity = @((& $pick @('Highest Dataverse capacity use %') 'Tenant capacity was not read (api.powerplatform.com licensing).'), (& $pick @('Unused apps (distinct, Advisor 60d)', 'Unused apps (Advisor, 60d)') 'Advisor returned no unused-app scenario, or usage was skipped. It covers managed environments with usage analytics only.'))
+    # A capacity number that is not there says why: the status of the refused call, or that no Database, File or Log type returned both a total and a use.
+    $capReason = 'Tenant capacity was not read (api.powerplatform.com licensing).'
+    if ($null -ne $script:Spend.Capacity) {
+        $capHead = Get-SpendCapacityHeadline (Get-SpendCapacityModel $script:Spend.Capacity)
+        if ($capHead.Reason) { $capReason = $(if ($capHead.Answered) { $capHead.Reason } else { "Tenant capacity was not read: $($capHead.Reason)" }) }
+    }
+    $capacity = @((& $pick @('Highest Dataverse capacity use %') $capReason), (& $pick @('Unused apps (distinct, Advisor 60d)', 'Unused apps (Advisor, 60d)') 'Advisor returned no unused-app scenario, or usage was skipped. It covers managed environments with usage analytics only.'))
     $headline = Get-HtmlLedger -Groups @(@{ Title = 'Estate'; Rows = $estate }, @{ Title = 'Exposure'; Rows = $exposure }, @{ Title = 'Capacity and usage'; Rows = $capacity })
     $all = Get-HtmlLedger -Groups (Get-KpiLedgerGroup -Pages $Pages)
     return $head + $headline + "<details class='fold'><summary>All numbers</summary>$all</details>"
@@ -14577,12 +14749,13 @@ function Format-SpendBar {
     return "<span class='barcell'><span class='bar'><i style='width:$w%'></i></span><b>$(Format-Html ($p.ToString('0.#', [System.Globalization.CultureInfo]::InvariantCulture)))%</b></span>"
 }
 
-# The sentence under a table that shows part of its rows, with the CSV file that has all of them (when the file was written).
+# The sentence under a table that shows part of its rows (or environments, or policies): how many of how many, and the CSV file that has them all when that file was written.
 function Get-SpendLimitNote {
-    param([int]$Shown, [int]$Total, [string]$File)
+    param([int]$Shown, [int]$Total, [string]$File, [string]$Noun = 'rows')
     if ($Total -le $Shown) { return '' }
-    $more = if ($File -and @($script:Spend.Files) -contains $File) { " Every row is in $File." } else { '' }
-    return "<p class='small'>Showing $Shown of $Total rows.$(Format-Html $more)</p>"
+    $all = if ($Noun -eq 'rows') { 'Every row is' } else { 'The rows behind them are' }
+    $more = if ($File -and @($script:Spend.Files) -contains $File) { " $all in $File." } else { '' }
+    return "<p class='small'>Showing $Shown of $Total $(Format-Html $Noun).$(Format-Html $more)</p>"
 }
 
 # Why a section has nothing to show and what to do about it.
@@ -14615,19 +14788,19 @@ function Get-HtmlSpendCapacity {
     $view = @($cap.Row | ForEach-Object {
             $word = if ($_.State -eq 'No rule') { 'No entitlement' } else { '' }
             [pscustomobject]@{
-                Capacity = $_.Label; Unit = (Get-SpendUnitName $_.Units); Used = (Get-SpendAmount $_.Used $_.Units); Total = (Get-SpendAmount $_.Total $_.Units); UsedBar = (Format-SpendBar $_.Percent)
-                Over = $(if ($null -ne $_.Over) { Get-SpendAmount $_.Over $_.Units } else { $null }); ServiceStatus = (Get-ColumnLabel $_.ServiceStatus); State = (Format-SpendState $_.State $word)
+                Capacity = $_.Label; Unit = (Get-SpendUnitName $_.Units); Used = (Get-SpendCell $_.Used $_.Units); Total = (Get-SpendCell $_.Total $_.Units); UsedBar = (Format-SpendBar $_.Percent)
+                Over = (Get-SpendCell $_.Over $_.Units); ServiceStatus = (Get-ColumnLabel $_.ServiceStatus); State = (Format-SpendState $_.State $word)
             }
         })
     [void]$sb.Append((Get-HtmlRegister -Id 'spend-capacity-register' -Rows $view -Columns @('Capacity', 'Unit', 'Used', 'Total', 'UsedBar', 'Over', 'ServiceStatus', 'State') -HtmlColumns @('UsedBar', 'State') -Labels @{ UsedBar = 'Used of total'; Over = 'Over by'; ServiceStatus = 'Service status' } `
-                -NotRead @{ Used = 'The use was not returned for this capacity type.'; Total = 'The total was not returned for this capacity type.'; Over = 'Needs both a total above zero and a use.'; State = 'A state needs both a total and a use.' } -Noun 'capacity types' -SearchLabel 'Search capacity types'))
+                -NotRead @{ Used = 'The use was not returned for this capacity type.'; Total = 'The total was not returned for this capacity type.'; Over = 'Needs both a total above zero and a use.'; State = 'A state needs both a total and a use.' } -Noun (Get-PluralText @($view).Count 'capacity type' -NoCount) -SearchLabel 'Search capacity types'))
     $notes = New-Object System.Collections.ArrayList
     if ($cap.Message) { [void]$notes.Add("The service says: $($cap.Message)") }
     if ($cap.ModelType) { [void]$notes.Add("Capacity model reported: $(Get-ColumnLabel $cap.ModelType).") }
     [void]$notes.Add('Sizes the service reports in megabytes are shown in gigabytes (GB = MB / 1,024). Over by is what a type uses beyond its own total. Capacity is read for the whole tenant: the storage use of single environments is not read by this review.')
     [void]$sb.Append("<p class='small'>$(Format-Html ($notes -join ' '))</p>")
     if (@($cap.Source).Count -gt 0) {
-        $src = @($cap.Source | ForEach-Object { [pscustomobject]@{ Capacity = $_.Label; Source = $_.Source; Unit = (Get-SpendUnitName $_.Units); Amount = (Get-SpendAmount $_.Total $_.Units); NextChange = (Format-SpendDate $_.NextLifecycle) } })
+        $src = @($cap.Source | ForEach-Object { [pscustomobject]@{ Capacity = $_.Label; Source = $_.Source; Unit = (Get-SpendUnitName $_.Units); Amount = (Get-SpendCell $_.Total $_.Units); NextChange = (Format-SpendDate $_.NextLifecycle) } })
         [void]$sb.Append((Get-HtmlSpendDisclosure "Where each total comes from ($(@($src).Count))" "<p class='small'>The parts that add up to a capacity type: the base entitlement, what each license adds and what was bought as an add-on. Next change is when the latest license behind a part ends or changes state, if the service returned it.</p>$(Format-HtmlTable -Rows $src -Columns @('Capacity', 'Source', 'Unit', 'Amount', 'NextChange') -NotRead @{ NextChange = 'The service returned no date for this part.' } -Labels @{ NextChange = 'Next change' })"))
     }
     $ent = $M.Entitlement
@@ -14636,7 +14809,7 @@ function Get-HtmlSpendCapacity {
             $gb = [math]::Round($ent.CleanupBytes / 1GB, 1)
             $top = @($ent.Cleanup | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; ReclaimableGb = $_.Gb; Recommendations = $_.Recommendations } })
             $body = if ($top.Count -gt 0) { Format-HtmlTable -Rows $top -Columns @('Environment', 'Type', 'ReclaimableGb', 'Recommendations') -Labels @{ ReclaimableGb = 'Reclaimable (GB)'; Recommendations = 'Cleanup recommendations' } -NotRead @{ Recommendations = 'The number of recommendations was not returned.' } } else { '' }
-            [void]$sb.Append((Get-HtmlSpendDisclosure "Storage the service says could be reclaimed: $(Format-SpendNumber $gb 1) GB in $($ent.CleanupEnvironments) $(Get-PluralText $ent.CleanupEnvironments 'environment' -NoCount)" "<p class='small'>From the entitlement read of each environment (cleanupOpportunitySize). The top 10 environments are listed; the amount is a suggestion from the service, not a measurement of what is safe to delete.</p>$body"))
+            [void]$sb.Append((Get-HtmlSpendDisclosure "Storage the service says could be reclaimed: $(Format-SpendNumber $gb 1) GB in $($ent.CleanupEnvironments) $(Get-PluralText $ent.CleanupEnvironments 'environment' -NoCount)" "<p class='small'>From the entitlement read of each environment (cleanupOpportunitySize). The environments with the most are listed first; the amount is a suggestion from the service, not a measurement of what is safe to delete.</p>$body$(Get-SpendLimitNote $top.Count @($ent.Cleanup).Count 'environment-entitlements.csv' 'environments')"))
         }
         else { [void]$sb.Append("<p class='small'>Reclaimable storage: not read. The service returned no cleanupOpportunitySize for the environments it answered for.</p>") }
     }
@@ -14701,7 +14874,8 @@ function Get-HtmlSpendCredit {
             })
         $polHtml = "<p class='small'>A spending policy decides who can use a Copilot Credits service, how many credits a person and the policy can use in a UTC calendar month, and how they are billed. Only enabled policies are read for services, groups and alerts. Alerts notify; they do not stop use. $(Format-Html $pol.Note)</p>"
         $polHtml += Get-HtmlRegister -Id 'spend-policy-register' -Rows $rows -Columns @('Policy', 'Status', 'Audience', 'Billing', 'MonthlyLimit', 'PerUserLimit', 'Cowork', 'Groups', 'Alerts') -Labels @{ MonthlyLimit = 'Monthly limit'; PerUserLimit = 'Per-user limit'; Cowork = 'Selects Cowork' } `
-            -NotRead @{ MonthlyLimit = 'The limit was not returned.'; PerUserLimit = 'The limit was not returned.'; Cowork = 'The services of this policy were not read.'; Groups = 'The groups of this policy were not read.' } -Noun 'policies' -SearchLabel 'Search spending policies' -WideColumns @('Alerts')
+            -NotRead @{ MonthlyLimit = 'The limit was not returned.'; PerUserLimit = 'The limit was not returned.'; Cowork = 'The services of this policy were not read.'; Groups = 'The groups of this policy were not read.' } -Noun (Get-PluralText @($rows).Count 'policy' 'policies' -NoCount) -SearchLabel 'Search spending policies' -WideColumns @('Alerts')
+        $polHtml += Get-SpendLimitNote $rows.Count @($pol.Row).Count '' 'policies'
     }
     [void]$sb.Append((Get-HtmlSpendBlock 'Spending policies' $polHtml))
     return $sb.ToString()
@@ -14715,18 +14889,18 @@ function Get-HtmlSpendEnvironment {
     if ($ent.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'the credit entitlement of each environment.' $ent)); return $sb.ToString() }
     [void]$sb.Append("<p class='lead'>Each environment can be allocated Copilot credits. When an allocation runs out the environment can draw on the unallocated pool of the tenant or bill pay-as-you-go; the enforcement rules say which. Status is what the service reports for the allocation. Consumption is for the basis the service gives (month to date unless the CSV says otherwise).</p>")
     $credit = @($ent.Credit)
-    if ($credit.Count -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason "None of the $($ent.Read) environments read returned a Copilot credit entitlement." -Next 'Other entitlement types may still be listed below.')) }
+    if ($credit.Count -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason "$(Get-SpendNoCreditText $ent.Read)." -Next 'Other entitlement types may still be listed below.')) }
     else {
         $word = { param($s) if ($s -eq 'Overage') { "<i class='ts bad'>Overage</i>" } elseif ($s -eq 'CoveredOverage') { "<i class='ts warn'>Covered overage</i>" } elseif ($s) { Format-Html (Get-ColumnLabel $s) } else { '' } }
         $view = @($credit | Select-Object -First 100 | ForEach-Object {
                 [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; Allocated = $_.Allocated; Consumed = $_.Consumed; Status = (& $word $_.Status); TenantPool = (Format-SpendYesNo $_.TenantPool); PayAsYouGo = (Format-SpendYesNo $_.PayGo) }
             })
         [void]$sb.Append((Get-HtmlRegister -Id 'spend-credit-register' -Rows $view -Columns @('Environment', 'Type', 'Allocated', 'Consumed', 'Status', 'TenantPool', 'PayAsYouGo') -HtmlColumns @('Status') -Labels @{ TenantPool = 'Draws on the tenant pool'; PayAsYouGo = 'Pay-as-you-go'; Allocated = 'Allocated (credits)'; Consumed = 'Consumed (credits)' } `
-                    -NotRead @{ Allocated = 'No allocation was returned for this environment (none is configured, or it could not be read).'; Consumed = 'The consumption was not returned.'; Status = 'The status was not returned.'; TenantPool = 'The enforcement rules were not returned.'; PayAsYouGo = 'The enforcement rules and pay-as-you-go use were not returned.' } -Noun 'environments' -SearchLabel 'Search environments' -SortedBy 'Consumed'))
+                    -NotRead @{ Allocated = 'No allocation was returned for this environment (none is configured, or it could not be read).'; Consumed = 'The consumption was not returned.'; Status = 'The status was not returned.'; TenantPool = 'The enforcement rules were not returned.'; PayAsYouGo = 'The enforcement rules and pay-as-you-go use were not returned.' } -Noun (Get-PluralText @($view).Count 'environment' -NoCount) -SearchLabel 'Search environments' -SortedBy 'Consumed'))
         [void]$sb.Append((Get-SpendLimitNote $view.Count $credit.Count 'environment-entitlements.csv'))
         if ($ent.Unbounded.Count -gt 0) {
             $un = @($ent.Unbounded | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; Consumed = $_.Consumed } })
-            [void]$sb.Append((Get-HtmlSpendDisclosure "$($ent.Unbounded.Count) non-production $(Get-PluralText $ent.Unbounded.Count 'environment' -NoCount) $(if ($ent.Unbounded.Count -eq 1) { 'draws' } else { 'draw' }) on the tenant pool with no allocation" "<p class='small'>These environments can consume credits from the shared pool without a limit of their own (the same list as finding 15.2).</p>$(Format-HtmlTable -Rows $un -Columns @('Environment', 'Type', 'Consumed') -Labels @{ Consumed = 'Consumed (credits)' } -NotRead @{ Consumed = 'The consumption was not returned.' })"))
+            [void]$sb.Append((Get-HtmlSpendDisclosure "$($ent.Unbounded.Count) non-production $(Get-PluralText $ent.Unbounded.Count 'environment' -NoCount) $(if ($ent.Unbounded.Count -eq 1) { 'draws' } else { 'draw' }) on the tenant pool with no allocation" "<p class='small'>These environments can consume credits from the shared pool without a limit of their own (the same list as finding 15.2).</p>$(Format-HtmlTable -Rows $un -Columns @('Environment', 'Type', 'Consumed') -Labels @{ Consumed = 'Consumed (credits)' } -NotRead @{ Consumed = 'The consumption was not returned.' })$(Get-SpendLimitNote $un.Count $ent.Unbounded.Count 'environment-entitlements.csv' 'environments')"))
         }
     }
     if (@($ent.Other).Count -gt 0) {
@@ -14753,7 +14927,7 @@ function Get-HtmlSpendLicense {
     [void]$sb.Append((Get-HtmlRegister -Id 'spend-license-register' -Rows $rows -Columns @('Sku', 'Area', 'Status', 'Purchased', 'Assigned', 'NotAssigned', 'PercentAssigned', 'Trial', 'NextChange', 'SubscriptionStatus') `
                 -Labels @{ Sku = 'SKU'; NotAssigned = 'Not assigned'; PercentAssigned = 'Assigned (%)'; NextChange = 'Next change'; SubscriptionStatus = 'Subscription status' } `
                 -NotRead @{ Purchased = 'The number bought was not returned.'; Assigned = 'The number assigned was not returned.'; NotAssigned = 'Needs both numbers.'; PercentAssigned = 'Needs both numbers and at least one seat bought.'; Trial = $subWhy; NextChange = $subWhy; SubscriptionStatus = $subWhy } `
-                -Noun 'SKUs' -SearchLabel 'Search license SKUs'))
+                -Noun (Get-PluralText @($rows).Count 'SKU' -NoCount) -SearchLabel 'Search license SKUs'))
     $licAll = @($lic.Row).Count
     [void]$sb.Append((Get-SpendLimitNote $rows.Count $licAll 'licenses.csv'))
     $why = 'Area is a best guess from the SKU name, and only Microsoft 365 Copilot is certain (it comes from the service plans, the same rule as finding 18.9). Free and trial SKUs can report very large purchased counts, so read Trial and Next change before treating the not assigned count as idle seats. Next change is when the subscription ends or moves to its next state if it is not renewed.'
@@ -14775,11 +14949,12 @@ function Get-HtmlSpendBilling {
         })
     $why = if ($bill.LinkReason) { $bill.LinkReason } else { 'The environments of this policy were not read.' }
     [void]$sb.Append((Get-HtmlRegister -Id 'spend-billing-register' -Rows $rows -Columns @('Policy', 'Status', 'Region', 'AzureSubscription', 'LastModified', 'Environments') -Labels @{ AzureSubscription = 'Azure subscription'; LastModified = 'Last modified'; Environments = 'Linked environments' } `
-                -NotRead @{ Region = 'The region was not returned.'; AzureSubscription = 'The Azure subscription was not returned.'; LastModified = 'The change date was not returned.'; Environments = $why } -Noun 'policies' -SearchLabel 'Search billing policies'))
+                -NotRead @{ Region = 'The region was not returned.'; AzureSubscription = 'The Azure subscription was not returned.'; LastModified = 'The change date was not returned.'; Environments = $why } -Noun (Get-PluralText @($rows).Count 'policy' 'policies' -NoCount) -SearchLabel 'Search billing policies'))
+    [void]$sb.Append((Get-SpendLimitNote $rows.Count @($bill.Row).Count 'billing-policies.csv' 'policies'))
     if ($bill.LinkState -ne 'Read' -and $bill.LinkReason) { [void]$sb.Append("<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind info -Title 'The environments of the policies were not fully read.' -Html (Format-Html ((@($bill.LinkReason, $bill.LinkNext) | Where-Object { $_ }) -join ' ')))</div>") }
     if (@($bill.Link).Count -gt 0) {
         $links = @($bill.Link | Select-Object -First 100 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.EnvironmentType; Policy = $_.Policy; PolicyStatus = $_.PolicyStatus } })
-        $linkHtml = Get-HtmlRegister -Id 'spend-billing-links' -Rows $links -Columns @('Environment', 'Type', 'Policy', 'PolicyStatus') -Labels @{ PolicyStatus = 'Policy status' } -NotRead @{ Type = 'The environment is not in the environment list of this run.' } -Noun 'links' -SearchLabel 'Search linked environments'
+        $linkHtml = Get-HtmlRegister -Id 'spend-billing-links' -Rows $links -Columns @('Environment', 'Type', 'Policy', 'PolicyStatus') -Labels @{ PolicyStatus = 'Policy status' } -NotRead @{ Type = 'The environment is not in the environment list of this run.' } -Noun (Get-PluralText @($links).Count 'link' -NoCount) -SearchLabel 'Search linked environments'
         $linkAll = @($bill.Link).Count
         $linkHtml += Get-SpendLimitNote $links.Count $linkAll 'billing-policies.csv'
         [void]$sb.Append((Get-HtmlSpendBlock 'Environments linked to a billing policy' $linkHtml))
@@ -14874,13 +15049,14 @@ function Get-HtmlAgentBuild {
     if ($rows.Count -eq 0) { return '' }
     $columns = @('Agent', 'Environment', 'CreatedIn', 'Harness', 'Orchestration', 'Model', 'EntraAgentIdentity', 'Creator', 'Editors', 'Viewers', 'ToolOperations', 'Connectors')
     $view = @($rows | Select-Object -First 100 | Select-Object -Property $columns)
-    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
-    $byModel = Get-HtmlCallout -Kind info -Title 'Agents by model.' -Html "$(Format-Html (Get-AgentModelText $rows)). $withId of $($rows.Count) agents have an Entra Agent ID."
-    $none = @($columns | Where-Object { $c = $_; $c -notin @('Agent', 'Environment', 'EntraAgentIdentity') -and @($rows | Where-Object { [string]$_.$c -and [string]$_.$c -ne 'Not reported' }).Count -eq 0 })
+    $labels = @{ EntraAgentIdentity = 'Entra Agent ID' }
+    $byModel = Get-HtmlCallout -Kind info -Title 'Agents by model.' -Html "$(Format-Html (Get-AgentModelText $rows)). $(Format-Html (Get-AgentEntraText $rows))"
+    $none = @($columns | Where-Object { $c = $_; $c -notin @('Agent', 'Environment') -and @($rows | Where-Object { [string]$_.$c -and [string]$_.$c -ne 'Not reported' }).Count -eq 0 })
     $gap = ''
-    if ($none.Count -gt 0) { $gap = "<p class='small'>The inventory returned no value for $(Format-Html ((@($none | ForEach-Object { Get-ColumnLabel $_ })) -join ', ')) for any agent.</p>" }
-    $tbl = Get-HtmlRegister -Id 'agents-build' -Rows $view -Columns $columns -Labels @{ EntraAgentIdentity = 'Entra Agent ID' } -Noun 'agents' -SearchLabel 'Search agent details' -Limit 15
-    return "<div class='sechead'><h3>How each agent is built and shared</h3></div><p class='small'>Fields the inventory returns about each agent. Several are in preview, and a field the inventory does not return says Not reported; it is never worked out from another field. Entra Agent ID says only whether the agent has one. Editors and Viewers count the users and groups the agent is shared with. Tool operations and Connectors are the totals the inventory reports.</p>$byModel$tbl$gap"
+    if ($none.Count -gt 0) { $gap = "<p class='small'>The inventory returned no value for $(Format-Html ((@($none | ForEach-Object { if ($labels.ContainsKey($_)) { $labels[$_] } else { Get-ColumnLabel $_ } })) -join ', ')) for any agent.</p>" }
+    $tbl = Get-HtmlRegister -Id 'agents-build' -Rows $view -Columns $columns -Labels $labels -Noun 'agents' -SearchLabel 'Search agent details' -Limit 15
+    $more = if ($rows.Count -gt 100) { "Showing the 100 highest of $($rows.Count) agents; the full register is in agent-risk-register.csv." } else { 'The full register is in agent-risk-register.csv.' }
+    return "<div class='sechead'><h3>How each agent is built and shared</h3></div><p class='small'>Fields the inventory returns about each agent. Several are in preview, and a field the inventory does not return says Not reported; it is never worked out from another field. Entra Agent ID says only whether the agent reports one; an agent that does not may still have one. Editors and Viewers count the users and groups the agent is shared with. Tool operations and Connectors are the totals the inventory reports.</p>$byModel$tbl<p class='small'>$more</p>$gap"
 }
 
 function Get-HtmlPeople {
@@ -14898,7 +15074,7 @@ function Get-HtmlPeople {
         [void]$sb.Append((Get-HtmlCallout -Kind warn -Title 'Not everything was read.' -Html "A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.<ul>$items</ul>$more"))
     }
     if ($p.Unnamed -gt 0) {
-        [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'Some accounts have no name.' -Html "$(Format-Html (Get-PluralText $p.Unnamed 'account')) hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the register shows them as one row for each role and they are not counted as people; privileged-access.csv lists every account ID."))
+        [void]$sb.Append((Get-HtmlCallout -Kind info -Title 'Some accounts have no name.' -Html (Format-Html (Get-PeopleUnnamedText $p.Unnamed))))
     }
     $groups = foreach ($title in @($p.Ledger | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         @{ Title = $title; Rows = @($p.Ledger | Where-Object { $_.Group -eq $title } | ForEach-Object { @{ Label = $_.Label; Value = $_.Value; Basis = $_.Basis; State = $_.State; Definition = $_.Definition; Href = $_.Href } }) }
@@ -14909,6 +15085,7 @@ function Get-HtmlPeople {
     if (@($p.Top).Count -gt 0) {
         [void]$sb.Append("<p class='small'>People, applications and groups that hold access in more than one place, most places first. The tenant counts as one place and each environment as another.</p>")
         [void]$sb.Append((Get-HtmlRegister -Id 'people-top' -Rows $p.Top -Columns @('Person', 'Kind', 'Scopes', 'Roles', 'Place') -Labels @{ Person = 'Who'; Place = 'Where' } -Noun 'holders' -SearchLabel 'Search people and applications'))
+        if ([int]$p.TopTotal -gt @($p.Top).Count) { [void]$sb.Append("<p class='small'>Showing the $(@($p.Top).Count) with the most places, of $($p.TopTotal). Every holder is in the register below and in privileged-access.csv.</p>") }
     }
     elseif ($p.Known.People) { [void]$sb.Append((Get-HtmlEmpty -Reason 'Nobody holds privileged access in more than one place in what was read.' -Next 'The register below lists every holder.')) }
     else { [void]$sb.Append((Get-HtmlEmpty -Reason 'Not read: no source of people with privileged access was read in this run.' -Next 'See What this page read for why, then run the review again.')) }
@@ -14937,8 +15114,16 @@ function Get-HtmlPeople {
     }
 
     if (@($p.EnvRows).Count -gt 0) {
-        [void]$sb.Append("<div class='sechead'><h3>Environments by System Administrators</h3></div><p class='small'>System Administrators is the count finding 6.1 made (people who hold the role directly or through a team). The other columns count who else holds an admin or build role there.</p>")
-        [void]$sb.Append((Get-HtmlRegister -Id 'people-environments' -Rows $p.EnvRows -Columns @('Environment', 'Type', 'SystemAdministrators', 'OtherAdminOrBuildRoles', 'TeamsAndGroups', 'ApplicationUsers', 'Guests') -Labels @{ SystemAdministrators = 'System Administrators'; OtherAdminOrBuildRoles = 'Other admin or build roles'; TeamsAndGroups = 'Teams and groups'; ApplicationUsers = 'Application users' } -Limit 15 -Noun 'environments' -SearchLabel 'Search environments' -NotRead @{ SystemAdministrators = 'The System Administrators of this environment could not be read.' }))
+        [void]$sb.Append("<div class='sechead'><h3>Environments by System Administrators</h3></div><p class='small'>System Administrators is the count finding 6.1 made (people who hold the role directly or through a team). The other columns count who else holds an admin or build role there. An environment that a step could not read says Not read in the column that step fills, never 0.</p>")
+        $nrEnv = 'This environment was not read by'
+        $nrReason = @{
+            SystemAdministrators = 'The System Administrators of this environment could not be read (check 6.1): the environment refused the read, is beyond the Dataverse scan limit or the step did not run.'
+            OtherAdminOrBuildRoles = "$nrEnv check 3.3 (Environment Maker and System Customizer): it refused the read, is beyond the Dataverse scan limit or the step did not run."
+            TeamsAndGroups = "$nrEnv the team read (check 6.2): it refused the read, is beyond the Dataverse scan limit or the roles of its teams could not be read."
+            ApplicationUsers = "$nrEnv check 5.4 (application users): it refused the read, is beyond the Dataverse scan limit or the step did not run."
+            Guests = "$nrEnv checks 6.1 and 3.3, which find the guests who hold System Administrator or a maker role."
+        }
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-environments' -Rows $p.EnvRows -Columns @('Environment', 'Type', 'SystemAdministrators', 'OtherAdminOrBuildRoles', 'TeamsAndGroups', 'ApplicationUsers', 'Guests') -Labels @{ SystemAdministrators = 'System Administrators'; OtherAdminOrBuildRoles = 'Other admin or build roles'; TeamsAndGroups = 'Teams and groups'; ApplicationUsers = 'Application users' } -Limit 15 -Noun 'environments' -SearchLabel 'Search environments' -NotRead $nrReason))
     }
 
     $how = @(
@@ -14946,6 +15131,7 @@ function Get-HtmlPeople {
         'Kind: User, Guest (an external account), Application (a service principal or a Dataverse application user), Team (a Dataverse team) or Group (a Microsoft Entra group, or a Dataverse team backed by one). A team or group reaches every member.'
         'How: Direct means the role is assigned to the account; Via team means the person is a member of a team that holds the role (shown once, with the first team); PIM eligible means the person can activate the role in Microsoft Entra Privileged Identity Management but does not hold it now.'
         'People are counted once however many roles and places they appear in. Scopes counts places: the tenant is one and each environment is another.'
+        'Environments: a number is shown only when the step that fills that column read the environment. An environment that refused the read, or that the Dataverse scan limit left out, says Not read, not 0. Guests comes from two steps (the System Administrators and the maker roles), so when only one of them read the environment it is a floor, written with a plus sign.'
         'Not covered: custom Dataverse roles, Entra roles other than the three above, Azure roles, Power Platform role-based access control, who owns a site or a Teams team, and who an individual app, flow or agent is shared with.'
     )
     [void]$sb.Append("<details class='callout k-info'><summary class='ct'>How to read this page</summary><ul>$((@($how | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '')</ul></details>")
@@ -15211,9 +15397,10 @@ function Get-HtmlEstate {
     $stale = [int]$e.StaleAfter
     [void]$sb.Append("<details class='callout k-info howto'><summary>How to read this page</summary><ul>")
     [void]$sb.Append("<li><b>Maker</b> means the owner account of an app, flow, agent or Power Pages site. <b>Status</b> comes from the Microsoft Graph owner lookup: Active (found and enabled), Disabled, Deleted (no such account), Guest (an external user), Application (a service principal), Unknown (the lookup did not cover the account) or Not read (the lookup did not run).</li>")
-    [void]$sb.Append("<li><b>Flags</b> in the asset register: No owner reported; Owner deleted or disabled; Quarantined; Not modified for N days (older than $stale days); Not published for N days (an agent last published more than $stale days ago); Never published (an agent older than 90 days that was never published); Not used (the Usage lists name it as unused). An asset without a flag is not proven to be in use or healthy.</li>")
+    [void]$sb.Append("<li><b>Flags</b> in the asset register: No owner reported; Owner deleted or disabled; Quarantined; Not modified for N days (older than $(Get-PluralText $stale 'day')); Not published for N days (an agent last published more than $(Get-PluralText $stale 'day') ago); Never published (an agent older than 90 days that was never published); Not used (the Usage lists name it as unused). An asset without a flag is not proven to be in use or healthy.</li>")
     [void]$sb.Append('<li><b>Last change</b> is the last modified date for apps, flows and sites and the last published date for agents, because the agent inventory has no modified date. <b>Not read</b> means the inventory record has no such field; preview fields can be empty.</li>')
     [void]$sb.Append("<li><b>Connectors</b>: Tier comes from the connector catalog, and Premium is a connector tier, not a statement about who needs which license. <b>Data policy class</b> is what your data policies do with the connector in the environments where assets use it; Varies means it differs between environments.</li>")
+    [void]$sb.Append('<li>In the asset register, <b>Connectors</b> is the number of distinct connectors an asset lists, and 0 means it lists none (a canvas app, a flow or an agent that returns no list counts as 0). <b>Not read</b> means the inventory returned no list for an asset of a type that does not report connectors: code apps, App Builder apps, model-driven apps, Power Pages sites and agents on other harnesses.</li>')
     [void]$sb.Append('<li>Nothing on this page is scored and it adds no finding. Counts are what the inventory returned, not a judgment.</li></ul></details>')
 
     # ---- makers
@@ -15225,9 +15412,9 @@ function Get-HtmlEstate {
         [void]$sb.Append("<p class='small'>Everyone who owns at least one app, flow, agent or Power Pages site, most assets first.$orphanText</p>")
         $reason = 'None of this maker''s assets reports a created, modified or published date.'
         $view = @($mk.Html | ForEach-Object { [pscustomobject]@{ Maker = $_.Maker; Status = (Get-EstateStatusHtml $_.Status); Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites; Total = $_.Total; Environments = $_.Environments; LastChange = (Get-EstateCellHtml $_.LastChange $reason -NoWrap) } })
-        [void]$sb.Append((Get-HtmlRegister -Id 'estate-makers-reg' -Rows $view -Columns @('Maker', 'Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'LastChange') -Limit 25 -BarColumn 'Total' -HtmlColumns @('Status', 'LastChange') -Noun 'makers' -SearchLabel 'Search makers' -SortedBy 'Total'))
+        [void]$sb.Append((Get-HtmlRegister -Id 'estate-makers-reg' -Rows $view -Columns @('Maker', 'Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'LastChange') -Limit 25 -BarColumn 'Total'         -HtmlColumns @('Status', 'LastChange') -Noun (Get-PluralText @($view).Count 'maker' -NoCount) -SearchLabel 'Search makers' -SortedBy 'Total'))
         $fmt = { param($n) Format-EstateNumber $n }
-        $more = if ($mk.Total -gt @($mk.Html).Count) { "This page lists the $(& $fmt @($mk.Html).Count) makers with the most assets of $(& $fmt $mk.Total); search covers those rows. makers.csv has all of them." } else { "All $(& $fmt $mk.Total) makers are listed here and in makers.csv." }
+                $more = if ($mk.Total -gt @($mk.Html).Count) { "This page lists the $(& $fmt @($mk.Html).Count) makers with the most assets of $(& $fmt $mk.Total); search covers those rows. makers.csv has all of them." } elseif ($mk.Total -eq 1) { 'The only maker is listed here and in makers.csv.' } else { "All $(& $fmt $mk.Total) makers are listed here and in makers.csv." }
         [void]$sb.Append("<p class='small'>$(Format-Html $more) Maker is the account name when the owner lookup found it, otherwise the account ID.</p>")
     }
 
@@ -15239,14 +15426,14 @@ function Get-HtmlEstate {
         $view = @($as.Html | ForEach-Object {
                 [pscustomobject]@{
                     Type = $_.Type; Name = $_.Name; Environment = $_.Environment; Owner = $_.Owner; Created = (Get-EstateCellHtml $_.Created 'The inventory record has no creation date.' -NoWrap); LastChange = (Get-EstateCellHtml $_.LastChange 'The inventory record has no modified or published date.' -NoWrap)
-                    SharedWith = (Get-EstateCellHtml $_.SharedWith 'Sharing is read for agents and apps only; the inventory has no sharing data for this asset.' -NoWrap); Connectors = (Get-EstateCellHtml $_.Connectors 'This type of asset does not report its connectors.')
+                    SharedWith = (Get-EstateCellHtml $_.SharedWith 'Sharing is read for agents and apps only; the inventory has no sharing data for this asset.' -NoWrap); Connectors = (Get-EstateCellHtml $_.Connectors 'The inventory returned no connector list for this asset, and this type of asset does not usually report one.')
                     Flags = $(if ($_.Flags) { Format-Html $_.Flags } else { "<span class='small'>None</span>" })
                 }
             })
-        [void]$sb.Append((Get-HtmlRegister -Id 'estate-assets-reg' -Rows $view -Columns @('Type', 'Name', 'Environment', 'Owner', 'Created', 'LastChange', 'SharedWith', 'Connectors', 'Flags') -Limit 100 -WideColumns @('Name', 'Flags') -HtmlColumns @('Created', 'LastChange', 'SharedWith', 'Connectors', 'Flags') -Noun 'assets' -SearchLabel 'Search assets'))
+        [void]$sb.Append((Get-HtmlRegister -Id 'estate-assets-reg' -Rows $view -Columns @('Type', 'Name', 'Environment', 'Owner', 'Created', 'LastChange', 'SharedWith', 'Connectors', 'Flags') -Limit 100 -WideColumns @('Name', 'Flags')         -HtmlColumns @('Created', 'LastChange', 'SharedWith', 'Connectors', 'Flags') -Noun (Get-PluralText @($view).Count 'asset' -NoCount) -SearchLabel 'Search assets'))
         $listed = @($as.Html).Count
-        $more = if ($as.Total -gt $listed) { "This page lists the first $(Format-EstateNumber $listed) of $(Format-EstateNumber $as.Total) assets, flagged ones first; search covers those rows. asset-register.csv has every asset, with who created and last changed it and the IDs." } else { "All $(Format-EstateNumber $as.Total) assets are listed here and in asset-register.csv, which also has who created and last changed each one and the IDs." }
-        [void]$sb.Append("<p class='small'>$(Format-Html $more) $(Format-EstateNumber $as.Flagged) $(if ($as.Flagged -eq 1) { 'has' } else { 'have' }) at least one flag.</p>")
+                $more = if ($as.Total -gt $listed) { "This page lists the first $(Format-EstateNumber $listed) of $(Format-EstateNumber $as.Total) assets, flagged ones first; search covers those rows. asset-register.csv has every asset, with who created and last changed it and the IDs." } elseif ($as.Total -eq 1) { 'The only asset is listed here and in asset-register.csv, which also has who created and last changed it and its IDs.' } else { "All $(Format-EstateNumber $as.Total) assets are listed here and in asset-register.csv, which also has who created and last changed each one and the IDs." }
+                [void]$sb.Append("<p class='small'>$(Format-Html $more) $(Format-Count $as.Flagged 'asset') $(if ($as.Flagged -eq 1) { 'has' } else { 'have' }) at least one flag.</p>")
     }
 
     # ---- connectors
@@ -15267,9 +15454,9 @@ function Get-HtmlEstate {
                 $detail = if ($_.Notes -match '(Blocked in \d+ of \d+ environments?)') { $Matches[1] } else { '' }
                 [pscustomobject]@{ Connector = $_.Connector; Tier = $tier; Publisher = (Get-EstateCellHtml $_.Publisher 'The connector catalog has no publisher for this connector.'); Assets = $_.Assets; Owners = $_.Owners; Environments = $_.Environments; PolicyClass = (Get-EstateClassHtml $_.PolicyClass $detail) }
             })
-        [void]$sb.Append((Get-HtmlRegister -Id 'estate-connectors-reg' -Rows $view -Columns @('Connector', 'Tier', 'Publisher', 'Assets', 'Owners', 'Environments', 'PolicyClass') -Labels @{ PolicyClass = 'Data policy class' } -Limit 25 -BarColumn 'Assets' -HtmlColumns @('Tier', 'Publisher', 'PolicyClass') -Noun 'connectors' -SearchLabel 'Search connectors' -SortedBy 'Assets'))
+        [void]$sb.Append((Get-HtmlRegister -Id 'estate-connectors-reg' -Rows $view -Columns @('Connector', 'Tier', 'Publisher', 'Assets', 'Owners', 'Environments', 'PolicyClass') -Labels @{ PolicyClass = 'Data policy class' } -Limit 25 -BarColumn 'Assets'         -HtmlColumns @('Tier', 'Publisher', 'PolicyClass') -Noun (Get-PluralText @($view).Count 'connector' -NoCount) -SearchLabel 'Search connectors' -SortedBy 'Assets'))
         $listed = @($cn.Html).Count
-        $more = if ($cn.Total -gt $listed) { "This page lists the $(Format-EstateNumber $listed) connectors with the most assets of $(Format-EstateNumber $cn.Total); search covers those rows. connector-usage.csv has all of them." } else { "All $(Format-EstateNumber $cn.Total) connectors are listed here and in connector-usage.csv." }
+                $more = if ($cn.Total -gt $listed) { "This page lists the $(Format-EstateNumber $listed) connectors with the most assets of $(Format-EstateNumber $cn.Total); search covers those rows. connector-usage.csv has all of them." } elseif ($cn.Total -eq 1) { 'The only connector is listed here and in connector-usage.csv.' } else { "All $(Format-EstateNumber $cn.Total) connectors are listed here and in connector-usage.csv." }
         [void]$sb.Append("<p class='small'>$(Format-Html $more)</p>")
     }
     $limitItems = (@($e.Limits | ForEach-Object { "<li>$(Format-Html $_)</li>" }) -join '')
@@ -17641,22 +17828,13 @@ function Get-DocxSpendNotRead {
     return (Get-DocxNote -Text (("$What $why").Trim()) -Tone 'Unavailable' -Label 'Not read.')
 }
 
-# "Showing N of M rows" under a table that shows part of its rows, with the CSV file that has all of them (when the file was written).
+# "Showing N of M rows" under a table that shows part of its rows (or environments, or policies), with the CSV file that has them all (when the file was written).
 function Get-DocxSpendMore {
-    param([int]$Shown, [int]$Total, [string]$File)
+    param([int]$Shown, [int]$Total, [string]$File, [string]$Noun = 'rows')
     if ($Total -le $Shown) { return '' }
-    $more = if ($File -and @($script:Spend.Files) -contains $File) { " Every row is in $File." } else { '' }
-    return (Get-DocxText "Showing $Shown of $Total rows.$more" -Style 'Small')
-}
-
-# One capacity amount without its unit (the unit has its own column), or Not read.
-function Format-DocxSpendAmount {
-    param($Value, [string]$Units)
-    $a = Get-SpendAmount $Value $Units
-    if ($null -eq $a) { return 'Not read' }
-    $dec = 0
-    if ($Units -eq 'MB') { $dec = 1 } elseif ($a -ne [math]::Floor($a)) { $dec = 2 }
-    return (Format-SpendNumber $a $dec)
+    $all = if ($Noun -eq 'rows') { 'Every row is' } else { 'The rows behind them are' }
+    $more = if ($File -and @($script:Spend.Files) -contains $File) { " $all in $File." } else { '' }
+    return (Get-DocxText "Showing $Shown of $Total $Noun.$more" -Style 'Small')
 }
 
 function Format-DocxSpendDate {
@@ -17677,9 +17855,9 @@ function Get-DocxSpendCapacity {
     $rows = @(foreach ($r in @($cap.Row)) {
             $unit = Get-SpendUnitName $r.Units
             $pct = if ($null -ne $r.Percent) { "$(Format-SpendNumber $r.Percent 1)%" } else { 'Not read' }
-            $over = if ($null -ne $r.Over) { Format-DocxSpendAmount $r.Over $r.Units } else { 'Not read' }
+            $over = if ($null -ne $r.Over) { Format-SpendQuantity $r.Over $r.Units -NoUnit } else { 'Not read' }
             $status = if ($r.ServiceStatus) { Get-ColumnLabel $r.ServiceStatus } else { 'Not read' }
-            , @(@{ Text = $r.Label; Bold = $true; Max = 60 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-DocxSpendAmount $r.Used $r.Units); Align = 'right' }, @{ Text = (Format-DocxSpendAmount $r.Total $r.Units); Align = 'right' }, @{ Text = $pct; Align = 'right' }, @{ Text = $over; Align = 'right' }, $status, (Get-DocxSpendState $r.State $(if ($r.State -eq 'No rule') { 'No entitlement' } else { '' })))
+            , @(@{ Text = $r.Label; Bold = $true; Max = 60 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-SpendQuantity $r.Used $r.Units -NoUnit); Align = 'right' }, @{ Text = (Format-SpendQuantity $r.Total $r.Units -NoUnit); Align = 'right' }, @{ Text = $pct; Align = 'right' }, @{ Text = $over; Align = 'right' }, $status, (Get-DocxSpendState $r.State $(if ($r.State -eq 'No rule') { 'No entitlement' } else { '' })))
         })
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Capacity'; Width = 2400 }, @{ Title = 'Unit'; Width = 650 }, @{ Title = 'Used'; Width = 1050; Align = 'right' }, @{ Title = 'Total'; Width = 1050; Align = 'right' }, @{ Title = 'Used of total'; Width = 1000; Align = 'right' }, @{ Title = 'Over by'; Width = 1000; Align = 'right' }, @{ Title = 'Service status'; Width = 1500 }, @{ Title = 'State'; Width = 1430 }) -Rows $rows -Caption 'Capacity by type' -Description 'Each capacity type with its use, its total, the share used, how far it is over its own total, the status the service reports and the state.'))
     $notes = New-Object System.Collections.ArrayList
@@ -17690,21 +17868,23 @@ function Get-DocxSpendCapacity {
     if (@($cap.Source).Count -gt 0) {
         $srcRows = @(foreach ($x in @($cap.Source | Select-Object -First 30)) {
                 $unit = Get-SpendUnitName $x.Units
-                , @(@{ Text = $x.Label; Max = 60 }, @{ Text = $x.Source; Max = 30 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-DocxSpendAmount $x.Total $x.Units); Align = 'right' }, (Format-DocxSpendDate $x.NextLifecycle))
+                , @(@{ Text = $x.Label; Max = 60 }, @{ Text = $x.Source; Max = 30 }, $(if ($unit) { $unit } else { 'Not read' }), @{ Text = (Format-SpendQuantity $x.Total $x.Units -NoUnit); Align = 'right' }, (Format-DocxSpendDate $x.NextLifecycle))
             })
         [void]$sb.Append((Get-DocxHeading "Where each total comes from ($(@($cap.Source).Count))" 3))
         [void]$sb.Append((Get-DocxText 'The parts that add up to a capacity type: the base entitlement, what each license adds and what was bought as an add-on. Next change is when the latest license behind a part ends or changes state, if the service returned it.' -Style 'Small' -KeepNext))
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Capacity'; Width = 3000 }, @{ Title = 'Source'; Width = 2000 }, @{ Title = 'Unit'; Width = 900 }, @{ Title = 'Amount'; Width = 1700; Align = 'right' }, @{ Title = 'Next change'; Width = 2480 }) -Rows $srcRows -Caption 'Where each capacity total comes from' -Description 'The base entitlement, license and add-on parts of each capacity total, with the date of the next change when the service returned one.'))
+        [void]$sb.Append((Get-DocxSpendMore $srcRows.Count @($cap.Source).Count 'capacity.csv'))
     }
     $ent = $M.Entitlement
     if ($ent.State -eq 'Read' -and $null -ne $ent.CleanupBytes) {
         $gb = [math]::Round($ent.CleanupBytes / 1GB, 1)
         [void]$sb.Append((Get-DocxHeading "Storage the service says could be reclaimed: $(Format-SpendNumber $gb 1) GB in $($ent.CleanupEnvironments) $(Get-PluralText $ent.CleanupEnvironments 'environment' -NoCount)" 3))
-        [void]$sb.Append((Get-DocxText 'From the entitlement read of each environment (cleanupOpportunitySize). The top 10 environments are listed; the amount is a suggestion from the service, not a measurement of what is safe to delete.' -Style 'Small' -KeepNext))
+        [void]$sb.Append((Get-DocxText 'From the entitlement read of each environment (cleanupOpportunitySize). The environments with the most are listed first; the amount is a suggestion from the service, not a measurement of what is safe to delete.' -Style 'Small' -KeepNext))
         $top = @($ent.Cleanup | Select-Object -First 10 | ForEach-Object {
                 , @(@{ Text = $_.Environment; Max = 60 }, @{ Text = $_.EnvironmentType; Max = 24 }, @{ Text = (Format-SpendNumber $_.Gb 2); Align = 'right' }, @{ Text = (Format-SpendNumber $_.Recommendations 0); Align = 'right' })
             })
         if ($top.Count -gt 0) { [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Environment'; Width = 4200 }, @{ Title = 'Type'; Width = 1700 }, @{ Title = 'Reclaimable (GB)'; Width = 2000; Align = 'right' }, @{ Title = 'Cleanup recommendations'; Width = 2180; Align = 'right' }) -Rows $top -Caption 'Storage the service says could be reclaimed' -Description 'The environments with the most storage the service suggests could be reclaimed.')) }
+        [void]$sb.Append((Get-DocxSpendMore $top.Count @($ent.Cleanup).Count 'environment-entitlements.csv' 'environments'))
     }
     return $sb.ToString()
 }
@@ -17769,6 +17949,7 @@ function Get-DocxSpendCredit {
                 }
             })
         [void]$sb.Append((Get-DocxDataTable -Rows $rows -Columns @('Policy', 'Status', 'Audience', 'Billing', 'Monthly limit', 'Per-user limit', 'Selects Cowork', 'Groups') -DetailColumn 'Alerts' -MaxChars 60 -Size 17 -Caption 'Spending policies' -Description 'Each spending policy with its status, audience, billing method, limits, whether it selects Cowork and its groups; the alert setting is listed under each policy.'))
+        [void]$sb.Append((Get-DocxSpendMore $rows.Count @($pol.Row).Count '' 'policies'))
     }
     return $sb.ToString()
 }
@@ -17781,7 +17962,7 @@ function Get-DocxSpendEnvironment {
     if ($ent.State -ne 'Read') { [void]$sb.Append((Get-DocxSpendNotRead $ent 'The credit entitlement of each environment was not read.')); return $sb.ToString() }
     [void]$sb.Append((Get-DocxText 'Each environment can be allocated Copilot credits. When an allocation runs out the environment can draw on the unallocated pool of the tenant or bill pay-as-you-go; the enforcement rules say which. Status is what the service reports for the allocation. Consumption is for the basis the service gives (month to date unless the CSV says otherwise).' -Style 'Small'))
     $credit = @($ent.Credit)
-    if ($credit.Count -eq 0) { [void]$sb.Append((Get-DocxText "None of the $($ent.Read) environments read returned a Copilot credit entitlement. Other entitlement types may still be listed below." -Style 'Small')) }
+    if ($credit.Count -eq 0) { [void]$sb.Append((Get-DocxText "$(Get-SpendNoCreditText $ent.Read). Other entitlement types may still be listed below." -Style 'Small')) }
     else {
         $yn = { param($v) $t = Format-SpendYesNo $v; if ($t) { $t } else { 'Not read' } }
         $rows = @(foreach ($e in @($credit | Select-Object -First 40)) {
@@ -17795,6 +17976,7 @@ function Get-DocxSpendEnvironment {
             [void]$sb.Append((Get-DocxText 'These environments can consume credits from the shared pool without a limit of their own (the same list as finding 15.2).' -Style 'Small' -KeepNext))
             $un = @($ent.Unbounded | Select-Object -First 25 | ForEach-Object { , @(@{ Text = $_.Environment; Max = 60 }, @{ Text = $_.EnvironmentType; Max = 24 }, @{ Text = (Format-SpendNumber $_.Consumed 0); Align = 'right' }) })
             [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Environment'; Width = 5200 }, @{ Title = 'Type'; Width = 2400 }, @{ Title = 'Consumed (credits)'; Width = 2480; Align = 'right' }) -Rows $un -Caption 'Environments that draw on the tenant pool with no allocation' -Description 'Non-production environments that can consume credits from the shared pool with no allocation of their own.'))
+            [void]$sb.Append((Get-DocxSpendMore $un.Count $ent.Unbounded.Count 'environment-entitlements.csv' 'environments'))
         }
     }
     if (@($ent.Other).Count -gt 0) {
@@ -17804,6 +17986,7 @@ function Get-DocxSpendEnvironment {
                 , @(@{ Text = $_.Label; Bold = $true; Max = 60 }, @{ Text = [string]$_.Environments; Align = 'right' }, @{ Text = [string]$_.InOverage; Align = 'right' }, @{ Text = (Format-SpendNumber $_.Allocated 0); Align = 'right' }, @{ Text = (Format-SpendNumber $_.Consumed 0); Align = 'right' }, $(if ($_.Unit) { $_.Unit } else { 'Not read' }))
             })
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Entitlement'; Width = 3000 }, @{ Title = 'Environments'; Width = 1500; Align = 'right' }, @{ Title = 'In overage'; Width = 1300; Align = 'right' }, @{ Title = 'Allocated'; Width = 1700; Align = 'right' }, @{ Title = 'Consumed'; Width = 1700; Align = 'right' }, @{ Title = 'Unit'; Width = 880 }) -Rows $oth -Caption 'Other entitlement types' -Description 'Entitlement types other than Copilot credits, with the environments that have them and what was allocated and consumed.'))
+        [void]$sb.Append((Get-DocxSpendMore $oth.Count @($ent.Other).Count 'environment-entitlements.csv' 'entitlement types'))
     }
     return $sb.ToString()
 }
@@ -17841,6 +18024,7 @@ function Get-DocxSpendBilling {
             , @(@{ Text = $p.Name; Bold = $true; Max = 60 }, @{ Text = $p.Status; Max = 16 }, @{ Text = $(if ($p.Location) { $p.Location } else { 'Not read' }); Max = 24 }, @{ Text = $(if ($p.Subscription) { $p.Subscription } else { 'Not read' }); Max = 40 }, (Format-DocxSpendDate $p.LastModified), @{ Text = $(if ($null -ne $p.Environments) { [string]$p.Environments } else { 'Not read' }); Align = 'right' })
         })
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Policy'; Width = 2300 }, @{ Title = 'Status'; Width = 900 }, @{ Title = 'Region'; Width = 1400 }, @{ Title = 'Azure subscription'; Width = 2900 }, @{ Title = 'Last modified'; Width = 1300 }, @{ Title = 'Linked environments'; Width = 1280; Align = 'right' }) -Rows $rows -Size 16 -Caption 'Pay-as-you-go billing policies' -Description 'Each billing policy with its status, region, Azure subscription, last change and the number of environments linked to it.'))
+    [void]$sb.Append((Get-DocxSpendMore $rows.Count @($bill.Row).Count 'billing-policies.csv' 'policies'))
     if ($bill.LinkState -ne 'Read' -and $bill.LinkReason) { [void]$sb.Append((Get-DocxNote -Text ((@($bill.LinkReason, $bill.LinkNext) | Where-Object { $_ }) -join ' ') -Tone 'Info' -Label 'The environments of the policies were not fully read.')) }
     if (@($bill.Link).Count -gt 0) {
         [void]$sb.Append((Get-DocxHeading 'Environments linked to a billing policy' 3))
@@ -17914,8 +18098,9 @@ function Get-DocxAgent {
     [void]$sb.Append((Get-DocxText "Points per signal are listed in each Signals line (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium. $more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Sign-in', 'Published', 'Rating', 'Score') -DetailColumn 'Signals' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Score') -Size 17 -Caption 'Agent risk register' -Description 'Agents sorted by risk score; the signals behind each score are listed under each agent.'))
     [void]$sb.Append((Get-DocxHeading 'How the agents are built and shared' 2))
-    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
-    [void]$sb.Append((Get-DocxText "Fields the inventory returns about each agent; several are in preview, and a field the inventory does not return says Not reported. Agents by model: $(Get-AgentModelText $rows). $withId of $($rows.Count) agents have an Entra Agent ID. The first 25 are shown; the rest are in agent-risk-register.csv." -Style 'Small' -KeepNext))
+    $buildCut = ''
+    if ($rows.Count -gt 25) { $buildCut = " Showing the first 25 of $($rows.Count) agents; the rest are in agent-risk-register.csv." }
+    [void]$sb.Append((Get-DocxText "Fields the inventory returns about each agent; several are in preview, and a field the inventory does not return says Not reported. Agents by model: $(Get-AgentModelText $rows). $(Get-AgentEntraText $rows)$buildCut" -Style 'Small' -KeepNext))
     $build = @($rows | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Agent = $_.Agent; 'Created in' = $_.CreatedIn; Model = $_.Model; 'Entra Agent ID' = $_.EntraAgentIdentity; Creator = $_.Creator; Editors = $_.Editors; Viewers = $_.Viewers; 'Tool operations' = $_.ToolOperations; Connectors = $_.Connectors } })
     [void]$sb.Append((Get-DocxDataTable -Rows $build -Columns @('Agent', 'Created in', 'Model', 'Entra Agent ID', 'Creator', 'Editors', 'Viewers', 'Tool operations', 'Connectors') -MaxChars 40 -RightColumns @('Tool operations', 'Connectors') -Size 16 -Caption 'How the agents are built and shared' -Description 'Where each agent was created, its model, whether it has an Entra Agent ID, who created it, who it is shared with, and how many tool operations and connectors it uses.'))
     return $sb.ToString()
@@ -17933,7 +18118,7 @@ function Get-DocxPeople {
     foreach ($s in @($p.Sources | Where-Object { $_.State -ne 'Read' } | Select-Object -First 5)) {
         [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label "$($s.State)." -Text ("$($s.Label): " + $s.Why)))
     }
-    if ($p.Unnamed -gt 0) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Accounts with no name.' -Text "$(Get-PluralText $p.Unnamed 'account') hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so they are not counted as people; privileged-access.csv lists every account ID.")) }
+    if ($p.Unnamed -gt 0) { [void]$sb.Append((Get-DocxNote -Tone 'Info' -Label 'Accounts with no name.' -Text (Get-PeopleUnnamedText $p.Unnamed))) }
     $tone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass' }
     $ledger = @(foreach ($r in @($p.Ledger)) {
             $stateCell = ''
@@ -17944,6 +18129,7 @@ function Get-DocxPeople {
     [void]$sb.Append((Get-DocxText 'A + after a number means at least: part of what it counts was not read. Where nothing was read the number says Not read, never 0.' -Style 'Small'))
     if (@($p.Top).Count -gt 0) {
         [void]$sb.Append((Get-DocxHeading 'People with the most access' 2))
+        if ([int]$p.TopTotal -gt @($p.Top).Count) { [void]$sb.Append((Get-DocxText "Showing the $(@($p.Top).Count) with the most places, of $($p.TopTotal). Every holder is in privileged-access.csv." -Style 'Small' -KeepNext)) }
         $top = @($p.Top | ForEach-Object { [pscustomobject]@{ Who = $_.Person; Kind = $_.Kind; Places = $_.Scopes; Roles = $_.Roles; Where = $_.Place } })
         [void]$sb.Append((Get-DocxDataTable -Rows $top -Columns @('Who', 'Kind', 'Places', 'Roles', 'Where') -MaxChars 70 -RightColumns @('Places') -WideColumns @('Roles', 'Where') -Caption 'People with the most access' -Description 'People, applications and groups that hold privileged access in more than one place; the tenant counts as one place and each environment as another.'))
     }
@@ -17964,10 +18150,15 @@ function Get-DocxPeople {
         [void]$sb.Append((Get-DocxText "${more}The complete register is in privileged-access.csv." -Style 'Small' -KeepNext))
         [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Who', 'Kind', 'Where', 'Role', 'How') -MaxChars 60 -Size 17 -Caption 'Who holds what' -Description 'One row for each person, application or team, place, role and way it is held.'))
     }
-    $envs = @($p.EnvRows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; 'System Administrators' = $(if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { 'Not read' }); 'Other admin or build roles' = $_.OtherAdminOrBuildRoles; 'Teams and groups' = $_.TeamsAndGroups; 'Application users' = $_.ApplicationUsers; Guests = $_.Guests } })
+    $envAll = @($p.EnvRows)
+    $nr = { param($v) if ($null -ne $v -and [string]$v -ne '') { $v } else { 'Not read' } }
+    $envs = @($envAll | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; 'System Administrators' = (& $nr $_.SystemAdministrators); 'Other admin or build roles' = (& $nr $_.OtherAdminOrBuildRoles); 'Teams and groups' = (& $nr $_.TeamsAndGroups); 'Application users' = (& $nr $_.ApplicationUsers); Guests = (& $nr $_.Guests) } })
     if ($envs.Count -gt 0) {
         [void]$sb.Append((Get-DocxHeading 'Environments by System Administrators' 2))
-        [void]$sb.Append((Get-DocxDataTable -Rows $envs -Columns @('Environment', 'Type', 'System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -MaxChars 50 -RightColumns @('System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -Caption 'Environments by System Administrators' -Description 'The ten environments with the most System Administrators, and who else holds an admin or build role there.'))
+        $envCut = ''
+        if ($envAll.Count -gt 10) { $envCut = "Showing the 10 environments with the most System Administrators, of $($envAll.Count). The HTML report lists every environment. " }
+        [void]$sb.Append((Get-DocxText "${envCut}Not read means no step read that environment for that column (it refused the read, is beyond the Dataverse scan limit or the step did not run); it never means 0." -Style 'Small' -KeepNext))
+        [void]$sb.Append((Get-DocxDataTable -Rows $envs -Columns @('Environment', 'Type', 'System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -MaxChars 50 -RightColumns @('System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -Caption 'Environments by System Administrators' -Description 'The ten environments with the most System Administrators, and who else holds an admin or build role there. Not read means the environment was not read for that column.'))
     }
     [void]$sb.Append((Get-DocxHeading 'What this section read' 3 -NoToc))
     foreach ($s in @($p.Sources)) { [void]$sb.Append((Get-DocxText ("$($s.Label) (check $($s.Check)): $($s.State)." + $(if ($s.Why) { ' ' + $s.Why } else { '' })) -Style 'Small')) }
@@ -17992,7 +18183,9 @@ function Get-DocxEnvironment {
     [void]$sb.Append((Get-DocxText "Rating: 50+ Critical, 30+ High, 15+ Medium. The full profile is in environment-profile.csv.$more" -Style 'Small'))
     [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Environment', 'Type', 'Managed', 'Security group', 'Assets', 'Audit', 'Admins', 'Rating', 'Risk') -DetailColumn 'Flags' -MaxChars 80 -ToneColumns @('Rating') -RightColumns @('Admins', 'Risk') -Size 17 -Caption 'Environment profile' -Description 'Environments sorted by risk; the flags behind each rating are listed under each environment.'))
     [void]$sb.Append((Get-DocxHeading 'Who created each environment and how it is kept' 2))
-    [void]$sb.Append((Get-DocxText 'Each value comes from an environment read the review already made; a value no read returned says Not read. The description, security group name and credits allocated are in environment-profile.csv.' -Style 'Small' -KeepNext))
+    $keptCut = ''
+    if ($rows.Count -gt 25) { $keptCut = "Showing the first 25 of $($rows.Count) environments (highest risk first); environment-profile.csv has all of them. " }
+    [void]$sb.Append((Get-DocxText "${keptCut}Each value comes from an environment read the review already made; a value no read returned says Not read. The description, security group name and credits allocated are in environment-profile.csv." -Style 'Small' -KeepNext))
     $kept = @($rows | Select-Object -First 25 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; Creator = $_.Creator; Created = $_.Created; 'Last modified' = $_.LastModified; 'Release channel' = $_.ReleaseChannel; 'Key management' = $_.KeyManagement; 'Earliest backup' = $_.EarliestBackup } })
     [void]$sb.Append((Get-DocxDataTable -Rows $kept -Columns @('Environment', 'Type', 'Creator', 'Created', 'Last modified', 'Release channel', 'Key management', 'Earliest backup') -MaxChars 40 -Size 16 -Caption 'Who created each environment and how it is kept' -Description 'For each environment, who created it and when, when it was last modified, its release channel, who manages its key and the earliest backup the service holds.'))
     return $sb.ToString()
@@ -18025,11 +18218,11 @@ function Get-DocxEstate {
         [void]$sb.Append((Get-DocxText 'A maker is the owner account of an app, flow, agent or Power Pages site. Status comes from the Microsoft Graph owner lookup: Active, Disabled, Deleted, Guest, Application, Unknown (the lookup did not cover the account) or Not read (the lookup did not run).' -Style 'Small' -KeepNext))
         $view = @($mk.Rows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Maker = $_.Maker; Status = $_.Status; Apps = $_.Apps; Flows = $_.Flows; Agents = $_.Agents; Sites = $_.Sites; Total = $_.Total; Environments = $_.Environments; 'Last change' = $(if ($_.LastChange) { $_.LastChange } else { 'Not read' }) } })
         [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Maker', 'Status', 'Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments', 'Last change') -MaxChars 40 -RightColumns @('Apps', 'Flows', 'Agents', 'Sites', 'Total', 'Environments') -Size 17 -Caption 'Makers with the most assets' -Description 'The ten owner accounts with the most assets, with their status and the date of their last change.'))
-        [void]$sb.Append((Get-DocxText "Every maker is in makers.csv ($(Format-EstateNumber $mk.Total) rows)." -Style 'Small'))
+        [void]$sb.Append((Get-DocxText "Every maker is in makers.csv ($(Format-Count $mk.Total 'row'))." -Style 'Small'))
     }
 
     [void]$sb.Append((Get-DocxHeading "Assets ($(Format-EstateNumber $e.Assets.Total))" 2))
-    [void]$sb.Append((Get-DocxText "Every app, flow, agent and Power Pages site is a row in asset-register.csv, with its owner, who created and last changed it, when, who it is shared with, how many connectors it lists and its flags (no owner reported, owner deleted or disabled, quarantined, not modified or published for a long time, never published, not used). $(Format-EstateNumber $e.Assets.Flagged) assets have at least one flag." -Style 'Small'))
+    [void]$sb.Append((Get-DocxText "Every app, flow, agent and Power Pages site is a row in asset-register.csv, with its owner, who created and last changed it, when, who it is shared with, how many connectors it lists and its flags (no owner reported, owner deleted or disabled, quarantined, not modified or published for a long time, never published, not used). $(Format-Count $e.Assets.Flagged 'asset') $(if ($e.Assets.Flagged -eq 1) { 'has' } else { 'have' }) at least one flag." -Style 'Small'))
 
     [void]$sb.Append((Get-DocxHeading "Connectors (the $(Format-EstateNumber ([Math]::Min(10, $cn.Total))) used by the most assets, of $(Format-EstateNumber $cn.Total))" 2))
     if ($cn.Total -eq 0) { [void]$sb.Append((Get-DocxText 'No app, flow or agent in the inventory lists a connector.' -Style 'Small')) }
@@ -18037,7 +18230,7 @@ function Get-DocxEstate {
         [void]$sb.Append((Get-DocxText 'Tier comes from the connector catalog; Premium is a connector tier, not a statement about who needs which license. Data policy class is what your data policies do with the connector in the environments where assets use it; Varies means it differs between environments.' -Style 'Small' -KeepNext))
         $view = @($cn.Rows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Connector = $_.Connector; Tier = $_.Tier; Publisher = $(if ($_.Publisher) { $_.Publisher } else { 'Not read' }); Assets = $_.Assets; Owners = $_.Owners; Environments = $_.Environments; 'Data policy class' = $_.PolicyClass; Notes = $_.Notes } })
         [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Connector', 'Tier', 'Publisher', 'Assets', 'Owners', 'Environments', 'Data policy class') -DetailColumn 'Notes' -MaxChars 40 -RightColumns @('Assets', 'Owners', 'Environments') -Size 17 -Caption 'Connectors used by the most assets' -Description 'The ten connectors that the most apps, flows and agents list, with their tier, publisher and data policy class.'))
-        [void]$sb.Append((Get-DocxText "Every connector is in connector-usage.csv ($(Format-EstateNumber $cn.Total) rows)." -Style 'Small'))
+        [void]$sb.Append((Get-DocxText "Every connector is in connector-usage.csv ($(Format-Count $cn.Total 'row'))." -Style 'Small'))
     }
 
     [void]$sb.Append((Get-DocxHeading 'What this section read and cannot see' 2))
@@ -19319,7 +19512,7 @@ function Add-PptxSpendSlide {
         $shapes += Get-PptxShape -X 0.55 -Y 3.45 -W 12.23 -H 0.9 -Name 'No capacity types' -Paras (Get-PptxText 'The service returned no capacity types, so nothing is shown instead of a zero.' -Size 14 -Color $oc.Ink) -TextBox -Inset 0
     }
     else {
-        $qty = { param($v, $u) $a = Format-DocxSpendAmount $v $u; $unit = Get-SpendUnitName $u; if ($a -eq 'Not read') { $a } elseif ($unit) { "$a $unit" } else { $a } }
+        $qty = { param($v, $u) Format-SpendQuantity $v $u }
         $caps = @($cap.Row | Select-Object -First 6)
         $shown = $caps.Count
         $rows = @(foreach ($c in $caps) {
@@ -19330,12 +19523,17 @@ function Add-PptxSpendSlide {
                 $over = if ($null -ne $c.Over) { & $qty $c.Over $c.Units } else { 'Not read' }
                 , @($c.Label, @{ Text = (& $qty $c.Used $c.Units); Align = 'r' }, @{ Text = (& $qty $c.Total $c.Units); Align = 'r' }, @{ Text = $pct; Align = 'r' }, @{ Text = $over; Align = 'r' }, $(if ($c.ServiceStatus) { Get-ColumnLabel $c.ServiceStatus } else { 'Not read' }), @{ Text = $word; Fill = $t.Fill; Color = $t.Text; Bold = $true })
             })
-        $shapes += Get-PptxTable -X 0.55 -Y 3.4 -Widths @(3.0, 1.55, 1.55, 1.05, 1.3, 2.1, 1.68) -Headers @('Capacity', 'Used', 'Total', 'Of total', 'Over by', 'Service status', 'State') -Rows $rows -RowHeight 0.42 -Size 11 -Name 'Capacity by type' -Descr 'Each capacity type with its use, its total, the share used, how far it is over its own total, the status the service reports and the state.' -CellLines @(2, 1, 1, 1, 1, 1, 1)
+        $shapes += Get-PptxTable -X 0.55 -Y 3.4 -Widths @(3.0, 1.55, 1.55, 1.05, 1.3, 2.1, 1.68) -Headers @('Capacity', 'Used', 'Total', 'Of total', 'Over by', 'Service status', 'State') -Rows $rows -RowHeight 0.4 -Size 11 -Name 'Capacity by type' -Descr 'Each capacity type with its use, its total, the share used, how far it is over its own total, the status the service reports and the state.' -CellLines @(2, 1, 1, 1, 1, 1, 1)
     }
     $first = @($m.Callouts | Select-Object -First 1)
     $note = if ($first.Count -gt 0) { "$($first[0].Title) $($first[0].Text)" } else { 'Credits and capacity units only: no source this review reads returns a price.' }
-    if ($cap.State -eq 'Read' -and @($cap.Row).Count -gt $shown -and $shown -gt 0) { $note += " Showing $shown of $(@($cap.Row).Count) capacity types; all are in capacity.csv." }
-    $shapes += Get-PptxShape -X 0.55 -Y 6.4 -W 12.23 -H 0.6 -Name 'Spend note' -Paras (Get-PptxText $note -Size 11 -Color $oc.Muted -Max 330) -TextBox -Inset 0
+    # What the slide leaves out is a paragraph of its own, so the length of the note above it can never cut it off.
+    $left = New-Object System.Collections.ArrayList
+    if ($cap.State -eq 'Read' -and @($cap.Row).Count -gt $shown -and $shown -gt 0) { [void]$left.Add("Showing $shown of $(@($cap.Row).Count) capacity types; all are in capacity.csv.") }
+    if (@($m.Callouts).Count -gt 1) { [void]$left.Add("$(@($m.Callouts).Count - 1) more $(if (@($m.Callouts).Count -eq 2) { 'note is' } else { 'notes are' }) on the Spend and capacity page of the report.") }
+    $noteParas = Get-PptxText $note -Size 11 -Color $oc.Muted -Max 330
+    if ($left.Count -gt 0) { $noteParas += Get-PptxText ($left -join ' ') -Size 11 -Color $oc.Muted }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.25 -W 12.23 -H 0.75 -Name 'Spend note' -Paras $noteParas -TextBox -Inset 0
     $storage = $ledger | Select-Object -First 1
     Add-PptxSlide -Title 'Spend and capacity' -Shapes $shapes -Notes @(
         'This page answers one question: are we about to run out of capacity or credits? Everything here is in credits and capacity units, because none of the sources we read gives a price.',
@@ -19357,13 +19555,18 @@ function Add-PptxSpendSlide {
         $shapes += Get-PptxShape -X 0.55 -Y 1.4 -W 12.23 -H 0.45 -Name 'Credits total' -Paras (Get-PptxText $head -Size 16 -Bold -Color $oc.Ink -Max 150) -TextBox -Inset 0
         $block = {
             param([string]$key, [string]$label, [double]$x, [double]$width)
-            $top = @($cred.Dimension[$key] | Select-Object -First 5)
+            $all = @($cred.Dimension[$key])
+            $top = @($all | Select-Object -First 5)
             if ($top.Count -eq 0) { return '' }
             $rows = @($top | ForEach-Object { if ($cred.Split) { , @($_.Name, @{ Text = (Format-SpendNumber $_.Credits 0); Align = 'r' }, @{ Text = (Format-SpendNumber $_.Billed 0); Align = 'r' }, @{ Text = (Format-SpendNumber $_.NotBilled 0); Align = 'r' }) } else { , @($_.Name, @{ Text = (Format-SpendNumber $_.Credits 0); Align = 'r' }) } })
             $widths = if ($cred.Split) { @(($width - 3.3), 1.0, 1.0, 1.3) } else { @(($width - 1.3), 1.3) }
             $heads = if ($cred.Split) { @($label, 'Credits', 'Billed', 'Not billed') } else { @($label, 'Credits') }
             $cellLines = if ($cred.Split) { @(2, 1, 1, 1) } else { @(2, 1) }
-            return ((Get-PptxShape -X $x -Y 1.9 -W $width -H 0.35 -Name "$label heading" -Paras (Get-PptxText "Credits by $($label.ToLower()) (top 5)" -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0) + (Get-PptxTable -X $x -Y 2.3 -Widths $widths -Headers $heads -Rows $rows -RowHeight 0.4 -Size 11 -Name "Credits by $($label.ToLower())" -Descr "The $($top.Count) $($label.ToLower()) values that used the most Copilot credits in the window." -CellLines $cellLines))
+            $cut = ($all.Count -gt $top.Count)
+            $title = "Credits by $($label.ToLower()) (top $($top.Count)$(if ($cut) { " of $($all.Count)" }))"
+            # A table that shows part of its rows says how many of how many and where the rest is, under the table.
+            $caption = if ($cut) { Get-PptxShape -X $x -Y (2.3 + 0.38 * ($top.Count + 1) + 0.04) -W $width -H 0.22 -Name "$label rows left out" -Paras (Get-PptxText "Showing $($top.Count) of $($all.Count) rows; every row is in credit-consumption.csv." -Size 10 -Color $oc.Muted) -TextBox -Inset 0 } else { '' }
+            return ((Get-PptxShape -X $x -Y 1.9 -W $width -H 0.35 -Name "$label heading" -Paras (Get-PptxText $title -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0) + (Get-PptxTable -X $x -Y 2.3 -Widths $widths -Headers $heads -Rows $rows -RowHeight 0.38 -Size 11 -Name "Credits by $($label.ToLower())" -Descr "The $($top.Count) $($label.ToLower()) values that used the most Copilot credits in the window." -CellLines $cellLines) + $caption)
         }
         $shapes += & $block 'Environment' 'Environment' 0.55 6.0
         $shapes += & $block 'Feature' 'Feature' 6.85 5.93
@@ -19372,7 +19575,7 @@ function Add-PptxSpendSlide {
     $lic = $m.Licenses
     $seat = if ($lic.State -ne 'Read') { "Not read. $($lic.Reason)" }
     elseif (-not $lic.Copilot.Known) { 'Not read. Finding 18.9 did not finish, so the SKUs that include Microsoft 365 Copilot are not known.' }
-    elseif ($lic.Copilot.Skus -eq 0) { "None of the $(@($lic.Row).Count) license $(Get-PluralText @($lic.Row).Count 'SKU' -NoCount) include it." }
+    elseif ($lic.Copilot.Skus -eq 0) { if (@($lic.Row).Count -eq 1) { 'The license SKU does not include it.' } else { "None of the $(@($lic.Row).Count) license SKUs include it." } }
     else { "$(Format-SpendNumber $lic.Copilot.Assigned 0) assigned of $(Format-SpendNumber $lic.Copilot.Purchased 0) purchased, $(Format-SpendNumber $lic.Copilot.NotAssigned 0) not assigned. Seats in use: not read." }
     [void]$lines.Add("Microsoft 365 Copilot seats: $seat")
     $bill = $m.Billing
@@ -19425,14 +19628,15 @@ function Add-PptxAgentSlide {
             , @($_.Agent, $_.Environment, $_.Authentication, @{ Text = $_.Rating; Fill = $t.Fill; Color = $t.Text; Bold = $true }, @{ Text = $_.RiskScore; Align = 'r' }, $_.Signals)
         })
     $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.9, 1.15, 0.95, 0.65, 5.68) -Headers @('Agent', 'Environment', 'Sign-in', 'Rating', 'Score', 'Signals') -Rows $top -RowHeight 0.66 -Size 10.5 -Name 'Highest-risk agents' -Descr 'The five agents with the highest risk score and the signals behind each score.' -CellLines @(2, 2, 1, 1, 1, 3)
-    $withId = @($rows | Where-Object { $_.EntraAgentIdentity -eq 'Yes' }).Count
-    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Agents by model' -Paras (Get-PptxText "Agents by model: $(Get-AgentModelText $rows). $withId of $($rows.Count) agents have an Entra Agent ID." -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
+    $agentCut = ''
+    if ($rows.Count -gt $top.Count) { $agentCut = "Showing the $($top.Count) highest-risk of $($rows.Count) agents. " }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Agents by model' -Paras (Get-PptxText "$agentCut$(Get-AgentEntraText $rows) Agents by model: $(Get-AgentModelText $rows)." -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
     $worst = if ($rows.Count -gt 0) { [string]$rows[0].Agent } else { '' }
     Add-PptxSlide -Title 'Agent risk register' -Shapes $shapes -Notes @(
         "We scored all $($rows.Count) agents from the signals we could see: sign-in, channels, sharing, tool credentials, autonomy, knowledge and ownership.",
         $(if ($worst) { "The riskiest right now is $worst. The signals column shows exactly why, so you can challenge any score." } else { '' }),
         'Compounding is the key idea. An agent with no sign-in on an open channel that also uses maker credentials is much worse than any one of those alone.',
-        'The line under the table counts the agents by model and says how many have an Entra Agent ID. Fields the inventory does not return are Not reported in the register; none is worked out from another field.'
+        'The line under the table says how many agents are in the register, how many report an Entra Agent ID and counts the agents by model. Fields the inventory does not return are Not reported in the register; none is worked out from another field.'
     )
 }
 
@@ -19455,7 +19659,10 @@ function Add-PptxPeopleSlide {
     }
     $top = @($p.Top | Select-Object -First 5 | ForEach-Object { , @($_.Person, $_.Kind, @{ Text = $_.Scopes; Align = 'r' }, $_.Place, $_.Roles) })
     if ($top.Count -gt 0) {
-        $shapes += Get-PptxShape -X 0.55 -Y 2.8 -W 12.23 -H 0.35 -Name 'Most access heading' -Paras (Get-PptxText 'People with the most access (places: the tenant is one, each environment another)' -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0
+        $topHeading = 'People with the most access (places: the tenant is one, each environment another)'
+        $topAll = [Math]::Max([int]$p.TopTotal, @($p.Top).Count)
+        if ($topAll -gt $top.Count) { $topHeading = "People with the most access (showing $($top.Count) of $topAll; a place is the tenant or one environment)" }
+        $shapes += Get-PptxShape -X 0.55 -Y 2.8 -W 12.23 -H 0.35 -Name 'Most access heading' -Paras (Get-PptxText $topHeading -Size 13 -Bold -Color $oc.Ink) -TextBox -Inset 0
         $shapes += Get-PptxTable -X 0.55 -Y 3.2 -Widths @(2.3, 1.2, 0.8, 4.0, 3.93) -Headers @('Who', 'Kind', 'Places', 'Where', 'Roles') -Rows $top -RowHeight 0.5 -Size 10.5 -Name 'People with the most access' -Descr 'The people, applications and groups that hold privileged access in the most places, with the places and roles.' -CellLines @(2, 1, 1, 2, 2)
     }
     else {
@@ -19493,7 +19700,9 @@ function Add-PptxEnvironmentSlide {
     $shapes += Get-PptxTable -X 0.55 -Y 2.75 -Widths @(1.9, 1.1, 0.85, 1.7, 0.95, 0.6, 5.13) -Headers @('Environment', 'Type', 'Managed', 'Assets (apps / flows / agents / sites)', 'Rating', 'Risk', 'Flags') -Rows $top -RowHeight 0.66 -Size 10.5 -Name 'Highest-risk environments' -Descr 'The five environments with the highest risk score and the flags behind each score. Assets shows apps, flows, agents and sites.' -CellLines @(2, 1, 1, 1, 1, 1, 3)
     $managed = @($rows | Where-Object { $_.Managed -eq 'Yes' }).Count
     $keys = @($rows | Group-Object { if ($_.KeyManagement) { [string]$_.KeyManagement } else { 'Not read' } } | Sort-Object @{ Expression = 'Count'; Descending = $true }, Name | ForEach-Object { "$($_.Name): $($_.Count)" })
-    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Key management' -Paras (Get-PptxText ("Key management: $($keys -join '; '). The creator, dates, release channel and earliest backup of every environment are in environment-profile.csv.") -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
+    $envCut = ''
+    if ($rows.Count -gt $top.Count) { $envCut = "Showing the $($top.Count) highest-risk of $($rows.Count) environments. " }
+    $shapes += Get-PptxShape -X 0.55 -Y 6.5 -W 12.23 -H 0.4 -Name 'Key management' -Paras (Get-PptxText ("${envCut}Key management: $($keys -join '; '). The creator, dates, release channel and earliest backup of every environment are in environment-profile.csv.") -Size 11 -Color $script:OfficeColor.Muted -Max 260) -TextBox -Inset 0
     Add-PptxSlide -Title 'Environment profile' -Shapes $shapes -Notes @(
         "There are $($rows.Count) environments, and $managed of them are managed.",
         'Environments are the boundary for security and for the lifecycle, so this table is where weak separation shows up first.',
@@ -19528,7 +19737,7 @@ function Add-PptxEstateSlide {
     else { $shapes += Get-PptxShape -X 6.6 -Y 3.3 -W 5.6 -H 0.4 -Name 'No connectors' -Paras (Get-PptxText 'No app, flow or agent in the inventory lists a connector.' -Size 12 -Color $oc.Muted) -TextBox -Inset 0 }
     $partial = @($e.Sources | Where-Object { ($_.Name -eq 'Inventory' -or $_.Name -eq 'Owners') -and $_.State -ne 'Read' } | ForEach-Object { "$($_.Name) $($_.State.ToLowerInvariant())" })
     Add-PptxSlide -Title 'Estate: assets, makers and connectors' -Shapes $shapes -Notes @(
-        "The inventory returned $(Format-EstateNumber $e.Assets.Total) assets (apps, flows, agents and Power Pages sites), owned by $(Format-EstateNumber $e.Makers.Total) makers, across $(Format-EstateNumber $e.Environments.Total) environments. $(Format-EstateNumber $e.Connectors.Total) connectors are in use.",
+        "The inventory returned $(Format-Count $e.Assets.Total 'asset') (apps, flows, agents and Power Pages sites), owned by $(Format-Count $e.Makers.Total 'maker'), across $(Format-Count $e.Environments.Total 'environment'). $(Format-Count $e.Connectors.Total 'connector') $(if ($e.Connectors.Total -eq 1) { 'is' } else { 'are' }) in use.",
         'A maker is the owner account of an asset. Status comes from Microsoft Graph, and Unknown or Not read means the lookup did not cover that account. The connector table shows how your data policies classify each connector in the environments where it is used.',
         $(if ($partial.Count -gt 0) { "Not everything was read: $($partial -join '; '). The report says what is missing." } else { '' }),
         'Nothing on this slide is scored. The full lists are in makers.csv, asset-register.csv and connector-usage.csv, and the HTML report has the searchable page.'

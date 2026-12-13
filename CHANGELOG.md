@@ -299,6 +299,22 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   **Guest sign-in names in `-Redact` runs.** The catch-all pattern for email addresses did not allow the `#` of `#EXT#`, so a guest sign-in name that was not registered from a live read (the administrators who left between two runs in `drift-changes.csv` and `drift-report.html`) kept the guest's name and domain in front of the redacted tenant name. The pattern now matches the whole name, and `tools/Test-Security.ps1` checks it. The lead sentence of a page wraps a long unbroken text (a file path in the checklist-not-found note) instead of widening the page.
 
   </details>
+- **`-Redact` now also hides the names of custom connectors on the Estate page when the connector catalog could not be read.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`-Redact` and an unread connector catalog.** The ID of a custom connector holds the name its maker chose (for example `shared_contoso-5fhr-5fpayroll-...`). The Estate page registered a connector for `-Redact` only when it was not in the connector catalog, so when the catalog read failed or returned nothing, no connector was registered and the IDs of custom connectors were written as they are in `connector-usage.csv`, the Estate page, `report.docx` and `report.pptx`, while the check after writing still said it passed. The run now registers every connector ID on an asset when the catalog is unread, and the text the page shows for it (without control characters), so every connector shows as a pseudonym and the Connector catalog line says why. With the catalog read nothing changes. `tools/Test-EstatePage.ps1` covers a failed and an empty catalog, every file of the run, and that the check after writing can find a connector ID.
+
+  </details>
+- **People page: an environment that no step could read says Not read, not 0, and a long list of teams no longer takes minutes.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Follow-ups to the People and access page and to the Agents and Environments additions.** In the environment table of the People page, an environment that refused the read, or that the Dataverse scan limit left out, showed 0 for other admin or build roles, teams and groups, application users and guests; each column now says Not read unless the step that fills it read that environment (Guests is a floor, such as `0+`, when only one of its two steps did). The member counts of teams were looked up in the whole team list for every team, so an environment with thousands of teams (a maker decides how many a developer environment has) took minutes; they now come from an index, with the same rows. A table that is cut now says so wherever it is cut: the agent build register on the Agents page, and the tables of the Word report and the deck that list only the first rows (`Showing the first 25 of 30 environments`). An agent that does not report its Microsoft Entra Agent ID is Not reported, not No, in the register and in `agent-risk-register.csv`, and the sentence says how many agents report one. A count of one reads as one (`1 account holds`, `1 account is PIM eligible`, `1 is beyond the scan limit`).
+
+  </details>
 - **A rejected token and a missing role get different advice, and the console no longer shows HTTP 200 as a cause or writes `finding(s)`.**
 
   <details>
@@ -361,6 +377,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   <summary>Details</summary>
 
   **Guest user lists were cut at 100, not 200.** Finding 5.7 and the team guest membership read asked Dataverse for `$top=200` together with a page size of 100. Microsoft Learn says `$top` is ignored when a page size is set, so only the first page came back and its next link was never read, while the finding said the list was capped at 200 and the "cut" flag (`-ge 200`) could never be true. Both reads now read two pages of 100 and, when a list is cut, add a limitation and mark the team counts as lower bounds. A tenant with 100 or fewer guests per environment is unchanged. `tools/Test-EnvironmentCoverage.ps1` tests it with a two-page answer.
+
+  </details>
+- **The Summary and the Spend and capacity page rate the highest capacity use with one rule, a capacity use that was not read is no longer 0 percent and OK, and one size reads the same in the page, the CSV file, Word and the deck.**
+
+  <details>
+  <summary>Details</summary>
+
+  **One rule for capacity, one format for sizes, a note on every cut table.** The Summary rated the Highest Dataverse capacity use number with fixed thresholds (OK to 70 percent, Watch to 85, Needs action above) while the Spend and capacity page rates a capacity type Needs action only when it is above its entitlement and the service does not report it as covered, Watch from 85 percent or when covered, and OK below, so at 93 percent the Summary said Needs action and the page said Watch. Both now use the rule of the page, and a type that needs action besides the one shown is named. When no Database, File or Log type returned both a total and a use, the number was set to 0 percent and rated OK; now the key `Highest Dataverse capacity use %` is absent from `run-summary.json` and the Summary says Not read with the reason (a value that was read does not change). Word and the deck printed megabytes as gigabytes with one decimal (30 MB as 0.0 and an 8 MB overage as Over by 0.0 next to Needs action) while the page printed two; all four now use one format, and a size above zero that rounds to nothing reads <0.01 GB, never 0. Every Spend table that shows part of its rows (the environments that draw on the tenant pool, reclaimable storage, spending and billing policies, where each capacity total comes from, the other entitlement types and the credit tables of the deck) says `Showing N of M` and names the CSV file with the rest, and a count of one is written in the singular (`The environment read returned no Copilot credit entitlement`, not `None of the 1 environments`). `tools/Test-SpendPage.ps1` checks each of these, and each check fails on the earlier behavior.
 
   </details>
 
