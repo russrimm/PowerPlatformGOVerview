@@ -3388,6 +3388,10 @@ function Test-Agents {
         Add-Finding -Id '9.1' -Title 'Copilot Studio agents' -Status Info -Value 'No agents in inventory' -Source $src
         return
     }
+    # Published means published at least once, the same test as the Agents register; the split lets the Summary say what an exposure count is out of.
+    $publishedCount = @($view | Where-Object { $_.LastPublished }).Count
+    $script:Kpi['Agents (published)'] = $publishedCount
+    $script:Kpi['Agents (not published)'] = $view.Count - $publishedCount
     # 1.7 registry
     $byIn = ($view | Group-Object CreatedIn | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'unknown' })=$($_.Count)" }) -join ', '
     $byHarness = ($view | Group-Object Harness | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'unknown' })=$($_.Count)" }) -join ', '
@@ -3407,6 +3411,7 @@ function Test-Agents {
             -Recommendation $(if ($st -ne 'Pass') { 'Switch to Authenticate with Microsoft or manual Entra ID, and block the unauthenticated chat connector in a data policy.' } else { '' })
     }
     $script:Kpi['Unauthenticated agents'] = $none.Count
+    $script:Kpi['Unauthenticated agents (published)'] = $noneLive.Count
     $authDist = ($view | Group-Object Auth | ForEach-Object { "$(if ($_.Name) { $_.Name } else { 'n/a' })=$($_.Count)" }) -join ', '
     Add-Finding -Id '9.1' -Title 'Authentication mode distribution' -Status Info -Source $src -Value $authDist
 
@@ -3432,6 +3437,7 @@ function Test-Agents {
         -Evidence @(($tenantShared + $manyEditors + $manyViewers) | Select-Object -Unique | Select-Object Agent, Environment, EntireTenant, ViewerUsers, ViewerGroups, EditorUsers, EditorGroups) `
         -Recommendation $(if ($st -ne 'Pass') { 'Share by security group, reduce co-authors, and require review for tenant-wide sharing (Sharing and CopilotAuth rules in environment groups).' } else { '' })
     $script:Kpi['Agents shared with entire tenant'] = $tenantShared.Count
+    $script:Kpi['Agents shared with entire tenant (published)'] = @($tenantShared | Where-Object { $_.LastPublished }).Count
 
     # 9.9 lifecycle
     $neverPub = @($view | Where-Object { -not $_.LastPublished -and (Get-DaysSince $_.Created) -gt 90 })
@@ -3460,6 +3466,8 @@ function Test-Agents {
             -Recommendation $(if ($st -ne 'Pass') { "Move tools to end-user credentials (PPAC > environment/group > Control maker credential options) or document each exception. Note: enforcing end-user credentials breaks scheduled/autonomous agents." } else { '' })
     }
     $script:Kpi['Agents using maker credentials'] = $makerAgents.Count
+    # The count above is by display name, so two agents with the same name count once; this one counts every agent ID.
+    $script:Kpi['Agents using maker credentials (by agent ID)'] = @($view | Where-Object { @($_.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }).Count -gt 0 }).Count
     $riskyCombo = @($maker | Where-Object { $_.Operation -match $WriteLikeOperation })
     Add-Finding -Id '11.3' -Title 'Write-like tool operations running as the maker' -Status $(if ($riskyCombo.Count -gt 0) { 'Fail' } else { 'Pass' }) -Severity 'Critical' -Source $src -Confidence Heuristic `
         -Value "$($riskyCombo.Count) operation(s) whose name looks like a write/send/delete action use maker credentials (heuristic on operationId)" -Evidence @($riskyCombo | Select-Object -First $EvidenceRowLimit) `
@@ -4042,6 +4050,15 @@ function Test-Capacity {
         Add-Finding -Id '15.3' -Title 'Dataverse capacity (database, file, log)' -Status $st -Source $src -Value "Highest consumption of database/file/log capacity: $worst%" -Evidence $ev.ToArray() `
             -Recommendation $(if ($st -ne 'Pass') { 'Reclaim storage (transcripts, audit, attachments) or purchase capacity; over-capacity can block backups and environment operations.' } else { '' })
         $script:Kpi['Highest Dataverse capacity use %'] = $worst
+        # The capacity type behind that percentage with its size, so a number above 100 says which capacity is over and by how much (the unit is the one the service returns).
+        $topCap = @($ev | Where-Object { $_.CapacityType -in @('Database', 'File', 'Log') -and $null -ne $_.PercentUsed } | Sort-Object PercentUsed -Descending | Select-Object -First 1)
+        if ($topCap.Count -gt 0) {
+            $script:Kpi['Highest capacity use: type'] = $topCap[0].CapacityType
+            $script:Kpi['Highest capacity use: used'] = $topCap[0].Consumed
+            $script:Kpi['Highest capacity use: total'] = $topCap[0].Total
+            $script:Kpi['Highest capacity use: unit'] = $topCap[0].Units
+            $script:Kpi['Highest capacity use: over entitlement'] = [math]::Max(0, [math]::Round($topCap[0].Consumed - $topCap[0].Total, 1))
+        }
     }
     else { Add-Unavailable '15.3' 'Tenant capacity' $r $src }
     $w = Invoke-Api -Name 'Licensing: storage warnings' -Uri "https://$PowerPlatformApiHost/licensing/storageWarning/getAllStorageWarnings?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
@@ -4369,8 +4386,20 @@ function Test-Usage {
                 -Evidence @($lic | Select-Object Kind, Name, Environment, Owner, Users30d, Recommendation) -Recommendation 'Review users and apps running without the required license in managed environments and reclaim idle licenses.'
         }
     }
-    if ($unusedAppScenario) { $script:Kpi['Unused apps (Advisor, 60d)'] = $unusedApps.Count }
-    if ($unusedSiteScenario) { $script:Kpi['Sites without traffic (30d)'] = $unusedSites.Count }
+    if ($unusedAppScenario) {
+        $script:Kpi['Unused apps (Advisor, 60d)'] = $unusedApps.Count
+        # The line above counts Advisor rows, and an app that two recommendations list is two rows; the distinct count is the number of apps, out of the apps in managed environments (the only ones Advisor judges).
+        $script:Kpi['Unused apps (distinct, Advisor 60d)'] = @($unusedApps | Group-Object { if ($_.ResourceId) { ([string]$_.ResourceId).ToLowerInvariant() } else { "$($_.Name)|$($_.Environment)" } }).Count
+        if ($Inv.Apps.Ok) {
+            $managedApps = 0
+            foreach ($appRow in (Get-OkRows $Inv.Apps)) { $appEnv = ([string](Get-Prop $appRow 'properties.environmentId' '')).ToLower(); if ($EnvMap.ContainsKey($appEnv) -and $EnvMap[$appEnv].IsManaged) { $managedApps++ } }
+            if ($managedApps -gt 0) { $script:Kpi['Apps in managed environments'] = $managedApps }
+        }
+    }
+    if ($unusedSiteScenario) {
+        $script:Kpi['Sites without traffic (30d)'] = $unusedSites.Count
+        $script:Kpi['Sites without traffic (distinct, 30d)'] = @($unusedSites | Group-Object { if ($_.ResourceId) { ([string]$_.ResourceId).ToLowerInvariant() } else { "$($_.Name)|$($_.Environment)" } }).Count
+    }
 
     # ---- Copilot credit consumption by agent
     $from = $since.ToString('yyyy-MM-dd'); $to = (Get-Date).ToString('yyyy-MM-dd')
@@ -7579,16 +7608,26 @@ function Get-BaselineDiff {
     }
 }
 
-# Good / bad direction for each governance KPI, used to color the tiles and the drift trend.
+# Good / bad direction for each governance KPI, used to color the tiles and the drift trend. A rule has a direction (Dir):
+#   zero / zerowarn  any value above zero is Needs action / Watch; high and low  thresholds (Good, Warn) in percent;
+#   rate  judged against the size of the group it is counted in (Of: the KPIs whose sum is the group; Bad: the share, in percent, from which it needs action),
+#         so 1 of 5,000 and 8 of 50 do not look the same; info  context only. Info = $true keeps a direction for the drift trend but shows no state
+#         (optional features are never gaps).
 $KpiRules = @{
-    'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40 }
+    'Environments in a group %' = @{ Dir = 'high'; Good = 80; Warn = 40; Info = $true }
+    'Managed environments %' = @{ Dir = 'info' }
     'Highest Dataverse capacity use %' = @{ Dir = 'low'; Good = 70; Warn = 85 }
-    'Unauthenticated agents' = @{ Dir = 'zero' }
-    'Agents shared with entire tenant' = @{ Dir = 'zero' }
-    'Orphaned assets' = @{ Dir = 'zero' }
-    'Agents using maker credentials' = @{ Dir = 'zero' }
+    'Unauthenticated agents' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 5 }
+    'Unauthenticated agents (published)' = @{ Dir = 'rate'; Of = @('Agents (published)'); Bad = 5 }
+    'Agents shared with entire tenant' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 10 }
+    'Agents shared with entire tenant (published)' = @{ Dir = 'rate'; Of = @('Agents (published)'); Bad = 10 }
+    'Orphaned assets' = @{ Dir = 'rate'; Of = @('Apps', 'Flows', 'Agents'); Bad = 5 }
+    'Agents using maker credentials' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 25 }
+    'Agents using maker credentials (by agent ID)' = @{ Dir = 'rate'; Of = @('Agents'); Bad = 25 }
     'Unused apps (Advisor, 60d)' = @{ Dir = 'zerowarn' }
+    'Unused apps (distinct, Advisor 60d)' = @{ Dir = 'zerowarn' }
     'Sites without traffic (30d)' = @{ Dir = 'zerowarn' }
+    'Sites without traffic (distinct, 30d)' = @{ Dir = 'zerowarn' }
     'Published agents with no credit use' = @{ Dir = 'zerowarn' }
     'Flows with no runs (sample)' = @{ Dir = 'zerowarn' }
     'Environments drawing on the credit tenant pool' = @{ Dir = 'zerowarn' }
@@ -7600,11 +7639,24 @@ function Get-KpiClass {
     if (-not [double]::TryParse([string]$Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return 'neutral' }
     if (-not $KpiRules.ContainsKey($Name)) { return 'neutral' }
     $r = $KpiRules[$Name]
+    if ($r.Info -or $r.Dir -eq 'info') { return 'neutral' }
     switch ($r.Dir) {
         'zero' { if ($v -eq 0) { return 'good' } else { return 'bad' } }
         'zerowarn' { if ($v -eq 0) { return 'good' } else { return 'warn' } }
         'high' { if ($v -ge $r.Good) { return 'good' } elseif ($v -ge $r.Warn) { return 'warn' } else { return 'bad' } }
         'low' { if ($v -le $r.Good) { return 'good' } elseif ($v -le $r.Warn) { return 'warn' } else { return 'bad' } }
+        'rate' {
+            if ($v -le 0) { return 'good' }
+            $size = 0.0
+            foreach ($k in @($r.Of)) {
+                $x = 0.0
+                if ($script:Kpi.Contains($k) -and [double]::TryParse([string]$script:Kpi[$k], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$x)) { $size += $x }
+            }
+            # An unknown group size can only say that something is there, never how much of the estate it is.
+            if ($size -le 0) { return 'warn' }
+            if ((100.0 * $v / $size) -ge [double]$r.Bad) { return 'bad' }
+            return 'warn'
+        }
     }
     return 'neutral'
 }
@@ -7613,9 +7665,238 @@ function Get-KpiClass {
 function Get-KpiGoodDirection {
     param([string]$Name)
     if (-not $KpiRules.ContainsKey($Name)) { return '' }
-    if ($KpiRules[$Name].Dir -eq 'high') { return 'up' }
+    $dir = [string]$KpiRules[$Name].Dir
+    if ($dir -eq 'info') { return '' }
+    if ($dir -eq 'high') { return 'up' }
     return 'down'
 }
+
+# One dictionary for every governance KPI: the group it is listed under (Estate, Exposure, Capacity and usage, Other), a plain label, a basis (what the number is out of; {Name} is
+# another KPI, {types}, {eligible}, {assets} and {capacity} are worked out from the run, and a basis with a part that was not read is left out instead of printed half), a one-line
+# definition and the page that owns the number. The state rule is in $KpiRules. Support = $true marks a number that only completes another one: it stays in run-summary.json but
+# is not listed on its own. A KPI that is not listed here (a later page adds its own) is shown under Other with its own name, encoded like any other text.
+$KpiGroups = @('Estate', 'Exposure', 'Capacity and usage', 'Other')
+$KpiInfo = @{
+    'Environments' = @{ Group = 'Estate'; Label = 'Environments'; Basis = '{types}'; Page = 'environments'
+        Definition = 'Every environment the review read: production, sandbox, developer, trial, the default environment and Dataverse for Teams.' }
+    'Managed environments %' = @{ Group = 'Estate'; Label = 'Managed environments'; Basis = 'of {eligible} environments that can be managed (Dataverse for Teams is not counted)'; Page = 'environments'
+        Definition = 'The share of environments with Managed Environments turned on. It is a Power Platform setting that adds sharing limits, usage insights and policy enforcement, and it is not the same as a managed solution. Each customer decides how far to roll it out, so this number carries no state.' }
+    'Environments in a group %' = @{ Group = 'Estate'; Label = 'Environments placed in a group'; Basis = 'of {Environments} environments'; Page = 'environments'
+        Definition = 'The share of environments assigned to an environment group, which sets rules for many environments at once. Optional: each customer decides, so this number carries no state.' }
+    'Rule-set types configured' = @{ Group = 'Estate'; Label = 'Kinds of group rules in use'; Basis = ''
+        Definition = 'How many different kinds of rule (sharing, solution checker and so on) the environment groups use. It does not say how many environments they cover.' }
+    'Data policies' = @{ Group = 'Estate'; Label = 'Data policies'; Basis = 'classic data policies only'; Page = 'policies'
+        Definition = 'Classic data policies, which sort connectors into Business, Non-business and Blocked. Advanced connector policies are on the Data policies page.' }
+    'Agents' = @{ Group = 'Estate'; Label = 'Agents'; Basis = '{Agents (published)} published, {Agents (not published)} never published'; Page = 'agents'
+        Definition = 'Copilot Studio agents in the inventory, counted by agent ID. Published means the agent was published at least once.' }
+    'Agents (published)' = @{ Group = 'Estate'; Label = 'Published agents'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents that were published at least once, so people can reach them.' }
+    'Agents (not published)' = @{ Group = 'Estate'; Label = 'Agents never published'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents that were never published (drafts).' }
+    'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
+        Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
+    'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'
+        Definition = 'Cloud flows and agent flows in the inventory, in every environment.' }
+    'Unauthenticated agents' = @{ Group = 'Exposure'; Label = 'Agents that need no sign-in (published or not)'; Basis = 'of {Agents} agents, published or not'; Page = 'agents'
+        Definition = 'Agents set to need no sign-in. A draft nobody can reach is not exposed, so the published count is the one to act on.' }
+    'Unauthenticated agents (published)' = @{ Group = 'Exposure'; Label = 'Published agents that need no sign-in'; Basis = 'of {Agents (published)} published agents'; Page = 'agents'
+        Definition = 'Published agents set to need no sign-in: anyone who can reach the agent can talk to it.' }
+    'Agents shared with entire tenant' = @{ Group = 'Exposure'; Label = 'Agents shared with everyone in the tenant (published or not)'; Basis = 'of {Agents} agents, published or not'; Page = 'agents'
+        Definition = 'Agents shared with the entire tenant. Some are meant to be, so check the owner and purpose of each.' }
+    'Agents shared with entire tenant (published)' = @{ Group = 'Exposure'; Label = 'Published agents shared with everyone in the tenant'; Basis = 'of {Agents (published)} published agents'; Page = 'agents'
+        Definition = 'Published agents shared with the entire tenant.' }
+    'Agents using maker credentials' = @{ Group = 'Exposure'; Label = 'Agents whose tools use the builder''s access (counted by name)'; Basis = 'of {Agents} agents; agents with the same name count once'; Page = 'agents'
+        Definition = 'Agents with a tool that runs with the access of the person who built the agent instead of the person using it. Read-only tools count too. This count is by display name; the count by agent ID is more exact.' }
+    'Agents using maker credentials (by agent ID)' = @{ Group = 'Exposure'; Label = 'Agents whose tools use the builder''s access'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents, counted by agent ID, with a tool that runs with the access of the person who built the agent instead of the person using it. Read-only tools count too.' }
+    'Autonomous agents' = @{ Group = 'Exposure'; Label = 'Agents that start from an external trigger'; Basis = 'of {Agents} agents'; Page = 'agents'
+        Definition = 'Agents that run on a trigger, such as an event or a schedule, with nobody typing to them.' }
+    'Orphaned assets' = @{ Group = 'Exposure'; Label = 'Apps, flows and agents with no active owner'; Basis = 'of {assets} apps, flows and agents'
+        Definition = 'Apps, flows and agents whose owner account was deleted or disabled, so nobody is accountable for them.' }
+    'Highest Dataverse capacity use %' = @{ Group = 'Capacity and usage'; Label = 'Dataverse capacity: highest use'; Basis = '{capacity}'; Page = 'spend'
+        Definition = 'The highest use among the Database, File and Log capacity of the tenant. Above 100 percent the tenant uses more than it is entitled to. Add-on capacity types are not included.' }
+    'Highest capacity use: type' = @{ Group = 'Capacity and usage'; Label = 'Capacity type with the highest use'; Support = $true }
+    'Highest capacity use: used' = @{ Group = 'Capacity and usage'; Label = 'Capacity used in that type'; Support = $true }
+    'Highest capacity use: total' = @{ Group = 'Capacity and usage'; Label = 'Capacity available in that type'; Support = $true }
+    'Highest capacity use: unit' = @{ Group = 'Capacity and usage'; Label = 'Unit of that capacity'; Support = $true }
+    'Highest capacity use: over entitlement' = @{ Group = 'Capacity and usage'; Label = 'Capacity above the entitlement in that type'; Support = $true }
+    'Apps in managed environments' = @{ Group = 'Capacity and usage'; Label = 'Apps in managed environments'; Basis = 'of {Apps} apps in every environment'
+        Definition = 'Apps in environments that have Managed Environments turned on. Advisor reports app usage only for these.' }
+    'Unused apps (Advisor, 60d)' = @{ Group = 'Capacity and usage'; Label = 'Unused-app rows from Advisor (60 days)'; Basis = 'Advisor rows, not apps: an app listed twice counts twice'; Page = 'usage'
+        Definition = 'Rows from Advisor recommendations about apps not used in the last 60 days. These are rows, not apps, so the same app can be counted twice. The distinct count is the number of apps.' }
+    'Unused apps (distinct, Advisor 60d)' = @{ Group = 'Capacity and usage'; Label = 'Apps not used in 60 days'; Basis = 'of {Apps in managed environments} apps in managed environments (Advisor)'; Page = 'usage'
+        Definition = 'Distinct apps that Advisor (the Actions page of the Power Platform admin center) lists as not used in the last 60 days. Advisor covers managed environments only.' }
+    'Sites without traffic (30d)' = @{ Group = 'Capacity and usage'; Label = 'No-traffic rows for Power Pages sites from Advisor (30 days)'; Basis = 'Advisor rows, not sites'; Page = 'usage'
+        Definition = 'Rows from Advisor recommendations about Power Pages sites with no traffic in the last 30 days. These are rows, not sites.' }
+    'Sites without traffic (distinct, 30d)' = @{ Group = 'Capacity and usage'; Label = 'Power Pages sites with no traffic in 30 days'; Basis = 'Advisor, last 30 days'; Page = 'usage'
+        Definition = 'Distinct Power Pages sites that Advisor lists as having no traffic in the last 30 days.' }
+    'Published agents with no credit use' = @{ Group = 'Capacity and usage'; Label = 'Published agents with no metered credit use'; Basis = 'of {Agents (published)} published agents'; Page = 'usage'
+        Definition = 'Published agents that do not appear in the Copilot Credit data of the window. No credits can also mean the usage is covered by a license that is not metered here.' }
+    'Flows with no runs (sample)' = @{ Group = 'Capacity and usage'; Label = 'Sampled flows with no runs'; Basis = 'among the sampled flows only'; Page = 'usage'
+        Definition = 'Flows with no run in the look-back period, among a sample of cloud flows. A flow that runs once a year looks idle.' }
+    'Environments drawing on the credit tenant pool' = @{ Group = 'Capacity and usage'; Label = 'Environments that can spend from the shared credit pool'; Basis = 'of the environments whose credit settings were read'
+        Definition = 'Environments allowed to use unallocated Copilot Credits from the tenant pool when their own allocation runs out or is not set.' }
+    'Accepted risks' = @{ Group = 'Other'; Label = 'Risks the customer accepted'; Basis = ''; Page = 'accepted'
+        Definition = 'Gaps accepted on purpose in the exceptions file. They are left out of the score until they expire.' }
+}
+
+# A number for a person: thousands separators, at most two decimals. Text stays as it is.
+function Format-KpiNumber {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    $n = 0.0
+    if ($Value -is [string]) {
+        if (-not [double]::TryParse($Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { return $Value }
+    }
+    elseif ($Value -is [ValueType] -and $Value -isnot [bool]) { $n = [double]$Value }
+    else { return [string]$Value }
+    return $n.ToString('#,##0.##', [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# The environment types of this run in words ("4 production, 3 sandbox, 2 developer"): the split that the number of environments hides.
+function Get-EnvironmentTypeText {
+    $envs = @($script:EnvMap.Values)
+    if ($envs.Count -eq 0) { return '' }
+    $names = @{ Teams = 'Dataverse for Teams'; Default = 'default' }
+    $first = @('Default', 'Production', 'Sandbox', 'Developer', 'Trial', 'Teams')
+    $groups = @($envs | Group-Object { if ([string]$_.Type) { [string]$_.Type } else { 'Unknown' } })
+    $ordered = @($groups | Sort-Object @{ Expression = { $i = $first.IndexOf([string]$_.Name); if ($i -ge 0) { $i } else { 99 } } }, Name)
+    return (@($ordered | ForEach-Object { $w = if ($names.ContainsKey([string]$_.Name)) { $names[[string]$_.Name] } else { ([string]$_.Name).ToLowerInvariant() }; "$($_.Count) $w" }) -join ', ')
+}
+
+# The text behind one {token} of a basis, or $null when it cannot be told (a part that was not read).
+function Get-KpiToken {
+    param([string]$Key)
+    $k = $script:Kpi
+    switch ($Key) {
+        'types' { $t = Get-EnvironmentTypeText; if ($t) { return $t } else { return $null } }
+        'eligible' { $n = @($script:EnvMap.Values | Where-Object { [string]$_.Type -ne 'Teams' }).Count; if ($n -gt 0) { return [string]$n } else { return $null } }
+        'assets' {
+            $sum = 0.0; $any = $false
+            foreach ($a in @('Apps', 'Flows', 'Agents')) { if ($k.Contains($a)) { $any = $true; $sum += [double]$k[$a] } }
+            if ($any) { return (Format-KpiNumber $sum) } else { return $null }
+        }
+        'capacity' {
+            foreach ($need in @('Highest capacity use: type', 'Highest capacity use: used', 'Highest capacity use: total')) { if (-not $k.Contains($need)) { return $null } }
+            $unit = if ($k.Contains('Highest capacity use: unit') -and [string]$k['Highest capacity use: unit']) { ' ' + [string]$k['Highest capacity use: unit'] } else { '' }
+            $text = "$($k['Highest capacity use: type']): $(Format-KpiNumber $k['Highest capacity use: used']) of $(Format-KpiNumber $k['Highest capacity use: total'])$unit used"
+            if ($k.Contains('Highest capacity use: over entitlement') -and [double]$k['Highest capacity use: over entitlement'] -gt 0) { $text += "; $(Format-KpiNumber $k['Highest capacity use: over entitlement'])$unit over the entitlement" }
+            return $text
+        }
+        default { if ($k.Contains($Key)) { return (Format-KpiNumber $k[$Key]) } else { return $null } }
+    }
+}
+
+# What a number is out of, from its basis in $KpiInfo; empty when the basis is empty or a part of it was not read.
+function Get-KpiBasisText {
+    param([string]$Name)
+    if (-not $KpiInfo.ContainsKey($Name)) { return '' }
+    $tpl = [string]$KpiInfo[$Name].Basis
+    if (-not $tpl) { return '' }
+    $text = $tpl
+    foreach ($m in [regex]::Matches($tpl, '\{([^{}]+)\}')) {
+        $part = Get-KpiToken $m.Groups[1].Value
+        if ($null -eq $part) { return '' }
+        $text = $text.Replace($m.Value, [string]$part)
+    }
+    return $text
+}
+
+# The state rule of a KPI in words, for the Terms and numbers section.
+function Get-KpiRuleText {
+    param([string]$Name)
+    if (-not $KpiRules.ContainsKey($Name)) { return 'No state: context only.' }
+    $r = $KpiRules[$Name]
+    if ($r.Info -or $r.Dir -eq 'info') { return 'No state: optional, so each customer decides.' }
+    switch ($r.Dir) {
+        'zero' { return 'Needs action when above zero.' }
+        'zerowarn' { return 'Watch when above zero.' }
+        'high' { return "OK from $($r.Good) percent, Watch from $($r.Warn) percent, Needs action below." }
+        'low' { return "OK up to $($r.Good) percent, Watch up to $($r.Warn) percent, Needs action above." }
+        'rate' { return "Watch when above zero; Needs action from $($r.Bad) in every 100 ($($r.Bad) percent) of the group it is out of." }
+    }
+    return 'No state: context only.'
+}
+
+# One KPI as a row of the ledger (label, value, basis, state, definition, link). Pages is the set of pages this run has (Get-BriefPageSet); a number links to its page only when it exists.
+function Get-KpiRow {
+    param([string]$Name, $Pages = @{})
+    $info = if ($KpiInfo.ContainsKey($Name)) { $KpiInfo[$Name] } else { $null }
+    $v = $script:Kpi[$Name]
+    $pct = if ($Name -match '%$') { '%' } else { '' }
+    $label = if ($info -and $info.Label) { [string]$info.Label } else { ($Name -replace '\s*%$', '') }
+    $state = switch (Get-KpiClass $Name $v) { 'bad' { 'Needs action' } 'warn' { 'Watch' } 'good' { 'OK' } default { 'No rule' } }
+    $href = ''
+    if ($info -and $info.Page -and $Pages.ContainsKey([string]$info.Page) -and $Pages[[string]$info.Page]) { $href = '#' + [string]$info.Page }
+    return @{ Label = $label; Value = ("$(Format-KpiNumber $v)$pct"); Basis = (Get-KpiBasisText $Name); State = $state; Definition = $(if ($info) { [string]$info.Definition } else { '' }); Href = $href }
+}
+
+# Every KPI of the run in its group, in the order the checks added them, for the All numbers disclosure. A number that only completes another one is left out.
+function Get-KpiLedgerGroup {
+    param($Pages = @{})
+    $groups = foreach ($g in $KpiGroups) {
+        $rows = @(foreach ($name in $script:Kpi.Keys) {
+                $info = if ($KpiInfo.ContainsKey([string]$name)) { $KpiInfo[[string]$name] } else { $null }
+                $group = if ($info) { [string]$info.Group } else { 'Other' }
+                if ($group -ne $g -or ($info -and $info.Support)) { continue }
+                Get-KpiRow -Name ([string]$name) -Pages $Pages
+            })
+        if ($rows.Count -gt 0) { @{ Title = $g; Rows = $rows } }
+    }
+    return @($groups)
+}
+
+# The terms of the report in plain words, for the Terms and numbers section of the Appendix. One line each, no marketing; Learn pages are linked from the findings.
+# Each entry is a term and its meaning; every statement of the list yields two strings, which are paired into objects just below.
+$GlossaryPair = @(
+    @('Accepted risk', 'A gap the customer accepted on purpose in the exceptions file. It is left out of the score and the roadmap until it expires.')
+    @('Advanced connector policy (ACP)', 'A stricter kind of connector policy: an allowlist, where every connector or action that is not allowed is blocked, including new ones.')
+    @('Advisor', 'The Actions page of the Power Platform admin center, with Microsoft recommendations such as unused apps. It covers managed environments only.')
+    @('Cloud Policy', 'The Microsoft 365 Apps admin center service that sets Microsoft 365 policies for people, used here for the Copilot settings.')
+    @('Conditional Access', 'Microsoft Entra rules that decide who can sign in, from where and with what proof, for example multifactor authentication.')
+    @('Connector', 'A prebuilt link that lets an app, flow or agent use another service, such as SharePoint or Outlook.')
+    @('Copilot Credits', 'The unit Copilot Studio agents use up when they run. Credits can be prepaid and allocated to environments, or billed as pay-as-you-go.')
+    @('Cowork', 'Copilot Cowork, a usage-billed Copilot experience in Microsoft 365. A person can use it only when an enabled spending policy that selects Cowork covers them.')
+    @('Data policy (DLP)', 'A rule that sorts connectors into Business, Non-business and Blocked so business data cannot flow to untrusted services. DLP is the older name, data loss prevention.')
+    @('Dataverse', 'The data platform behind many Power Platform apps and Copilot Studio agents.')
+    @('Dataverse for Teams', 'A lighter kind of environment created for one Microsoft Teams team. Microsoft is retiring it (see Dates that matter on the Summary).')
+    @('Effort', 'Quick win: a setting an administrator can change. Policy or process change: needs a decision or a procedure. Project: needs planning and time.')
+    @('Environment', 'A container in Power Platform for apps, flows, agents and Dataverse data, with its own security and settings.')
+    @('Environment group', 'A named set of environments that share rules, set once for the whole group.')
+    @('Environment routing', 'Sends new makers to their own developer environment instead of the shared default environment.')
+    @('Fail', 'The control is absent or ineffective.')
+    @('Harness', 'The kind of runtime a Copilot Studio agent is built on, for example Standard or Microsoft Copilot. It shows in the Harness column of the Power Platform admin center.')
+    @('Heuristic (pattern match)', 'A result found by matching text patterns, so it can be wrong. Verify it before you act on it.')
+    @('Info', 'Context or inventory. It is not scored.')
+    @('IP firewall', 'A Dataverse setting that rejects requests from IP addresses you have not approved. It is a Managed Environments feature.')
+    @('Limited mode', 'A Microsoft 365 setting that stops Copilot in Teams meetings from answering prompts that infer emotions, behavior or judgments about people.')
+    @('Maker', 'A person who builds apps, flows or agents.')
+    @('Maker credentials', 'A tool that runs with the access of the person who built the agent instead of the access of the person using it.')
+    @('Managed Environments', 'A set of Power Platform admin features (sharing limits, usage insights, solution checker enforcement) that is turned on for each environment. It is not the same thing as a managed solution.')
+    @('Managed solution', 'A solution exported in managed form so it can be deployed to another environment and removed as one unit. It has nothing to do with Managed Environments.')
+    @('Maturity', 'The share of tested controls that are fully met, counting a partly met control as half. It is not a compliance score. Bands: At risk below 40, Developing 40 to 69, Established 70 to 89, Leading 90 and above; a tenant with a Critical gap is held at Developing.')
+    @('MCP', 'Model Context Protocol, an open standard that lets an agent call tools and data sources on an MCP server.')
+    @('Memory (enhanced personalization)', 'A Microsoft 365 Copilot setting that lets Copilot remember details about a person and use them in later answers.')
+    @('Not verified', 'The data could not be read (a missing permission, a preview endpoint or a feature the tenant does not have). Treat it as unknown, never as a pass.')
+    @('Orphaned', 'An app, flow or agent whose owner account was deleted or disabled.')
+    @('Overall risk', 'The risk level set by the worst open gap: Critical, High, Moderate or Low. It is separate from the maturity band.')
+    @('Pass', 'The automated test passed. That is not proof that the whole checklist item is met.')
+    @('Pay-as-you-go', 'Billing for credits after they are used, through an Azure subscription, instead of buying a prepaid amount.')
+    @('PIM', 'Privileged Identity Management, the Microsoft Entra feature that makes admin roles eligible and time-limited instead of permanent.')
+    @('Provisional', 'A rating that may change because many checks could not be verified or the inventory was empty.')
+    @('Quarantined', 'An agent an admin has isolated while a problem is investigated. People cannot talk to it in any channel; its makers can still test it.')
+    @('Scan limit', 'A cap on how many environments or items a step reads. The report says what a limit cut and which parameter raises it.')
+    @('Severity', 'How serious a gap is if it is open: Critical, High, Medium or Low. It comes from the checklist and is not adjusted for your tenant.')
+    @('Solution checker', 'A tool that scans a solution for problems before it is imported. Managed Environments can enforce it.')
+    @('Spending policy', 'A Microsoft 365 admin center rule that decides who can use Copilot Credit services, such as Cowork, and how much they can use. It is an access control as well as a budget.')
+    @('Suggested owner', 'The role best placed to fix a finding. It is a starting point; your organization may use other names.')
+    @('Tenant isolation', 'A Power Platform setting that blocks connections to and from other Microsoft Entra tenants unless you allow them.')
+    @('Tenant pool', 'Copilot Credits that are not allocated to an environment. An environment can draw on them when its own allocation runs out or it has none, if that is allowed.')
+    @('Unmanaged developer environment', 'A personal developer environment without Managed Environments. Microsoft is retiring these (see Dates that matter on the Summary).')
+    @('Urgent and high-risk fixes', 'Open gaps with Critical severity (urgent, roadmap days 0 to 30) or High severity (high risk, days 31 to 60).')
+    @('Warning', 'The control exists but is only partly met.')
+)
+$Glossary = @(for ($i = 0; $i -lt $GlossaryPair.Count; $i += 2) { [pscustomobject]@{ Term = [string]$GlossaryPair[$i]; Meaning = [string]$GlossaryPair[$i + 1] } })
 
 function Get-Coverage {
     $rows = New-Object System.Collections.ArrayList
