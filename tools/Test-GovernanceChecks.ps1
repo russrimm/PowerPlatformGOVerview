@@ -58,8 +58,13 @@ function Set-Route {
     $script:Routes.Insert(0, [pscustomobject]@{ Match = $Match; Body = $Body; Status = $Status })
 }
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
-# The data policy check falls back to the Power Apps admin module (which signs in) when the endpoints fail, so the test hides the module.
-function Get-Module { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Name, [switch]$ListAvailable) $null }
+# The data policy check falls back to the Power Apps admin module (which signs in) when the endpoints fail, so the test hides the module unless a section installs it.
+$script:ModuleInstalled = $false
+$script:ModuleCalls = New-Object System.Collections.ArrayList
+function Get-Module { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments)]$Name, [switch]$ListAvailable) if ($script:ModuleInstalled) { [pscustomobject]@{ Name = 'Microsoft.PowerApps.Administration.PowerShell' } } }
+function Import-Module { [CmdletBinding()] param([Parameter(Position = 0)]$Name, [switch]$DisableNameChecking) [void]$script:ModuleCalls.Add("Import-Module $Name nameChecking=$(-not $DisableNameChecking)") }
+function Add-PowerAppsAccount { [CmdletBinding()] param($TenantID) [void]$script:ModuleCalls.Add("Add-PowerAppsAccount tenant=$TenantID") }
+function Get-DlpPolicy { [CmdletBinding()] param() [void]$script:ModuleCalls.Add('Get-DlpPolicy'); [pscustomobject]@{ PolicyName = 'p-1'; DisplayName = 'Module policy'; EnvironmentType = 'AllEnvironments' } }
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
@@ -436,6 +441,40 @@ try {
     }
 }
 finally { if (-not $KeepReportPath -and (Test-Path -LiteralPath $dir)) { Remove-Item -LiteralPath $dir -Recurse -Force } }
+
+# ---- 9: the Power Apps admin module (which opens a sign-in window) is a data policy fallback only with -UseAdminModules
+function Get-InfoLine { param([scriptblock]$Action) @(& $Action 6>&1 | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData }) }
+$policyFailure = 'PowerPlatform.Governance|apiPolicies'
+$script:ModuleInstalled = $true
+try {
+    $script:RunAdminModules = $false
+    Initialize-TestState; $script:ModuleCalls.Clear()
+    Set-Route $policyFailure '{}' 403
+    $r = Get-DataPolicies
+    Assert-That ($script:ModuleCalls.Count -eq 0) "Without -UseAdminModules the Power Apps admin module must not be imported or signed in to (calls: $($script:ModuleCalls -join '; '))."
+    Assert-That ($r -and -not $r.Ok) 'Without -UseAdminModules a refused data policy endpoint stays a failed read (Not verified), not a pass.'
+    $lim = @($script:Limitations | Where-Object { $_.Area -eq 'Data policies' -and $_.Text -like '*-UseAdminModules*' })
+    Assert-That ($lim.Count -eq 1) 'Without -UseAdminModules the report should list one limitation that names the switch when the module is installed.'
+
+    $script:RunAdminModules = $true
+    Initialize-TestState; $script:ModuleCalls.Clear()
+    Set-Route $policyFailure '{}' 403
+    $info = Get-InfoLine { $script:Result = Get-DataPolicies }
+    $r = $script:Result
+    Assert-That (@($script:ModuleCalls | Where-Object { $_ -eq 'Import-Module Microsoft.PowerApps.Administration.PowerShell nameChecking=False' }).Count -eq 1) 'With -UseAdminModules the module should be imported once, with -DisableNameChecking.'
+    Assert-That (@($script:ModuleCalls | Where-Object { $_ -eq 'Add-PowerAppsAccount tenant=00000000-0000-0000-0000-000000000000' }).Count -eq 1 -and $script:ModuleCalls -contains 'Get-DlpPolicy') 'With -UseAdminModules the module should sign in to the tenant under review and read the policies.'
+    Assert-That ($r -and $r.Ok -and @($r.Data).Count -eq 1 -and $r.Data[0].DisplayName -eq 'Module policy') 'With -UseAdminModules the policies read through the module should be returned.'
+    Assert-That (@($info | Where-Object { $_ -like '*-UseAdminModules*sign-in window*' }).Count -eq 1) 'With -UseAdminModules the console should say that a sign-in window may open.'
+    Assert-That (@($script:Limitations | Where-Object { $_.Area -eq 'Data policies' }).Count -eq 0) 'With -UseAdminModules a successful module read needs no limitation.'
+
+    $script:ModuleInstalled = $false
+    $script:RunAdminModules = $false
+    Initialize-TestState; $script:ModuleCalls.Clear()
+    Set-Route $policyFailure '{}' 403
+    $r = Get-DataPolicies
+    Assert-That ($script:ModuleCalls.Count -eq 0 -and @($script:Limitations).Count -eq 0 -and $r -and -not $r.Ok) 'Without the module there is nothing to opt in to: no call, no limitation, a failed read.'
+}
+finally { $script:ModuleInstalled = $false; $script:RunAdminModules = $false }
 
 "Ran $checks checks."
 if ($failures.Count) {

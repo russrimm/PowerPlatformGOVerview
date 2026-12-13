@@ -71,8 +71,10 @@
                                                   settings (cloud policies, Teams limited mode, enhanced personalization),
                                                   Copilot Credits spending policies and credit balance (the Cowork access
                                                   control), the agent catalog and Copilot licenses
-        - PowerShell modules (opt-in)           -UseAdminModules: MSCommerce self-service purchase policy and the Copilot
-                                                  policies of Teams meetings and calls (read with Get- cmdlets only)
+        - PowerShell modules (opt-in)           -UseAdminModules: MSCommerce self-service purchase policy, the Copilot
+                                                  policies of Teams meetings and calls and, only when the BAP data policy
+                                                  endpoints do not answer, Get-DlpPolicy from the Power Apps admin module
+                                                  (read with Get- cmdlets only)
         - Dataverse Web API (per environment)   System Administrator count (direct and through teams), auditing and
                                                   audit retention, transcripts and their deletion jobs, solutions and
                                                   publishers, teams and team membership counts, business units, column
@@ -224,10 +226,12 @@
     skip them instead.
 
 .PARAMETER UseAdminModules
-    Opt in to checks that only a PowerShell module can read: the self-service purchase policy (MSCommerce module) and the
-    Copilot policies of Teams meetings and calls (MicrosoftTeams module). Each module must already be installed. The
-    script signs in to each one explicitly, which prompts you, and reports a check that cannot run as Not verified.
-    Read-only: it only calls Get- cmdlets.
+    Opt in to checks that only a PowerShell module can read: the self-service purchase policy (MSCommerce module), the
+    Copilot policies of Teams meetings and calls (MicrosoftTeams module) and, when the BAP data policy endpoints do not
+    answer, the data policies (Get-DlpPolicy from the Microsoft.PowerApps.Administration.PowerShell module). Each module
+    must already be installed. The script signs in to each one explicitly, which prompts you, and reports a check that
+    cannot run as Not verified. Without this switch no module is imported and no module sign-in window opens, so an
+    unattended run never waits for one. Read-only: it only calls Get- cmdlets.
 
 .PARAMETER SkipDataverse
     Skip every per-environment Dataverse check.
@@ -2193,17 +2197,22 @@ function Get-DataPolicies {
         if (-not $r.Ok) { $last = $r }
     }
     if ($emptyOk) { return $emptyOk }
+    # The Power Apps admin module signs in on its own (a browser window), so, like the other admin modules, it is used only with -UseAdminModules:
+    # a run that nobody is watching (a pipeline, a scheduled task) must never wait for a sign-in window.
     if (Get-Module -ListAvailable Microsoft.PowerApps.Administration.PowerShell) {
-        Write-Host '  Data policy endpoints did not answer; trying the Power Apps admin module (it may ask you to sign in again).'
-        try {
-            Import-Module Microsoft.PowerApps.Administration.PowerShell -ErrorAction Stop
-            if ($script:Auth.TenantGuid) { Add-PowerAppsAccount -TenantID $script:Auth.TenantGuid | Out-Null } else { Add-PowerAppsAccount | Out-Null }
-            $pol = @(Get-DlpPolicy)
-            $json = $pol | ConvertTo-Json -Depth 12 | ConvertFrom-Json
-            Add-ApiLog 'Admin module: Get-DlpPolicy' 'PS' 'Get-DlpPolicy' 200 $true 0 @($json).Count ''
-            return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @($json) }
+        if ($script:RunAdminModules) {
+            Write-Information '  Data policy endpoints did not answer; signing in to the Power Apps admin module (-UseAdminModules). A sign-in window may open, and the script does not sign it out afterward.' -InformationAction Continue
+            try {
+                Import-Module Microsoft.PowerApps.Administration.PowerShell -DisableNameChecking -ErrorAction Stop
+                if ($script:Auth.TenantGuid) { Add-PowerAppsAccount -TenantID $script:Auth.TenantGuid | Out-Null } else { Add-PowerAppsAccount | Out-Null }
+                $pol = @(Get-DlpPolicy)
+                $json = $pol | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+                Add-ApiLog 'Admin module: Get-DlpPolicy' 'PS' 'Get-DlpPolicy' 200 $true 0 @($json).Count ''
+                return [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @($json) }
+            }
+            catch { Add-ApiLog 'Admin module: Get-DlpPolicy' 'PS' 'Get-DlpPolicy' 0 $false 0 0 $_.Exception.Message }
         }
-        catch { Add-ApiLog 'Admin module: Get-DlpPolicy' 'PS' 'Get-DlpPolicy' 0 $false 0 0 $_.Exception.Message }
+        else { Add-Limitation 'Data policies' 'The data policy endpoints did not answer. The Power Apps admin module is installed on this computer, so run again with -UseAdminModules to let the script try it as a fallback (it signs in on its own, and the script does not sign it out afterward).' }
     }
     return $last
 }
@@ -10506,7 +10515,7 @@ function Get-HtmlAppendix {
     $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
     $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
-    $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }) }
+    $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }) }
     [void]$sb.Append("<h3>Run parameters</h3>" + (Format-HtmlTable -Rows @($pr | ForEach-Object { [pscustomobject]@{ Setting = $_.N; Value = $_.V } }) -Columns @('Setting', 'Value') -Class 'narrow'))
     $officeRows = ''
     if ($script:OfficeFiles.Contains('Docx')) { $officeRows += '<tr><th>report.docx</th><td>The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and this appendix. Built from the same results, so the numbers match this report.</td></tr>' }
@@ -12524,7 +12533,7 @@ function Get-DocxAppendix {
         , @('Exceptions file', $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }))
         , @('Developer environment deadline', $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd'))
         , @('Skipped steps', $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }))
-        , @('Admin modules (opt-in)', $(if ($UseAdminModules) { 'on (MSCommerce and MicrosoftTeams)' } else { 'off' }))
+        , @('Admin modules (opt-in)', $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }))
     )
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Setting'; Width = 4200 }, @{ Title = 'Value'; Width = 5880 }) -Rows $pr -Caption 'Run parameters' -Description 'The settings this run used.'))
     [void]$sb.Append((Get-DocxHeading 'Files in this folder' 2))
