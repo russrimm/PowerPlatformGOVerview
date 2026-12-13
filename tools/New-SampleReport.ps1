@@ -17,8 +17,8 @@
     the same tenant are written first, into a work folder, so the drift report and the executive overview have history to show; the work folder is deleted at the end.
 
     Where to extend it: the state that the Estate, Spend and capacity, and People and access pages read is filled by Set-SampleEstateState, Set-SampleSpendState and
-    Set-SamplePeopleState, one function each, called once per run just before the report is written. They do nothing until those pages exist in
-    Invoke-PPCSReview.ps1; fill each with the made-up data its model reads (see docs\sample-report\README.md).
+    Set-SamplePeopleState, one function each, called once per run just before the report is written. They are still empty: the pages exist in
+    Invoke-PPCSReview.ps1, but a sample has none of them until each function fills the made-up data its model reads (see docs\sample-report\README.md).
 
 .PARAMETER OutRoot
     The folder to write the sample report to. Default: docs\sample-report in the repository. The files this tool writes (report.*, executive-overview.html,
@@ -275,7 +275,7 @@ Demo Day Agent|12|E|Teams|S|G|2026-07-07|2||1
     }
 }
 
-# Pages that later stages add. Each function fills the state that the page's model reads and is called once per run, just before the report is written.
+# Pages that need data of their own. Each function fills the state that the page's model reads and is called once per run, just before the report is written.
 # They do nothing yet: the Estate, Spend and capacity, and People and access pages (Get-EstateModel, Get-SpendModel and Get-PeopleModel in Invoke-PPCSReview.ps1)
 # return nothing until their data exists. Fill them with made-up data only, in the same shape the script reads (docs\sample-report\README.md says where to look).
 function Set-SampleEstateState { param($Estate, [int]$Age) }
