@@ -1,0 +1,83 @@
+name: Bug report
+description: A finding, a report page, a file or a parameter that is wrong, or a mistake in the documentation.
+title: "Bug: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. If the **first run** failed, use the first-run problem form instead; it asks for the lines that help most.
+
+        **Do not paste tenant data, tokens, passwords, SAS URLs or customer names**, in text or in a screenshot. Run with `-Redact` and read what you attach. Report a security problem privately, as [SECURITY.md](https://github.com/russrimm/PowerPlatformGOVerview/blob/main/SECURITY.md) says.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong
+      options:
+        - A finding rates something wrongly (a false Pass, Fail or Warning)
+        - A finding says Not verified, and the service answered
+        - A report page, a table or a link is wrong
+        - A CSV, JSON, Word or PowerPoint file is wrong
+        - A parameter does not do what the documentation says
+        - The documentation is wrong or missing
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: finding
+    attributes:
+      label: Finding ID or report page
+      description: The ID and title of the finding (for example `6.2`), or the page of `report.html` (for example Estate).
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Script version
+      description: The first line the console printed. It is also at the top of `report.html` and in `run-summary.json` (`ScriptVersion`).
+      placeholder: "2.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: PowerShell edition
+      options:
+        - PowerShell 7 (pwsh)
+        - Windows PowerShell 5.1
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Windows 11 23H2, macOS 14, Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what you saw
+      description: Say what the tenant has (for example "the policy is on, in the admin center") and what the script said.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: The command (parameters only), the steps in the report and anything that is special about the tenant (guests, a very large tenant, a sovereign cloud).
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted evidence
+      description: The finding text, the row of `api-log.csv` (from a run with `-Redact`) or the console lines. Paste only what is needed and read it first.
+      render: text
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed tenant data, tokens, passwords and customer names from everything above.
+          required: true
