@@ -387,7 +387,8 @@ function Add-MockRun {
     param([string]$Name, [string]$Scenario = 'pure', [hashtable]$Params = @{}, [hashtable]$Env = @{}, [string]$ThrowIn = '', [switch]$BreakRedaction, [int]$PendingPolls = 0, [scriptblock]$Setup)
     $json = $Params | ConvertTo-Json -Compress
     $userSetup = $Setup
-    $prepare = { param($dir) [System.IO.File]::WriteAllText((Join-Path $dir 'params.json'), $json, $utf8); if ($userSetup) { & $userSetup $dir } }.GetNewClosure()
+    $encoding = $utf8
+    $prepare = { param($dir) [System.IO.File]::WriteAllText((Join-Path $dir 'params.json'), $json, $encoding); if ($userSetup) { & $userSetup $dir } }.GetNewClosure()
     $arguments = @('-NoProfile', '-File', $harnessPath, '-ScriptPath', $ScriptPath, '-Scenario', $Scenario, '-ParamsFile', 'params.json', '-PendingPolls', "$PendingPolls")
     if ($ThrowIn) { $arguments += @('-ThrowIn', $ThrowIn) }
     if ($BreakRedaction) { $arguments += '-BreakRedaction' }
@@ -400,7 +401,7 @@ function New-TestJwt {
 }
 
 $small = @{ OutputPath = 'run'; SkipDrift = $true; Format = 'Html' }
-$oldFile = { param($dir) $d = Join-Path $dir 'run'; New-Item -ItemType Directory -Force -Path $d | Out-Null; [System.IO.File]::WriteAllText((Join-Path $d 'old.txt'), 'keep me', $utf8) }
+$oldFile = { param($dir) $d = Join-Path $dir 'run'; New-Item -ItemType Directory -Force -Path $d | Out-Null; [System.IO.File]::WriteAllText((Join-Path $d 'old.txt'), 'keep me', $utf8) }.GetNewClosure()
 $jwtExpired = New-TestJwt @{ aud = 'https://api.powerplatform.com'; exp = 1; upn = $account; tid = '5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35' }
 $jwtOther = New-TestJwt @{ aud = 'https://graph.microsoft.com'; exp = 4102444800; upn = $account; tid = '5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35' }
 $direct = @('-NoProfile', '-File', $ScriptPath)
