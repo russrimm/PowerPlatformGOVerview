@@ -107,6 +107,7 @@ $dvData = @{
         AppUsers = @((New-DvUser 'Pipeline SP' '' 'f0000000-0000-4000-8000-000000000001' -Roles @('System Administrator')))
     }
 }
+$dvFail = @{}
 function Get-MockBody {
     param([string]$U)
     if ($U -match 'graph\.microsoft\.com/v1\.0/roleManagement/directory/roleAssignments') {
@@ -131,7 +132,7 @@ function Get-MockBody {
     $d = $dvData[$n]
     if ($U -match '/organizations\?') { return @{ value = @(@{ name = "org$n"; isauditenabled = $true; isuseraccessauditenabled = $true; isreadauditenabled = $false; auditretentionperiodv2 = -1 }) } }
     if ($U -match '/roles\?.*Bot Transcript Viewer') { return @{ value = @(@{ name = 'Bot Transcript Viewer'; systemuserroles_association = @($d.Viewers); teamroles_association = @($d.ViewerTeams) }) } }
-    if ($U -match "/roles\?.*name eq 'Environment Maker'") { return @{ value = $d.AccessRoles } }
+    if ($U -match "/roles\?.*name eq 'Environment Maker'") { if ($dvFail["$n|access"]) { return 403 }; return @{ value = $d.AccessRoles } }
     if ($U -match "/roles\?.*filter=name eq 'System Administrator'&") { return @{ value = @(@{ name = 'System Administrator'; systemuserroles_association = @($d.SysAdmins) }) } }
     if ($U -match '/teams\?.*teamroles_association/any') { return @{ value = @($d.Teams) } }
     if ($U -match '/teams\?.*teamtype ne 1') { return @{ value = @($d.Teams) } }
@@ -139,7 +140,7 @@ function Get-MockBody {
     if ($U -match 'teams\(([0-9a-f-]+)\)/teammembership_association') { return @{ value = @($d.Members[$Matches[1]]) } }
     if ($U -match 'teammemberships\?fetchXml') { return @{ value = @($d.Counts) } }
     if ($U -match 'systemusers\?.*EXT') { return @{ value = @($d.Guests) } }
-    if ($U -match 'systemusers\?.*applicationid ne null') { return @{ value = @($d.AppUsers) } }
+    if ($U -match 'systemusers\?.*applicationid ne null') { if ($dvFail["$n|appusers"]) { return 403 }; return @{ value = @($d.AppUsers) } }
     return '{"value":[]}'
 }
 function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
@@ -166,8 +167,13 @@ function Initialize-State {
     $script:Findings.Clear(); $script:Limitations.Clear(); $script:ApiLog.Clear(); $script:Usage.Clear(); $script:Kpi.Clear(); $script:EnvFacts = @{}; $script:EnvMap = @{}
     $script:OwnerNames.Clear(); $script:OwnerUpns.Clear(); $script:CoverageRecords.Clear(); $script:AgentView = @(); $script:DeepAgentRows = @(); $script:AgentAccess = @{}; $script:OrphanedAssets = @(); $script:AgentCredits = @{}
     $script:PolicyModel = $null; $script:Inventory = $null; $script:DataPolicyResult = $null; $script:AdminPrincipalIds = @{}
-    $script:AccessRows.Clear(); $script:AccessSource = @{}; $script:AccessLevelOf = @{}; $script:PeopleModel = $null; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}
+    $script:AccessRows.Clear(); $script:AccessSource = @{}; $script:AccessEnvRead = @{}; $script:AccessLevelOf = @{}; $script:PeopleModel = $null; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}
     $script:Redaction.Active = $false
+}
+# Records that steps read an environment, as the real steps do while they run (for state a test builds without running them).
+function Set-EnvRead {
+    param($Env, [string[]]$Source)
+    foreach ($s in $Source) { $script:AccessEnvRead["$s|$(([string]$Env.Id).ToLower())"] = $true }
 }
 function New-Result { param($Rows) [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @($Rows); Truncated = $false } }
 function Get-Ledger { param($Model, [string]$Key) @($Model.Ledger | Where-Object { $_.Key -eq $Key })[0] }
@@ -196,6 +202,30 @@ function Get-PageHtml {
     $j = $Html.IndexOf("<div class='rpage'", $i + 10)
     if ($j -lt 0) { $j = $Html.Length }
     return $Html.Substring($i, $j - $i)
+}
+# The Word and PowerPoint parts the real functions build, without writing a file.
+function Get-DocxPartXml {
+    param([scriptblock]$Build)
+    $script:DocxLinks = [ordered]@{}
+    $script:DocxState = @{ Height = 0.0; Pages = 0; Bookmark = 0; Toc = (New-Object System.Collections.ArrayList); Tables = 0; Mute = $false; RowLines = 1; ExtraHeight = 0 }
+    return [string](& $Build)
+}
+function Get-PptxSlideXml {
+    param([scriptblock]$Build)
+    $script:PptxDeck = @{ Slides = (New-Object System.Collections.ArrayList); Info = [pscustomobject]@{ Title = 'Test deck' } }
+    Initialize-PptxSlide
+    & $Build
+    return [string]$script:PptxDeck.Slides[0].Xml
+}
+# The text of an Office part, with the markup removed.
+function Get-XmlText {
+    param([string]$Xml)
+    return (@([regex]::Matches($Xml, '<(?:w|a):t(?: [^>]*)?>([^<]*)</(?:w|a):t>') | ForEach-Object { [System.Net.WebUtility]::HtmlDecode($_.Groups[1].Value) }) -join ' ')
+}
+# The table rows of a Word part whose text matches a pattern, as the text of each row's cells.
+function Get-DocxRowText {
+    param([string]$Xml, [string]$Pattern)
+    return @([regex]::Matches($Xml, '<w:tr>.*?</w:tr>', 'Singleline') | ForEach-Object { Get-XmlText $_.Value } | Where-Object { $_ -match $Pattern })
 }
 
 # ---- 1: the real steps hand the right holders to the model
@@ -247,6 +277,50 @@ Assert-That ($script:Findings.Count -gt 0 -and @($script:Findings | Where-Object
 $summary = Get-PeopleSummary $m1
 Assert-That ($summary.PrivilegedPeople -eq 6 -and $summary.Rows -eq @($m1.Rows).Count -and $summary.Sources['Entra admin roles: standing assignments'] -eq 'Partly read' -and ($summary.Files -contains 'privileged-access.csv')) 'The run summary block should hold the numbers, the source states and the file.'
 
+# ---- 1b: an environment that was not read says Not read in the environment table, never 0 (the model holds null; the page and the Word report print Not read)
+$envOf = { param($model, $name) @($model.EnvRows | Where-Object { $_.Environment -eq $name })[0] }
+$er1 = & $envOf $m1 'Prod One'; $er2 = & $envOf $m1 'Sand Two'; $er3 = & $envOf $m1 'Prod Three'
+Assert-That ($null -ne $er3 -and $null -eq $er3.SystemAdministrators -and $null -eq $er3.OtherAdminOrBuildRoles -and $null -eq $er3.TeamsAndGroups -and $null -eq $er3.ApplicationUsers -and $null -eq $er3.Guests) 'An environment that refused the read says Not read in every column of the environment table (null in the model), never 0.'
+Assert-That ($er1.SystemAdministrators -eq 3 -and $er1.OtherAdminOrBuildRoles -eq 4 -and $er1.TeamsAndGroups -eq 2 -and $er1.ApplicationUsers -eq 2 -and $er1.Guests -eq 1) 'An environment that was read keeps its counts.'
+Assert-That ($er2.SystemAdministrators -eq 1 -and $er2.OtherAdminOrBuildRoles -eq 0 -and $er2.TeamsAndGroups -eq 0 -and $er2.ApplicationUsers -eq 1 -and $er2.Guests -eq 0) 'An environment that was read and has no such holder says 0, because it was read.'
+$pHtml = Get-HtmlPeople ([pscustomobject]@{ People = $m1 })
+$envTable = [regex]::Match($pHtml, "id='people-environments'.*?</table>", 'Singleline').Value
+$rowHtml = { param($name) [regex]::Match($envTable, "<tr[^>]*><td>$name</td>.*?</tr>", 'Singleline').Value }
+Assert-That (@([regex]::Matches((& $rowHtml 'Prod Three'), "<td class='nr' title='[^']+'>Not read</td>")).Count -eq 5 -and @([regex]::Matches((& $rowHtml 'Prod One'), "class='nr'")).Count -eq 0 -and @([regex]::Matches((& $rowHtml 'Sand Two'), "class='nr'")).Count -eq 0) 'The page prints Not read, with the reason, in all five columns of an environment that was not read, and in none of an environment that was read.'
+$dx = Get-DocxPartXml { Get-DocxPeople ([pscustomobject]@{ People = $m1 }) }
+$w3 = @(Get-DocxRowText $dx '^Prod Three Production '); $w2 = @(Get-DocxRowText $dx '^Sand Two Sandbox ')
+Assert-That ($w3.Count -eq 1 -and @([regex]::Matches($w3[0], 'Not read')).Count -eq 5 -and $w2.Count -eq 1 -and $w2[0] -notmatch 'Not read') 'The Word report prints Not read in all five columns of an environment that was not read, and 0 where an environment was read and has no such holder.'
+
+# ---- 1c: an environment that only some steps read says Not read in the columns the others fill, and a floor where two steps fill one column
+Initialize-State
+foreach ($e in @($prod1, $sand2)) { $script:EnvMap[$e.Id] = $e }
+$dvFail['1|access'] = $true; $dvFail['2|appusers'] = $true
+$envMap = $script:EnvMap
+Test-Dataverse -EnvMap $envMap
+Test-DataverseAccess -EnvMap $envMap
+Test-DataverseApplicationUser -EnvMap $envMap
+$dvFail.Clear()
+$mPart = Get-PeopleModel
+$pp1 = & $envOf $mPart 'Prod One'; $pp2 = & $envOf $mPart 'Sand Two'
+Assert-That ($null -eq $pp1.OtherAdminOrBuildRoles -and $pp1.Guests -eq '0+' -and $pp1.SystemAdministrators -eq 3 -and $pp1.TeamsAndGroups -eq 2 -and $pp1.ApplicationUsers -eq 2) 'Prod One: the maker roles were refused, so Other roles says Not read and Guests is a floor (the System Administrators were read), while the other columns keep their numbers.'
+Assert-That ($null -eq $pp2.ApplicationUsers -and $pp2.OtherAdminOrBuildRoles -eq 0 -and $pp2.Guests -eq 0 -and $pp2.SystemAdministrators -eq 1 -and $pp2.TeamsAndGroups -eq 0) 'Sand Two: the application users were refused, so Application users says Not read (not 0) while the other columns keep their numbers.'
+
+# ---- 1d: an environment the Dataverse scan limit left out was read by no step
+Initialize-State
+foreach ($e in @($prod1, $sand2)) { $script:EnvMap[$e.Id] = $e }
+$envMap = $script:EnvMap
+$MaxDataverseEnvironments = 1
+Test-Dataverse -EnvMap $envMap
+Test-DataverseAccess -EnvMap $envMap
+Test-DataverseApplicationUser -EnvMap $envMap
+$MaxDataverseEnvironments = 0
+$mCut = Get-PeopleModel
+$cutRows = @($mCut.EnvRows)
+$leftOut = @($cutRows | Where-Object { $null -eq $_.SystemAdministrators })
+$scanned = @($cutRows | Where-Object { $null -ne $_.SystemAdministrators })
+Assert-That ($cutRows.Count -eq 2 -and $leftOut.Count -eq 1 -and $null -eq $leftOut[0].OtherAdminOrBuildRoles -and $null -eq $leftOut[0].TeamsAndGroups -and $null -eq $leftOut[0].ApplicationUsers -and $null -eq $leftOut[0].Guests) 'An environment the Dataverse scan limit left out says Not read in every column.'
+Assert-That ($scanned.Count -eq 1 -and $null -ne $scanned[0].OtherAdminOrBuildRoles -and $null -ne $scanned[0].TeamsAndGroups -and $null -ne $scanned[0].ApplicationUsers -and $null -ne $scanned[0].Guests) 'The environment the scan limit let through has numbers in every column.'
+
 # ---- 2: nothing is claimed that was not read
 Initialize-State
 Assert-That ($null -eq (Get-PeopleModel)) 'With no source attempted there is no People model and so no page.'
@@ -294,7 +368,7 @@ function Initialize-ReportState {
     $ev3 = New-Env 'e0000000-0000-4000-8000-0000000000a3' "Plain $emoji env" 'Developer'
     $ev4 = New-Env 'e0000000-0000-4000-8000-0000000000a4' ('Long ' + ('LONGTEXT' * 400)) 'Trial'
     foreach ($e in @($ev1, $ev2, $ev3, $ev4)) { $script:EnvMap[$e.Id] = $e }
-    foreach ($e in @($ev1, $ev2, $ev3, $ev4)) { Add-EnvFact $e.Id 'SysAdmins' 2 }
+    foreach ($e in @($ev1, $ev2, $ev3, $ev4)) { Add-EnvFact $e.Id 'SysAdmins' 2; Set-EnvRead $e '3.3', '5.4' }
     Add-Finding -Id '2.1' -Title 'Global Administrator: active members' -Status Warning -Evidence @([pscustomobject]@{ Role = 'Global Administrator'; User = 'mallory@evil.example'; Environment = $names.Env })
     Add-Finding -Id '2.2' -Title 'Global Administrator: PIM just-in-time usage' -Status Info
     foreach ($id in '6.1', '3.3', '5.4', '6.5') { Add-Finding -Id $id -Title "People check $id" -Status Info }

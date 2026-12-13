@@ -5333,6 +5333,7 @@ function Test-DataverseAccess {
         $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
         if ($r.Ok) {
             $ok++
+            Add-AccessEnvironment '3.3' $e
             $have = @{}
             foreach ($role in @(Get-Prop $r.Data 'value' @())) {
                 foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
@@ -5831,6 +5832,7 @@ function Test-DataverseApplicationUser {
             if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
             if (-not $r.Ok) { continue }
             $read++
+            Add-AccessEnvironment '5.4' $e
             if ($r.Truncated) { $cut++ }
             foreach ($u in @($r.Data)) {
                 $names = @(@(Get-Prop $u 'systemuserroles_association' @()) | ForEach-Object { [string]$_.name } | Where-Object { $_ } | Sort-Object)
@@ -7335,6 +7337,7 @@ function Get-AgentRiskRegister {
 # evidence tables (which stop at -EvidenceRowLimit rows) and never from HTML. Nothing here calls a service: a source that was not read is Not read, never zero.
 $script:AccessRows = New-Object System.Collections.ArrayList
 $script:AccessSource = @{}
+$script:AccessEnvRead = @{}
 $script:AccessLevelOf = @{}
 $script:PeopleModel = $null
 # The most rows the register in report.html holds (100 are shown and the rest sit behind Show all); privileged-access.csv always holds every row.
@@ -7386,6 +7389,12 @@ function Add-AccessRow {
 function Add-AccessSource {
     param([string]$Id, [int]$Read, [int]$Total, [int]$Partial = 0)
     $script:AccessSource[$Id] = [pscustomobject]@{ Id = $Id; Read = $Read; Total = $Total; Partial = $Partial }
+}
+
+# One environment a step read, so the environment table can tell an environment nobody could read (refused, or beyond the scan limit) from one that was read and has no such holder.
+function Add-AccessEnvironment {
+    param([string]$Source, $Env)
+    $script:AccessEnvRead["$Source|$(([string]$Env.Id).ToLower())"] = $true
 }
 
 # The holders of one Entra admin role: the people, groups and service principals with a standing assignment (the assignments come with their principal) and the account IDs of the
@@ -7822,11 +7831,25 @@ function Get-PeopleModel {
                 $k = ([string]$e.Id).ToLower()
                 $f = $script:EnvFacts[$k]
                 $a = $agg[$k]
+                # A column is a number only when the step that fills it read this environment: an environment that refused the read, or that the Dataverse scan limit left out, was read by none
+                # of them and says Not read, never 0. Guests come from two reads (System Administrators and the maker roles), so with only one of them the number is a floor.
+                $read61 = ($null -ne $f -and $f.ContainsKey('SysAdmins'))
+                $read33 = $script:AccessEnvRead.ContainsKey("3.3|$k")
+                $read54 = $script:AccessEnvRead.ContainsKey("5.4|$k")
+                $ts = $script:DvTeams[$k]
+                $readTeams = ($null -ne $ts -and [bool]$ts.PrivRead)
+                $nOthers = $null; $nTeams = $null; $nApps = $null; $nGuests = $null
+                if ($read33) { $nOthers = $(if ($a) { $a.Others.Count } else { 0 }) }
+                if ($readTeams) { $nTeams = $(if ($a) { $a.Teams.Count } else { 0 }) }
+                if ($read54) { $nApps = $(if ($a) { $a.Apps.Count } else { 0 }) }
+                if ($read61 -or $read33) {
+                    $nGuests = $(if ($a) { $a.Guests.Count } else { 0 })
+                    if (-not ($read61 -and $read33)) { $nGuests = Format-AtLeast $nGuests $true }
+                }
                 [pscustomobject]@{
                     Environment = (ConvertTo-PolicyText $e.Name $script:PolicyCap.Text); Type = (ConvertTo-PolicyText $e.Type 40)
-                    SystemAdministrators = $(if ($null -ne $f -and $f.ContainsKey('SysAdmins')) { [int]$f['SysAdmins'] } else { $null })
-                    OtherAdminOrBuildRoles = $(if ($a) { $a.Others.Count } else { 0 }); TeamsAndGroups = $(if ($a) { $a.Teams.Count } else { 0 })
-                    ApplicationUsers = $(if ($a) { $a.Apps.Count } else { 0 }); Guests = $(if ($a) { $a.Guests.Count } else { 0 })
+                    SystemAdministrators = $(if ($read61) { [int]$f['SysAdmins'] } else { $null })
+                    OtherAdminOrBuildRoles = $nOthers; TeamsAndGroups = $nTeams; ApplicationUsers = $nApps; Guests = $nGuests
                 }
             })
         $envRows = @($envRows | Sort-Object @{ Expression = { if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { -1 } }; Descending = $true }, Environment)
@@ -14641,8 +14664,16 @@ function Get-HtmlPeople {
     }
 
     if (@($p.EnvRows).Count -gt 0) {
-        [void]$sb.Append("<div class='sechead'><h3>Environments by System Administrators</h3></div><p class='small'>System Administrators is the count finding 6.1 made (people who hold the role directly or through a team). The other columns count who else holds an admin or build role there.</p>")
-        [void]$sb.Append((Get-HtmlRegister -Id 'people-environments' -Rows $p.EnvRows -Columns @('Environment', 'Type', 'SystemAdministrators', 'OtherAdminOrBuildRoles', 'TeamsAndGroups', 'ApplicationUsers', 'Guests') -Labels @{ SystemAdministrators = 'System Administrators'; OtherAdminOrBuildRoles = 'Other admin or build roles'; TeamsAndGroups = 'Teams and groups'; ApplicationUsers = 'Application users' } -Limit 15 -Noun 'environments' -SearchLabel 'Search environments' -NotRead @{ SystemAdministrators = 'The System Administrators of this environment could not be read.' }))
+        [void]$sb.Append("<div class='sechead'><h3>Environments by System Administrators</h3></div><p class='small'>System Administrators is the count finding 6.1 made (people who hold the role directly or through a team). The other columns count who else holds an admin or build role there. An environment that a step could not read says Not read in the column that step fills, never 0.</p>")
+        $nrEnv = 'This environment was not read by'
+        $nrReason = @{
+            SystemAdministrators = 'The System Administrators of this environment could not be read (check 6.1): the environment refused the read, is beyond the Dataverse scan limit or the step did not run.'
+            OtherAdminOrBuildRoles = "$nrEnv check 3.3 (Environment Maker and System Customizer): it refused the read, is beyond the Dataverse scan limit or the step did not run."
+            TeamsAndGroups = "$nrEnv the team read (check 6.2): it refused the read, is beyond the Dataverse scan limit or the roles of its teams could not be read."
+            ApplicationUsers = "$nrEnv check 5.4 (application users): it refused the read, is beyond the Dataverse scan limit or the step did not run."
+            Guests = "$nrEnv checks 6.1 and 3.3, which find the guests who hold System Administrator or a maker role."
+        }
+        [void]$sb.Append((Get-HtmlRegister -Id 'people-environments' -Rows $p.EnvRows -Columns @('Environment', 'Type', 'SystemAdministrators', 'OtherAdminOrBuildRoles', 'TeamsAndGroups', 'ApplicationUsers', 'Guests') -Labels @{ SystemAdministrators = 'System Administrators'; OtherAdminOrBuildRoles = 'Other admin or build roles'; TeamsAndGroups = 'Teams and groups'; ApplicationUsers = 'Application users' } -Limit 15 -Noun 'environments' -SearchLabel 'Search environments' -NotRead $nrReason))
     }
 
     $how = @(
@@ -14650,6 +14681,7 @@ function Get-HtmlPeople {
         'Kind: User, Guest (an external account), Application (a service principal or a Dataverse application user), Team (a Dataverse team) or Group (a Microsoft Entra group, or a Dataverse team backed by one). A team or group reaches every member.'
         'How: Direct means the role is assigned to the account; Via team means the person is a member of a team that holds the role (shown once, with the first team); PIM eligible means the person can activate the role in Microsoft Entra Privileged Identity Management but does not hold it now.'
         'People are counted once however many roles and places they appear in. Scopes counts places: the tenant is one and each environment is another.'
+        'Environments: a number is shown only when the step that fills that column read the environment. An environment that refused the read, or that the Dataverse scan limit left out, says Not read, not 0. Guests comes from two steps (the System Administrators and the maker roles), so when only one of them read the environment it is a floor, written with a plus sign.'
         'Not covered: custom Dataverse roles, Entra roles other than the three above, Azure roles, Power Platform role-based access control, who owns a site or a Teams team, and who an individual app, flow or agent is shared with.'
     )
     [void]$sb.Append("<details class='callout k-info'><summary class='ct'>How to read this page</summary><ul>$((@($how | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '')</ul></details>")
@@ -17505,10 +17537,12 @@ function Get-DocxPeople {
         [void]$sb.Append((Get-DocxText "${more}The complete register is in privileged-access.csv." -Style 'Small' -KeepNext))
         [void]$sb.Append((Get-DocxDataTable -Rows $view -Columns @('Who', 'Kind', 'Where', 'Role', 'How') -MaxChars 60 -Size 17 -Caption 'Who holds what' -Description 'One row for each person, application or team, place, role and way it is held.'))
     }
-    $envs = @($p.EnvRows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; 'System Administrators' = $(if ($null -ne $_.SystemAdministrators) { $_.SystemAdministrators } else { 'Not read' }); 'Other admin or build roles' = $_.OtherAdminOrBuildRoles; 'Teams and groups' = $_.TeamsAndGroups; 'Application users' = $_.ApplicationUsers; Guests = $_.Guests } })
+    $nr = { param($v) if ($null -ne $v -and [string]$v -ne '') { $v } else { 'Not read' } }
+    $envs = @($p.EnvRows | Select-Object -First 10 | ForEach-Object { [pscustomobject]@{ Environment = $_.Environment; Type = $_.Type; 'System Administrators' = (& $nr $_.SystemAdministrators); 'Other admin or build roles' = (& $nr $_.OtherAdminOrBuildRoles); 'Teams and groups' = (& $nr $_.TeamsAndGroups); 'Application users' = (& $nr $_.ApplicationUsers); Guests = (& $nr $_.Guests) } })
     if ($envs.Count -gt 0) {
         [void]$sb.Append((Get-DocxHeading 'Environments by System Administrators' 2))
-        [void]$sb.Append((Get-DocxDataTable -Rows $envs -Columns @('Environment', 'Type', 'System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -MaxChars 50 -RightColumns @('System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -Caption 'Environments by System Administrators' -Description 'The ten environments with the most System Administrators, and who else holds an admin or build role there.'))
+        [void]$sb.Append((Get-DocxText "Not read means no step read that environment for that column (it refused the read, is beyond the Dataverse scan limit or the step did not run); it never means 0." -Style 'Small' -KeepNext))
+        [void]$sb.Append((Get-DocxDataTable -Rows $envs -Columns @('Environment', 'Type', 'System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -MaxChars 50 -RightColumns @('System Administrators', 'Other admin or build roles', 'Teams and groups', 'Application users', 'Guests') -Caption 'Environments by System Administrators' -Description 'The ten environments with the most System Administrators, and who else holds an admin or build role there. Not read means the environment was not read for that column.'))
     }
     [void]$sb.Append((Get-DocxHeading 'What this section read' 3 -NoToc))
     foreach ($s in @($p.Sources)) { [void]$sb.Append((Get-DocxText ("$($s.Label) (check $($s.Check)): $($s.State)." + $(if ($s.Why) { ' ' + $s.Why } else { '' })) -Style 'Small')) }
