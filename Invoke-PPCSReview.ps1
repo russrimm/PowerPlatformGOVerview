@@ -13474,7 +13474,7 @@ function Get-DocxSummary {
         $stateTone = @{ 'Needs action' = 'Fail'; 'Watch' = 'Warning'; 'OK' = 'Pass'; 'No rule' = 'Info' }
         $kpiRows = @()
         foreach ($g in @(Get-KpiLedgerGroup -Pages (Get-BriefPageSet $M))) {
-            $kpiRows += , @(@{ Text = [string]$g.Title; Bold = $true; Span = 4; Fill = $oc.Soft })
+            $kpiRows += , @(@{ Text = [string]$g.Title; Bold = $true; Span = 4; Fill = $oc.Soft; KeepNext = $true })
             foreach ($r in @($g.Rows)) {
                 $kpiRows += , @(@{ Text = $r.Label; Max = 120 }, @{ Text = $r.Value; Bold = $true; Align = 'right'; Max = 40 }, @{ Text = $r.Basis; Color = $oc.Muted; Max = 200 }, (Get-DocxToneCell $stateTone[[string]$r.State] ([string]$r.State)))
             }
@@ -14875,22 +14875,22 @@ function Add-PptxDatesSlide {
     else { $first = $shown[0] }
     $i = 0
     foreach ($r in @($shown | Select-Object -First 5)) {
-        $y = 1.4 + $i * 1.07
+        $y = 1.4 + $i * 1.03
         $when = [string]$r.When
         $rel = if ($r.State -eq 'Passed') { "Passed $when" } else { $when.Substring(0, 1).ToUpperInvariant() + $when.Substring(1) }
         $mine = if ($r.InYourTenant) { "In your tenant: $($r.InYourTenant)" } else { [string]$r.Hits }
-        $shapes += Get-PptxShape -X 0.55 -Y $y -W 12.23 -H 0.97 -Name 'Date card' -Fill $oc.Band -Line $oc.Line
-        $shapes += Get-PptxShape -X 0.75 -Y ($y + 0.08) -W 2.4 -H 0.82 -Name 'Date' -Paras ((Get-PptxText $r.Date.ToString('d MMM yyyy', $inv) -Size 16 -Bold -Color $(if ($r.State -eq 'Passed') { $oc.Muted } else { $oc.Ink }) -After 2) + (Get-PptxText $rel -Size 11 -Color $oc.Muted)) -Anchor 'ctr' -TextBox -Inset 0
-        $shapes += Get-PptxShape -X 3.3 -Y ($y + 0.08) -W 6.9 -H 0.82 -Name 'What happens' -Paras ((Get-PptxText $r.Event -Size 13 -Bold -Color $oc.Ink -Max 130 -After 2) + (Get-PptxText $mine -Size 11 -Color $oc.Muted -Max 140)) -Anchor 'ctr' -TextBox -Inset 0
+        $shapes += Get-PptxShape -X 0.55 -Y $y -W 12.23 -H 0.93 -Name 'Date card' -Fill $oc.Band -Line $oc.Line
+        $shapes += Get-PptxShape -X 0.75 -Y ($y + 0.07) -W 2.4 -H 0.79 -Name 'Date' -Paras ((Get-PptxText $r.Date.ToString('d MMM yyyy', $inv) -Size 16 -Bold -Color $(if ($r.State -eq 'Passed') { $oc.Muted } else { $oc.Ink }) -After 2) + (Get-PptxText $rel -Size 11 -Color $oc.Muted)) -Anchor 'ctr' -TextBox -Inset 0
+        $shapes += Get-PptxShape -X 3.3 -Y ($y + 0.07) -W 6.9 -H 0.79 -Name 'What happens' -Paras ((Get-PptxText $r.Event -Size 13 -Bold -Color $oc.Ink -Max 130 -After 2) + (Get-PptxText $mine -Size 11 -Color $oc.Muted -Max 140)) -Anchor 'ctr' -TextBox -Inset 0
         $src = ''
         if ([string]$r.Source -match '^https://learn\.microsoft\.com/') { $src = (Get-PptxPara -Runs (Get-PptxRun 'Microsoft Learn' -Size 12 -Link ([string]$r.Source)) -Size 12 -After 2) + (Get-PptxText "Checked $($r.Verified)" -Size 11 -Color $oc.Muted) }
         elseif ($r.Kind -eq 'Accepted risk') { $src = Get-PptxText 'Your exceptions file' -Size 11 -Color $oc.Muted }
-        if ($src) { $shapes += Get-PptxShape -X 10.4 -Y ($y + 0.08) -W 2.25 -H 0.82 -Name 'Source' -Paras $src -Anchor 'ctr' -TextBox -Inset 0 }
+        if ($src) { $shapes += Get-PptxShape -X 10.4 -Y ($y + 0.07) -W 2.25 -H 0.79 -Name 'Source' -Paras $src -Anchor 'ctr' -TextBox -Inset 0 }
         $i++
     }
     $foot = 'Microsoft dates come from Microsoft Learn and can move: confirm a date on the linked page before you plan around it.'
     if ($shown.Count -gt 5) { $foot = "$(Get-PluralText ($shown.Count - 5) 'more date') in important-dates.csv. $foot" }
-    $shapes += Get-PptxShape -X 0.55 -Y 6.62 -W 12.23 -H 0.3 -Name 'Dates note' -Paras (Get-PptxText $foot -Size 11 -Color $oc.Muted -Max 190) -Anchor 'ctr' -TextBox -Inset 0
+    $shapes += Get-PptxShape -X 0.55 -Y 6.56 -W 12.23 -H 0.3 -Name 'Dates note' -Paras (Get-PptxText $foot -Size 11 -Color $oc.Muted -Max 190) -Anchor 'ctr' -TextBox -Inset 0
     $nextLine = if ($first) { "The nearest one is $($first.Date.ToString('d MMMM yyyy', $inv)): $($first.Event)$(if ($first.InYourTenant) { " In your tenant: $($first.InYourTenant)" })" } else { 'Nothing dated is coming up for the environments we read.' }
     Add-PptxSlide -Title 'Dates that matter' -Shapes $shapes -Notes @(
         'These are dated changes from Microsoft that hit the kinds of environments we found, plus anything that took effect in the last 30 days.',
