@@ -8434,6 +8434,10 @@ $KpiInfo = @{
     'Highest capacity use: total' = @{ Group = 'Capacity and usage'; Label = 'Capacity available in that type'; Support = $true }
     'Highest capacity use: unit' = @{ Group = 'Capacity and usage'; Label = 'Unit of that capacity'; Support = $true }
     'Highest capacity use: over entitlement' = @{ Group = 'Capacity and usage'; Label = 'Capacity above the entitlement in that type'; Support = $true }
+    'Capacity over entitlement (types)' = @{ Group = 'Capacity and usage'; Label = 'Capacity types over their entitlement'; Basis = 'capacity types the tenant capacity call returned'; Page = 'spend'
+        Definition = 'How many capacity types (Database, File, Log and the add-on types) use more than the tenant is entitled to. The Spend and capacity page lists each type with what is used and what is available.' }
+    'Credits consumed (window)' = @{ Group = 'Capacity and usage'; Label = 'Copilot Credits consumed'; Basis = 'in the window of the Copilot Credit usage report'; Page = 'spend'
+        Definition = 'The Copilot Credits the tenant used in the window the usage report covers (the dates are on the Spend and capacity page). It counts credits, never a price.' }
     'Apps in managed environments' = @{ Group = 'Capacity and usage'; Label = 'Apps in managed environments'; Basis = 'of {Apps} apps in every environment'
         Definition = 'Apps in environments that have Managed Environments turned on. Advisor reports app usage only for these.' }
     'Unused apps (Advisor, 60d)' = @{ Group = 'Capacity and usage'; Label = 'Unused-app rows from Advisor (60 days)'; Basis = 'Advisor rows, not apps: an app listed twice counts twice'; Page = 'usage'
