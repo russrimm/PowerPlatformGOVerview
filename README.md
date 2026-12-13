@@ -45,7 +45,7 @@ RESULT  INCOMPLETE - 6 Critical or High checks could not be verified.
         Maturity: Developing (66%). Overall risk: Critical (8 urgent fixes and 11 high-risk fixes).
   ...
 FILES   .\contoso-review    (finished in 16 s)
-  report.html - open this first (Summary > Start here)
+  report.html - open this first (it opens on the Summary)
 ```
 
 ![The Summary page of the report for a sample tenant: the verdict in one sentence, the maturity band, the fixes that cannot wait and who does them](docs/sample-report/report-summary.png)
@@ -156,7 +156,7 @@ RESULT  INCOMPLETE - 6 Critical or High checks could not be verified.
     ... and 16 more Critical or High gaps in the report.
 ...
 FILES   .\PPCS-Review-20261212-213919    (finished in 16 s)
-  report.html - open this first (Summary > Start here)
+  report.html - open this first (it opens on the Summary)
   executive-overview.html - one page for leaders (overall risk: Critical)
   report.docx, report.pptx - the Word report and the PowerPoint deck, to edit and present
 ...
@@ -695,7 +695,7 @@ The About dialog (and the card at the bottom of the page) also suggests a next s
 
 The first page of `report.html` answers three questions in order: how are we doing, what do I do first and who does it. It is built from the same results as every other page, and each part links to the page that holds the evidence. From the top:
 
-- **The verdict.** One sentence, for example `Critical risk: 8 urgent fixes cannot wait, 3 of them are quick wins.` It names the overall risk level (Critical, High, Moderate or Low, set by the worst open gap) and counts the fixes that come first. When fewer than 10 checks returned a result, or the run is NOT RELIABLE or FAILED, it says `Not rated:` and why, because a risk level over nothing would mislead. Beside it is the **maturity** scale (At risk, Developing, Established, Leading) with the score, the change since the last run (for example `+4 points since 2026-11-08`, from the drift history or from `-BaselinePath`; when there is nothing to compare, the page says why, for example `-SkipDrift`) and how many accepted risks were left out of the score. Overall risk and maturity are two different instruments: the risk level is set by the worst open gap, and maturity is the share of tested controls that are fully met.
+- **The verdict.** One sentence, for example `Critical risk: 8 urgent fixes cannot wait, 3 of them are quick wins.` It names the overall risk level (Critical, High, Moderate or Low, set by the worst open gap) and counts the fixes that come first. When fewer than 10 checks returned a result, or the run is NOT RELIABLE or FAILED, it says `Not rated:` and why, because a risk level over nothing would mislead. Beside it is the **maturity** scale (At risk, Developing, Established, Leading) with the score, the change since the last run (for example `+4 points since 2026-11-14`, from the drift history or from `-BaselinePath`; when there is nothing to compare, the page says why, for example `-SkipDrift`) and how many accepted risks were left out of the score. Overall risk and maturity are two different instruments: the risk level is set by the worst open gap, and maturity is the share of tested controls that are fully met.
 - **The run outcome note.** When the run is not OK, a note under the verdict says how far to trust it: **Incomplete** (too few checks returned a result, 25% or more could not be verified, Critical or High checks could not be verified, or a scan limit cut a step short; the verdict stays and is a lower bound), **Not reliable** (the inventory was empty or refused; the maturity is for reference only) or **Failed** (most calls failed; no score is shown). They are the words of the console RESULT block, and the note replaces the old Provisional wording. A scan limit that cut a step short is also named right after the verdict.
 - **Three columns.** *How are we doing*: the urgent fixes (Critical-severity gaps, failing and partly met), the high-risk fixes, the controls in place out of the tested controls and the findings the review could not check. *What do I do*: the five fixes that come first, each with its recommended action, suggested owner and effort. *Who does it*: the urgent and high-risk fixes by the role best placed to make them, and how much work they are (quick wins, policy or process changes, projects).
 - **Start with your question.** One door for each reader (CIO and leadership, Security, Platform admin and CoE, Compliance and audit, Cost and licensing and, under More, Service desk and Architect), with the question that reader brings and up to five links to the pages that answer it. A door links only to pages this run has. The same doors are in the [reading guide by role](docs/reading-guide.md).
