@@ -1,6 +1,6 @@
 # Glossary
 
-Part of [PowerPlatformGOVerview](../README.md). One entry for each word that the report, the console and the CSV files use. **Terms in the report** is the list in **Appendix > Terms and numbers** of `report.html` and `report.docx`, word for word. **More terms** adds the words that only this documentation explains: the results and scores, what the run reports, the Summary and the pages that follow it, and a few Power Platform terms. The same Appendix section also lists every number the report shows (what it counts, what it is out of and how its state word is decided). Most longer explanations are in [Reading the report](../README.md#reading-the-report).
+Part of [PowerPlatformGOVerview](../README.md). One entry for each word that the report, the console and the CSV files use. **Terms in the report** is the list in **Appendix > Terms and numbers** of `report.html` and `report.docx`, word for word. **More terms** adds the words that only this documentation explains: the results and scores, what the run reports, the Summary and the pages that follow it, reading, printing and sharing the report, and a few Power Platform terms. The same Appendix section also lists every number the report shows (what it counts, what it is out of and how its state word is decided). Most longer explanations are in [Reading the report](../README.md#reading-the-report).
 
 ## Terms in the report
 
@@ -108,6 +108,14 @@ The terms below are copied from `$GlossaryPair` in `Invoke-PPCSReview.ps1` by `t
 - **Names not read**: accounts that hold an Entra admin role only as PIM eligible. The eligibility read returns account IDs without names, so the People and access page shows them as one row for each role and does not count them as people; `privileged-access.csv` lists every account ID.
 - **A number with a plus sign (for example `12+`)**: a floor, at least that many, written when a source was only partly read or the service cuts a count. A source that was not read at all is Not read, never 0.
 - **Entra Agent ID**: a Microsoft Entra Agent ID is an identity of its own that an agent reports and that Conditional Access and access reviews can see. A preview field: an agent that does not report it may still have one. The count is the key number Agents with their own Microsoft Entra identity (see **Appendix > Terms and numbers**). In the agent register and in `agent-risk-register.csv`, a field the inventory does not return says Not reported; none of those fields changes the risk score.
+
+### Reading, printing and sharing the report
+
+- **Verdict band**: the strip at the top of the Summary, the executive overview and the drift report: the verdict sentence on the left and the maturity scale, with its change since the last run, on the right. In the drift report the sentence says what changed since the previous run: Mixed, Getting worse, Improving, Changed or No drift.
+- **Biggest gap**: on the Scorecard, the first open finding of an area in the order of Fix these first (severity, then Fail before Warning), linked to the finding, with how many more open gaps the area has. An area with no open gap says why: its checks could not be verified, its gaps are accepted risks, or it is not scored.
+- **Print this page, Print everything**: the two print buttons in the header of `report.html` (they need JavaScript). **Print this page** prints the page you are on with every row of its tables. **Print everything** prints every page, each topic on its own sheet, with the rows each page shows on screen. The browser's own Print command (Ctrl+P) prints everything, with or without JavaScript.
+- **Copy link, Copy as ticket**: two buttons on every finding (and **Copy as ticket** on each fix under What do I do on the Summary). Copy link copies the address of the finding. Copy as ticket copies plain text built in your browser from the card (ID and title, severity and status, area, why it matters, the action, the suggested owner and effort, and a link). Nothing is sent anywhere.
+- **Short tenant ID**: the first eight characters of the tenant ID, shown in the header and on printed pages. The full ID is in the tooltip and on the printed cover.
 
 ### Power Platform and Microsoft 365 terms
 

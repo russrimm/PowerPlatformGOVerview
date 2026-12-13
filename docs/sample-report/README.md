@@ -9,7 +9,7 @@ GitHub shows HTML files as source, not rendered. **Download the folder** (or clo
 | File | What it is |
 |---|---|
 | `report.html` | The report. Open this first. |
-| `executive-overview.html` | One page for leaders. |
+| `executive-overview.html` | A short document for leaders (about one or two printed pages). |
 | `drift-report.html` | What changed across the three runs. |
 | `report.docx`, `report.pptx` | The Word report and the PowerPoint deck. |
 | `findings.csv`, `findings.json`, `run-summary.json`, `api-log.csv` | The data behind the report. |
