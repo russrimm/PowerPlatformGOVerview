@@ -845,6 +845,103 @@ $dbPptx = Get-OfficeRowText $pptxQ 'Dataverse database'
 Assert-That ($dbDocx[2] -eq '1,232.4' -and $dbPptx[1] -eq '1,232.4 GB' -and [math]::Round([double]$dbHtml[2], 1) -eq 1232.4 -and [math]::Round([double]$dbCsv.UsedGB, 1) -eq 1232.4) "1,262,000 MB should be 1,232.4 GB in every file (found $($dbHtml[2]), $($dbCsv.UsedGB), $($dbDocx[2]), $($dbPptx[1]))."
 Assert-That ($dbDocx[5] -eq '132.4' -and $dbPptx[4] -eq '132.4 GB') "135,600 MB over should be 132.4 GB in Word and the deck (found $($dbDocx[5]), $($dbPptx[4]))."
 
+# ---- 11: a table that is cut says so, in the page, in Word and in the deck
+function Get-XmlText {
+    param([string]$Xml)
+    return [System.Net.WebUtility]::HtmlDecode(([regex]::Replace(([regex]::Replace($Xml, '</(?:w:p|a:p)>', "`n")), '<[^>]*>', '')))
+}
+function Get-HtmlPlainText {
+    param([string]$Html)
+    return [System.Net.WebUtility]::HtmlDecode(([regex]::Replace(([regex]::Replace($Html, '<[^>]*>', ' ')), '\s+', ' ')))
+}
+# 110 environments, 9 capacity types (4 over their entitlement), 12 environments in the usage report, and 130 license SKUs, billing policies and spending policies.
+$wide = {
+    $envs = @{}
+    for ($i = 1; $i -le 110; $i++) {
+        $e = New-TestEnv $i "Wide environment $i" $(if ($i -le 20) { 'Production' } elseif ($i -le 90) { 'Sandbox' } else { 'Developer' })
+        $envs[$e.Id] = $e
+    }
+    $script:EnvMap = $envs
+    $one = {
+        param($id, $alloc, $used, $pool)
+        @{ entitlementId = $id; environmentId = 'x'; cleanupOpportunitySize = 1073741824; recommendationCount = 1
+            entitlement = @{ unit = 'Count'; capacity = @{ allocated = @{ value = $alloc }; consumed = @{ value = $used; consumptionType = 'MonthToDate' }; availableQuantity = 0; status = 'WithinCapacity'; enforcementRules = @(@{ ruleType = 'PayGo'; enabled = $false }, @{ ruleType = 'TenantPool'; enabled = $pool }) } } }
+    }
+    Set-Route 'environments/[^/]+/entitlements' @(@{ Body = @(@(& $one 'MCSMessages' 0 10 $true) + @(1..44 | ForEach-Object { & $one ('Type{0:D2}' -f $_) 100 5 $false })) })
+    $sources = @(1..35 | ForEach-Object { @{ capacitySubType = ('DatabaseAddOn{0:D2}' -f $_); capacityType = 'Database'; totalCapacity = 1024; maxNextLifecycleDate = '2027-06-30T00:00:00Z' } })
+    Set-CapacityRoute @(
+        @{ capacityType = 'Database'; capacityUnits = 'MB'; totalCapacity = 102400; consumption = @{ actual = 112640 }; status = 'NotAvailable'; capacityEntitlements = $sources }
+        (New-CapacityType File 4096 1024), (New-CapacityType Log 2048 512), (New-CapacityType TrialDatabase 0 10), (New-CapacityType M365EnvironmentCount 10 4 Available Unit)
+        (New-CapacityType FinOpsDatabase 1024 2048 NotAvailable), (New-CapacityType FinOpsFile 1024 2048 NotAvailable), (New-CapacityType ApiCallCount 1000 2000 NotAvailable Unit), (New-CapacityType CustomType 10 1 Available Unit))
+    $creditRows = @(foreach ($i in 1..12) { foreach ($f in 1..8) { @{ EnvironmentID = ('e0000000-0000-4000-8000-{0:D12}' -f $i); EnvironmentName = "Wide environment $i"; EnvironmentType = 'Sandbox'; ResourceID = "r$i-$f"; ResourceName = "Bot $i"; ResourceType = 'Agent'; Product = 'Copilot Studio'; Feature = "Feature $f"; Channel = 'Teams'; LLMModel = 'GPT-4.1'; BilledCredits = (100 * $i + $f); NonBilledCredits = $f } } })
+    Set-Route '/files/' @(@{ Bytes = (ConvertTo-GzipBytes ($creditRows | ConvertTo-Json -Depth 5 -Compress) -Bom) })
+    Set-Route 'v1.0/subscribedSkus' @(@{ Body = @{ value = @(1..130 | ForEach-Object { @{ skuId = ('f2222222-0000-4000-8000-{0:D12}' -f $_); skuPartNumber = "SKU_$_"; capabilityStatus = 'Enabled'; appliesTo = 'User'; prepaidUnits = @{ enabled = 100; suspended = 0; warning = 0 }; consumedUnits = 50; servicePlans = @() } }) } })
+    Set-Route 'licensing/billingPolicies\?' @(@{ Body = @{ value = @(1..130 | ForEach-Object { @{ id = ('b2222222-2222-4222-8222-{0:D12}' -f $_); name = "Billing policy $_"; status = $(if ($_ % 2) { 'Enabled' } else { 'Disabled' }); location = 'unitedstates'; lastModifiedOn = '2026-11-20T10:00:00Z'; billingInstrument = @{ subscriptionId = 'a2222222-2222-4222-8222-000000000009'; resourceGroup = 'rg-wide' } } }) } })
+    Set-Route 'billingPolicies/[^/]+/environments' @(@{ Body = @{ value = @(@{ billingPolicyId = 'x'; environmentId = 'e0000000-0000-4000-8000-000000000001' }, @{ billingPolicyId = 'x'; environmentId = 'e0000000-0000-4000-8000-000000000002' }) } })
+    Set-Route 'beta/copilot/costManagement/spendingPolicies$' @(@{ Body = @{ value = @(1..130 | ForEach-Object { @{ id = "sp$_"; displayName = "Spending policy $_"; status = 'disabled'; '@odata.type' = '#microsoft.graph.allUsersSpendingPolicy'; billingMethods = 'payAsYouGo'; periodLimit = @{ '@odata.type' = '#microsoft.graph.copilotUnlimitedQuantity' }; perUserLimit = @{ '@odata.type' = '#microsoft.graph.copilotUnlimitedQuantity' }; lastModifiedDateTime = '2026-01-02T08:00:00Z' } }) } })
+}
+Initialize-ReportState -Setup $wide
+Assert-That ($script:StepErrors.Count -eq 0) "No collection step should fail on the wide tenant (found: $($script:StepErrors -join ' | '))."
+$mw = Get-SpendModel
+$nU = @($mw.Entitlement.Unbounded).Count
+$nL = @($mw.Billing.Link).Count
+Assert-That ($nU -eq 90 -and $mw.Entitlement.CleanupEnvironments -eq 110 -and @($mw.Entitlement.Credit).Count -eq 110 -and @($mw.Entitlement.Other).Count -eq 44 -and @($mw.Capacity.Row).Count -eq 9 -and @($mw.Capacity.Source).Count -eq 35 -and @($mw.Licenses.Row).Count -eq 130 -and @($mw.Billing.Row).Count -eq 130 -and $nL -gt 100 -and @($mw.Policies.Row).Count -eq 130 -and @($mw.Credits.Dimension['Environment']).Count -eq 12 -and @($mw.Credits.Dimension['Feature']).Count -eq 8) "The wide tenant should have the sizes the checks below rely on (found $nU unbounded, $($mw.Entitlement.CleanupEnvironments) reclaimable, $(@($mw.Entitlement.Credit).Count) credit rows, $(@($mw.Entitlement.Other).Count) other types, $(@($mw.Capacity.Row).Count) capacity types, $(@($mw.Capacity.Source).Count) sources, $(@($mw.Licenses.Row).Count) SKUs, $(@($mw.Billing.Row).Count) billing policies, $nL links, $(@($mw.Policies.Row).Count) spending policies)."
+$dirW = Join-Path $root 'wide'
+New-Item -ItemType Directory -Force -Path $dirW | Out-Null
+$htmlW = Get-HtmlPlainText ([System.IO.File]::ReadAllText((Write-Report -Dir $dirW -Started (Get-Date))))
+$docxW = Get-XmlText (Get-OfficeXml (Join-Path $dirW 'report.docx'))
+$pptxW = Get-XmlText (Get-OfficeXml (Join-Path $dirW 'report.pptx'))
+$entFile = 'environment-entitlements.csv'
+$cutHtml = @(
+    @{ What = 'the environments that draw on the tenant pool'; Text = "Showing 25 of $nU environments. The rows behind them are in $entFile." }
+    @{ What = 'the reclaimable storage'; Text = "Showing 10 of 110 environments. The rows behind them are in $entFile." }
+    @{ What = 'the credit entitlements'; Text = "Showing 100 of 110 rows. Every row is in $entFile." }
+    @{ What = 'the spending policies'; Text = 'Showing 100 of 130 policies.' }
+    @{ What = 'the billing policies'; Text = 'Showing 100 of 130 policies. The rows behind them are in billing-policies.csv.' }
+    @{ What = 'the linked environments'; Text = "Showing 100 of $nL rows. Every row is in billing-policies.csv." }
+    @{ What = 'the license SKUs'; Text = 'Showing 100 of 130 rows. Every row is in licenses.csv.' }
+    @{ What = 'the credits by environment'; Text = 'Showing the top 10 of 12. The rest are in credit-consumption.csv.' }
+)
+foreach ($c in $cutHtml) { Assert-That ($htmlW.Contains($c.Text)) "report.html: the table of $($c.What) is cut and should say '$($c.Text)'." }
+$cutDocx = @(
+    @{ What = 'the environments that draw on the tenant pool'; Text = "Showing 25 of $nU environments. The rows behind them are in $entFile." }
+    @{ What = 'the reclaimable storage'; Text = "Showing 10 of 110 environments. The rows behind them are in $entFile." }
+    @{ What = 'the credit entitlements'; Text = "Showing 40 of 110 rows. Every row is in $entFile." }
+    @{ What = 'where each capacity total comes from'; Text = 'Showing 30 of 35 rows. Every row is in capacity.csv.' }
+    @{ What = 'the other entitlement types'; Text = "Showing 40 of 44 entitlement types. The rows behind them are in $entFile." }
+    @{ What = 'the spending policies'; Text = 'Showing 40 of 130 policies.' }
+    @{ What = 'the billing policies'; Text = 'Showing 40 of 130 policies. The rows behind them are in billing-policies.csv.' }
+    @{ What = 'the linked environments'; Text = "Showing 40 of $nL rows. Every row is in billing-policies.csv." }
+    @{ What = 'the license SKUs'; Text = 'Showing 40 of 130 rows. Every row is in licenses.csv.' }
+    @{ What = 'the credits by environment'; Text = 'Showing the top 10 of 12. The rest are in credit-consumption.csv.' }
+)
+foreach ($c in $cutDocx) { Assert-That ($docxW.Contains($c.Text)) "report.docx: the table of $($c.What) is cut and should say '$($c.Text)'." }
+Assert-That ($pptxW.Contains('Showing 6 of 9 capacity types; all are in capacity.csv.')) 'report.pptx: the capacity table shows 6 of 9 types and should say so, whatever the length of the note above it.'
+Assert-That ($pptxW -match 'Credits by environment \(top 5 of 12\)' -and $pptxW -match 'Credits by feature \(top 5 of 8\)' -and ([regex]::Matches($pptxW, 'every row is in credit-consumption\.csv', 'IgnoreCase')).Count -ge 2) 'report.pptx: each credit table that is cut should say how many of how many it shows and name the file with the rest.'
+# a type that needs action is never left out silently
+$ledgerW = @(Get-LedgerRowText ([System.IO.File]::ReadAllText((Join-Path $dirW 'report.html'))) 'Highest Dataverse storage use (database)')
+Assert-That ($ledgerW.Count -eq 1 -and $ledgerW[0].Basis -match 'Needs action: Finance and operations database \(1\.00 GB over\); Finance and operations file \(1\.00 GB over\) and 1 more\.') "The headline names two other types that need action and says how many more (found '$($ledgerW[0].Basis)')."
+Assert-That ($htmlW.Contains('1 more capacity type is above its entitlement') -and $docxW.Contains('1 more capacity type is above its entitlement')) 'A third callout about a type over its entitlement is cut at three: the page and Word say how many more there are.'
+# every cut in the Spend functions is on the list above
+$tokens = $null; $parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$tokens, [ref]$parseErrors)
+$cuts = New-Object System.Collections.Generic.List[string]
+foreach ($f in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -match '^(Get-HtmlSpend|Get-DocxSpend|Add-PptxSpend|Get-SpendCallout|Get-SpendLedger|Get-SpendCapacityHeadline)' }, $true))) {
+    foreach ($cmd in @($f.Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Select-Object' }, $true))) {
+        for ($i = 0; $i -lt $cmd.CommandElements.Count - 1; $i++) {
+            $el = $cmd.CommandElements[$i]
+            if ($el -is [System.Management.Automation.Language.CommandParameterAst] -and $el.ParameterName -eq 'First' -and $cmd.CommandElements[$i + 1].Extent.Text -ne '1') { $cuts.Add("$($f.Name):$($cmd.CommandElements[$i + 1].Extent.Text)") }
+        }
+    }
+}
+$expectedCuts = @(
+    'Add-PptxSpendSlide:5', 'Add-PptxSpendSlide:6', 'Add-PptxSpendSlide:6', 'Get-DocxSpendBilling:40', 'Get-DocxSpendBilling:40', 'Get-DocxSpendCapacity:10', 'Get-DocxSpendCapacity:30',
+    'Get-DocxSpendCredit:$limit', 'Get-DocxSpendCredit:40', 'Get-DocxSpendEnvironment:25', 'Get-DocxSpendEnvironment:40', 'Get-DocxSpendEnvironment:40', 'Get-DocxSpendLicense:40',
+    'Get-HtmlSpendBilling:100', 'Get-HtmlSpendBilling:100', 'Get-HtmlSpendCapacity:10', 'Get-HtmlSpendCredit:100', 'Get-HtmlSpendCreditTable:10', 'Get-HtmlSpendEnvironment:100',
+    'Get-HtmlSpendEnvironment:25', 'Get-HtmlSpendLicense:100', 'Get-SpendCallout:3', 'Get-SpendCallout:3', 'Get-SpendCapacityHeadline:2'
+) | Sort-Object
+Assert-That ((@($cuts | Sort-Object) -join ' ') -ceq ($expectedCuts -join ' ')) "Every Select-Object -First in the Spend functions is a cut that says so; a new one needs a note and a line in this list (found: $((@($cuts | Sort-Object)) -join ', '))."
+
 # ---- 13: a large tenant: thousands of environments with entitlement rows, and a credit usage report of tens of thousands of rows
 $envCount = if ($Full) { 5000 } else { 2000 }
 $reportRows = if ($Full) { 200000 } else { 40000 }
