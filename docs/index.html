@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="A screenshot walkthrough of everything a GOVerview run produces: the console, the output folder, every report page, the Word and PowerPoint versions, the data files and the exit codes. All data is made up.">
+<title>GOVerview: a screenshot walkthrough of the whole output</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the walkthrough</a>
+<header class="masthead">
+<div class="wrap">
+<p class="eyebrow">PowerPlatformGOVerview</p>
+<h1>GOVerview: a screenshot walkthrough of the whole output</h1>
+<p class="lead"><code>Invoke-PPCSReview.ps1</code> is one read-only PowerShell 7 script that reviews a Power Platform and Copilot Studio tenant and writes a report that shows what to fix first, why, and who should do it. This page shows everything a run produces. All data in the pictures is made up.</p>
+<p class="links"><a class="btn" href="sample-report/report.html">Open the interactive sample report</a> <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md" rel="noopener noreferrer">README</a> <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/after-the-run.md" rel="noopener noreferrer">After the run</a> <a href="https://github.com/russrimm/PowerPlatformGOVerview" rel="noopener noreferrer">Repository</a></p>
+</div>
+</header>
+<div class="layout wrap">
+<nav id="toc" aria-label="On this page">
+<h2 class="toc-title">On this page</h2>
+<ol>
+<li><a href="#how">How to read this page</a>
+</li>
+<li><a href="#run">1. The run</a>
+</li>
+<li><a href="#folder">2. The output folder</a>
+</li>
+<li><a href="#report">3. The report, page by page</a>
+<ol>
+<li class="l2"><a href="#brief">Brief</a></li>
+<li class="l3"><a href="#summary">Summary</a></li>
+<li class="l3"><a href="#since-last-run">Since last run</a></li>
+<li class="l2"><a href="#plan">Plan</a></li>
+<li class="l3"><a href="#start-here">Start here</a></li>
+<li class="l3"><a href="#roadmap">Roadmap</a></li>
+<li class="l3"><a href="#accepted-risks">Accepted risks</a></li>
+<li class="l2"><a href="#explore">Explore</a></li>
+<li class="l3"><a href="#scorecard">Scorecard</a></li>
+<li class="l3"><a href="#estate">Estate</a></li>
+<li class="l3"><a href="#environments">Environments</a></li>
+<li class="l3"><a href="#agents">Agents</a></li>
+<li class="l3"><a href="#data-policies">Data policies</a></li>
+<li class="l3"><a href="#people">People and access</a></li>
+<li class="l3"><a href="#spend">Spend and capacity</a></li>
+<li class="l3"><a href="#usage">Usage</a></li>
+<li class="l2"><a href="#evidence">Evidence</a></li>
+<li class="l3"><a href="#all-findings">All findings</a></li>
+<li class="l3"><a href="#manual-checks">Manual checks</a></li>
+<li class="l2"><a href="#method">Method</a></li>
+<li class="l3"><a href="#appendix">Appendix</a></li>
+</ol></li>
+<li><a href="#use">4. Using the report</a>
+<ol>
+<li class="l2"><a href="#search">Search and filters</a></li>
+<li class="l2"><a href="#finding">A finding in detail</a></li>
+<li class="l2"><a href="#deep-links">Deep links</a></li>
+<li class="l2"><a href="#policy-views">Data policies: four views</a></li>
+<li class="l2"><a href="#dark">Dark theme</a></li>
+<li class="l2"><a href="#narrow">Narrow screens</a></li>
+<li class="l2"><a href="#print">Print</a></li>
+<li class="l2"><a href="#no-js">Without JavaScript</a></li>
+</ol></li>
+<li><a href="#leaders">5. For leaders: the executive overview and the drift report</a>
+</li>
+<li><a href="#office">6. The Word report and the PowerPoint deck</a>
+<ol>
+<li class="l2"><a href="#word">Word report</a></li>
+<li class="l2"><a href="#powerpoint">PowerPoint deck</a></li>
+</ol></li>
+<li><a href="#data">7. The data files</a>
+<ol>
+<li class="l2"><a href="#csv-findings">findings.csv and findings.json</a></li>
+<li class="l2"><a href="#csv-evidence">evidence folder</a></li>
+<li class="l2"><a href="#csv-handoff">Hand-off files</a></li>
+<li class="l2"><a href="#csv-api">Run data</a></li>
+</ol></li>
+<li><a href="#redact">8. Share safely: before and after -Redact</a>
+</li>
+<li><a href="#gate">9. Pipelines: the exit codes, and Getting more coverage</a>
+<ol>
+<li class="l2"><a href="#coverage">Getting more coverage</a></li>
+</ol></li>
+<li><a href="#next">10. What to do next</a>
+</li>
+</ol>
+</nav>
+<main id="main" tabindex="-1">
+<section aria-labelledby="how">
+<h2 id="how">How to read this page</h2>
+<p>This page shows what a GOVerview run produces, in the order you meet it: the console, the output folder, every page of the report, the ways you use the report, the leadership documents, the Word and PowerPoint versions, the data files, a shared copy with names removed, and the exit codes for a pipeline. Each picture has a short note on what you are looking at and what to look at first. Select a picture to enlarge it.</p>
+<ul class="plain">
+<li><strong>All of it is made up.</strong> The report, documents and files come from the sample report for an invented company, Contoso Energy (15 environments, 50 agents, 205 apps and 387 flows). Every name, ID and number is invented, and the people use the reserved <code>.example</code> domains. The sample is written by <code>tools\New-SampleReport.ps1</code>, so every page and file comes from the same code that writes a real report.</li>
+<li><strong>The console pictures come from a different made-up source.</strong> They are the real output of the real script against a mocked network with six made-up environments, so their counts differ from the Contoso Energy report. The short Microsoft sign-in step (an address and a one-time code) is left out of them.</li>
+<li><strong>Want to click through it yourself?</strong> Open the <a href="sample-report/report.html">interactive sample report</a>, the <a href="sample-report/executive-overview.html">executive overview</a> or the <a href="sample-report/drift-report.html">drift report</a>. They are the real, self-contained HTML files of the sample and work offline.</li>
+<li><strong>Short on time?</strong> Read <a href="#run">The run</a>, then <a href="#summary">Summary</a>, <a href="#start-here">Start here</a> and <a href="#leaders">For leaders</a>.</li>
+</ul>
+<p>Back to the <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md" rel="noopener noreferrer">README</a> for how to install and run it, or to <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/after-the-run.md" rel="noopener noreferrer">After the run</a> for what to do with the results.</p>
+</section>
+<section aria-labelledby="run">
+<h2 id="run">1. The run</h2>
+<p>You start the script in PowerShell 7 with one command. It shows a short Microsoft sign-in step: an address and a one-time code that expires after a few minutes. Open the address in a browser, enter the code and sign in as an administrator of the tenant you want to review. The script reads with your permissions and stores no password or token. The pictures below start after that step, and they show the console from start to finish: the banner, the checks, the result and the files.</p>
+<figure>
+<a class="shot" href="assets/screens/console-1-start.png" data-lightbox><img src="assets/screens/console-1-start.png" width="900" height="387" alt="A PowerShell 7 console at the start of a run. It shows the banner that says the review is read-only, a Sign in section that ends with Signed in as an administrator account of a made-up Contoso tenant and the tenant ID, then Read the tenant with the number of environments, agents, apps, flows and Power Pages sites found and a plan of 31 steps." loading="eager" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The banner says the review is read-only and not an official Microsoft product. The sign-in address and code are left out of the picture. Then come the signed-in account and tenant, and the count of what the script found to review.</p>
+<p class="look"><strong>Look at first.</strong> The <code>Signed in as</code> and <code>Tenant</code> lines. They show at once whether you signed in to the right tenant, before any check runs.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="assets/screens/console-2-steps.png" data-lightbox><img src="assets/screens/console-2-steps.png" width="900" height="1220" alt="The console while the checks run: one line for each of the 31 steps with its number, name, how many findings it added, how many of them are Not verified and how long it took. Lines with Not verified findings are yellow, and a grey line under them says how many calls failed and why, for example permission denied (403). The last line totals 119 findings." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> One line per step, in the form <code>[n/31] step name ... findings, not verified, time</code>. A step that makes calls for each environment also prints a progress line every 15 seconds, so nothing looks stuck.</p>
+<p class="look"><strong>Look at first.</strong> The yellow lines and the grey line under each. They say what the signed-in account could not read (here, <code>Permission denied (403)</code>), which becomes <strong>Not verified</strong> in the report, never a pass. The totals line at the end counts fail, warning, pass, info and Not verified.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="assets/screens/console-3-result.png" data-lightbox><img src="assets/screens/console-3-result.png" width="900" height="747" alt="The end of the run: the reports being written, then a RESULT block that says INCOMPLETE because six Critical or High checks could not be verified, with the maturity and the overall risk, the three most urgent gaps, and the Not verified findings grouped into four causes with one thing to do for each." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The <code>RESULT</code> block says how far to trust the run, then the maturity and the overall risk, the three most urgent gaps and the Not verified findings grouped by cause, each with one action.</p>
+<p class="look"><strong>Look at first.</strong> The first word after <code>RESULT</code>: <code>OK</code>, <code>INCOMPLETE</code>, <code>FAILED</code> or <code>NOT RELIABLE</code>. It tells you whether to read the report as a full picture or as a lower bound.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="assets/screens/console-4-files-and-gate.png" data-lightbox><img src="assets/screens/console-4-files-and-gate.png" width="900" height="567" alt="The last lines of a run started with the FailOn High parameter: the FILES block that lists report.html first, then a red Gate line that says FAILED with 20 open gaps at High or higher and Exit code 2, the first five gaps, and the command that prints the exit code, which shows 2." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The <code>FILES</code> block names the output folder once and lists every file, <code>report.html</code> first. This run used <code>-FailOn High</code>, so a <code>Gate</code> line follows, and the exit code is 2 (see <a href="#gate">the exit codes</a>).</p>
+<p class="look"><strong>Look at first.</strong> The <code>report.html</code> line (open it first) and, for a pipeline, the <code>Gate</code> line and the exit code.</p></figcaption>
+</figure>
+</section>
+<section aria-labelledby="folder">
+<h2 id="folder">2. The output folder</h2>
+<p>Each run writes one folder (here <code>contoso-review</code>). It holds tenant data, so store it like any confidential file and share only a copy made with <code>-Redact</code> (see <a href="#redact">Share safely</a>).</p>
+<figure>
+<a class="shot" href="assets/screens/output-folder.png" data-lightbox><img src="assets/screens/output-folder.png" width="900" height="1160" alt="A rendered list of the files in a run folder: an evidence folder, many CSV files with names such as findings.csv, owner-outreach.csv and workitems-azure-devops.csv, JSON files such as findings.json and run-summary.json, and the report.html, executive-overview.html, drift-report.html, report.docx and report.pptx documents, 45 items in all." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> A picture of the file list of the sample run, not File Explorer. The three kinds of file are the documents you read (HTML, Word, PowerPoint), the data behind them (CSV and JSON) and the <code>evidence</code> folder with one CSV for every finding that has evidence.</p>
+<p class="look"><strong>Look at first.</strong> <code>report.html</code> first, then <code>executive-overview.html</code> for leaders. The CSV and JSON files are written whatever <code>-Format</code> you choose.</p></figcaption>
+</figure>
+<div class="tablewrap" role="region" aria-label="What the files are for" tabindex="0"><table>
+<caption>What the files are for</caption>
+<thead><tr><th scope="col">Group</th><th scope="col">Files</th><th scope="col">Use</th></tr></thead>
+<tbody>
+<tr><td>Open first</td><td><code>report.html</code>, <code>executive-overview.html</code>, <code>drift-report.html</code></td><td>The report, the one-page leadership document and what changed across earlier runs.</td></tr>
+<tr><td>Edit and present</td><td><code>report.docx</code>, <code>report.pptx</code></td><td>The same results as a Word report and a PowerPoint deck with speaker notes.</td></tr>
+<tr><td>Hand off to the fixers</td><td><code>owner-outreach.csv</code>, <code>workitems-azure-devops.csv</code>, <code>workitems-jira.csv</code></td><td>Who to notify, and the open gaps as work items you can import.</td></tr>
+<tr><td>Findings and run data</td><td><code>findings.csv</code>, <code>findings.json</code>, <code>run-summary.json</code>, <code>api-log.csv</code>, <code>checklist-coverage.csv</code></td><td>Every finding, the scores, the gate and the log of every API call.</td></tr>
+<tr><td>Data behind the pages</td><td><code>makers.csv</code>, <code>asset-register.csv</code>, <code>privileged-access.csv</code>, <code>capacity.csv</code> and more</td><td>The full rows behind the Estate, People and access, Spend and capacity and Data policies pages.</td></tr>
+</tbody></table></div>
+<p>The README describes every file in <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md#output-files" rel="noopener noreferrer">Output files</a>.</p>
+</section>
+<section aria-labelledby="report">
+<h2 id="report">3. The report, page by page</h2>
+<p><code>report.html</code> is one self-contained page that works offline. It shows one topic at a time. The navigation bar is the table of contents, in five groups: <strong>Brief</strong>, <strong>Plan</strong>, <strong>Explore</strong>, <strong>Evidence</strong> and <strong>Method</strong>. The sections below follow that order. A page that has nothing to show for a tenant is left out, and two pages depend on parameters: <strong>Since last run</strong> needs <code>-BaselinePath</code> and <strong>Accepted risks</strong> needs <code>-ExceptionsPath</code>.</p>
+<figure class="slim">
+<a class="shot" href="assets/screens/report-pager.png" data-lightbox><img src="assets/screens/report-pager.png" width="1440" height="139" alt="The bottom of a report page with two buttons: Previous topic, Summary, at the lower left, and Next topic, Roadmap, at the lower right." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Every page ends with <strong>Previous topic</strong> (lower left) and <strong>Next topic</strong> (lower right), in the order of the navigation bar. The last page has no Next button.</p>
+<p class="look"><strong>Look at first.</strong> Use <strong>Next topic</strong> to read the whole report in order without the navigation bar.</p></figcaption>
+</figure>
+<h3 id="brief">Brief</h3>
+<h4 id="summary">Summary</h4>
+<figure>
+<a class="shot" href="sample-report/report-summary.png" data-lightbox><img src="sample-report/report-summary.png" width="1440" height="1007" alt="The Summary page: Critical risk with 15 urgent fixes, six of them quick wins; the maturity band at 62 percent, Developing, up 4 points; a note that the run is Incomplete; a coverage notice; and the start of the three columns how are we doing, what do I do and who does it." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The answer first. One sentence says how the tenant is doing, beside the maturity band and its change since the last run. A note says how far to trust the run, and a coverage notice names any scan limit that cut a step short.</p>
+<p class="look"><strong>Look at first.</strong> The verdict sentence and the <strong>Incomplete</strong> note. Together they say how bad it is and how complete the picture is.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="assets/screens/report-summary-doors-dates.png" data-lightbox><img src="assets/screens/report-summary-doors-dates.png" width="1440" height="922" alt="The lower part of the Summary: a door for each role (CIO and leadership, Security, Platform admin and CoE, Compliance and audit, Cost and licensing) with the question each asks and links to the pages that answer it, then Dates that matter, a list of dated Microsoft changes with how many of the tenant&#x27;s environments each hits and a Microsoft Learn link." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> <strong>Start with your question</strong> gives each role a door with the pages that answer its question. <strong>Dates that matter</strong> lists dated Microsoft changes that hit the environments the review read, with the Microsoft Learn page and the day it was checked.</p>
+<p class="look"><strong>Look at first.</strong> The first date. A date that is days away (here, unmanaged developer environments) can turn a finding into a deadline.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="assets/screens/report-summary-decisions-numbers.png" data-lightbox><img src="assets/screens/report-summary-decisions-numbers.png" width="1440" height="953" alt="The Summary further down: Decisions for you, a searchable table of optional settings each shown as adopted, not adopted, to review or not read with the suggested owner and effort, and the start of Key numbers, each saying what it is out of." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> <strong>Decisions for you</strong> lists optional settings that Microsoft documents and each customer decides on. They are information only: none is a gap and none changes the score. <strong>Key numbers</strong> say what each number is out of.</p>
+<p class="look"><strong>Look at first.</strong> Which decisions are <strong>not adopted</strong>, and the suggested owner and effort beside them.</p></figcaption>
+</figure>
+<h4 id="since-last-run">Since last run</h4>
+<figure>
+<a class="shot" href="assets/screens/report-since-last-run.png" data-lightbox><img src="assets/screens/report-since-last-run.png" width="1440" height="971" alt="The Since the last run page: the score moved from 58 to 62 percent, with counts of 1 new problem, 0 got worse, 1 improved, 4 resolved, 170 unchanged and 3 risks accepted, folds for each group, and a Governance KPIs table with the value before, now and the change." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> What changed since the run you compare with (<code>-BaselinePath</code>): new problems, findings that got worse, improved, were resolved or are unchanged, and the change in each governance number. The sample report in this repository was built without a baseline, so this picture comes from a build of the same sample compared with the run before it.</p>
+<p class="look"><strong>Look at first.</strong> <strong>New problems</strong> and <strong>Got worse</strong>: they are the only counts that ask for action.</p></figcaption>
+</figure>
+<h3 id="plan">Plan</h3>
+<h4 id="start-here">Start here</h4>
+<figure>
+<a class="shot" href="sample-report/report-start-here.png" data-lightbox><img src="sample-report/report-start-here.png" width="1440" height="949" alt="Start here: a table of the highest-value checks with their result (Fail or Warning), what was found and the checklist items behind each." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The 16 rows that matter most if time is short: the framework's 14 highest-value checks and two usage-first rows. Each row rolls up the automated findings behind it.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Result</strong> column: every <strong>Fail</strong> here is worth fixing before anything else in the table.</p></figcaption>
+</figure>
+<h4 id="roadmap">Roadmap</h4>
+<figure>
+<a class="shot" href="sample-report/report-roadmap.png" data-lightbox><img src="sample-report/report-roadmap.png" width="1440" height="1001" alt="The 30/60/90-day roadmap in four columns, Contain with 17 items, Standardize with 36, Automate and measure with 12 and Optimize with 0, each item with its status, suggested owner and effort." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The open items grouped by when to do them: <strong>Contain</strong> (days 0 to 30), <strong>Standardize</strong> (31 to 60), <strong>Automate and measure</strong> (61 to 90) and <strong>Optimize</strong>.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Contain</strong> column and the suggested owner on each item. It is the list to hand to the admins this week.</p></figcaption>
+</figure>
+<h4 id="accepted-risks">Accepted risks</h4>
+<figure>
+<a class="shot" href="assets/screens/report-accepted-risks.png" data-lightbox><img src="assets/screens/report-accepted-risks.png" width="1440" height="805" alt="The Accepted risks page: counts of 3 findings accepted, 2 active exceptions, 1 expiring within 30 days, 1 expired and 0 rows to fix, a table of the accepted findings with severity, reason, owner and expiry, and the Previous topic and Next topic buttons." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Gaps the customer accepted on purpose (<code>-ExceptionsPath</code>), each with a reason, an owner and an expiry date. They are left out of the score and the fix lists but stay visible until they expire, and an expired row makes its finding open again.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Expires</strong> column. An acceptance without a date is a gap nobody owns.</p></figcaption>
+</figure>
+<h3 id="explore">Explore</h3>
+<h4 id="scorecard">Scorecard</h4>
+<figure>
+<a class="shot" href="sample-report/report-scorecard.png" data-lightbox><img src="sample-report/report-scorecard.png" width="1440" height="947" alt="The Scorecard as a ranked list with a Sort by control: Copilot Studio configuration and publishing at 30 percent (At risk) first, then Environments and Managed Environments and Capacity and cost, each with its biggest gap and suggested owner." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The 18 governance areas as one ranked list, lowest score first, each with its score and maturity band, the biggest open gap and a suggested owner.</p>
+<p class="look"><strong>Look at first.</strong> The first row: the weakest area and its <strong>biggest gap</strong>.</p></figcaption>
+</figure>
+<h4 id="estate">Estate</h4>
+<figure>
+<a class="shot" href="sample-report/report-estate.png" data-lightbox><img src="sample-report/report-estate.png" width="1440" height="1001" alt="Estate: 15 environments, 50 makers, 645 assets and 26 connectors in use, and the start of the table of makers." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> What there is, who builds it and what it connects to: environments, makers (the owner accounts), assets (apps, flows, agents and Power Pages sites) and connectors. The page is informational and adds no finding.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Makers</strong> table: the few people who own most of the estate.</p></figcaption>
+</figure>
+<h4 id="environments">Environments</h4>
+<figure>
+<a class="shot" href="sample-report/report-environments.png" data-lightbox><img src="sample-report/report-environments.png" width="1440" height="992" alt="Environment profile: the risk register with each environment&#x27;s type, whether it is managed, admins, rating, risk score, flags and links to its data policies and findings." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Every environment with its management, security group, rating and risk flags, what it holds and audits, and who made it and how it is kept.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Rating</strong> and <strong>Flags</strong> columns. Sort by risk to find the environment to open first.</p></figcaption>
+</figure>
+<h4 id="agents">Agents</h4>
+<figure>
+<a class="shot" href="sample-report/report-agents.png" data-lightbox><img src="sample-report/report-agents.png" width="1440" height="966" alt="Agent risk register: counts by rating (1 Critical, 4 High) and the first agents with their authentication, channels, risk score and signals." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Every Copilot Studio agent scored from its authentication, channels, sharing, credentials and knowledge signals, and how each agent is built and shared.</p>
+<p class="look"><strong>Look at first.</strong> Agents rated <strong>Critical</strong> or <strong>High</strong>, and the signals that explain the rating.</p></figcaption>
+</figure>
+<h4 id="data-policies">Data policies</h4>
+<figure>
+<a class="shot" href="sample-report/report-policies.png" data-lightbox><img src="sample-report/report-policies.png" width="1440" height="956" alt="Data policies: the summary of 2 data policies, 2 advanced connector policies and 15 environments, 13 covered by a policy and 2 with none, and call-outs that explain what applies where." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Every data policy and advanced connector policy, where it applies and how it treats each connector. The page opens with a summary strip and call-outs. See <a href="#policy-views">the views</a> for the cards, the environment view, the matrix and the connector table.</p>
+<p class="look"><strong>Look at first.</strong> The count of environments with <strong>no policy</strong>.</p></figcaption>
+</figure>
+<h4 id="people">People and access</h4>
+<figure>
+<a class="shot" href="sample-report/report-people.png" data-lightbox><img src="sample-report/report-people.png" width="1440" height="938" alt="People and access: a notice that application users could not be read in 9 of 13 environments, 32 people with privileged access, 2 guests, application users as a floor and environments with more than 5 System Administrators." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Who can administer or change production: directly, through a team, as a standing or eligible role, or as an application. A source that could not be read says so, and a count that is only a floor carries a plus sign.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>notice</strong> at the top: it says which source could not be read, so you know what the numbers leave out.</p></figcaption>
+</figure>
+<h4 id="spend">Spend and capacity</h4>
+<figure>
+<a class="shot" href="sample-report/report-spend.png" data-lightbox><img src="sample-report/report-spend.png" width="1440" height="945" alt="Spend and capacity: Dataverse database use at 124.4 percent of its entitlement (Needs action), 3 environments in credit overage, 28,507 credits consumed, 420 of 500 Copilot seats assigned and the billing policies." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Capacity by type, where Copilot Credits go, which licenses are idle and the billing policies, in credits and capacity units, never prices.</p>
+<p class="look"><strong>Look at first.</strong> The first number marked <strong>Needs action</strong>.</p></figcaption>
+</figure>
+<h4 id="usage">Usage</h4>
+<figure>
+<a class="shot" href="sample-report/report-usage.png" data-lightbox><img src="sample-report/report-usage.png" width="1440" height="985" alt="Usage and adoption: a table of the most-used assets that also have open recommendations, with users in the last 30 days." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The busiest and the unused apps, flows and agents, so the strongest controls go where they matter most.</p>
+<p class="look"><strong>Look at first.</strong> The most-used assets that also have open recommendations.</p></figcaption>
+</figure>
+<h3 id="evidence">Evidence</h3>
+<h4 id="all-findings">All findings</h4>
+<figure>
+<a class="shot" href="sample-report/report-findings.png" data-lightbox><img src="sample-report/report-findings.png" width="1440" height="987" alt="All findings: filter buttons for status, severity and owner, an area filter and a search box, and the first areas with their counts and maturity." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> Every automated result with its evidence, grouped by assessment area and ordered by priority. The filters combine, and the search box also looks inside the evidence tables. See <a href="#search">Search and filters</a>.</p>
+<p class="look"><strong>Look at first.</strong> The filter rows: <strong>Status</strong>, <strong>Severity</strong> and <strong>Owner</strong>.</p></figcaption>
+</figure>
+<h4 id="manual-checks">Manual checks</h4>
+<figure>
+<a class="shot" href="assets/screens/report-manual-checks.png" data-lightbox><img src="assets/screens/report-manual-checks.png" width="1440" height="726" alt="Checklist items needing manual review, 68 in all, as a list of assessment areas, each with the number of items to review with the customer." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The checklist items that have no automated test, or whose test could not run. Nothing is silently skipped: each one has how-to-verify guidance.</p>
+<p class="look"><strong>Look at first.</strong> The areas with the most items. They are the conversation to have with the customer.</p></figcaption>
+</figure>
+<h3 id="method">Method</h3>
+<h4 id="appendix">Appendix</h4>
+<figure>
+<a class="shot" href="assets/screens/report-appendix-health.png" data-lightbox><img src="assets/screens/report-appendix-health.png" width="1440" height="965" alt="The Appendix: Data collection health with a table of the API calls by service (calls, succeeded, failed and success rate), Why some data is missing, and the start of Run parameters." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The method behind the report: how severity and scoring work, the terms and numbers, <strong>Data collection health</strong> (which API calls worked), why some data is missing and the run parameters. <strong>Scan coverage</strong> and <strong>Getting more coverage</strong> are shown <a href="#coverage">below</a>.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Success rate</strong> column. A low rate for one service is why a group of findings is Not verified.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="assets/screens/report-appendix-files.png" data-lightbox><img src="assets/screens/report-appendix-files.png" width="1440" height="939" alt="The Appendix list Files in this folder: each output file and what it is for, starting with report.html and executive-overview.html." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> <strong>Files in this folder</strong> lists every file the run wrote and what it is for, so a folder that is passed on explains itself.</p>
+<p class="look"><strong>Look at first.</strong> The file names in bold: they are the ones to open or hand over.</p></figcaption>
+</figure>
+</section>
+<section aria-labelledby="use">
+<h2 id="use">4. Using the report</h2>
+<p>The report is made to be searched, linked, printed and read on any screen. Everything below works from the files in the run folder, with no server.</p>
+<h3 id="search">Search and filters</h3>
+<figure>
+<a class="shot" href="assets/screens/report-findings-filtered.png" data-lightbox><img src="assets/screens/report-findings-filtered.png" width="1440" height="992" alt="All findings with the Fail status and the Critical severity filters switched on and the word agent typed in the search box. The count says 5 of 179 findings are shown, and the first match, finding 4.7 Unauthenticated agent chat connector blocked by a tenant-scoped policy, is open." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The status, severity, owner and area filters combine, and the search box looks inside the evidence tables too. Here <strong>Fail</strong>, <strong>Critical</strong> and the word <code>agent</code> leave 5 of the 179 findings.</p>
+<p class="look"><strong>Look at first.</strong> The count <strong>5 of 179 findings shown</strong>. Press <code>/</code> to jump to the search box, <strong>Reset</strong> to clear everything.</p></figcaption>
+</figure>
+<h3 id="finding">A finding in detail</h3>
+<figure class="narrow">
+<a class="shot" href="sample-report/report-finding-detail.png" data-lightbox><img src="sample-report/report-finding-detail.png" width="1328" height="583" alt="Finding 9.1, Agents configured with No authentication, opened: what was found, the recommended action and why, the evidence table of four agents with an Owner column, Microsoft Learn links, and the Copy link and Copy as ticket buttons." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> One finding: what was found, the <strong>recommended action</strong> and why it matters, the suggested owner and effort, an <strong>evidence table</strong> with an <strong>Owner</strong> column (the display name of the person who owns each agent, app or flow) and Microsoft Learn references. The full list is one click away as a CSV.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>Owner</strong> column and the Learn links. <strong>Copy as ticket</strong> turns the finding into plain text for a work item; it is built in your browser and sent nowhere.</p></figcaption>
+</figure>
+<h3 id="deep-links">Deep links</h3>
+<figure>
+<a class="shot" href="assets/screens/report-deeplink-finding.png" data-lightbox><img src="assets/screens/report-deeplink-finding.png" width="1440" height="1000" alt="The All findings page opened on finding 9.3, Unauthenticated agents on open channels, which is outlined and scrolled to the top, followed by findings 9.4 and 9.7." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The address shows the open page and finding. A link such as <code>report.html#f-F114</code> opens All findings, expands that finding and scrolls to it, and Back and Forward move between pages. <strong>Copy link</strong> on a finding copies its address.</p>
+<p class="look"><strong>Look at first.</strong> The outlined finding: it is the one the link points to.</p></figcaption>
+</figure>
+<h3 id="policy-views">Data policies: four views</h3>
+<div class="grid two">
+<figure class="mini">
+<a class="shot" href="assets/screens/report-policies-cards.png" data-lightbox><img src="assets/screens/report-policies-cards.png" width="1440" height="943" alt="Data policies, All policies and their settings: the Tenant baseline policy opened with its type, scope, default group, connector counts and the environments it does not cover." loading="lazy" decoding="async"></a>
+<figcaption><strong>Policy cards.</strong> Each policy opens to its settings in plain language, where it is assigned and its rules.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-policies-environments.png" data-lightbox><img src="assets/screens/report-policies-environments.png" width="1440" height="957" alt="Data policies, Environments: what applies to each one, a table of every environment with its type, managed state, environment group, data policies and status such as Data policy and ACP, Data policy or No policy." loading="lazy" decoding="async"></a>
+<figcaption><strong>Environment view.</strong> What applies to each environment, with a filter for environments that have no policy.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-policies-matrix.png" data-lightbox><img src="assets/screens/report-policies-matrix.png" width="1440" height="898" alt="Data policies, Environment by policy matrix: rows are environments and columns are policies, with Yes, Group and Excl. marks." loading="lazy" decoding="async"></a>
+<figcaption><strong>Matrix.</strong> Which policy applies to which environment, and which environments a policy leaves out.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-policies-connectors.png" data-lightbox><img src="assets/screens/report-policies-connectors.png" width="1440" height="993" alt="Data policies, Connectors: how each policy treats them, a table of connectors with publisher, tier and the classification in each policy: Business, Non-business, Blocked or Allowed." loading="lazy" decoding="async"></a>
+<figcaption><strong>Connector table.</strong> How each policy classifies each connector, with a filter for connectors the policies treat differently.</figcaption>
+</figure>
+</div>
+<p>Each table can be searched and exported with <strong>Copy CSV</strong> or <strong>Download CSV</strong>. The same data is in <code>data-policies.csv</code> and its sibling files.</p>
+<h3 id="dark">Dark theme</h3>
+<div class="grid two">
+<figure class="mini">
+<a class="shot" href="assets/screens/report-dark-summary.png" data-lightbox><img src="assets/screens/report-dark-summary.png" width="1440" height="727" alt="The Summary page in the dark theme: dark blue background, light text, the verdict in light red and white, the maturity band and the notes on dark panels." loading="lazy" decoding="async"></a>
+<figcaption>The Summary in the dark theme.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-dark-policies.png" data-lightbox><img src="assets/screens/report-dark-policies.png" width="1440" height="898" alt="The Data policies matrix in the dark theme, with the same Yes, Group and Excl. marks on dark cells." loading="lazy" decoding="async"></a>
+<figcaption>The matrix in the dark theme.</figcaption>
+</figure>
+</div>
+<p>The report follows the system setting (<code>prefers-color-scheme</code>). It also follows forced colors and high-contrast modes, and it turns smooth scrolling off when the system asks for reduced motion.</p>
+<h3 id="narrow">Narrow screens</h3>
+<div class="grid three">
+<figure class="mini">
+<a class="shot" href="assets/screens/report-mobile-summary.png" data-lightbox><img src="assets/screens/report-mobile-summary.png" width="585" height="1266" alt="The Summary on a 390-pixel-wide phone screen: the header, a Menu button and the verdict in one column." loading="lazy" decoding="async"></a>
+<figcaption>The Summary in one column.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-mobile-menu.png" data-lightbox><img src="assets/screens/report-mobile-menu.png" width="585" height="1266" alt="The same screen with the Menu open: the five groups Brief, Plan, Explore, Evidence and Method with their pages, then Executive overview, Tenant drift, About, Print this page and Print everything." loading="lazy" decoding="async"></a>
+<figcaption>The groups sit behind a <strong>Menu</strong> button.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-mobile-findings.png" data-lightbox><img src="assets/screens/report-mobile-findings.png" width="585" height="1266" alt="The All findings page on a phone screen, with the filters wrapped into one column." loading="lazy" decoding="async"></a>
+<figcaption>All findings in one column.</figcaption>
+</figure>
+</div>
+<p>No page scrolls sideways at 320 pixels. A table that is wider than its box scrolls inside the box, and a keyboard can reach it with Tab.</p>
+<h3 id="print">Print</h3>
+<div class="grid two">
+<figure class="mini">
+<a class="shot" href="assets/screens/report-print-scorecard.png" data-lightbox><img src="assets/screens/report-print-scorecard.png" width="850" height="1100" alt="The first printed sheet of the Scorecard in black and white on Letter paper: a line that names GOVerview, the customer, the tenant and the run, the page title, and the first areas with their scores." loading="lazy" decoding="async"></a>
+<figcaption><strong>Print this page</strong> prints one topic in black on white, with a line on top that identifies the run.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/executive-print-1.png" data-lightbox><img src="assets/screens/executive-print-1.png" width="850" height="1100" alt="The first printed sheet of the executive overview: the verdict, the key numbers and the urgent and high-risk fixes." loading="lazy" decoding="async"></a>
+<figcaption>The executive overview prints on one or two sheets.</figcaption>
+</figure>
+</div>
+<p><strong>Print everything</strong> (or Ctrl+P) prints every page in order, each topic on its own sheet. The sample report prints about 112 Letter pages that way, so give leaders the executive overview instead.</p>
+<h3 id="no-js">Without JavaScript</h3>
+<div class="grid two">
+<figure class="mini">
+<a class="shot" href="assets/screens/report-nojs-top.png" data-lightbox><img src="assets/screens/report-nojs-top.png" width="1440" height="700" alt="The report with JavaScript turned off: the header and the navigation links, with the Summary open below." loading="lazy" decoding="async"></a>
+<figcaption>Without JavaScript the navigation links jump to each section.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/report-nojs-seam.png" data-lightbox><img src="assets/screens/report-nojs-seam.png" width="1440" height="900" alt="The seam between two sections with JavaScript turned off: the end of the Summary and the Start here section below it on the same page." loading="lazy" decoding="async"></a>
+<figcaption>The sections follow one another on one page.</figcaption>
+</figure>
+</div>
+<p>The buttons that need JavaScript (Print this page, Print everything, Copy link, Copy as ticket and the Scorecard sort control) are not shown, and nothing else is lost.</p>
+</section>
+<section aria-labelledby="leaders">
+<h2 id="leaders">5. For leaders: the executive overview and the drift report</h2>
+<p>Two more documents sit beside the report. Each has a verdict band, a map of the three documents and a print layout of its own.</p>
+<figure>
+<a class="shot" href="sample-report/report-executive.png" data-lightbox><img src="sample-report/report-executive.png" width="1440" height="996" alt="The executive overview: the map of the three documents, the verdict band (Critical risk, maturity 62 percent) and the first key numbers: 15 urgent fixes, 28 high-risk fixes, 60 recommended fixes and 18 quick wins." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> <code>executive-overview.html</code> is one document for leaders: the verdict, five key numbers, the urgent and high-risk fixes, who has to act, the first dates and the decisions still open. It prints on one or two sheets.</p>
+<p class="look"><strong>Look at first.</strong> The verdict band and the <strong>15 urgent fixes</strong>.</p></figcaption>
+</figure>
+<figure class="narrow">
+<a class="shot" href="assets/screens/executive-print-2.png" data-lightbox><img src="assets/screens/executive-print-2.png" width="850" height="1100" alt="The second printed sheet of the executive overview: who has to act, the first dates that matter and the decisions that are still open." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> The second printed sheet of the same document: the people who have to act, the first dates and the open decisions.</p>
+<p class="look"><strong>Look at first.</strong> The <strong>who has to act</strong> list: it turns the verdict into assignments.</p></figcaption>
+</figure>
+<figure>
+<a class="shot" href="sample-report/report-drift.png" data-lightbox><img src="sample-report/report-drift.png" width="1440" height="973" alt="Tenant configuration drift: a verdict that says Mixed, 1 control got worse and 5 improved or were resolved since 2026-11-14, the maturity band and the first drift numbers." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> <code>drift-report.html</code> combines this run with the earlier runs of the same tenant found next to the output folder: a verdict on what changed, then the controls, settings, environments and agents behind it. It needs no baseline parameter.</p>
+<p class="look"><strong>Look at first.</strong> The verdict sentence, then <strong>controls that got worse</strong>.</p></figcaption>
+</figure>
+</section>
+<section aria-labelledby="office">
+<h2 id="office">6. The Word report and the PowerPoint deck</h2>
+<p>The same results, written by the script itself with no Office and no module, for reading, editing and presenting. The numbers always match the HTML report. Download <a href="sample-report/report.docx">report.docx</a> (114 pages in the sample) and <a href="sample-report/report.pptx">report.pptx</a> (31 slides) to see them in Word and PowerPoint.</p>
+<h3 id="word">Word report</h3>
+<div class="grid four">
+<figure class="mini">
+<a class="shot" href="assets/screens/word-cover.png" data-lightbox><img src="assets/screens/word-cover.png" width="765" height="990" alt="The cover page of the Word report: the title Power Platform and Copilot Studio review, the customer Contoso Energy, four tiles (62 percent maturity, Critical risk, 60 open gaps and 8 checks that could not be verified), a table of run details and a confidentiality notice." loading="lazy" decoding="async"></a>
+<figcaption><strong>Cover.</strong> The verdict at a glance.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/word-contents.png" data-lightbox><img src="assets/screens/word-contents.png" width="765" height="990" alt="The contents page of the Word report: a linked list of the sections, such as Executive summary, Suggested 30/60/90-day roadmap, Scorecard by assessment area, Estate, People and access, Data policies and Spend and capacity." loading="lazy" decoding="async"></a>
+<figcaption><strong>Contents.</strong> A linked list. Update the field in Word to add page numbers.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/word-roadmap.png" data-lightbox><img src="assets/screens/word-roadmap.png" width="765" height="990" alt="An interior page of the Word report: a table of urgent fixes with status, severity, the recommended action and why, and the suggested owner and effort, followed by Scope and confidence." loading="lazy" decoding="async"></a>
+<figcaption><strong>An interior page</strong> with a table of the fixes that come first.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/word-scorecard.png" data-lightbox><img src="assets/screens/word-scorecard.png" width="765" height="990" alt="A Word report page with the Scorecard by assessment area as a table." loading="lazy" decoding="async"></a>
+<figcaption><strong>Scorecard</strong> as a table.</figcaption>
+</figure>
+</div>
+<h3 id="powerpoint">PowerPoint deck</h3>
+<div class="grid three">
+<figure class="mini">
+<a class="shot" href="assets/screens/slide-01-cover.png" data-lightbox><img src="assets/screens/slide-01-cover.png" width="960" height="540" alt="Slide 1 of the PowerPoint deck: the cover, Power Platform and Copilot Studio review." loading="lazy" decoding="async"></a>
+<figcaption><strong>Slide 1.</strong> Cover.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/slide-03-summary.png" data-lightbox><img src="assets/screens/slide-03-summary.png" width="960" height="540" alt="Slide 3, Executive summary: a gauge at 62 percent Developing, the verdict sentence and four tiles: Critical overall risk, 8 critical gaps, 8 high gaps and 60 open gaps." loading="lazy" decoding="async"></a>
+<figcaption><strong>Slide 3.</strong> Executive summary.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/slide-08-roadmap.png" data-lightbox><img src="assets/screens/slide-08-roadmap.png" width="960" height="540" alt="Slide 8, the 30/60/90-day roadmap in four columns: Contain with 17 items, Standardize with 36, Automate and measure with 12 and Optimize with none." loading="lazy" decoding="async"></a>
+<figcaption><strong>Slide 8.</strong> Roadmap.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/slide-11-scorecard.png" data-lightbox><img src="assets/screens/slide-11-scorecard.png" width="960" height="540" alt="Slide 11, Scorecard by assessment area." loading="lazy" decoding="async"></a>
+<figcaption><strong>Slide 11.</strong> Scorecard.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/slide-18-policies.png" data-lightbox><img src="assets/screens/slide-18-policies.png" width="960" height="540" alt="Slide 18, Data policies and advanced connector policies." loading="lazy" decoding="async"></a>
+<figcaption><strong>Slide 18.</strong> Data policies.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/slide-24-findings.png" data-lightbox><img src="assets/screens/slide-24-findings.png" width="960" height="540" alt="Slide 24, Critical and high findings: a table with the finding, its status, severity, what was found and the recommended action." loading="lazy" decoding="async"></a>
+<figcaption><strong>Slide 24.</strong> Critical and high findings.</figcaption>
+</figure>
+</div>
+<p>The deck is 31 slides with speaker notes. The pictures are slides rendered by PowerPoint.</p>
+</section>
+<section aria-labelledby="data">
+<h2 id="data">7. The data files</h2>
+<p>The CSV and JSON files are written whatever <code>-Format</code> you choose, so a script, a spreadsheet or a ticketing tool can read them. These are short excerpts of the real files of the sample run (values shortened with an ellipsis). They are shown as tables so you can read them here; open the files in Excel or a text editor.</p>
+<h3 id="csv-findings">findings.csv</h3>
+<p>Every finding with its status, severity, confidence, recommendation, why, Microsoft Learn links, suggested owner role and effort. <code>findings.json</code> holds the same, and is the baseline for the next run (<code>-BaselinePath</code>).</p>
+<div class="tablewrap" role="region" aria-label="Four rows of findings.csv" tabindex="0"><table>
+<caption>Four rows of findings.csv</caption>
+<thead><tr><th scope="col">Id</th><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Severity</th><th scope="col">Value</th><th scope="col">OwnerRole</th><th scope="col">Effort</th></tr></thead>
+<tbody>
+<tr><td>2.1</td><td>Global Administrator: active members</td><td>Fail</td><td>Critical</td><td>7 active user assignment(s) (threshold 5); eligible (PIM) assignments…</td><td>Entra / identity admin</td><td>Policy or process change</td></tr>
+<tr><td>3.5</td><td>Unmanaged developer environments (deprecation)</td><td>Fail</td><td>Critical</td><td>2 unmanaged developer environment(s); Microsoft documents a 15 Dec 20…</td><td>Environment admin</td><td>Policy or process change</td></tr>
+<tr><td>4.7</td><td>Unauthenticated agent chat connector blocked by a tenant-scoped policy</td><td>Fail</td><td>Critical</td><td>Not blocked by Tenant baseline</td><td>Power Platform admin</td><td>Quick win</td></tr>
+<tr><td>5.1</td><td>Conditional Access requires MFA for all apps or targets Power Platform</td><td>Fail</td><td>Critical</td><td>No enabled policy requires MFA for all users on all apps or on Power…</td><td>Entra / identity admin</td><td>Policy or process change</td></tr>
+</tbody></table></div>
+<h3 id="csv-evidence">evidence\</h3>
+<p>One CSV for each finding that has evidence, named after the finding. The owner of an owned resource is the display name, with the account ID in the last column.</p>
+<div class="tablewrap" role="region" aria-label="evidence\F109-9.1-Agents-configured-with-No-authentication.csv" tabindex="0"><table>
+<caption>evidence\F109-9.1-Agents-configured-with-No-authentication.csv</caption>
+<thead><tr><th scope="col">Agent</th><th scope="col">Environment</th><th scope="col">Channels</th><th scope="col">Published</th><th scope="col">Owner</th><th scope="col">OwnerId</th></tr></thead>
+<tbody>
+<tr><td>Wellness Program FAQ</td><td>Contoso Production</td><td>Direct Line Channels</td><td>Yes</td><td>Luis Herrera</td><td>a1111111-1111-4111-8111-000000000007</td></tr>
+<tr><td>Ask Marcus</td><td>Contoso Energy (default)</td><td>Demo website</td><td>Yes</td><td>Marcus Webb</td><td>a1111111-1111-4111-8111-000000000002</td></tr>
+<tr><td>Permit Status Bot</td><td>Field Operations Prod</td><td>Direct Line Channels</td><td>Yes</td><td>Kenji Watanabe</td><td>a1111111-1111-4111-8111-000000000009</td></tr>
+<tr><td>Outage Status Assistant</td><td>Customer Care Prod</td><td>Direct Line Channels</td><td>Yes</td><td>Amara Okoye</td><td>a1111111-1111-4111-8111-000000000010</td></tr>
+</tbody></table></div>
+<h3 id="csv-handoff">owner-outreach.csv and the work item files</h3>
+<p><code>owner-outreach.csv</code> has one row for each asset owner with the assets that need attention and the recommended action. <code>workitems-azure-devops.csv</code> and <code>workitems-jira.csv</code> hold the open Fail and Warning findings as work items for import, with priority, suggested owner and effort.</p>
+<div class="tablewrap" role="region" aria-label="Three rows of owner-outreach.csv" tabindex="0"><table>
+<caption>Three rows of owner-outreach.csv</caption>
+<thead><tr><th scope="col">Owner</th><th scope="col">Contact</th><th scope="col">HighestRisk</th><th scope="col">AtRiskAssets</th><th scope="col">Agents</th><th scope="col">Apps</th><th scope="col">Flows</th><th scope="col">RecommendedAction</th></tr></thead>
+<tbody>
+<tr><td>Marcus Webb</td><td>marcus.webb@contoso.example</td><td>Critical</td><td>21</td><td>6</td><td>8</td><td>7</td><td>Contact the owner and ask them to require sign-in (Authenticate with Microsoft…</td></tr>
+<tr><td>Amara Okoye</td><td>amara.okoye@contoso.example</td><td>High</td><td>18</td><td>8</td><td>7</td><td>3</td><td>Contact the owner and ask them to require sign-in (Authenticate with Microsoft…</td></tr>
+<tr><td>Kenji Watanabe</td><td>kenji.watanabe@contoso.example</td><td>High</td><td>16</td><td>4</td><td>8</td><td>4</td><td>Contact the owner and ask them to require sign-in (Authenticate with Microsoft…</td></tr>
+</tbody></table></div>
+<div class="tablewrap" role="region" aria-label="Three rows of workitems-azure-devops.csv (the Description column holds a formatted summary and is left out here)" tabindex="0"><table>
+<caption>Three rows of workitems-azure-devops.csv (the Description column holds a formatted summary and is left out here)</caption>
+<thead><tr><th scope="col">Work Item Type</th><th scope="col">Title</th><th scope="col">Priority</th><th scope="col">Tags</th></tr></thead>
+<tbody>
+<tr><td>Task</td><td>PPCS 2.1: Global Administrator: active members</td><td>1</td><td>PPCS; Severity-Critical; Area-2; Owner-Entra-identity-admin; Effort-P…</td></tr>
+<tr><td>Task</td><td>PPCS 3.5: Unmanaged developer environments (deprecation)</td><td>1</td><td>PPCS; Severity-Critical; Area-3; Owner-Environment-admin; Effort-Poli…</td></tr>
+<tr><td>Task</td><td>PPCS 4.7: Unauthenticated agent chat connector blocked by a tenant-scoped policy</td><td>1</td><td>PPCS; Severity-Critical; Area-4; Owner-Power-Platform-admin; Effort-Q…</td></tr>
+</tbody></table></div>
+<h3 id="csv-api">api-log.csv and run-summary.json</h3>
+<p><code>api-log.csv</code> logs every API call with its status, time and rows, and the service's own error for a failed call. <code>run-summary.json</code> has the scores, the counts, the run outcome, the <code>-FailOn</code> gate, the coverage and the parameters, so a later step can read the result without parsing the console.</p>
+<div class="tablewrap" role="region" aria-label="Four rows of api-log.csv: two calls that worked and two that failed" tabindex="0"><table>
+<caption>Four rows of api-log.csv: two calls that worked and two that failed</caption>
+<thead><tr><th scope="col">Name</th><th scope="col">Method</th><th scope="col">Status</th><th scope="col">Ok</th><th scope="col">Ms</th><th scope="col">Rows</th><th scope="col">Error</th></tr></thead>
+<tbody>
+<tr><td>Inventory: environments</td><td>POST</td><td>200</td><td>True</td><td>227</td><td>15</td><td></td></tr>
+<tr><td>Inventory: apps</td><td>POST</td><td>200</td><td>True</td><td>364</td><td>205</td><td></td></tr>
+<tr><td>Graph: Copilot limited mode</td><td>GET</td><td>403</td><td>False</td><td>1752</td><td>0</td><td>Authorization_RequestDenied: Insufficient privileges to complete the operation.</td></tr>
+<tr><td>Graph: Copilot enhanced personalization</td><td>GET</td><td>403</td><td>False</td><td>1889</td><td>0</td><td>Authorization_RequestDenied: Insufficient privileges to complete the operation.</td></tr>
+</tbody></table></div>
+<figure class="code"><figcaption>run-summary.json (excerpt)</figcaption><pre tabindex="0"><code>{
+  &quot;ScriptVersion&quot;: &quot;2.3.0&quot;,
+  &quot;Customer&quot;: &quot;Contoso Energy&quot;,
+  &quot;Scores&quot;: {
+    &quot;Overall&quot;: 62,
+    &quot;Band&quot;: &quot;Developing&quot;,
+    &quot;Capped&quot;: false,
+    &quot;Provisional&quot;: false,
+    &quot;ScoredChecks&quot;: 107,
+    &quot;CriticalGaps&quot;: 8
+  },
+  &quot;Counts&quot;: {
+    &quot;Total&quot;: 179,
+    &quot;Fail&quot;: 21,
+    &quot;Warning&quot;: 39,
+    &quot;Pass&quot;: 47,
+    &quot;Info&quot;: 61,
+    &quot;Unavailable&quot;: 8,
+    &quot;Accepted&quot;: 3
+  },
+  &quot;Outcome&quot;: {
+    &quot;Class&quot;: &quot;INCOMPLETE&quot;,
+    &quot;Reasons&quot;: [
+      &quot;5 Critical or High checks could not be verified&quot;,
+      &quot;a scan limit cut 1 step short&quot;
+    ]
+  },
+  &quot;Gate&quot;: {
+    &quot;FailOn&quot;: &quot;None&quot;,
+    &quot;Enabled&quot;: false,
+    &quot;Passed&quot;: true,
+    &quot;ExitCode&quot;: 0,
+    &quot;OpenGaps&quot;: 0
+  }
+}</code></pre></figure>
+<p>Run with <code>-FailOn High</code>, the <code>Gate</code> block records <code>FailOn</code>, <code>Passed</code>, <code>ExitCode</code> and every gap that counted.</p>
+</section>
+<section aria-labelledby="redact">
+<h2 id="redact">8. Share safely: before and after -Redact</h2>
+<p>The output folder names real people, environments, agents and URLs. Run with <code>-Redact</code> to write the same report and files with those values replaced by consistent pseudonyms: <code>Environment 001</code>, <code>Agent 001</code>, <code>User 001</code> and so on. The scores, counts and rankings do not change, because the checks run on the real values and only the output is redacted. The script then scans the output folder for anything that survived. Redaction is best effort, so review the files before you share them, and keep the redaction map (<code>-RedactionMapPath</code>) outside the output folder.</p>
+<div class="grid two">
+<figure class="mini">
+<a class="shot" href="assets/screens/redaction-before-estate.png" data-lightbox><img src="assets/screens/redaction-before-estate.png" width="1440" height="520" alt="Before: the Makers table of the Estate page with real-looking names such as Maya Chen and Kenji Watanabe in the Maker column." loading="lazy" decoding="async"></a>
+<figcaption><strong>Before.</strong> Makers by name.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/redaction-after-estate.png" data-lightbox><img src="assets/screens/redaction-after-estate.png" width="1440" height="520" alt="After: the same table with the names replaced by User 033, User 027 and so on and the same numbers in every other column." loading="lazy" decoding="async"></a>
+<figcaption><strong>After.</strong> The same table with pseudonyms and the same numbers.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/redaction-before-finding.png" data-lightbox><img src="assets/screens/redaction-before-finding.png" width="1440" height="498" alt="Before: finding 9.1 with its evidence table listing agent names, environment names and owner names." loading="lazy" decoding="async"></a>
+<figcaption><strong>Before.</strong> Agents, environments and owners by name.</figcaption>
+</figure>
+<figure class="mini">
+<a class="shot" href="assets/screens/redaction-after-finding.png" data-lightbox><img src="assets/screens/redaction-after-finding.png" width="1440" height="498" alt="After: the same finding with Agent 049, Environment 005 and User 031 in the evidence table and the same text everywhere else." loading="lazy" decoding="async"></a>
+<figcaption><strong>After.</strong> Agent 049, Environment 005 and User 031, with the same finding text.</figcaption>
+</figure>
+</div>
+<p>A redacted run shows a red <strong>Redacted</strong> badge. Read <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md#sharing-a-report-safely" rel="noopener noreferrer">Sharing a report safely</a> for what is replaced and what is left alone.</p>
+</section>
+<section aria-labelledby="gate">
+<h2 id="gate">9. Pipelines: the exit codes, and Getting more coverage</h2>
+<p>By default the script ends with exit code 0 whatever it finds. <code>-FailOn</code> sets the exit code from the findings, after every report and data file is written, so a scheduled run or a pipeline step can tell a clean tenant from one with gaps. The <a href="#run">last console picture</a> shows a run with <code>-FailOn High</code> and exit code 2.</p>
+<div class="tablewrap" role="region" aria-label="Exit codes" tabindex="0"><table>
+<caption>Exit codes</caption>
+<thead><tr><th scope="col">Code</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>0</code></td><td>The review finished and, with <code>-FailOn</code>, no open gap reached the level. Always the result without <code>-FailOn</code>.</td></tr>
+<tr><td><code>1</code></td><td>The review stopped with an error, for example a sign-in that failed, a mistyped path or a token that has expired. The console says what is wrong, what to do and where to look.</td></tr>
+<tr><td><code>2</code></td><td><code>-FailOn &lt;level&gt;</code> found at least one open gap at that severity or higher (a Fail or Warning that is not an accepted risk).</td></tr>
+<tr><td><code>3</code></td><td><code>-FailOn</code> found no gap, but the tenant could not be rated (fewer than 10 scored checks returned a result), so &ldquo;no gaps&rdquo; would mean nothing.</td></tr>
+</tbody></table></div>
+<p>Not verified findings never fail the gate on their own, and neither does a scan limit that cut a step short. See <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md#running-in-a-pipeline" rel="noopener noreferrer">Running in a pipeline</a> for the annotations under GitHub Actions and Azure DevOps.</p>
+<h3 id="coverage">Getting more coverage</h3>
+<figure>
+<a class="shot" href="assets/screens/report-appendix-coverage.png" data-lightbox><img src="assets/screens/report-appendix-coverage.png" width="1440" height="925" alt="The Appendix sections Scan coverage and Getting more coverage: a table of each step with a scan limit and what it covered, then the Not verified findings grouped by cause (permission denied by Microsoft Graph, by Dataverse, and a scan limit) with the findings and checks each blocks and what to do." loading="lazy" decoding="async"></a>
+<figcaption><p><strong>What you are looking at.</strong> <strong>Scan coverage</strong> lists each step with a scan limit, what it covered and the one change that covers more. <strong>Getting more coverage</strong> groups the Not verified findings by cause, with the number of findings and checks each blocks, and one action for each, so the first fix adds the most coverage. The console prints the same list at the end of the run, and <code>run-summary.json</code> has it as <code>CoverageGaps</code>.</p>
+<p class="look"><strong>Look at first.</strong> The first group in <strong>Getting more coverage</strong>: fixing one cause often clears several Not verified findings. <strong>Not verified</strong> means the data could not be read, not that a control passed.</p></figcaption>
+</figure>
+</section>
+<section aria-labelledby="next">
+<h2 id="next">10. What to do next</h2>
+<p>This is the reading order for a first report. Each link opens the page on GitHub.</p>
+<ol>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/after-the-run.md" rel="noopener noreferrer">After the run</a>: what to do with the results, in order.</li>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/reading-guide.md" rel="noopener noreferrer">Reading guide by role</a>: which page answers which question.</li>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/glossary.md" rel="noopener noreferrer">Glossary</a>: every term the report uses, one line each.</li>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/troubleshooting.md" rel="noopener noreferrer">Troubleshooting</a>: a decision tree for the first-run failures and a table of symptoms.</li>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/checks.md" rel="noopener noreferrer">What it checks</a>: the entry of every check, how it is rated and why it matters.</li>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/security.md" rel="noopener noreferrer">Is it safe to run this?</a> The threat model, what is written to disk and what <code>-Redact</code> does.</li>
+<li><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/docs/sample-report/README.md" rel="noopener noreferrer">The sample report</a>: how this made-up tenant is built and regenerated.</li>
+</ol>
+<p>To run it yourself, see the three-step <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md#quick-start-in-three-steps" rel="noopener noreferrer">quick start in the README</a>. PowerShell 7 is required (<a href="https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows" rel="noopener noreferrer">install it from Microsoft Learn</a>). To change the script or this page, see <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/CONTRIBUTING.md" rel="noopener noreferrer">CONTRIBUTING</a>.</p>
+</section>
+</main>
+</div>
+<footer class="foot">
+<div class="wrap">
+<p><strong>Read-only. Not an official Microsoft product.</strong> GOVerview is a personal project by Russ Rimmerman (Principal Microsoft Cloud Solution Architect) and is not supported by Microsoft. Every name, ID and number on this page is made up. Microsoft and the names of Microsoft products and services are trademarks of the Microsoft group of companies.</p>
+<p><a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/README.md" rel="noopener noreferrer">README</a> &middot; <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/CONTRIBUTING.md" rel="noopener noreferrer">Contributing</a> &middot; <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/SECURITY.md" rel="noopener noreferrer">Security</a> &middot; <a href="https://github.com/russrimm/PowerPlatformGOVerview/blob/main/CHANGELOG.md" rel="noopener noreferrer">Changelog</a> &middot; <a href="#main">Back to the top</a></p>
+</div>
+</footer>
+<dialog id="lightbox" aria-label="Enlarged screenshot">
+<div class="lb-bar"><button type="button" class="lb-close">Close</button></div>
+<div class="lb-body"></div>
+<p class="lb-cap"></p>
+</dialog>
+</body>
+</html>
