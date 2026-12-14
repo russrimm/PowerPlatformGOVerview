@@ -4,7 +4,7 @@ This folder is a complete GOVerview run for a tenant that does not exist: **Cont
 
 GitHub shows HTML files as source, not rendered. **Download the folder** (or clone the repository) and open `report.html` in a browser. The screenshots in the [README](../../README.md#what-the-report-looks-like) come from here.
 
-The folder is about 5.3 MB in 115 files: the 98 files the tool writes (about 2.9 MB; `report.html` is 1.2 MB, `report.docx` 144 KB, `report.pptx` 127 KB, `api-log.csv` 25 KB and the 54 small CSV files of `evidence\` 40 KB in all), the 16 screenshots (2.4 MB) and this file. The run it holds has 179 findings (21 Fail, 39 Warning, 47 Pass, 61 Info, 8 Not verified and 3 Accepted risk), a maturity of 62 percent (Developing, +4 points since the run before) and an overall risk of Critical: 60 recommended fixes, of which 15 are urgent and 28 high risk.
+The folder is about 5.1 MB in 114 files: the 98 files the tool writes (about 2.9 MB; `report.html` is 1.2 MB, `report.docx` 144 KB, `report.pptx` 127 KB, `api-log.csv` 25 KB and the 54 small CSV files of `evidence\` 40 KB in all), the 15 screenshots (2.2 MB) and this file. The run it holds has 179 findings (21 Fail, 39 Warning, 47 Pass, 61 Info, 8 Not verified and 3 Accepted risk), a maturity of 62 percent (Developing, +4 points since the run before) and an overall risk of Critical: 60 recommended fixes, of which 15 are urgent and 28 high risk.
 
 ## What is in the folder
 
@@ -90,7 +90,7 @@ The story of the findings is a list in the tool (`Get-SampleStory`, one row for 
 
 ## The screenshots
 
-The README refers to these 16 files in this folder, taken from the pages of this run (the tool does not write them):
+The README refers to these 15 files in this folder, taken from the pages of this run (the tool does not write them). The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/) (`docs/index.html`, served by GitHub Pages) uses them too, with more pictures of this sample in `docs/assets/screens`: the other pages, the themes, the narrow screen, print, the Word report and the deck.
 
 | File | What it shows |
 |---|---|
@@ -99,7 +99,8 @@ The README refers to these 16 files in this folder, taken from the pages of this
 | `report-estate.png`, `report-environments.png`, `report-agents.png`, `report-policies.png`, `report-people.png`, `report-spend.png`, `report-usage.png` | The Explore pages: Estate, Environments, Agents, Data policies (scrolled to its summary strip, because the top of that page is an explanation), People and access, Spend and capacity and Usage. |
 | `report-findings.png`, `report-finding-detail.png` | All findings with its filters, and finding 9.1 opened with its evidence (the card only). |
 | `report-executive.png`, `report-drift.png` | The first screen of `executive-overview.html` and `drift-report.html`. |
-| `console-run.png` | The console of a run, in a dark terminal style. It is made from the real lines of a run against the mocked network of `tools\Test-ConsoleExperience.ps1` (pass `-WorkPath` to keep the output of each run; the lines are in `rich\stdout.txt`), because the sample has no tenant to sign in to. Lines that are left out are marked `...`. |
+
+The console pictures (`docs/assets/screens/console-*.png`) are made from the real lines of a run against the mocked network of `tools\Test-ConsoleExperience.ps1` (pass `-WorkPath` to keep the output of each run; the lines are in `rich\stdout.txt`), because the sample has no tenant to sign in to. They leave out the sign-in address and the one-time code, which the script prints at run time.
 
 The page screenshots are 1440 pixels wide, taken with Microsoft Edge in the light theme with reduced motion, each cut between two lines of text so that nothing is clipped. Regenerate the sample first, then take them again after any change to the pages, so the images show what the files in this folder show.
 

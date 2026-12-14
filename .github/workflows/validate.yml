@@ -42,6 +42,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-ReadmeFiles.ps1
 
+      - name: The Pages walkthrough has no broken link or image, a strict Content-Security-Policy, and the README shows no sign-in address or code
+        shell: pwsh
+        run: .\tools\Test-PagesSite.ps1
+
       - name: The check tables, the glossary and the counts are current
         shell: pwsh
         run: .\tools\Export-CheckTable.ps1 -Check

@@ -11,12 +11,21 @@ The headlines of this release. The sections below list every change; select **De
 - **Console.** A banner, a three-step sign-in, one line per step, a RESULT and a FILES block, errors that say what to do (`ERROR`, `Try`, `Details`), `-Profile Quick|Standard|Deep`, `-Quiet` and `-Force`, progress lines for long steps and the Not verified findings grouped by cause, with what to do first.
 - **Pipelines and large tenants.** `-FailOn` exit codes with error annotations, `-ApiTimeoutSec`, `-CheckpointPath` and `-ResumeFrom` to continue an interrupted run, scan limits that cannot be missed, and every environment scanned by default.
 - **BREAKING: PowerShell 7 or later is required.** Windows PowerShell 5.1 is no longer supported: starting the script there prints how to install PowerShell 7 and ends with exit code 1. Change any scheduled task or pipeline step that starts `powershell.exe` to `pwsh`; nothing else changes. See Removed below.
-- **Documentation.** A README that is a front door, the check reference moved to `docs/checks.md`, new troubleshooting, after-the-run, reading-guide and glossary pages (the glossary is generated from the script), a sample report from a made-up tenant, and issue and pull request templates.
+- **Documentation.** A README that is a front door, a screenshot walkthrough of the whole output for GitHub Pages, the check reference moved to `docs/checks.md`, new troubleshooting, after-the-run, reading-guide and glossary pages (the glossary is generated from the script), a sample report from a made-up tenant, and issue and pull request templates.
 - **Tests and CI.** An end-to-end test runs the whole review against a mock tenant, a documentation test keeps counts, titles and file lists true, and every test runs on PowerShell 7 (the one test that starts Windows PowerShell 5.1 proves the refusal).
 
 Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
+
+- **A screenshot walkthrough of the whole output is published from the repository with GitHub Pages (`docs/index.html`), and the README is a shorter front door that no longer prints a sign-in address or code.**
+
+  <details>
+  <summary>Details</summary>
+
+  **A screenshot walkthrough for GitHub Pages, and a README that is shorter at the top.** `docs/index.html`, with `docs/assets` and `docs/.nojekyll`, is one plain HTML page with no framework, build step, font, script or image from another site and a Content-Security-Policy that allows only its own files. For each part of a run it says what you are looking at and what to look at first: the console from start to finish, the output folder, every page of the report in navigation order, search and filters, a finding with its evidence and owner, deep links, the four views of the Data policies page, the dark theme, a narrow screen, print and the page without JavaScript, the executive overview and the drift report, the Word report and the PowerPoint deck, excerpts of the CSV and JSON files, a report before and after `-Redact`, and the `-FailOn` exit codes with Getting more coverage. Every picture comes from the made-up sample report (`docs/sample-report`) or from a run of the real script against a mocked network; the sign-in address and the one-time code that the script prints at run time are left out. Turn it on with Settings > Pages > Source: Deploy from a branch, `main`, `/docs`. The README now opens with what the script is for, a screenshot, a three-step quick start, what you get, the access each source needs, the common options, what to do next and where to go when something fails; everything else is still there, under Setup in detail and below. Its console example no longer shows a device sign-in address or an example code (the sign-in step is described in words), and `docs/sample-report/console-run.png`, which showed them, is replaced by `docs/assets/screens/console-*.png`. `tools/Test-PagesSite.ps1` checks the page and the links of the README on PowerShell 7 and runs in CI. The script is unchanged.
+
+  </details>
 
 - **The report prints in black on white, Ctrl+F finds text on every page, each finding copies as a link or as a plain-text ticket, and the keyboard, screen reader, forced-colors and high-contrast behavior is the same on every page.**
 
