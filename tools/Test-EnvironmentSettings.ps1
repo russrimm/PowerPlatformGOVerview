@@ -12,7 +12,7 @@
          finding says one environment was not readable;
       4. the finding has its own Why and Learn text and the generic owner route, and the report shows it;
       5. with -Redact, the environment names and the identifiers inside a setting value are replaced in every file the run writes.
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER KeepReportPath
     Folder to write the report to (and keep) so you can open it in a browser. Without it the files are written to a temporary folder and deleted.
@@ -20,6 +20,7 @@
 .EXAMPLE
     .\tools\Test-EnvironmentSettings.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

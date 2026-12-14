@@ -25,7 +25,6 @@ body:
       description: Run `$PSVersionTable.PSEdition` and `$PSVersionTable.PSVersion` to check.
       options:
         - PowerShell 7 (pwsh)
-        - Windows PowerShell 5.1
         - Not sure
     validations:
       required: true

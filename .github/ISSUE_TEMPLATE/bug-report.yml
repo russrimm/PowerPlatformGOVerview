@@ -45,7 +45,6 @@ body:
       label: PowerShell edition
       options:
         - PowerShell 7 (pwsh)
-        - Windows PowerShell 5.1
         - Not sure
     validations:
       required: true

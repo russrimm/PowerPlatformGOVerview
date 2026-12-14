@@ -925,7 +925,7 @@ try {
     Assert-That (($out -contains 'ERROR   The thing is wrong. Really.') -and ($out -contains 'Try     Fix the thing.') -and (Get-Flat ($out -join ' ')).Contains('Details This is a mistake in the input, so there is no call stack to read. Your tenant was not changed.') -and -not (Test-Path -LiteralPath (Join-Path $WorkPath 'PPCS-error.log'))) "Write-UiFatal prints ERROR, Try and Details, and a mistake in an input needs no log (got '$($out -join '|')')."
 
     # causes and advice for failed calls
-    Assert-That ((Get-FailureCause 200) -ceq 'The call succeeded but the answer was not in the expected shape' -and (Get-FailureCause 0) -ceq 'No token or no response') 'A failed call never gets an HTTP 200 as its cause.'
+    Assert-That ((Get-FailureCause 200) -ceq 'Answered, but not in the documented shape' -and (Get-FailureCause 0) -ceq 'No token or no response') 'A failed call never gets an HTTP 200 as its cause.'
     $h401 = Get-FailureHint 'api.powerplatform.com' 401 ''
     $h403 = Get-FailureHint 'api.powerplatform.com' 403 ''
     Assert-That ($h401 -ne $h403 -and $h401 -match 'rejected the token' -and $h401 -notmatch 'role' -and $h403 -match 'Power Platform Administrator role') '401 (a rejected token: sign in again) and 403 (a missing role) get different advice.'

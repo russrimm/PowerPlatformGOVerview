@@ -8,3 +8,5 @@ PPCS-error.log
 /redaction-map*.csv
 # The work folder of tools/New-SampleReport.ps1 (it deletes the folder at the end; this only matters when a run was stopped).
 /docs/sample-report.work/
+# A checkpoint (-CheckpointPath) holds the real names from the tenant, even with -Redact, and is deleted when a run finishes.
+/ppcs-checkpoint*/

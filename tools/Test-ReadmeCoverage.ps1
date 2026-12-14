@@ -8,7 +8,7 @@
     their fixed leading text. Calls that only
     report a step as Not verified (Add-Unavailable or -Status Unavailable) must have an ID entry but their title is
     not required, because the entries document that fallback once. Run it after adding or renaming a check; it
-    exits with code 1 when anything is missing.
+    exits with code 1 when anything is missing. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER ScriptPath
     The review script. Default Invoke-PPCSReview.ps1 in the repository root.
@@ -19,6 +19,7 @@
 .EXAMPLE
     .\tools\Test-ReadmeCoverage.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$ScriptPath,

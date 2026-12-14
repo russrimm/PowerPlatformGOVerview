@@ -16,7 +16,7 @@
       6. the regular expressions that scan maker-written topic YAML finish quickly on blank-line floods (they took minutes before);
       7. the output file names are built from the finding ID and a sanitized slug, never from tenant text;
       8. the report page and the search still work, when Node.js is installed (the script syntax is checked).
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER KeepReportPath
     Folder to write the reports to (and keep) so you can open them in a browser. Without it the files are written to a temporary folder and deleted.
@@ -27,6 +27,7 @@
 .EXAMPLE
     .\tools\Test-Security.ps1 -KeepReportPath C:\Temp\hostile
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

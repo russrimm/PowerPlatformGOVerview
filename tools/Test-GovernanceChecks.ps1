@@ -13,7 +13,7 @@
       6. flow actions that return a secret without secure outputs (8.5) and flows that call http:// addresses (8.6);
       7. agents that call http:// addresses (11.7);
       8. every new finding has its own Why, Learn and owner rule, and the report shows the findings and the Owner column.
-    It exits with code 1 when anything is wrong. It runs in CI.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER KeepReportPath
     Folder to write the report to (and keep) so you can open it in a browser. Without it the files are written to a temporary folder and deleted.
@@ -21,6 +21,7 @@
 .EXAMPLE
     .\tools\Test-GovernanceChecks.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

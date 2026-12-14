@@ -2,7 +2,7 @@
 
 *A walkthrough of what PowerPlatformGOVerview version 2.2.0 added (see the [CHANGELOG](../CHANGELOG.md)). Later versions change the report's design and the console; the [README](../README.md) has the current overview, a quick start and a reading guide.*
 
-> **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
+> **Not an official Microsoft product.** `Invoke-PPCSReview.ps1` is a personal project by Russ Rimmerman (Principal Microsoft Cloud Solution Architect). It is not supported by Microsoft. Test it before you rely on it, and see the disclaimer in the [README](../README.md).
 
 Most Power Platform governance conversations start with the same questions. How many environments do we have, and which ones are managed? Which Copilot Studio agents are reachable without sign-in? Who holds System Administrator in Dataverse? Are we better off than we were last quarter?
 
@@ -80,7 +80,7 @@ Add `-Redact` and names, accounts, IDs and URLs are replaced with consistent pse
 
 ## Try it
 
-1. Download `Invoke-PPCSReview.ps1`. PowerShell 7 is recommended.
+1. Download `Invoke-PPCSReview.ps1`. It needs PowerShell 7 or later (`pwsh`); Windows PowerShell 5.1 is not supported.
 2. Sign in with a user account that has the Power Platform Administrator role.
 3. Run it:
 
@@ -94,4 +94,4 @@ Add `-Redact` and names, accounts, IDs and URLs are replaced with consistent pse
 
 The [README](../README.md) has the full parameter list and the permissions each check needs, and [docs/checks.md](checks.md) describes every check, with a [one-row-per-check table with the recommended setting and a Learn link](check-reference.md). A [sample report](sample-report/README.md) from a made-up tenant shows the full report: download `report.html` from that folder and open it in a browser.
 
-*The drift and executive pages were validated against a mock tenant on PowerShell 7 and Windows PowerShell 5.1, not yet against a live tenant. Check the results against your own tenant before acting on them.*
+*The drift and executive pages were validated against a mock tenant on PowerShell 7, not yet against a live tenant. Check the results against your own tenant before acting on them.*
