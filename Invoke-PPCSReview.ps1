@@ -21486,9 +21486,9 @@ function Invoke-ReviewGuarded {
 # scope parameters. A script-scope variable that a step writes belongs in one of the two lists below; tools\Test-Checkpoint.ps1 fails when one is in neither.
 $script:Checkpoint = $null
 $script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
-$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel', 'EmptyInventory', 'InventoryRefused', 'InventoryFailed')
-# Results that start as nothing and become an object once a step has run (the data policy answer and the page built from it).
-$script:CheckpointOptional = @('DataPolicyResult', 'PolicyModel')
+$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel', 'EmptyInventory', 'InventoryRefused', 'InventoryFailed', 'AccessRows', 'AccessSource', 'AccessEnvRead', 'OwnerInfo', 'AppReach', 'Spend')
+# Results that start as nothing and become an object once a step has run (the data policy answer and the page built from it, and the app reach of the usage step).
+$script:CheckpointOptional = @('DataPolicyResult', 'PolicyModel', 'AppReach')
 $script:CheckpointParameters = @('AuthMethod', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
 $script:CheckpointLimits = @{ Manifest = 1MB; Part = 256MB; Nodes = 30000000; Depth = 40; String = 16MB; Steps = 200 }
 $script:CheckpointEscape = [char[]](@(0..31) + @(34, 92))
@@ -21942,7 +21942,9 @@ function Invoke-Review {
         }
     }
     foreach ($row in $checklistRows) { $script:Checklist[$row.Id] = $row }
-    Initialize-CheckpointRun
+    # A checkpoint parameter that cannot be used is a mistake in an input: it is refused before the sign-in with the reason and what to do.
+    try { Initialize-CheckpointRun }
+    catch { throw (ConvertTo-UserError ([string]$_.Exception.Message) 'Check -CheckpointPath and -ResumeFrom (see "Continuing an interrupted run" in the README), or run without them.') }
 
     Write-UiSection 'Sign in'
     Initialize-Auth
@@ -21952,7 +21954,8 @@ function Invoke-Review {
     $resumed = [bool]($script:Checkpoint -and $script:Checkpoint.Resume)
     $readTimer = [Diagnostics.Stopwatch]::StartNew()
     if ($resumed) {
-        Restore-Checkpoint
+        try { Restore-Checkpoint }
+        catch { throw (ConvertTo-UserError ([string]$_.Exception.Message) 'Sign in to the tenant the checkpoint was made for, or start a new run with -CheckpointPath.') }
         $inv = $script:Inventory
         $envMap = $script:EnvMap
     }

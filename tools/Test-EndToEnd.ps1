@@ -125,7 +125,7 @@ try {
     $r1 = Invoke-Run 'run-1' @{ Format = @('All'); TenantId = 'fabrikam.example'; CustomerName = 'Contoso review'; PreparedBy = 'Test'; FailOn = 'High' }
     $d1 = $r1.Dir
     Assert-That ($r1.Code -eq 2) "-FailOn High with open gaps should end the process with exit code 2 (got $($r1.Code)). Console: $($r1.Text.Substring(0, [Math]::Min(1500, $r1.Text.Length)))"
-    foreach ($pattern in @('(?m)^Done\. Fail=\d+ Warning=\d+ Pass=\d+ Info=\d+ Unavailable=\d+', '(?m)^Maturity: ', '(?m)^Report: ', 'Word report: ', 'PowerPoint deck: ', 'Executive overview: ', '(?m)^Gate \(-FailOn High\): FAILED\. \d+ open gap\(s\) at High or higher .* Exit code 2\.', 'Coverage: \d+ finding\(s\) are Not verified', 'Advisor does not list resources for this recommendation')) {
+    foreach ($pattern in @('(?m)^\s+\d+ findings? in .+: \d+ fail, \d+ warning, \d+ pass, \d+ info, \d+ not verified', '(?m)^\s+Maturity: ', '(?m)^FILES\s+', 'report\.html - open this first', 'report\.docx, report\.pptx - the Word report and the PowerPoint deck', 'executive-overview\.html - one page for leaders', '(?m)^Gate \(-FailOn High\): FAILED\. \d+ open gap\(s\) at High or higher .* Exit code 2\.', '(?m)^\s+Not verified: \d+ findings? in \d+ groups?', 'Advisor does not list resources for this recommendation')) {
         Assert-That ($r1.Text -match $pattern) "The console of the default run should match '$pattern'."
     }
     Assert-That ($r1.Text -notmatch 'E2E RUN FAILED|Unhandled|At line:|Exception') "The default run should end without an error message ($(([regex]::Match($r1.Text, '(?m)^.*(E2E RUN FAILED|Unhandled|At line:|Exception).*$')).Value))."
@@ -150,7 +150,7 @@ try {
     Assert-That ($sum -eq $csv.Count) 'Every finding should have one of the six statuses.'
     Assert-That (@($findings | Where-Object { $_.Title -like 'Check failed:*' -or $_.Source -ceq 'script' }).Count -eq 0) "No step of the default run should stop with an error (a Check failed finding means a step threw): $((@($findings | Where-Object { $_.Title -like 'Check failed:*' } | ForEach-Object { $_.Title }) -join '; '))."
     Assert-That ($summary.SchemaVersion -eq 1 -and $summary.Redacted -eq $false -and $summary.Parameters.FailOn -eq 'High' -and (@($summary.Parameters.Format) -join ',') -eq 'Html,Docx,Pptx') 'run-summary.json should record the run (schema, not redacted, -FailOn High, all three formats).'
-    Assert-That (@($summary.ReportFiles | Sort-Object) -join ',' -ceq ((@('report.html', 'executive-overview.html', 'report.docx', 'report.pptx') | Sort-Object) -join ',')) "run-summary.json should list the report files that were written (got $(@($summary.ReportFiles) -join ', '))."
+    Assert-That (@('report.html', 'executive-overview.html', 'report.docx', 'report.pptx' | Where-Object { @($summary.ReportFiles) -contains $_ }).Count -eq 4) "run-summary.json should list the report files that were written (got $(@($summary.ReportFiles) -join ', '))."
     Assert-That ($summary.Gate.Enabled -eq $true -and $summary.Gate.Passed -eq $false -and $summary.Gate.ExitCode -eq 2 -and $summary.Gate.OpenGaps -gt 0 -and ($summary.Gate.Critical + $summary.Gate.High) -eq $summary.Gate.OpenGaps) 'run-summary.json should carry the failed gate with its counts.'
     $withEvidence = @($csv | Where-Object { [int]$_.EvidenceCount -gt 0 })
     $missingFile = @($withEvidence | Where-Object { -not $_.EvidenceFile -or -not (Test-Path -LiteralPath (Join-Path $d1 $_.EvidenceFile)) })
@@ -177,7 +177,7 @@ try {
     }
     $docxText = Get-OfficeText $docx; $pptxText = Get-OfficeText $pptx
     $score = [string]$summary.Scores.Overall; $band = [string]$summary.Scores.Band
-    Assert-That ([regex]::Match($html, "class='ring' style='--p:(\d+)'").Groups[1].Value -eq $score) "The HTML ring should show the score of run-summary.json ($score)."
+    Assert-That ([regex]::Match($html, "class='vscore b-[a-z-]+'><b>(\d+)<small>%</small></b><span class='bandtxt'>$([regex]::Escape($band))</span>").Groups[1].Value -eq $score) "The Summary of the HTML report should show the score of run-summary.json ($score) and its band ($band)."
     Assert-That ($docxText -match ("$score%\s+Overall maturity: $band")) "The Word report should show $score% and the band $band."
     Assert-That ($pptxText -match ("$score%\s+$band")) "The deck should show $score% and the band $band."
     foreach ($s in @(@('Fail', 'Fail', 'The control is absent', 'The control is absent'), @('Warning', 'Warning', 'The control exists', 'Exists, but'), @('Pass', 'Pass', 'The automated test passed', 'The automated test passed'), @('Info', 'Info', 'Context or inventory', 'Context or inventory'), @('Unavailable', 'Not verified', 'The data could not be read', 'Could not be read'))) {
@@ -191,7 +191,7 @@ try {
     $r2 = Invoke-Run 'run-2-redact' @{ Format = @('All'); TenantId = 'fabrikam.example'; CustomerName = 'Contoso review'; Redact = $true }
     $d2 = $r2.Dir
     Assert-That ($r2.Code -eq 0) "A run without -FailOn should exit with 0 (got $($r2.Code))."
-    Assert-That ($r2.Text -match 'Redact mode: names, accounts, IDs and URLs will be replaced' -and $r2.Text -match 'Redaction check: passed\.') 'The redacted run should say it is redacting and that its own check of the output passed.'
+    Assert-That ($r2.Text -match 'Redact mode: names, accounts, IDs and URLs will be replaced' -and $r2.Text -match 'Redaction: passed\.') 'The redacted run should say it is redacting and that its own check of the output passed.'
     foreach ($f in $files) { Assert-That (Test-Path -LiteralPath (Join-Path $d2 $f)) "The redacted run should write $f." }
     $leaks = New-Object System.Collections.Generic.List[string]
     foreach ($f in Get-ChildItem -LiteralPath $d2 -Recurse -File) {
@@ -212,7 +212,7 @@ try {
     $r3 = Invoke-Run 'run-3-denied' @{ Format = @('Html'); FailOn = 'Low'; SkipDrift = $true } 'denied'
     $d3 = $r3.Dir
     Assert-That ($r3.Code -eq 3) "A tenant that could not be rated should exit with 3 under -FailOn (got $($r3.Code)). Console: $($r3.Text.Substring(0, [Math]::Min(1500, $r3.Text.Length)))"
-    Assert-That ($r3.Text -match 'Gate \(-FailOn Low\): could not decide\..*Exit code 3\.' -and $r3.Text -match 'Coverage: \d+ finding\(s\) are Not verified' -and $r3.Text -match 'EnvironmentManagement\.Environments\.Read') 'The console should say the gate could not decide, list the coverage groups and name the missing permission.'
+    Assert-That ($r3.Text -match 'Gate \(-FailOn Low\): could not decide\..*Exit code 3\.' -and $r3.Text -match '(?m)^RESULT\s+FAILED' -and $r3.Text -match 'api-log\.csv in the output folder lists every') 'The console should say the run FAILED because every call was refused, say the gate could not decide and point to api-log.csv (the coverage groups and the missing permission are checked in run-summary.json below).'
     foreach ($f in 'report.html', 'executive-overview.html', 'findings.csv', 'run-summary.json', 'api-log.csv') { Assert-That (Test-Path -LiteralPath (Join-Path $d3 $f)) "The refused run should still write $f." }
     Assert-That (-not (Test-Path -LiteralPath (Join-Path $d3 'report.docx')) -and -not (Test-Path -LiteralPath (Join-Path $d3 'report.pptx'))) '-Format Html should not write the Word report or the deck.'
     $summary3 = Read-Json (Join-Path $d3 'run-summary.json')

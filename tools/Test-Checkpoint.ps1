@@ -297,6 +297,9 @@ function Reset-ResultState {
     $script:OwnerNames = @{}; $script:OwnerUpns = @{}; $script:OwnerState = @{}; $script:OwnerCandidates = @(); $script:OwnerLookupFailed = $false; $script:AdvisorData = @{}; $script:Usage = [ordered]@{}
     $script:AdminPrincipalIds = @{}; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}; $script:DvLimitNoted = $false; $script:DvNoUrlNoted = $false; $script:Inventory = $null
     $script:CoverageRecords.Clear(); $script:DataPolicyResult = $null; $script:PolicyModel = $null
+    $script:EmptyInventory = $false; $script:InventoryRefused = 0; $script:InventoryFailed = $false
+    $script:AccessRows.Clear(); $script:AccessSource = @{}; $script:AccessEnvRead = @{}; $script:OwnerInfo = @{ Ran = $false; Checked = @{}; Apps = @{} }; $script:AppReach = $null
+    Initialize-SpendState
 }
 function Get-ResultNames { @($script:CheckpointAppend) + @($script:CheckpointState) + @('Inventory') }
 $cpDir = Join-Path $root 'saved'
@@ -435,6 +438,62 @@ Remove-Item (Join-Path $cpDir 'notes.txt'); Clear-Checkpoint 6>$null
 Assert-That (-not (Test-Path -LiteralPath $cpDir)) 'An empty checkpoint folder should be removed with the checkpoint.'
 $script:Checkpoint = $null
 
+# ---- 4c. what the Estate, People and access and Spend and capacity pages keep in memory reads back exactly (the real collectors against a made-up network)
+function Get-AccessTokenFor { param([string]$Resource) 'fake-token' }
+function Start-Sleep { param([int]$Seconds, [int]$Milliseconds) }
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    $answer = @{ value = @() }
+    if ($Uri -match 'licensing/tenantCapacity') {
+        $answer = @{
+            tenantId = '5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35'; licenseModelType = 'StorageDriven'; capacitySummary = @{ status = 'AvailableByOverflow'; statusMessage = 'Log capacity is covered by database capacity.'; statusMessageCode = 'LogOverDBCover' }
+            tenantCapacities = @(
+                @{ capacityType = 'Database'; capacityUnits = 'MB'; totalCapacity = 1126400; consumption = @{ actual = 1262000 }; status = 'NotAvailable'; capacityEntitlements = @(@{ capacitySubType = 'DatabaseBase'; capacityType = 'Database'; totalCapacity = 10240 }) }
+                @{ capacityType = 'File'; capacityUnits = 'MB'; totalCapacity = 4300800; consumption = @{ actual = 1228800 }; status = 'Available' }
+            )
+        }
+    }
+    elseif ($Uri -match 'licensing/billingPolicies\?') { $answer = @{ value = @(@{ id = 'b1111111-1111-4111-8111-000000000001'; name = 'Contoso PAYG'; status = 'Enabled'; location = 'unitedstates'; lastModifiedOn = '2026-11-20T10:00:00Z'; billingInstrument = @{ subscriptionId = 'a2222222-2222-4222-8222-000000000009'; resourceGroup = 'rg-copilot' } }) } }
+    [pscustomobject]@{ StatusCode = 200; Content = ($answer | ConvertTo-Json -Depth 20 -Compress); Headers = $null }
+}
+Reset-ResultState
+$prodEnv = [pscustomobject]@{ Id = 'E0000000-0000-4000-8000-000000000001'; Name = 'Contoso Production'; Type = 'Production' }
+$sandEnv = [pscustomobject]@{ Id = 'e0000000-0000-4000-8000-000000000003'; Name = 'Contoso Sandbox'; Type = 'Sandbox' }
+$script:EnvMap = @{ $prodEnv.Id = $prodEnv; $sandEnv.Id = $sandEnv }
+Add-AccessRow '6.1' $prodEnv 'Alice Admin' 'alice@contoso.test' 'User' 'System Administrator' 'Direct'
+Add-AccessRow '6.1' $prodEnv 'Bob Builder' 'bob@contoso.test' 'User' 'System Administrator' 'Via team' 'Platform admins'
+Add-AccessRow '3.3' $sandEnv 'Carol Maker' 'carol@contoso.test' 'User' 'Environment Maker' 'Direct'
+Add-AccessSource '6.1' -Read 2 -Total 2 -Partial 1
+Add-AccessSource '3.3' -Read 1 -Total 2
+Add-AccessEnvironment '6.1' $prodEnv
+$script:OwnerInfo = @{ Ran = $true; Checked = @{ 'a1' = $true }; Apps = @{ 'sp1' = $true } }
+$script:AppReach = [pscustomobject]@{ Rows = @([pscustomobject]@{ App = 'Contoso App'; Environment = 'Contoso Production'; Owner = 'Alice Admin'; SharedUsers = 12; SharedGroups = 1; PremiumConnectors = 2; CustomConnectors = 0; LastModified = '2026-11-01' }); Environments = 1 }
+$script:EmptyInventory = $true; $script:InventoryRefused = 403
+Test-Capacity 6>$null 3>$null
+$peopleBefore = Get-PeopleModel
+$capacityBefore = Get-SpendCapacityModel $script:Spend.Capacity
+Assert-That ($null -ne $peopleBefore -and @($script:AccessRows).Count -eq 3 -and $null -ne $capacityBefore -and $script:Spend.Billing.Ok -and @($script:Spend.Billing.Data).Count -eq 1) 'The collectors of the People and access and Spend and capacity pages should have filled their state for the round trip.'
+$pagesDir = Join-Path $root 'pages'
+$CheckpointPath = $pagesDir; $ResumeFrom = $null
+Initialize-CheckpointRun 6>$null
+$script:Inventory = @{}
+Save-Checkpoint '(inventory)'
+Assert-That (-not $script:Checkpoint.Disabled) 'A checkpoint that holds the access rows, the owner lookup, the app reach and the spend data should be written.'
+Reset-ResultState
+$CheckpointPath = $null; $ResumeFrom = $pagesDir
+Initialize-CheckpointRun 6>$null
+Restore-Checkpoint 6>$null
+$peopleAfter = Get-PeopleModel
+$capacityAfter = Get-SpendCapacityModel $script:Spend.Capacity
+$pageProblem = (Compare-Value $peopleBefore $peopleAfter 'People model'), (Compare-Value $capacityBefore $capacityAfter 'Spend capacity model') | Where-Object { $_ }
+Assert-That (-not $pageProblem) "The People and access model and the Spend and capacity model built from a restored checkpoint should equal those built from the original state: $($pageProblem -join '; ')"
+Assert-That ($script:OwnerInfo.Ran -and $script:OwnerInfo.Apps.ContainsKey('sp1') -and $script:OwnerInfo.Checked.ContainsKey('a1') -and $script:AppReach.Rows.Count -eq 1 -and $script:AppReach.Rows[0].SharedUsers -eq 12 -and $script:EmptyInventory -and $script:InventoryRefused -eq 403 -and $script:AccessEnvRead.ContainsKey('6.1|e0000000-0000-4000-8000-000000000001') -and $script:AccessSource['3.3'].Total -eq 2) 'The owner lookup, the app reach, the inventory flags and the access sources should be restored.'
+Assert-That ($script:Spend.Billing.Ok -and @($script:Spend.Billing.Data).Count -eq 1 -and $script:Spend -is [System.Collections.Specialized.OrderedDictionary]) 'The spend data should be restored as the dictionary the steps keep, with the billing policies that were read.'
+$script:Checkpoint = $null
+Remove-Item -LiteralPath 'Function:\Invoke-WebRequest', 'Function:\Get-AccessTokenFor', 'Function:\Start-Sleep' -ErrorAction SilentlyContinue
+Reset-ResultState
+
 # ---- 5. every script-scope variable a function writes is saved or is not a result
 $notResults = @{
     Auth = 'the sign-in and its tokens are never saved'; Checklist = 'loaded again by every run'; ChecklistSource = 'set while the checklist loads'; Checkpoint = 'the checkpoint itself'; CheckpointBudget = 'the reader''s counter'
@@ -443,6 +502,11 @@ $notResults = @{
     DocxLinks = 'kept while the Word report is written'; DocxState = 'kept while the Word report is written'; PptxDeck = 'kept while the deck is written'; PptxSlide = 'kept while the deck is written'
     StepCoverageNotes = 'per-step scratch, cleared by Invoke-Step before and after every step (the notes it held are in the findings)'; StepCoverage = 'per-step scratch, cleared by Invoke-Step before and after every step (the note it held is in the findings)'
     StepCoverageKeys = 'per-step scratch, cleared by Invoke-Step before and after every step'
+    AccessLevelOf = 'a cache of what a role lets its holder do, filled again on demand'; PeopleModel = 'built by Write-Report from the saved access rows'
+    EstateFiles = 'the files the report writers wrote'; BriefFiles = 'the files the report writers wrote'; RunOutcome = 'worked out at the end of the run from the saved results'
+    OutputCreated = 'set from the output folder before the run starts'; RunCompleted = 'set when the run ends'; RedactionCheck = 'built when the files are written'
+    RunTimer = 'the stopwatch of this run'; CurrentStep = 'the name of the running step, for the console'; StepIndex = 'console step numbering, set again from the plan by every run'
+    StepTotal = 'console step numbering, set again from the plan by every run'; TokenFailureNoted = 'console: says once for each service that a token could not be got'; Ui = 'console style, set up when the script starts'
 }
 $errorsOut = $null
 $tree = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$errorsOut)
@@ -534,7 +598,7 @@ try {
     $resumeArgs = $common.Clone(); $resumeArgs.ResumeFrom = $cpRun
     $resumed = Invoke-Run 'resumed' $resumeArgs
     Assert-That ($resumed.Code -eq 0) "The resumed run should finish (exit $($resumed.Code)). Console: $($resumed.Text.Substring(0, [Math]::Min(1200, $resumed.Text.Length)))"
-    Assert-That ($resumed.Text -match 'Resuming from the checkpoint saved at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC: \d+ step\(s\) are done and will be skipped' -and @([regex]::Matches($resumed.Text, '(?m)^Skipping: ')).Count -ge 8) 'The resumed run should say it resumes and list the steps it skips.'
+    Assert-That ($resumed.Text -match 'Resuming from the checkpoint saved at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC: \d+ step\(s\) are done and will be skipped' -and @([regex]::Matches($resumed.Text, '(?m)^\s*Skipping: ')).Count -ge 8) 'The resumed run should say it resumes and list the steps it skips.'
     Assert-That ($resumed.Calls -gt 0 -and $resumed.Calls -lt $plain.Calls) "The resumed run should make fewer API calls than a full run ($($resumed.Calls) against $($plain.Calls))."
     Assert-That (-not (Test-Path -LiteralPath $cpRun) -and $resumed.Text -match 'Checkpoint deleted') 'The checkpoint should be deleted when the resumed run has written its reports.'
     $plainRows = Read-Findings $plain.Dir; $resumedRows = Read-Findings $resumed.Dir
@@ -566,6 +630,16 @@ try {
     Assert-That ($pagePlain -and $pageResumed) "The Data policies page should be in the report of the uninterrupted run and of the resumed run (found $pagePlain and $pageResumed)."
     $coveragePlain = ($plainSummary.Coverage | ConvertTo-Json -Compress -Depth 5); $coverageResumed = ($resumedSummary.Coverage | ConvertTo-Json -Compress -Depth 5)
     Assert-That ($coveragePlain -ceq $coverageResumed -and @($plainSummary.Coverage).Count -ge 1) "The scan coverage records of the resumed run should equal those of the uninterrupted run (run-summary.json Coverage)."
+    # The Estate, People and access and Spend and capacity pages and the Summary are built from what the steps kept in memory, so their data files, the sections of the report and the
+    # outcome of the run show whether the checkpoint kept all of it. The rows are compared as a set: a hashtable comes out in a different order in every process.
+    $dataFiles = @($filesPlain | Where-Object { $_ -like '*.csv' -and $_ -ne 'api-log.csv' })
+    $differentData = @($dataFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $resumed.Dir $_)) -or ((@(Get-Content -LiteralPath (Join-Path $plain.Dir $_)) | Sort-Object) -join "`n") -cne ((@(Get-Content -LiteralPath (Join-Path $resumed.Dir $_)) | Sort-Object) -join "`n") })
+    Assert-That ($dataFiles.Count -ge 15 -and $differentData.Count -eq 0) "Every data file of the resumed run should hold the same rows as the uninterrupted run (different: $($differentData -join ', '); $($dataFiles.Count) files compared)."
+    $newPageFiles = @('makers.csv', 'asset-register.csv', 'connector-usage.csv', 'important-dates.csv', 'decisions.csv')
+    Assert-That (@($newPageFiles | Where-Object { $filesPlain -contains $_ }).Count -eq 5) 'The uninterrupted run on the mock tenant should write the files of the Estate page and the Summary, so the comparison above covers them (the People and access and Spend and capacity state is checked in part 1).'
+    $sectionsOf = { param($Dir) (@([regex]::Matches([System.IO.File]::ReadAllText((Join-Path $Dir 'report.html')), "<section class='panel' id='([A-Za-z0-9_-]+)'") | ForEach-Object { $_.Groups[1].Value }) -join '|') }
+    Assert-That ((& $sectionsOf $plain.Dir) -ceq (& $sectionsOf $resumed.Dir) -and (& $sectionsOf $plain.Dir) -match 'estate' -and (& $sectionsOf $plain.Dir) -match 'people') "The report of the resumed run should have the same sections as the uninterrupted run, the Estate and People and access pages included ($(& $sectionsOf $plain.Dir) against $(& $sectionsOf $resumed.Dir))."
+    Assert-That ((($plainSummary.Outcome | ConvertTo-Json -Compress -Depth 5) -ceq ($resumedSummary.Outcome | ConvertTo-Json -Compress -Depth 5)) -and $null -ne $plainSummary.Outcome) 'The outcome of the resumed run (run-summary.json Outcome) should equal that of the uninterrupted run.'
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 

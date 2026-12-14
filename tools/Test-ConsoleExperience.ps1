@@ -1071,7 +1071,8 @@ try {
     function Invoke-WebRequest {
         [CmdletBinding()]
         param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
-        $resp = [pscustomobject]@{ StatusCode = 429; Headers = @{ 'Retry-After' = '2' } }
+        $resp = New-Object System.Net.Http.HttpResponseMessage([System.Net.HttpStatusCode]429)
+        [void]$resp.Headers.TryAddWithoutValidation('Retry-After', '2')
         $er = New-Object System.Management.Automation.ErrorRecord((New-Object ConsoleTestHttpException('Response status code does not indicate success: 429.', $resp)), 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
         $PSCmdlet.ThrowTerminatingError($er)
     }
