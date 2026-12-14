@@ -56,8 +56,8 @@ The numbered lines under each warning are the console's own advice; follow them 
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
-| `.\Invoke-PPCSReview.ps1` is not recognized, or the file cannot be found | PowerShell is in the wrong folder, or the ZIP was not extracted | Follow [Quick start, step 2](../README.md#2-download-and-open-the-script-folder). Use `Get-Item .\Invoke-PPCSReview.ps1` to confirm the file is in the current folder. |
-| The script is not digitally signed, or running scripts is disabled | Windows blocked the downloaded file, or execution policy prevents scripts | Follow [Quick start, step 3](../README.md#3-allow-the-downloaded-script-to-run-if-needed). Organization-managed policy needs an administrator-approved solution. |
+| `.\Invoke-PPCSReview.ps1` is not recognized, or the file cannot be found | PowerShell is in the wrong folder, or the ZIP was not extracted | Follow [Setup in detail, step 2](../README.md#2-download-and-open-the-script-folder). Use `Get-Item .\Invoke-PPCSReview.ps1` to confirm the file is in the current folder. |
+| The script is not digitally signed, or running scripts is disabled | Windows blocked the downloaded file, or execution policy prevents scripts | Follow [Setup in detail, step 3](../README.md#3-allow-the-downloaded-script-to-run-if-needed). Organization-managed policy needs an administrator-approved solution. |
 | `A positional parameter cannot be found that accepts argument ...` | Every parameter must be named | Write `-OutputPath .\out`, not `.\out`. |
 | `ERROR  The output folder already contains N files` | The `-OutputPath` folder is not empty, and results of two runs must not be mixed | Give `-OutputPath` a folder that does not exist yet, or add `-Force` (the old files stay; the script warns). |
 | `ERROR` with `Cannot reach login.microsoftonline.com or the Power Platform API.` | No internet, a proxy or a VPN is in the way | Check your internet connection, proxy and VPN. The script needs `login.microsoftonline.com`, `api.powerplatform.com`, `graph.microsoft.com` and the Dataverse hosts of your environments. |

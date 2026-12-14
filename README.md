@@ -1,6 +1,10 @@
 # GOVerview: Power Platform and Copilot Studio governance review
 
-`Invoke-PPCSReview.ps1` is one read-only PowerShell script. It signs in as you, reads your Power Platform tenant (Copilot Studio agents and Microsoft 365 Copilot settings included) and writes a report that shows what to fix first, why, and who should do it: an HTML report, a Word report, a PowerPoint deck and CSV and JSON files. The repository is named PowerPlatformGOVerview.
+`Invoke-PPCSReview.ps1` is one read-only PowerShell 7 script that reviews how well a Power Platform tenant is governed, Copilot Studio agents and Microsoft 365 Copilot settings included. It signs in as you, reads the tenant and writes a report that shows what to fix first, why, and who should do it: an HTML report, a Word report, a PowerPoint deck and CSV and JSON files. Run it before a customer review, a Center of Excellence cycle or an audit to see where you stand, and again later to see what changed. The repository is named PowerPlatformGOVerview.
+
+[![The Summary of the sample report: Critical risk with 15 urgent fixes, the maturity band at 62 percent (Developing, up 4 points), a note that the run is Incomplete, and the columns how are we doing, what do I do (the first fix) and who does it](docs/sample-report/report-summary.png)](https://russrimm.github.io/PowerPlatformGOVerview/)
+
+**See the whole output, page by page, in the [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/)** (every picture is made-up data), or open the [sample report](docs/sample-report/README.md) of a made-up tenant.
 
 **For** Power Platform admins and Center of Excellence leads, security and compliance reviewers, and Microsoft cloud solution architects. Leaders get a short executive overview that prints on one or two pages. [Which page answers which question, by role](docs/reading-guide.md).
 
@@ -13,55 +17,107 @@
 | **Time** | A few minutes to set up. The run takes minutes for a small tenant and about an hour for 200 environments ([what it costs](#scan-limits-and-large-tenants)); `-Profile Quick` is a much shorter first look. |
 | **Network** | Microsoft sign-in and the Microsoft APIs only ([which hosts](#data-handling-and-safety)). |
 
-## Three commands to your first report
+## Quick start in three steps
+
+The steps are for Windows. On macOS or Linux, see [Supported platforms](#supported-platforms). The long version, with every option, is [Setup in detail](#setup-in-detail).
+
+**1. Install PowerShell 7 (once).** PowerShell 7 or later is required. Windows PowerShell 5.1 is not supported: the script stops at once with a message that has the install command. PowerShell 7 installs next to Windows PowerShell and replaces nothing.
 
 ```powershell
-# 1. Download the repository, extract it and open the folder (or use Code > Download ZIP in the browser)
-Invoke-WebRequest https://github.com/russrimm/PowerPlatformGOVerview/archive/refs/heads/main.zip -OutFile GOVerview.zip; Expand-Archive GOVerview.zip .; Set-Location .\PowerPlatformGOVerview-main
-# 2. Run it, then sign in with the code it shows (add -Profile Quick for a shorter first look)
-.\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -OutputPath .\contoso-review
-# 3. Open the report
-Invoke-Item .\contoso-review\report.html
+winget install --id Microsoft.PowerShell --source winget
 ```
 
-If Windows says the script is blocked or scripts are disabled, see [Quick start, step 3](#3-allow-the-downloaded-script-to-run-if-needed). What the console prints while it runs (abridged, from a test against a mocked network, so the counts and times are only an example):
+Then open **PowerShell 7** from the Start menu (the `pwsh` command). Other ways to install it, and macOS and Linux: [Installing PowerShell 7](#installing-powershell-7).
 
-```
-Invoke-PPCSReview 2.3.0 - read-only review of Power Platform and Copilot Studio.
-It never changes your tenant. Not an official Microsoft product.
-Started 21:39 | PowerShell 7.7.1 | Output: .\contoso-review
+**2. Download the script and unblock it.**
 
-Sign in
-  1. Open   https://microsoft.com/devicelogin
-  2. Enter  H7QK9XZ2F
-  3. Sign in as an administrator of the tenant you want to review.
-  The code expires at 21:54. Press Ctrl+C to cancel.
-  Signed in as admin@contoso.onmicrosoft.com
-  Tenant    contoso.onmicrosoft.com (5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35)
-  ...
-[ 1/31] Environments ... 12 findings, 0.1 s
-  ...
-RESULT  INCOMPLETE - 6 Critical or High checks could not be verified.
-        Maturity: Developing (66%). Overall risk: Critical (8 urgent fixes and 11 high-risk fixes).
-  ...
-FILES   .\contoso-review    (finished in 16 s)
-  report.html - open this first (it opens on the Summary)
+```powershell
+Invoke-WebRequest https://github.com/russrimm/PowerPlatformGOVerview/archive/refs/heads/main.zip -OutFile GOVerview.zip
+Expand-Archive GOVerview.zip .
+Set-Location .\PowerPlatformGOVerview-main
+Unblock-File -LiteralPath .\Invoke-PPCSReview.ps1
 ```
 
-![The Summary of the sample report: Critical risk with 15 urgent fixes, the maturity band at 62 percent (Developing, up 4 points), a note that the run is Incomplete, and the columns how are we doing, what do I do (the first fix) and who does it](docs/sample-report/report-summary.png)
+Read the script before you run it. If PowerShell says that running scripts is disabled on this system, see [Setup in detail, step 3](#3-allow-the-downloaded-script-to-run-if-needed).
 
-**Something went wrong?** [Troubleshooting](docs/troubleshooting.md) starts with a decision tree for the first-run failures. **Finished?** [After the run](docs/after-the-run.md) says what to do with the results, in order. **Not sure where to look?** The [reading guide by role](docs/reading-guide.md) and the [glossary](docs/glossary.md). **Want to see it first?** The [sample report](docs/sample-report/README.md) is made from a made-up tenant.
+**3. Run it and sign in.**
+
+```powershell
+.\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -OutputPath .\contoso-review -OpenReport
+```
+
+Replace `contoso.onmicrosoft.com` with the domain or the tenant ID of the tenant you want to review, and keep the `.\` at the start. Add `-Profile Quick` for a much shorter first look.
+
+**The sign-in.** The script shows a short Microsoft sign-in step: an address and a one-time code that expires after a few minutes. Open the address in a browser, enter the code and sign in as an administrator of the tenant you want to review, then complete any MFA or consent prompts. The script keeps tokens in memory only and stores no password. Enter only a code that the script you just started shows you, and check the account and tenant it reports once you are signed in (`Signed in as <account>` and `Tenant <domain> (<tenant ID>)`).
+
+**What happens next.** The console prints one line per step, then a RESULT block and a FILES block. RESULT starts with one word that says how far to trust the run (`OK`, `INCOMPLETE`, `FAILED` or `NOT RELIABLE`), and FILES lists every file, `report.html` first. The [walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/#run) shows the console from start to finish.
+
+**Something went wrong?** [Troubleshooting](docs/troubleshooting.md) starts with a decision tree for the first-run failures. **Finished?** [After the run](docs/after-the-run.md) says what to do with the results, in order.
+
+## What you get
+
+| File | What it is |
+|---|---|
+| `report.html` | The interactive report. It opens on the Summary (how the tenant is doing, what to fix first and who does it), has its pages in five groups, filters and search, and a print view, a dark theme and a narrow-screen layout. |
+| `executive-overview.html` | One or two printed pages for leaders: the verdict, five key numbers, the urgent fixes, who has to act, the first dates and the decisions that are still open. |
+| `drift-report.html` | What changed since the earlier runs of the same tenant. Written when earlier runs are found next to the output folder. |
+| `report.docx`, `report.pptx` | The same results as a Word report and a PowerPoint deck with speaker notes. The script writes them itself, so no Office is needed. |
+| `findings.csv`, `findings.json`, `run-summary.json`, `api-log.csv` | Every finding with its evidence, the scores, the run outcome and the log of every API call. |
+| `owner-outreach.csv`, `workitems-azure-devops.csv`, `workitems-jira.csv` | Who to notify, and the open gaps as work items you can import into a tracker. |
+| `evidence\*.csv` and the other data files | One CSV for each finding that has evidence, and the data behind each page. |
+
+`-Format` chooses which documents to write (see [Choosing the report formats](#choosing-the-report-formats)); the CSV and JSON files are always written. Every file is listed in [Output files](#output-files).
+
+## Access at a glance
+
+The script only reads, as the signed-in user, with delegated permissions. Service principals are not supported. Whatever the account cannot read is **Not verified**, never a pass. The least access each source needs:
+
+| Data source | Minimum access | If it is missing |
+|---|---|---|
+| Power Platform API and the legacy API (inventory, environments, settings, governance, licensing) | Power Platform Administrator or Global Administrator | The affected checks are Not verified. |
+| Microsoft Graph (admin roles, Conditional Access, owners) | Global Reader or another directory reader role, plus delegated `Directory.Read.All`, `RoleManagement.Read.Directory` and `Policy.Read.All` with admin consent | Not verified. Skip with `-SkipEntra`. |
+| Microsoft 365 Copilot settings (Graph, mostly beta) | A role that can read them (for example AI Administrator or Global Reader) and the Copilot-specific delegated permissions, which the default sign-in client may not have consent for | Not verified. Skip with `-SkipM365Copilot`, or use your own app registration. |
+| Dataverse, in each environment | A security role that can read the tables, typically System Administrator | That environment is Not verified. |
+
+The full table is [Access required](#access-required), and [Permissions and consent](#permissions-and-consent) lists the permission each group of calls needs and the findings that depend on it.
+
+## Common options
+
+Add these to the run command. Skip switches reduce coverage; they do not grant access. Every parameter is in [Parameters](#parameters) and in `Get-Help .\Invoke-PPCSReview.ps1 -Full`.
+
+| I want to | Add |
+|---|---|
+| Take a first look | `-Profile Quick` |
+| Name the tenant, and the folder for the results | `-TenantId contoso.onmicrosoft.com -OutputPath .\contoso-review` |
+| Put a customer name on the cover | `-CustomerName "Contoso"` |
+| Write only some documents | `-Format Html`, `-Format Docx` or `-Format Html,Docx` |
+| Compare with a previous run | `-BaselinePath .\PPCS-Review-20261101-090000` |
+| Skip the Graph and Dataverse checks when I lack their permissions | `-SkipDataverse -SkipEntra` |
+| Make a copy that is safer to share | `-Redact` (see [Sharing a report safely](#sharing-a-report-safely)) |
+| Fail a pipeline on High or Critical gaps | `-FailOn High` (see [Running in a pipeline](#running-in-a-pipeline)) |
+
+## What to do next
+
+1. **Read the RESULT word and open `report.html`.** It opens on the Summary. Leaders get `executive-overview.html`.
+2. **Check Appendix > Getting more coverage** when anything is Not verified. **Not verified** means the data could not be read, not that a control passed.
+3. **Hand the fixes to their owners.** [After the run](docs/after-the-run.md) says what to do with the results, in order; the [reading guide by role](docs/reading-guide.md) says which page answers which question; the [glossary](docs/glossary.md) defines every term.
+
+## Troubleshooting, contributing and license
+
+- **Something went wrong?** [Troubleshooting](docs/troubleshooting.md) has a decision tree for the first-run failures and a table of symptoms; the [Troubleshooting](#troubleshooting) section below lists the usual causes.
+- **Safe to run?** [Is it safe to run this?](docs/security.md#is-it-safe-to-run-this) answers it on one screen. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+- **Want to change something?** [CONTRIBUTING.md](CONTRIBUTING.md) has the ground rules, how to add a check and the checks to run before a pull request. The project is under the [MIT License](LICENSE); see [Contributing, license and contact](#contributing-license-and-contact).
 
 ## Contents
 
-- **Run it:** [Quick start](#quick-start) · [Parameters](#parameters) · [Supported platforms](#supported-platforms) · [Access required](#access-required) · [Troubleshooting](#troubleshooting)
-- **Use the results:** [What you get](#what-you-get) · [Output files](#output-files) · [Reading the report](#reading-the-report) · [After the run](docs/after-the-run.md) · [Reading guide by role](docs/reading-guide.md) · [Glossary](docs/glossary.md)
-- **Trust it:** [How a review runs](#how-a-review-runs) · [What it checks](#what-it-checks) · [What it does not check](#what-it-does-not-check) · [Data handling and safety](#data-handling-and-safety)
+- **Run it:** [Quick start in three steps](#quick-start-in-three-steps) · [Common options](#common-options) · [Setup in detail](#setup-in-detail) · [Parameters](#parameters) · [Supported platforms](#supported-platforms) · [Access required](#access-required) · [Troubleshooting](#troubleshooting)
+- **Use the results:** [What you get](#what-you-get) · [What to do next](#what-to-do-next) · [What you get, in detail](#what-you-get-in-detail) · [Output files](#output-files) · [Reading the report](#reading-the-report) · [After the run](docs/after-the-run.md) · [Reading guide by role](docs/reading-guide.md) · [Glossary](docs/glossary.md) · [Screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/)
+- **Trust it:** [Access at a glance](#access-at-a-glance) · [How a review runs](#how-a-review-runs) · [What it checks](#what-it-checks) · [What it does not check](#what-it-does-not-check) · [Data handling and safety](#data-handling-and-safety)
 - **About it:** [What's new](#whats-new) · [Repository contents](#repository-contents) · [Related tools](#related-tools) · [Contributing, license and contact](#contributing-license-and-contact)
 
-## Quick start
+## Setup in detail
 
-The steps are for Windows. On macOS or Linux, see [Supported platforms](#supported-platforms): extract the ZIP with your own tools, skip step 3 (`Unblock-File` and `Set-ExecutionPolicy` are Windows features) and use `/` in paths.
+The three steps above, with every option. The steps are for Windows. On macOS or Linux, see [Supported platforms](#supported-platforms): extract the ZIP with your own tools, skip step 3 (`Unblock-File` and `Set-ExecutionPolicy` are Windows features) and use `/` in paths.
 
 ### 1. Check what you need
 
@@ -127,9 +183,9 @@ Run this command in the same PowerShell window, replacing `contoso.onmicrosoft.c
 
 Keep the `.\` at the beginning: it tells PowerShell to run the script in the current folder. For a shorter first look add `-Profile Quick`; to add a customer name to the report cover, add `-CustomerName "Contoso"`. Parameters must be named: `.\Invoke-PPCSReview.ps1 .\out` is refused (write `-OutputPath .\out`).
 
-The script prints a **Sign in** block: a Microsoft sign-in URL, a device code, and the time the code expires. Open that URL in your browser, enter the code, and sign in as an administrator of the tenant you want to review. Complete any required MFA or consent prompts. Only enter the code shown by the script you just started, and verify the account and tenant before approving sign-in. When the sign-in is done the console says `Signed in as <account>` and `Tenant <domain> (<tenant ID>)`, so you can see at once if it is the wrong tenant. Keep the window open while it reads the tenant and runs the checks. The script reads tenant data; it does not change tenant settings.
+The script shows a short Microsoft sign-in step: an address and a one-time code that expires after a few minutes. Open the address in your browser, enter the code, and sign in as an administrator of the tenant you want to review. Complete any required MFA or consent prompts. Only enter the code shown by the script you just started, and verify the account and tenant before approving sign-in. The one-time code is different for every run, so no example is printed here. When the sign-in is done the console says `Signed in as <account>` and `Tenant <domain> (<tenant ID>)`, so you can see at once if it is the wrong tenant. Keep the window open while it reads the tenant and runs the checks. The script reads tenant data; it does not change tenant settings.
 
-**What you should see.** The lines below are an example from a test against a mocked network with 6 environments, shortened with `...`: your counts and times will differ. The `[n/N]` line of each step says how many findings it added, how many of those are Not verified and how long it took; a second line names the calls that failed and why.
+**What you should see.** The lines below are an example from a test against a mocked network with 6 environments, shortened with `...`: your counts and times will differ. The `[n/N]` line of each step says how many findings it added, how many of those are Not verified and how long it took; a second line names the calls that failed and why. The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/#run) shows the console from start to finish.
 
 ```
 Invoke-PPCSReview 2.3.0 - read-only review of Power Platform and Copilot Studio.
@@ -137,10 +193,7 @@ It never changes your tenant. Not an official Microsoft product.
 Started 21:39 | PowerShell 7.7.1 | Output: .\PPCS-Review-20261212-213919
 
 Sign in
-  1. Open   https://microsoft.com/devicelogin
-  2. Enter  H7QK9XZ2F
-  3. Sign in as an administrator of the tenant you want to review.
-  The code expires at 21:54. Press Ctrl+C to cancel.
+  ...  (the sign-in address and your one-time code appear here)
   Signed in as admin@contoso.onmicrosoft.com
   Tenant    contoso.onmicrosoft.com (5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35)
 
@@ -259,7 +312,9 @@ What to know before you use it:
 - **It never stops the run.** If the folder cannot be written (a full disk) or a result cannot be saved, the run warns once and goes on without saving more.
 - **How much it saves.** Each step adds a small file with its new findings and the latest state; the inventory is written once. A checkpoint is as big as the results: on a made-up large tenant (20,000 apps in the inventory and 100 findings with 250 evidence rows each) it was 11 MB, the inventory was saved once (about 20 s), each step's save took 2 to 4 s and a resume read it in about 14 s, small against a run of hours. The checkpoint file is read as untrusted input (size, depth and value limits, no code is run, only the types the script writes), so a damaged or edited checkpoint is refused with a message.
 
-## What you get
+## What you get, in detail
+
+The table under [What you get](#what-you-get) lists the files. This is what each part of the output is for.
 
 - **Three report documents from the same results.** `report.html` is the interactive report, `report.docx` is a Word report for reading, editing and attaching to a customer document, and `report.pptx` is a PowerPoint deck with speaker notes for a readout. The numbers always match. All three are written by default; `-Format` chooses which. See [Choosing the report formats](#choosing-the-report-formats).
 - **The answer first.** The **Summary** opens with one sentence on how the tenant is doing (for example `Critical risk: 8 urgent fixes cannot wait, 3 of them are quick wins.`) beside the maturity band and its change since the last run, then three columns (how are we doing, what do I do first, who does it), a door for each role, the dates that matter, the decisions that are yours and the key numbers, each saying what it is out of. See [The Summary](#the-summary). `executive-overview.html` is a short document for leaders that prints on one or two pages: the same verdict, five key numbers, the urgent and high-risk fixes, who has to act, the first dates and the decisions that are still open. See [Executive overview](#executive-overview).
@@ -274,14 +329,18 @@ What to know before you use it:
 
 ## What the report looks like
 
-The screenshots come from the [sample report](docs/sample-report/README.md), made from a made-up tenant ("Contoso Energy") by `tools\New-SampleReport.ps1`, so they show the real pages with invented data. GitHub shows HTML files as source, not rendered: download `docs/sample-report/report.html` and open it in a browser. The first screenshot is at the top of this page.
+The screenshots come from the [sample report](docs/sample-report/README.md), made from a made-up tenant ("Contoso Energy") by `tools\New-SampleReport.ps1`, so they show the real pages with invented data. GitHub shows HTML files as source, not rendered: download `docs/sample-report/report.html` and open it in a browser. The first screenshot is at the top of this page. **The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/) shows the whole output, page by page, with a note on what to look at first.** Its source is [docs/index.html](docs/index.html) and the pictures are in `docs/assets/screens` (see [Repository contents](#repository-contents)).
 
 <details>
 <summary>The console, and a screenshot of every page</summary>
 
-**The console:** the banner, the three-step sign-in, one line per step, the RESULT block and the FILES block. These are the real lines of a run against a mocked network (the sample has no tenant to sign in to), abridged where marked `...`.
+**The console:** the banner, the sign-in, one line per step, the RESULT block and the FILES block. These are the real lines of a run against a mocked network (the sample has no tenant to sign in to), with the sign-in address and the one-time code left out of the pictures.
 
-![The console during a run, in a dark terminal: the banner, the sign-in steps, step lines (those with Not verified findings in yellow), the INCOMPLETE result with the most urgent gaps and what could not be verified, and the list of files](docs/sample-report/console-run.png)
+![The start of a run in a dark terminal: the banner, a Sign in section that ends with the account and tenant that signed in, and the number of environments, agents, apps and flows found](docs/assets/screens/console-1-start.png)
+
+![The checks in a dark terminal: one line per step with its findings, Not verified count and time, the Not verified steps in yellow and the failed calls under them](docs/assets/screens/console-2-steps.png)
+
+![The end of a run in a dark terminal: the INCOMPLETE result with the most urgent gaps and what could not be verified, grouped by cause](docs/assets/screens/console-3-result.png)
 
 **Start here:** 16 rows (the framework's 14 highest-value checks and two usage-first rows), each with its result, what was found and the checklist items behind it.
 
@@ -1169,13 +1228,15 @@ By default the output folder names real users, environments, agents and URLs, so
 | `docs/checks.md`, `docs/check-reference.md`, `docs/check-reference.csv` | The full entry of every check (how it is rated, Do, Why, Learn), the generated table of every check with the recommended setting, and the CSV that holds the "What it evaluates" and "Recommended setting" text. See [What it checks](#what-it-checks). |
 | `docs/blog-post.md` | A blog post that walks through what version 2.2.0 added: the executive overview, tenant configuration drift, Microsoft 365 Copilot and Cowork checks, Dataverse team governance, hand-off files and share-safe mode. |
 | `docs/exceptions-template.csv` | A starting point for the exceptions file passed with `-ExceptionsPath`. |
-| `docs/sample-report/` | The sample report of a made-up tenant ("Contoso Energy") and the screenshots in this file, generated by `tools\New-SampleReport.ps1`. See `docs/sample-report/README.md`. |
+| `docs/sample-report/` | The sample report of a made-up tenant ("Contoso Energy") and the screenshots of its pages, generated by `tools\New-SampleReport.ps1`. See `docs/sample-report/README.md`. |
+| `docs/index.html`, `docs/assets/`, `docs/.nojekyll` | The screenshot walkthrough that GitHub Pages serves from the `docs` folder: one plain HTML page, one stylesheet, one small script and the pictures of the console, every report page, the Word report and the deck (all made-up data). `docs/.nojekyll` makes Pages serve the folder as it is. See [What the report looks like](#what-the-report-looks-like). |
 | `tools/Invoke-AllChecks.ps1` | Runs every check in `CONTRIBUTING.md` at once (PowerShell 7): the parse, lint, the check tables and every `tools/Test-*.ps1`, with a summary and a non-zero exit code on a failure. |
 | `tools/Test-*.ps1` | The regression tests. None needs a tenant: they run the real script against made-up answers, and they run on PowerShell 7 (each starts with `#requires -Version 7.0`; only `tools/Test-PowerShell7Required.ps1` starts Windows PowerShell 5.1, to prove that the script refuses it). The header of each script says what it covers, and `CONTRIBUTING.md` lists them with the command to run each one. They run in CI on every push and pull request. |
 | `tools/EndToEndMock.ps1` | The mock tenant ("Fabrikam Test Tenant") behind `tools/Test-EndToEnd.ps1`, which runs the whole review against it with no sign-in and no network: every file, consistent numbers, `-Redact` and the exit codes of `-FailOn`. `tools/Test-Checkpoint.ps1` uses it too, for a run that is stopped part-way and resumed with `-ResumeFrom`. |
 | `tools/Export-CheckTable.ps1`, `tools/Test-ReadmeCoverage.ps1`, `tools/Test-ReadmeFiles.ps1` | Build the check summary above, `docs/check-reference.md`, the terms in `docs/glossary.md` (copied word for word from the script) and the counts the docs quote (`-Check` fails when they are out of date; `-CheckLinks` requests every Learn link); check that every finding in the script has an entry in `docs/checks.md`; and check that the Output files section of this README says what the appendix of the report says about each file. |
 | `tools/Export-Checklist.ps1`, `tools/Test-Checklist.ps1` | Rebuild `PPCS-Checklist.csv` and the script's built-in checklist copy from the framework document, and check that the CSV is present, matches the framework document, equals the built-in copy and covers every check ID the script reports and every ID in the check reference. |
 | `tools/New-SampleReport.ps1` | Writes the sample report from a made-up tenant (PowerShell 7). |
+| `tools/Test-PagesSite.ps1` | Checks the Pages walkthrough (`docs/index.html`): no broken link or image, a strict Content-Security-Policy, nothing loaded from outside the site, and no sign-in address or code in this README. It is one of the `tools/Test-*.ps1` tests. |
 | `.github/` | The CI workflow (`validate.yml`: the parse, lint, check tables, checklist and test steps on every push and pull request, with read-only permissions and the checkout action pinned to a commit), Dependabot, the pull request template and the issue forms (first-run problem, bug report). |
 | `.gitignore`, `.gitattributes` | Exclude run folders; keep the script's and the checklist's encoding and line endings intact. |
 
