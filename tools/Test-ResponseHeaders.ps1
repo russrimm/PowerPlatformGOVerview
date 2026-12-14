@@ -1,17 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    Checks that response headers (Retry-After, request IDs, Location, error hints) are read on both PowerShell editions.
+    Checks that response headers (Retry-After, request IDs, Location, error hints) are read from real HTTP responses.
 .DESCRIPTION
-    Windows PowerShell 5.1 does not load System.Net.Http, so naming one of its types in the script threw there and the code that read
-    Retry-After, request IDs and Location headers swallowed the error and returned nothing. This test sends real HTTP requests to a
-    server on the loopback address (nothing leaves the machine), so the responses are the real objects of the edition that runs the test:
-    HttpWebResponse and Dictionary headers on Windows PowerShell 5.1, HttpResponseMessage on PowerShell 7. It does not load System.Net.Http
-    itself, which would hide the problem. The header helpers are called directly, and the real Invoke-Api reads a throttled answer and
-    waits for the time the service named. Only the token, the sleep and the address of the service are replaced.
-    It exits with code 1 when anything is wrong. It runs in CI on both editions.
+    This test sends real HTTP requests to a server on the loopback address (nothing leaves the machine), so the responses are the real objects PowerShell 7 returns:
+    an HttpResponseMessage on a failed call and a dictionary of headers on a successful one. The header helpers are called directly, and the real Invoke-Api reads a
+    throttled answer and waits for the time the service named. Only the token, the sleep and the address of the service are replaced.
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .EXAMPLE
     .\tools\Test-ResponseHeaders.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 
@@ -91,10 +89,6 @@ public class HeaderLoopbackServer {
 }
 
 $server = New-Object HeaderLoopbackServer
-$netHttpLoaded = @([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'System.Net.Http' }).Count -gt 0
-if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    Write-Output "Windows PowerShell: System.Net.Http loaded before the requests: $netHttpLoaded (the failure this test guards against needs it not loaded)."
-}
 
 function Get-LoopbackUrl {
     param([int]$Code, [string[]]$Header = @())
@@ -102,7 +96,7 @@ function Get-LoopbackUrl {
     "http://127.0.0.1:$($server.Port)/answer?code=$Code&h=$h"
 }
 
-# The real response of the running edition: a failed call as the error record that Invoke-WebRequest throws, a successful one as the response.
+# The real response: a failed call as the error record that Invoke-WebRequest throws, a successful one as the response.
 function Get-FailedCall {
     param([int]$Code, [string[]]$Header = @())
     try { Invoke-WebRequest -Uri (Get-LoopbackUrl $Code $Header) -UseBasicParsing -ErrorAction Stop | Out-Null }

@@ -6,11 +6,11 @@
 .DESCRIPTION
     Runs the list in CONTRIBUTING.md ("Checks to run before a pull request") in one go:
 
-      1. the parse of Invoke-PPCSReview.ps1 on PowerShell 7 and on Windows PowerShell 5.1, and the parse of every script in tools\,
+      1. the parse of Invoke-PPCSReview.ps1 and of every script in tools\ on PowerShell 7 (tools\Test-PowerShell7Required.ps1 checks that Windows PowerShell 5.1 can parse
+         the script, so that it can refuse to run),
       2. the lint (PSScriptAnalyzer, when the module is installed; errors fail, warnings are counted),
       3. the check tables and the counts the docs quote (tools\Export-CheckTable.ps1 -Check),
-      4. every tools\Test-*.ps1, each in its own PowerShell 7 process, and with -WindowsPowerShell also on Windows PowerShell 5.1
-         (a test that needs PowerShell 7 is skipped there).
+      4. every tools\Test-*.ps1, each in its own PowerShell 7 process (only tools\Test-PowerShell7Required.ps1 starts Windows PowerShell 5.1, to prove the refusal).
 
     No test needs a tenant. The whole list takes about 15 minutes; -Quick runs only the documentation checks (the check tables and
     the glossary, tools\Test-ReadmeCoverage.ps1, tools\Test-ReadmeFiles.ps1 and tools\Test-Checklist.ps1) in a few seconds. A step that fails prints the end of its output
@@ -26,10 +26,6 @@
 .PARAMETER SkipLint
     Leave out the lint step (it takes a few minutes).
 
-.PARAMETER WindowsPowerShell
-    Also run every test on Windows PowerShell 5.1 (Windows only). CONTRIBUTING.md asks for both editions, except tests that need
-    PowerShell 7.
-
 .PARAMETER MaxLintWarnings
     Fail when the lint finds more warnings than this. Default: do not check the count.
 
@@ -43,14 +39,13 @@
     .\tools\Invoke-AllChecks.ps1 -Quick
 
 .EXAMPLE
-    .\tools\Invoke-AllChecks.ps1 -Only RunGate, CoverageGaps -SkipLint -WindowsPowerShell
+    .\tools\Invoke-AllChecks.ps1 -Only RunGate, CoverageGaps -SkipLint
 #>
 [CmdletBinding()]
 param(
     [string[]]$Only = @(),
     [switch]$Quick,
     [switch]$SkipLint,
-    [switch]$WindowsPowerShell,
     [int]$MaxLintWarnings = -1,
     [string]$LogPath
 )
@@ -62,12 +57,6 @@ $repo = Split-Path -Parent $PSScriptRoot
 $scriptPath = Join-Path $repo 'Invoke-PPCSReview.ps1'
 $toolsDir = Join-Path $repo 'tools'
 $pwshExe = (Get-Process -Id $PID).Path
-$winPsExe = $null
-if ($IsWindows) {
-    $cmd = Get-Command powershell.exe -ErrorAction SilentlyContinue
-    if ($cmd) { $winPsExe = $cmd.Source }
-}
-if ($WindowsPowerShell -and -not $winPsExe) { Write-Warning 'Windows PowerShell 5.1 was not found, so -WindowsPowerShell is ignored.'; $WindowsPowerShell = $false }
 if ($LogPath) { New-Item -ItemType Directory -Force -Path $LogPath | Out-Null }
 
 $results = New-Object System.Collections.Generic.List[object]
@@ -111,12 +100,6 @@ function Invoke-ParseStep {
     Add-Result $Name $Edition $(if ($ok) { 'PASS' } else { 'FAIL' }) $sw.Elapsed.TotalSeconds (Get-Note $r.Output 1) $r.Output
 }
 
-function Test-NeedsPowerShell7 {
-    param([string]$File)
-    foreach ($line in (Get-Content -LiteralPath $File -TotalCount 12)) { if ($line -match '^\s*#requires\s+-Version\s+7') { return $true } }
-    return $false
-}
-
 $total = [Diagnostics.Stopwatch]::StartNew()
 $tests = @(Get-ChildItem -LiteralPath $toolsDir -Filter 'Test-*.ps1' -File | Sort-Object Name)
 $docTests = @('Test-ReadmeCoverage', 'Test-ReadmeFiles', 'Test-Checklist')
@@ -132,8 +115,6 @@ elseif ($Quick) {
 if ($Only.Count -eq 0) {
     # ---- 1. parse
     Invoke-ParseStep 'parse Invoke-PPCSReview.ps1' $pwshExe 'pwsh' $scriptPath
-    if ($winPsExe) { Invoke-ParseStep 'parse Invoke-PPCSReview.ps1' $winPsExe 'ps 5.1' $scriptPath }
-    else { Add-Result 'parse Invoke-PPCSReview.ps1' 'ps 5.1' 'SKIP' 0 'Windows PowerShell 5.1 was not found (Windows only)' }
     if (-not $Quick) {
         foreach ($t in @(Get-ChildItem -LiteralPath $toolsDir -Filter '*.ps1' -File | Sort-Object Name)) {
             Invoke-ParseStep "parse tools\$($t.Name)" $pwshExe 'pwsh' $t.FullName
@@ -166,14 +147,6 @@ foreach ($t in $tests) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-Child $pwshExe @('-NoProfile', '-File', $t.FullName)
     Add-Result $t.BaseName 'pwsh' $(if ($r.Exit -eq 0) { 'PASS' } else { 'FAIL' }) $sw.Elapsed.TotalSeconds (Get-Note $r.Output) $r.Output
-}
-if ($WindowsPowerShell) {
-    foreach ($t in $tests) {
-        if (Test-NeedsPowerShell7 $t.FullName) { Add-Result $t.BaseName 'ps 5.1' 'SKIP' 0 'needs PowerShell 7'; continue }
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        $r = Invoke-Child $winPsExe @('-NoProfile', '-File', $t.FullName)
-        Add-Result $t.BaseName 'ps 5.1' $(if ($r.Exit -eq 0) { 'PASS' } else { 'FAIL' }) $sw.Elapsed.TotalSeconds (Get-Note $r.Output) $r.Output
-    }
 }
 
 # ---- summary

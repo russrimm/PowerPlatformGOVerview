@@ -4,8 +4,9 @@
 .DESCRIPTION
     Runs the real history reader and comparison functions without a tenant. Uses
     local CSVs and an exclusive file lock for deterministic unreadable evidence.
-    Runs on PowerShell 7 and Windows PowerShell 5.1; exits 1 on failure.
+    Needs PowerShell 7 and runs in CI on PowerShell 7; exits 1 on failure.
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 

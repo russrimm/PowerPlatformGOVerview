@@ -9,8 +9,10 @@ The headlines of this release. The sections below list every change; select **De
 - **Report redesign.** `report.html`, `executive-overview.html` and `drift-report.html` share one design system (readable type, status chips that show a glyph and the word, plain table headers), and the pages sit under five navigation groups: Brief, Plan, Explore, Evidence and Method. The Summary answers first: the verdict in one sentence, what to fix and who does it, a door for each role, the dates that matter and the decisions that are yours.
 - **New pages and data files.** Estate (`makers.csv`, `asset-register.csv`, `connector-usage.csv`), People and access (`privileged-access.csv`) and Spend and capacity (`capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv`), plus `important-dates.csv` and `decisions.csv` from the Summary, and more on the Agents and Environments pages (how each agent is built and shared; who made each environment and how it is kept). They are informational: no finding, score or exit code changes.
 - **Console.** A banner, a three-step sign-in, one line per step, a RESULT and a FILES block, errors that say what to do (`ERROR`, `Try`, `Details`), `-Profile Quick|Standard|Deep`, `-Quiet` and `-Force`, progress lines for long steps and the Not verified findings grouped by cause, with what to do first.
-- **Pipelines and large tenants.** `-FailOn` exit codes with error annotations, `-ApiTimeoutSec`, scan limits that cannot be missed, and every environment scanned by default.
+- **Pipelines and large tenants.** `-FailOn` exit codes with error annotations, `-ApiTimeoutSec`, `-CheckpointPath` and `-ResumeFrom` to continue an interrupted run, scan limits that cannot be missed, and every environment scanned by default.
+- **BREAKING: PowerShell 7 or later is required.** Windows PowerShell 5.1 is no longer supported: starting the script there prints how to install PowerShell 7 and ends with exit code 1. Change any scheduled task or pipeline step that starts `powershell.exe` to `pwsh`; nothing else changes. See Removed below.
 - **Documentation.** A README that is a front door, the check reference moved to `docs/checks.md`, new troubleshooting, after-the-run, reading-guide and glossary pages (the glossary is generated from the script), a sample report from a made-up tenant, and issue and pull request templates.
+- **Tests and CI.** An end-to-end test runs the whole review against a mock tenant, a documentation test keeps counts, titles and file lists true, and every test runs on PowerShell 7 (the one test that starts Windows PowerShell 5.1 proves the refusal).
 
 Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
@@ -188,10 +190,27 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   The terms of `$GlossaryPair` in `Invoke-PPCSReview.ps1` (the table behind **Appendix > Terms and numbers**) appear in `docs/glossary.md` word for word. `tools/Export-CheckTable.ps1` generates that block, and `Export-CheckTable.ps1 -Check` fails when it is out of date, so a term added to the script cannot be missing from the documentation (`-ScriptPath` and `-GlossaryPath` point the tool at other copies). `tools/Test-ReadmeFiles.ps1` reads `Get-ReportFileRow` and the `Get-*FileRow` function of each page, and fails when the README does not name a file the report lists or does not say what the file is for in the same words; it also fails when one of those functions is renamed, so it cannot pass by checking nothing. Both run in CI and in `tools/Invoke-AllChecks.ps1 -Quick` on PowerShell 7, and both also run on Windows PowerShell 5.1.
 
   </details>
+- **`-CheckpointPath` and `-ResumeFrom` save the results of a long run and continue it after an interruption.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Opt-in checkpoint and resume for long runs (`-CheckpointPath`, `-ResumeFrom`).** What the steps find lives in memory until the report is written, so a closed window, a lost connection or Ctrl+C in a large tenant meant starting over. `-CheckpointPath <folder>` now saves the results to a new or empty folder after the inventory and after every step, and `-ResumeFrom <folder>` continues from it: the steps that were done are skipped (`Skipping: <step> (done in the checkpoint)`), their saved results are used, and the other steps run, so the resumed run makes fewer API calls and writes the same findings, evidence and counts as an uninterrupted one (a step that was running when the run stopped starts again from its beginning). Without the two parameters nothing is saved and nothing changes: the data files of a run on the end-to-end mock tenant are byte for byte what the previous script wrote. The checkpoint holds the real names, accounts and IDs the steps found, even with `-Redact` (redaction happens when the files are written), so it is a private working folder: the script refuses one inside the output folder, deletes it when the reports are written (and only its own files), and `.gitignore` excludes `ppcs-checkpoint*/`. It never holds a token, a response header or the sign-in. It is tied to the script version, the tenant, the `-Redact` setting and the scope and limit parameters (`-Skip*`, `-Max*`, `-StaleDays`, the thresholds, the hosts, `-AuthMethod` and the checklist), and a resume that does not match is refused with the reason before any work is done; the skipped steps are as old as the checkpoint, so a Resumed run limitation says when it was saved. Each save writes parts to a temporary name and moves them into place and replaces the manifest last, so a run that stops at any moment leaves the checkpoint of the last finished step, and a save that fails (a full disk, a value of a type it cannot keep) warns once and never stops the run. The file is read as untrusted input: a size limit for the manifest and each part, a fixed file name pattern, a depth limit, only the tags the script writes (text, numbers, dates, GUIDs, URIs, lists, sets of text, hashtables, ordered dictionaries and custom objects, so no type is created from a name and nothing is run), limits on nesting, values and text length, and a check of the findings and of each result's kind before the run's own state is replaced; no `Import-Clixml`. What the scan limits record (the scan coverage) and the Data policies page are saved too; the page is its own step (`Data policies page`), so a resumed run neither repeats its two calls nor loses the page or its files. On a made-up large tenant (20,000 apps in the inventory, 100 findings with 250 evidence rows each) the checkpoint was 11 MB, the inventory was saved once in about 20 s on PowerShell 7, each step's save took 2 to 4 s and a resume read it in about 14 s. The README has "Continuing an interrupted run" and the security notes list the file. `tools/Test-Checkpoint.ps1` tests the round trip of every value type, crafted and damaged files, every refusal, the save and restore, that a failed save never stops the run, that every script-scope variable a function writes is saved or is on a list of variables that are not results (a new result variable fails it until it is added), that a real Data policies model and the scan coverage records read back as the same values (the policy files written from the restored model equal the originals), and, against the end-to-end mock, a run stopped part-way and resumed (fewer calls, the same findings, evidence rows, score and counts, the checkpoint deleted) in CI.
+
+  </details>
+- **An end-to-end test runs the whole review against a mock tenant in CI.**
+
+  <details>
+  <summary>Details</summary>
+
+  **An end-to-end test of the whole review in CI.** Every other test loads functions and calls them one at a time, so nothing ran `Invoke-Review` as a whole: a change to how the steps are wired together (a renamed function, a parameter one step stopped passing, a writer that needs a value another step used to set) could pass every test and still break a real run. `tools/Test-EndToEnd.ps1` now starts the real script in separate PowerShell processes against `tools/EndToEndMock.ps1`, a small deterministic mock tenant (no sign-in, no network, no random numbers, ages relative to now so the findings do not change with the date; four environments, three agents, four apps, three flows, a Power Pages site, an Advisor recommendation that answers HTTP 400, a disabled owner) and checks that a `-Format All` run with `-FailOn High` writes every file and exits with 2, that no step stops with an error (a "Check failed" finding), that `findings.csv`, `findings.json`, `run-summary.json` and `api-log.csv` agree (counts, IDs, evidence files, API calls, the expected Advisor answer), that the score and the status counts in `report.html`, `report.docx` and `report.pptx` are the ones in `run-summary.json` and that the Office packages are well-formed, that a `-Redact` run leaves none of the mock tenant's names, accounts, addresses or IDs in any text file or inside the Word and PowerPoint files, changes no result and exits with 0, and that a tenant that refuses every call is Not verified, not rated and exits with 3 under `-FailOn`, with the missing permission named in the coverage groups. A step that is wired wrongly fails it (renaming one call made it report "Check failed: Tenant settings"). It runs in CI with a 15-minute limit per step. The mock hides any administration module installed on the computer, so the test never asks for a sign-in. No script behavior changed.
+
+  </details>
 
 ### Changed
 
 - **Behavior changes to read before you upgrade a scheduled run.**
+  - **PowerShell 7 or later is required.** Windows PowerShell 5.1 (`powershell.exe`) is refused with exit code 1 and the install command. Start the script with `pwsh -File .\Invoke-PPCSReview.ps1` and change every scheduled task, pipeline step or shortcut that starts `powershell.exe`. See Removed below.
   - **Every environment is scanned.** `-MaxDataverseEnvironments` (was 10), `-MaxEnvironmentSettingsCalls` (was 200), `-MaxEntitlementEnvironments` (was 100) and `-MaxAppSharingEnvironments` (was 25) now default to `0`, which means no limit. A run on a large tenant takes longer; see "Scan limits and large tenants" in the README.
   - **Parameters must be named.** `PositionalBinding` is off, so a value without its parameter name (`.\Invoke-PPCSReview.ps1 contoso.onmicrosoft.com`) is refused. Write `-TenantId contoso.onmicrosoft.com`.
   - **Mistyped input is refused before sign-in.** `-TenantId` takes a domain or a tenant ID (not an e-mail address or a URL), `-ClientId` takes a GUID, every number is range-checked, and `-BaselinePath`, `-HistoryPath`, an explicit `-ChecklistPath` and the parent of `-OutputPath` must exist.
@@ -287,6 +306,41 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   <summary>Details</summary>
 
   The README's What you get, What's new, Output files (each file with the purpose the appendix of the report gives it), Reading the report (a new section on the Summary and a page-by-page list of what each new page answers), Access required (the two optional reads of Spend and capacity, `directory/subscriptions` and the environments of each billing policy, and the connector catalog read that now also asks for the release stage), Governance KPIs and the Word and PowerPoint descriptions follow the shipped pages; the Executive summary tiles and the Provisional wording are replaced by the verdict and the run outcome note (INCOMPLETE, NOT RELIABLE, FAILED). `docs/reading-guide.md` points each role to the real pages and files (the CISO, security operations and compliance rows to People and access and `privileged-access.csv`; the doors of the Summary in their real order), `docs/after-the-run.md` adds Dates that matter, Decisions for you and the People and Estate files, `docs/troubleshooting.md` the Not read cases of the new pages, `docs/security.md` the new files and the CSV writers, and `docs/sample-report/README.md` the files of each page. `docs/glossary.md` gains the terms of the People and access and Agents pages.
+
+  </details>
+- **Every test runs on PowerShell 7, and `tools/Test-TestPolicy.ps1` keeps it that way.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The tests run on PowerShell 7 only.** CI ran every check twice, once on PowerShell 7 and once on Windows PowerShell 5.1, which took about 5 of the 9 minutes of a run for tests that never touch anything specific to 5.1. Every `tools/Test-*.ps1` now starts with `#requires -Version 7.0` and stops at once with a clear message in Windows PowerShell 5.1, a test that starts a separate process uses the one that runs it (`tools/Test-OfficeReports.ps1` chose `powershell` or `pwsh` by edition and now uses the running PowerShell), and the workflow runs every step with `shell: pwsh`. `tools/Test-TestPolicy.ps1` is new and runs in CI: it fails, with what to do, when a test lacks the `#requires` line, a tools script other than the refusal test starts Windows PowerShell, a workflow step has no `shell:` or uses another shell than `pwsh`, or a test is not run by a `pwsh` step, and it proves each rule against made-up violations. The only test that starts Windows PowerShell 5.1 is `tools/Test-PowerShell7Required.ps1`, as a child process, to prove that the script refuses it. CONTRIBUTING.md gains "Tests run on PowerShell 7" (how to run a test and how to add one). The earlier plan of a small Windows PowerShell 5.1 smoke job was dropped together with the support for 5.1 (see Removed below).
+
+  </details>
+- **Evidence tables get the owner's friendly name faster.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Faster owner names in evidence tables.** `Add-EvidenceOwner`, which adds the owner's friendly name to the evidence tables of agents, apps, flows and environments when the report is written, called a function for every row (the owner lookup and the name lookup) and walked a pipeline for each table, which took 3 to 4 s of the report write for 2,700 evidence rows. It now reads each table's owner column in one pass without a function call per row, names each distinct account once, and finds the accounts that still need a Microsoft Graph lookup (`Resolve-EvidenceOwnerName`) the same way and with a set instead of a list search. The evidence tables, evidence CSV files and the accounts looked up (the same IDs in the same order) are unchanged: a corpus with hashtable, string and .NET object rows, names that differ only by case, empty and missing owners, an owner shared by two resources, and every table shape was compared with the previous code and is identical, as is the 2,700-row and 20,000-row benchmark data. For 2,700 rows the step took a median of 4.1 s before and 1.4 s after on PowerShell 7.7, and 10.7 s before and 4.0 s after for 20,000 rows. `tools/Test-OutputFastPaths.ps1` keeps the previous code as a reference, compares the output and fails when a table is read with a function call per row again.
+
+  </details>
+- **The owner's title is written one way: Principal Microsoft Cloud Solution Architect.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The owner's title is written one way.** The README and CONTRIBUTING.md contact lines, the blog post, the script header and the About card of every report now say "Principal Microsoft Cloud Solution Architect" (they said "Cloud Solution Architect", the About card "Cloud Solution Architect, Microsoft"). The generic suggestion to contact "a Microsoft Cloud Solution Architect (CSA)" is unchanged, and so are the names in the redaction keep list. The committed sample report under `docs\sample-report` is generated and shows the old title until it is regenerated. `tools/Test-DocsConsistency.ps1` fails when one of those places gives another title.
+
+  </details>
+
+### Removed
+
+- **BREAKING: Windows PowerShell 5.1 is no longer supported, and the script needs PowerShell 7 or later.**
+
+  <details>
+  <summary>Details</summary>
+
+  **BREAKING: Windows PowerShell 5.1 is no longer supported. The script needs PowerShell 7 or later.** Starting `Invoke-PPCSReview.ps1` in Windows PowerShell 5.1 (`powershell.exe`) now ends at once with exit code 1 and a message that says PowerShell 7 is needed and gives `winget install --id Microsoft.PowerShell --source winget`, the Microsoft Learn page for the MSI and ZIP packages and `pwsh -File .\Invoke-PPCSReview.ps1` (it replaces the warning that only recommended PowerShell 7). Why: Windows PowerShell 5.1 gets servicing with Windows and no new features, while Microsoft supports PowerShell 7.6 (long-term servicing) until 14 November 2028; Microsoft recommends PowerShell 7 for the Azure (`Az`) and Microsoft Graph modules; and 5.1 cost this script real defects (response headers lost so that `Retry-After`, request IDs and the credit report `Location` were ignored, JSON arrays returned as one object, large inventory responses that failed, report and Dataverse steps 2 to 3 times slower) and about 5 of the 9 minutes of every CI run. **How to move:** install PowerShell 7 (`winget install --id Microsoft.PowerShell --source winget` on Windows 10 and 11, the MSI package on Windows Server, or the ZIP package when you have no administrator rights; it installs next to Windows PowerShell and removes nothing) and start the script with `pwsh -File .\Invoke-PPCSReview.ps1` and the same parameters. Change every scheduled task, pipeline step or shortcut that starts `powershell.exe` to `pwsh`: they would otherwise end with exit code 1 and the message. Nothing else changes: parameters, checks, findings, scores, files and exit codes are the same on PowerShell 7, and the opt-in modules work there (`Az.Accounts`, `MSCommerce` and `MicrosoftTeams` support PowerShell 7; the Power Apps administration module, used only as the last fallback for data policies, is documented for Windows PowerShell 5.x only and imports in PowerShell 7.7.1, but its sign-in could not be tested without a tenant). Removed from the script: the response-body branch for the 5.1 `WebResponse`, the string branch of the `Retry-After` reader, the `-NoTypeInformation` switch selection, the explicit `Add-Type` of the Office writers, the `ConvertFrom-Json -Depth` probe, the baseline unrolling and the `PowerShell` field and edition refusal of the checkpoint manifest (a checkpoint is no longer tied to the edition; the feature is unreleased, so no released format changes). The whole file must still parse in Windows PowerShell 5.1, because a `#requires -Version 7.0` line would stop 5.1 with a generic message that has no install command. CI no longer has a Windows PowerShell 5.1 job: `tools/Test-PowerShell7Required.ps1` starts `powershell.exe` once to prove the refusal, and `tools/Test-TestPolicy.ps1` allows nothing else to. This is a breaking change for anyone who still runs the script in Windows PowerShell 5.1, so it deserves a new version number when it is released.
 
   </details>
 
@@ -386,6 +440,62 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   <summary>Details</summary>
 
   **One rule for capacity, one format for sizes, a note on every cut table.** The Summary rated the Highest Dataverse capacity use number with fixed thresholds (OK to 70 percent, Watch to 85, Needs action above) while the Spend and capacity page rates a capacity type Needs action only when it is above its entitlement and the service does not report it as covered, Watch from 85 percent or when covered, and OK below, so at 93 percent the Summary said Needs action and the page said Watch. Both now use the rule of the page, and a type that needs action besides the one shown is named. When no Database, File or Log type returned both a total and a use, the number was set to 0 percent and rated OK; now the key `Highest Dataverse capacity use %` is absent from `run-summary.json` and the Summary says Not read with the reason (a value that was read does not change). Word and the deck printed megabytes as gigabytes with one decimal (30 MB as 0.0 and an 8 MB overage as Over by 0.0 next to Needs action) while the page printed two; all four now use one format, and a size above zero that rounds to nothing reads <0.01 GB, never 0. Every Spend table that shows part of its rows (the environments that draw on the tenant pool, reclaimable storage, spending and billing policies, where each capacity total comes from, the other entitlement types and the credit tables of the deck) says `Showing N of M` and names the CSV file with the rest, and a count of one is written in the singular (`The environment read returned no Copilot credit entitlement`, not `None of the 1 environments`). `tools/Test-SpendPage.ps1` checks each of these, and each check fails on the earlier behavior.
+
+  </details>
+- **A documentation test keeps the counts, the owner's title, the file lists and the parameter help true.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Documentation figures agree again, and a test keeps them that way.** The 2.2.0 notes stated the number of automated checks and the checklist coverage in different ways in different entries. They now agree with the check table and the README. `tools/Test-DocsConsistency.ps1` reads the check table and the checklist and fails when the README, the check reference, the blog post or one CHANGELOG section states a count two ways, when a heading carries text, when a document gives the owner's title another way, when a script in `tools\` is missing from the README or CONTRIBUTING.md, when a `Test-*.ps1` script does not run in the CI workflow, when a document says "in", "with" or "plus" "this pull request", when a parameter of the script has no `.PARAMETER` help or no row in the README parameter table (or either names a parameter that does not exist), and when the README states another number of highest-value checks or Start here rows than the script lists. It runs in CI. No script behavior changed.
+
+  </details>
+- **The expected Advisor HTTP 400 is no longer counted as a failed call in Data collection health.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The expected Advisor HTTP 400 is no longer a failed call in Data collection health.** A recommendation that applies to the whole tenant has no resource list, and the Advisor resources call answers HTTP 400 "does not support resource listing". The Advisor step already treated that as expected (its own console line and counter), but the Data collection health appendix, the failure causes, run-summary.json (`Api.Failed`) and the Not verified groups still counted it as a failed call, so a tenant with that recommendation showed a lower success rate and a failure cause "HTTP 400" that nobody had to fix. The call is now marked as an expected answer in memory: it is left out of the failed counts, the failure causes and the status a Not verified finding names, the appendix (HTML and Word) says how many answers were expected, and `run-summary.json` gains `Api.Expected`. `api-log.csv` is unchanged (the same nine columns, and the call is listed with its HTTP 400 and the service message, as answered), and every other call, including any other 400, a 403 and a 500, is counted as before. `tools/Test-AdvisorProgress.ps1` and `tools/Test-CoverageGaps.ps1` test the counts, the causes, the files and the unchanged log.
+
+  </details>
+- **Getting more coverage names an answer in the wrong shape correctly.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Getting more coverage names an answer in the wrong shape correctly.** When a service answered successfully but the response did not hold the settings a check reads (for example a managed environment response without `governanceConfiguration`, or a Microsoft 365 Copilot read in a changed preview shape), the Not verified group was called "HTTP 200" with the action "Read the Detail of each finding", or "Not available (see each finding)" for the findings that say "The service answered, but not in the documented shape". Both are now one group per service called "Answered, but not in the documented shape", with the action "The service answered, but the response did not have the settings this check reads, so nothing could be verified. Check api-log.csv, then verify these settings in the admin center. A preview contract can change." The findings themselves, the other groups and their order are unchanged. `tools/Test-CoverageGaps.ps1` fails against the previous code.
+
+  </details>
+- **The security notes no longer describe themselves as part of a pull request.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The security notes no longer describe themselves as part of a pull request.** "What was reviewed" in `docs\security.md` said "Review of version 2.2.0 plus the changes in this pull request", wording that was true only while that pull request was open. It now says it is a review of version 2.2.0, says the Git history it scanned was the 77 revisions that existed then, and says that changes after 2.2.0 are covered by the tests in CI and not by that review.
+
+  </details>
+- **Every test script is described in the README and CONTRIBUTING.md.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Every test script is described.** The README's Repository contents table had no row for `Test-ApiFailures.ps1`, `Test-ApiPaging.ps1`, `Test-FlowTrigger.ps1`, `Test-HistoryEvidence.ps1` and `Test-FindingLinks.ps1`, and the "Checks to run before a pull request" list in CONTRIBUTING.md did not include `Test-AdvisorProgress.ps1`, although all of them run in CI. They are now listed, with what each one checks, and `tools/Test-DocsConsistency.ps1` fails when one is missing again.
+
+  </details>
+- **`Get-Help` documents `-AuthMethod`.**
+
+  <details>
+  <summary>Details</summary>
+
+  **`Get-Help` documents `-AuthMethod`.** The help of the script had no `.PARAMETER AuthMethod` entry: its text (DeviceCode, Az or Token) sat at the end of the description, so `Get-Help .\Invoke-PPCSReview.ps1 -Parameter AuthMethod` showed nothing for it. It is now its own parameter entry with the same words.
+
+  </details>
+- **Start here is described as 14 checks plus two usage-first rows, everywhere.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Start here is described as 14 checks plus two usage-first rows, everywhere.** The Start here table has 16 rows (the framework's 14 highest-value checks, then the most-used and unused assets rows that are ranked by usage). The framework document's heading and the PowerPoint deck said 14 plus usage-first, but the "How to use it" table of the document said "the framework's 16 highest-value checks", and the README said 16 highest-value checks three times. The README and that one sentence of `PowerPlatform_CopilotStudio_Security_Review_v2.docx` now say "16 rows: the 14 highest-value checks plus the usage-first rows for most-used and unused assets"; the deck was already correct and is unchanged. Only that sentence changed in the document (`word/document.xml`; every other part of the package is byte for byte the same), and it opens in Word without a repair prompt.
 
   </details>
 

@@ -4,12 +4,12 @@
 
 **For** Power Platform admins and Center of Excellence leads, security and compliance reviewers, and Microsoft cloud solution architects. Leaders get a short executive overview that prints on one or two pages. [Which page answers which question, by role](docs/reading-guide.md).
 
-> **Read-only. Not an official Microsoft product.** The script only reads and never changes your tenant. It is a personal creation of Russ Rimmerman (Cloud Solution Architect), built to help customers evaluate the current state of their overall Power Platform governance, and it is not supported by Microsoft. See [Is it safe to run this?](docs/security.md#is-it-safe-to-run-this) and the disclaimer at the top of the script.
+> **Read-only. Not an official Microsoft product.** The script only reads and never changes your tenant. It is a personal creation of Russ Rimmerman (Principal Microsoft Cloud Solution Architect), built to help customers evaluate the current state of their overall Power Platform governance, and it is not supported by Microsoft. See [Is it safe to run this?](docs/security.md#is-it-safe-to-run-this) and the disclaimer at the top of the script.
 
 | You need | |
 |---|---|
 | **An account** | A user account of the tenant you want to review (service principals are not supported) with the **Power Platform Administrator** role. If your organization uses PIM, activate the role first. Whatever the account cannot read is reported as **Not verified**, never as a pass. |
-| **PowerShell** | PowerShell 7 is recommended. Windows PowerShell 5.1 works, but slower ([supported platforms](#supported-platforms)). No modules, no Office, no local administrator rights. |
+| **PowerShell** | PowerShell 7 or later (the `pwsh` command). Windows PowerShell 5.1 is not supported ([install PowerShell 7](#installing-powershell-7)). No modules, no Office, no local administrator rights to run the script. |
 | **Time** | A few minutes to set up. The run takes minutes for a small tenant and about an hour for 200 environments ([what it costs](#scan-limits-and-large-tenants)); `-Profile Quick` is a much shorter first look. |
 | **Network** | Microsoft sign-in and the Microsoft APIs only ([which hosts](#data-handling-and-safety)). |
 
@@ -65,12 +65,25 @@ The steps are for Windows. On macOS or Linux, see [Supported platforms](#support
 
 ### 1. Check what you need
 
-- **PowerShell 7 or later is recommended.** On Windows, [install PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows) if needed, then open **PowerShell 7** from the Start menu. Windows PowerShell 5.1 also works, but it is slower and tested less (see [Supported platforms](#supported-platforms)).
+- **PowerShell 7 or later is required** (the `pwsh` command). Windows PowerShell 5.1 (`powershell.exe`, the one that comes with Windows) is not supported: the script stops at once with a message that has the install command. PowerShell 7 installs next to Windows PowerShell and does not replace it. If `pwsh` is not on the computer, see [Installing PowerShell 7](#installing-powershell-7), then open **PowerShell 7** from the Start menu. Use the current long-term-servicing release. See also [Supported platforms](#supported-platforms).
 - **A user account in the tenant you want to review**, normally with the Power Platform Administrator role. Activate the role first if your organization uses Privileged Identity Management (PIM). See [Access required](#access-required) for the additional Microsoft Graph and Dataverse permissions. Service principal sign-in is not supported.
 - **Internet access** to Microsoft sign-in and the APIs listed under [Data handling and safety](#data-handling-and-safety), and a local folder where you can save the results.
 - **An answer for your security team** if they ask: [Is it safe to run this?](docs/security.md#is-it-safe-to-run-this)
 
-The default sign-in needs **no additional PowerShell modules**. You do not need to run PowerShell as a local Windows administrator; tenant permissions are separate from local administrator rights.
+The default sign-in needs **no additional PowerShell modules**. You do not need to run PowerShell as a local Windows administrator to run the script; tenant permissions are separate from local administrator rights (installing PowerShell 7 with the MSI package does need them, see below).
+
+#### Installing PowerShell 7
+
+PowerShell 7 installs to its own folder (`C:\Program Files\PowerShell\7` for the MSI package) and runs side by side with Windows PowerShell 5.1: nothing is uninstalled or changed, and you start it with `pwsh`. Microsoft supports PowerShell 7 on Windows 10 and 11 and on Windows Server 2016, 2019 and 2022 ([Migrating from Windows PowerShell 5.1 to PowerShell 7](https://learn.microsoft.com/en-us/powershell/scripting/whats-new/migrating-from-windows-powershell-51-to-powershell-7)), and supports 7.6 (long-term servicing) until 14 November 2028; 7.4 and 7.5 reach the end of support on 10 November 2026 ([support lifecycle](https://learn.microsoft.com/en-us/powershell/scripting/install/powershell-support-lifecycle)). The details of every method are in [Install PowerShell 7 on Windows](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows).
+
+| Where | How | Good to know |
+| --- | --- | --- |
+| Windows 10 or 11 | `winget install --id Microsoft.PowerShell --source winget` | Microsoft recommends WinGet for Windows clients. It installs the MSIX package by default; add `--installer-type wix` for the MSI package. |
+| Windows Server | The MSI package from the [PowerShell releases](https://github.com/PowerShell/PowerShell/releases/latest) (`PowerShell-<version>-win-x64.msi`) | Microsoft calls the MSI package the best choice for Windows Servers and enterprise deployment, and it needs administrator rights. WinGet is not available on Windows Server 2022 or earlier (Windows Server 2025 has it with Desktop Experience only). |
+| A computer where you have no administrator rights, Server Core | The ZIP package (`PowerShell-<version>-win-x64.zip`): run `Unblock-File` on it, extract it to a folder you can write to, and run `pwsh.exe` from there | Any user can deploy the ZIP package. It does not add a Start menu entry or change the `PATH`, so start `pwsh.exe` by its full path. |
+| macOS or Linux | See [macOS](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-macos) and [Linux](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-linux) | See [Supported platforms](#supported-platforms) for what was tested. The opt-in `MSCommerce` check is Windows only. |
+
+Open a new window and run `pwsh`, then `$PSVersionTable.PSVersion`: the major version must be 7 or higher. If you cannot install anything on the computer, Azure Cloud Shell has PowerShell 7 installed ([Microsoft Learn](https://learn.microsoft.com/en-us/azure/cloud-shell/features) lists 7.4), but this project has not run the script there.
 
 ### 2. Download and open the script folder
 
@@ -84,7 +97,7 @@ $PSVersionTable.PSVersion
 Get-Item .\Invoke-PPCSReview.ps1
 ```
 
-The version command should show a major version of **7 or higher** for the recommended setup. `Get-Item` should show the script; if it says the file is missing, check the folder path before continuing.
+The version command should show a major version of **7 or higher**. If it shows 5.1, you are in Windows PowerShell: start `pwsh` (or open **PowerShell 7** from the Start menu) and run the commands again. `Get-Item` should show the script; if it says the file is missing, check the folder path before continuing.
 
 The script carries its own copy of the framework checklist, so it also works when copied on its own. Leave the repository's `PPCS-Checklist.csv` beside it when using the ZIP download; that file takes precedence over the built-in copy. You do not need the Word or PowerPoint files to run a review.
 
@@ -194,6 +207,7 @@ These commands assume you are already in the script folder. Skip switches reduce
 | Fail a scheduled run or a pipeline on High or Critical gaps (see [Running in a pipeline](#running-in-a-pipeline)) | `-AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -FailOn High -Quiet` |
 | Produce a copy that is safer to share, and keep a private map of the pseudonyms outside the output folder | `-Redact -RedactionMapPath D:\private\contoso-redaction-map.csv` |
 | Reuse an output folder that already holds files | `-OutputPath .\out -Force` |
+| Save progress after every step on a large tenant, so an interrupted run can continue (see [Continuing an interrupted run](#continuing-an-interrupted-run)) | `-CheckpointPath D:\Reviews\contoso-checkpoint`, then run the same command with `-ResumeFrom D:\Reviews\contoso-checkpoint` |
 
 To use a token (Power Platform API only: Graph, BAP and Dataverse checks are skipped), prompt for it without saving it in shell history:
 
@@ -221,7 +235,29 @@ pwsh -NoProfile -File .\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.o
 if ($LASTEXITCODE -eq 2) { 'Open gaps: see .\out\report.html' }
 ```
 
-The sign-in is unchanged: the script reads as a signed-in user, and service principals are not supported, so an unattended run needs an `Az.Accounts` session that is already signed in as a user (`-AuthMethod Az`) or a token for that user in `PPCS_ACCESS_TOKEN` (`-AuthMethod Token`, which covers only the Power Platform API). Start the script with `-File` (or from a PowerShell prompt) so that the exit code reaches the caller; `-Format Html,Docx` works with `-File` too. In a pipeline, a log or any run where output is redirected, the script prints plain lines (no color codes) and never asks a question: when the inventory cannot be read it carries on and the result says `NOT RELIABLE`. Add `-Quiet` to print only warnings, errors, the sign-in steps and the RESULT and gate lines, and `-Force` when the output folder is reused (the script refuses a folder that already holds files).
+The sign-in is unchanged: the script reads as a signed-in user, and service principals are not supported, so an unattended run needs an `Az.Accounts` session that is already signed in as a user (`-AuthMethod Az`) or a token for that user in `PPCS_ACCESS_TOKEN` (`-AuthMethod Token`, which covers only the Power Platform API). Start the script with `-File` (or from a PowerShell prompt) so that the exit code reaches the caller; `-Format Html,Docx` works with `pwsh -File` too. In a pipeline, a log or any run where output is redirected, the script prints plain lines (no color codes) and never asks a question: when the inventory cannot be read it carries on and the result says `NOT RELIABLE`. Add `-Quiet` to print only warnings, errors, the sign-in steps and the RESULT and gate lines, and `-Force` when the output folder is reused (the script refuses a folder that already holds files).
+
+### Continuing an interrupted run
+
+A review of a large tenant can run for hours, and what the steps find is kept in memory until the report is written, so a closed window, a lost connection or Ctrl+C used to mean starting over. (A stopped run still writes what it found so far to a `partial` folder, marked incomplete, but it cannot continue from it.) Two opt-in parameters change that; without them nothing is saved and a run is exactly as it was.
+
+- `-CheckpointPath <folder>` saves the results after the inventory and after every step (the first save is the inventory, then one per step) to a new or empty folder.
+- `-ResumeFrom <folder>` continues from that folder: the steps that were done are skipped (`Skipping: <step> (done in the checkpoint)`), their saved results are used, and the other steps run. The run keeps saving to the same folder.
+
+```powershell
+.\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -MaxDataverseEnvironments 50 -CheckpointPath D:\Reviews\contoso-checkpoint
+# ... the window is closed during the Dataverse steps; run the same command again with -ResumeFrom
+.\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -MaxDataverseEnvironments 50 -ResumeFrom D:\Reviews\contoso-checkpoint
+```
+
+What to know before you use it:
+
+- **The checkpoint holds tenant data.** It has the real names, accounts and IDs the steps found (the inventory, the findings and their evidence, the API log), even with `-Redact`, so it is not a file to share: keep it private. It never holds a token, a response header or the sign-in. The script refuses a checkpoint folder inside the output folder (the part you share), and it deletes the checkpoint when the reports are written (anything else you put in the folder stays). `.gitignore` excludes `ppcs-checkpoint*/` next to the script.
+- **Resume it with the same settings.** A checkpoint is tied to the script version, the tenant (the one you sign in to), the `-Redact` setting and the scope and limit parameters (`-Skip*` switches, `-Max*` limits, `-StaleDays`, the thresholds, the hosts and `-AuthMethod`, and the checklist). `-ResumeFrom` refuses a checkpoint that does not match, with the reason, before it reads the tenant. The output folder, `-Format`, `-FailOn`, `-CustomerName`, `-OpenReport` and the other output parameters can differ.
+- **The skipped steps are as old as the checkpoint.** Their results come from the time of the checkpoint, so they can differ from the tenant now. The report says so (Limitations > Resumed run), and the console says when the checkpoint was saved. Sign in again as before: the run asks for a sign-in, and it must be the same tenant.
+- **A step that stopped with an error counts as done**, as in a run that was not interrupted (it is a Not verified finding). A step that was running when the run stopped starts again from its beginning.
+- **It never stops the run.** If the folder cannot be written (a full disk) or a result cannot be saved, the run warns once and goes on without saving more.
+- **How much it saves.** Each step adds a small file with its new findings and the latest state; the inventory is written once. A checkpoint is as big as the results: on a made-up large tenant (20,000 apps in the inventory and 100 findings with 250 evidence rows each) it was 11 MB, the inventory was saved once (about 20 s), each step's save took 2 to 4 s and a resume read it in about 14 s, small against a run of hours. The checkpoint file is read as untrusted input (size, depth and value limits, no code is run, only the types the script writes), so a damaged or edited checkpoint is refused with a message.
 
 ## What you get
 
@@ -247,7 +283,7 @@ The screenshots come from the [sample report](docs/sample-report/README.md), mad
 
 ![The console during a run, in a dark terminal: the banner, the sign-in steps, step lines (those with Not verified findings in yellow), the INCOMPLETE result with the most urgent gaps and what could not be verified, and the list of files](docs/sample-report/console-run.png)
 
-**Start here:** the 16 highest-value checks, each with its result, what was found and the checklist items behind it.
+**Start here:** 16 rows (the framework's 14 highest-value checks and two usage-first rows), each with its result, what was found and the checklist items behind it.
 
 ![Start here: a table of the highest-value checks with their result (Fail, Warning), what was found and the checklist items behind each](docs/sample-report/report-start-here.png)
 
@@ -316,6 +352,8 @@ Version 2.3.0 (see [CHANGELOG.md](CHANGELOG.md)):
 - **A report you can print, search and hand over.** **Print this page** and **Print everything** (black on white, each topic on its own sheet), Ctrl+F finds text on every page in Edge and Chrome, and every finding copies as a link or as a plain-text ticket. The report is usable with a keyboard and a screen reader and in forced-colors and high-contrast modes, and no page scrolls sideways at 320 px. The Scorecard is one ranked list with the biggest gap and an owner for each area, and the executive overview and the drift report open with a verdict, a map of the three documents and a print layout of their own. See [Reading the report](#reading-the-report).
 - **Safer defaults.** Every environment is scanned (the four environment limits default to `0`, no limit, where they used to be 10, 200, 100 and 25), and the Power Apps admin module only signs in behind `-UseAdminModules`, so an unattended run never waits for a window nobody can see.
 - **Better for pipelines.** The `-FailOn` gate prints the five most urgent gaps and writes `::error` (GitHub Actions) or `##vso[task.logissue]` (Azure DevOps) lines, and `run-summary.json` carries the gate and the run outcome.
+- **Continue an interrupted run.** `-CheckpointPath <folder>` saves the results after the inventory and after every step, and `-ResumeFrom <folder>` skips the finished steps and carries on, with the same findings and fewer calls. It is opt-in, and the checkpoint holds tenant data, so keep it private. See [Continuing an interrupted run](#continuing-an-interrupted-run).
+- **PowerShell 7 or later is required (breaking).** Windows PowerShell 5.1 is no longer supported: the script stops at once with exit code 1 and a message that gives the install command. Install PowerShell 7 next to it (nothing is replaced), start the script with `pwsh`, and change any scheduled task or pipeline step that starts `powershell.exe`. Nothing else changes. See [Installing PowerShell 7](#installing-powershell-7).
 - **Documentation you can enter.** A front door and a quick start in this README, the check reference moved to [docs/checks.md](docs/checks.md), and new pages: [troubleshooting](docs/troubleshooting.md), [after the run](docs/after-the-run.md), a [reading guide by role](docs/reading-guide.md), a [glossary](docs/glossary.md) and a [sample report](docs/sample-report/README.md) from a made-up tenant.
 
 <details>
@@ -448,6 +486,8 @@ Scheduled runs and pipelines (see [Running in a pipeline](#running-in-a-pipeline
 |---|---|---|
 | `-FailOn` | `None` | Sets the exit code for scheduled runs and pipelines: `None`, `Critical`, `High`, `Medium` or `Low`. With a level, the script exits with 2 when an open gap (a Fail or Warning that is not an accepted risk) has that severity or higher, and with 3 when there is none but the tenant could not be rated; otherwise 0. Without it the exit code does not depend on the findings. See [Running in a pipeline](#running-in-a-pipeline). |
 | `-Quiet` | off | Print only warnings, errors, the sign-in steps and the RESULT and gate lines, for a log or a scheduled run. |
+| `-CheckpointPath` | none | Opt-in. A new or empty folder, outside the output folder, where the run saves its results after the inventory and after every step so an interrupted run can continue with `-ResumeFrom`. The folder holds the real names from the tenant even with `-Redact` (never a token), and it is deleted when the reports are written. See [Continuing an interrupted run](#continuing-an-interrupted-run). |
+| `-ResumeFrom` | none | Opt-in. The folder of a checkpoint made by an earlier run: the steps that were done are skipped and the others run. Give the same scope and limit parameters, `-Redact` setting, tenant and script version; a checkpoint that does not match is refused. The skipped steps are as old as the checkpoint, and the report says so. |
 
 ### Advanced
 
@@ -477,7 +517,7 @@ By default the script scans **every** environment. Four limits count environment
 
 Other limits that stay as they were: `-FlowRunSampleLimit` (100 flows), `-MaxAgentComponentsPerEnvironment` (2000), `-MaxFlowDefinitionsPerEnvironment` (300), `-MaxTeamsPerEnvironment` (500) and `-EvidenceRowLimit` (500 rows per CSV; the report shows 50 and says "Showing the first 50 of N"). The script also stops paging after a fixed number of pages (for example 2,000 agents, 200 guest users and 500 members of a team in an environment) and reads at most 100,000 rows of one inventory query; each of these says so in the limitations when it bites.
 
-**What it costs.** The environments are scanned one after the other, so the time is about the number of calls times the time one call takes. On a made-up tenant (no network, so the calls are counted exactly) the Dataverse steps make about 31 calls for each environment, and the settings, credit entitlement and app sharing steps about 3 more. An environment that refuses the call (HTTP 403) or does not answer costs 2 calls in all, not 31, because the later steps skip it; one that answers with a server error costs the retries of those 2 calls. The script's own work (reading the answers and building the rows) added about 0.1 s for each environment on PowerShell 7 and 0.3 s on Windows PowerShell 5.1.
+**What it costs.** The environments are scanned one after the other, so the time is about the number of calls times the time one call takes. On a made-up tenant (no network, so the calls are counted exactly) the Dataverse steps make about 31 calls for each environment, and the settings, credit entitlement and app sharing steps about 3 more. An environment that refuses the call (HTTP 403) or does not answer costs 2 calls in all, not 31, because the later steps skip it; one that answers with a server error costs the retries of those 2 calls. The script's own work (reading the answers and building the rows) added about 0.1 s for each environment on PowerShell 7.
 
 | Environments scanned | Calls in the whole run | If a call takes 0.25 s | If a call takes 0.5 s |
 |---|---|---|---|
@@ -486,7 +526,7 @@ Other limits that stay as they were: `-FlowRunSampleLimit` (100 flows), `-MaxAge
 | 200 | 6,965 | about 29 minutes | about 58 minutes |
 | 500 | 17,213 | about 72 minutes | about 143 minutes |
 
-The call counts are measured; the times are that arithmetic, not a measurement, because the time of a call depends on your tenant and region (the `Ms` column of `api-log.csv` shows what yours took: multiply its average by the call count). Add about 1 minute (PowerShell 7) or 3 minutes (Windows PowerShell 5.1) for every 500 environments for the script's own work.
+The call counts are measured; the times are that arithmetic, not a measurement, because the time of a call depends on your tenant and region (the `Ms` column of `api-log.csv` shows what yours took: multiply its average by the call count). Add about 1 minute for every 500 environments for the script's own work.
 
 **What you see.** When more than 25 environments will be scanned the console says so before the first environment (`Dataverse checks will scan all 84 environments, one at a time: about 3,046 calls in all, about 13 to 25 minutes if a call takes 0.25 to 0.5 s. To limit it, run with -MaxDataverseEnvironments <n>.`; the numbers are the estimate of the table above, so they say "about"), each step prints `<step>: 41 of 84 environments done, 12m 05s elapsed...` every 15 seconds, and the Dataverse checks end with `Dataverse checks covered all 84 environments.` When an environment refuses the read the console adds `Dataverse checks read 83 of 84 environments; 1 refused or did not answer (HTTP 403 x1), so that environment is not covered.` A refused, throttled or timed-out environment is recorded for that environment only and the scan carries on.
 
@@ -500,8 +540,8 @@ The call counts are measured; the times are that arithmetic, not a measurement, 
 
 | Where you run it | Status |
 |---|---|
-| **PowerShell 7 on Windows** | Recommended. |
-| **Windows PowerShell 5.1** | Works, but is slower (about 0.3 s of the script's own work for each environment instead of 0.1 s) and is tested less. The console prints one warning and the command to install PowerShell 7: `winget install --id Microsoft.PowerShell`. |
+| **PowerShell 7 on Windows** | Supported: the required setup. |
+| **Windows PowerShell 5.1** | Not supported. The script stops at once with exit code 1 and a message that gives the install command for PowerShell 7 (`winget install --id Microsoft.PowerShell --source winget`). See [Installing PowerShell 7](#installing-powershell-7). |
 | **PowerShell 7 on macOS or Linux** | Works with the default device code sign-in: the script ran from start to finish on Ubuntu 24.04 (under WSL) in a test against a mocked network, with the same console and results. It has not been verified against a live tenant on these systems, and macOS has not been tested. `Unblock-File` and `Set-ExecutionPolicy` ([Quick start, step 3](#3-allow-the-downloaded-script-to-run-if-needed)) are Windows features, so skip that step. The `MSCommerce` module that `-UseAdminModules` can use runs on Windows only. `-OpenReport` uses `Start-Process`, which has not been tested there: open `report.html` yourself. |
 | **Azure Cloud Shell and other hosts** | Not tested. |
 
@@ -532,6 +572,7 @@ The script only reads. It runs as a signed-in user; service principals are not s
 - Without the switch no module is imported and no module sign-in window opens, so a pipeline or scheduled run never waits for one. When the data policy endpoints fail and the Power Apps admin module is installed, the report lists a limitation that names the switch.
 - The script only imports a module that is already installed, never installs one, runs only read cmdlets (`Get-DlpPolicy`, `Get-MSCommerceProductPolicies`, `Get-CsTenant`, `Get-CsTeamsMeetingPolicy` and `Get-CsTeamsCallingPolicy`) after the module's own sign-in, and does not sign a module out afterward, so sign out yourself if you do not want to keep the session.
 - The MSCommerce module has no tenant parameter, so its result is for the tenant of the account that signed in to it, and the report lists that as a limitation. The MicrosoftTeams module is checked against the tenant under review (`Get-CsTenant`).
+- All of these work in PowerShell 7: `Az.Accounts` and `MSCommerce` (3.0.1) declare PowerShell 7 support in their manifests (`CompatiblePSEditions` Core and Desktop), and [Microsoft Learn](https://learn.microsoft.com/en-us/microsoftteams/teams-powershell-install) lists `MicrosoftTeams` for Windows PowerShell 5.1 and PowerShell 7.2 or later. The one to know about is `Microsoft.PowerApps.Administration.PowerShell`: [Microsoft Learn](https://learn.microsoft.com/en-us/power-platform/admin/powerapps-powershell) documents it for Windows PowerShell 5.x only, because it is built on the .NET Framework. Version 2.0.219 imports and loads its sign-in library in PowerShell 7.7.1, but its sign-in could not be verified there without a tenant. It is only the last-resort fallback for data policies, so nothing else depends on it: when it fails, the failure is logged in `api-log.csv` and the data policy finding stays Not verified.
 
 **About the default sign-in.** Device code sign-in uses `-ClientId`, which defaults to the public Microsoft Azure PowerShell client (`1950a258-227b-4e31-a9cf-717495945fc2`, listed in [Commonly used Microsoft first-party services](https://learn.microsoft.com/en-us/power-platform/admin/apps-to-allow)). The script asks for `/.default` scopes for each resource, so what it can read depends on the consent your tenant has granted to that client. If the Entra checks return 403, supply your own public-client app registration with `-ClientId` (optional; see [Using your own app registration](#using-your-own-app-registration-optional)), or use `-AuthMethod Az`. That path has not been tested with every tenant configuration.
 
@@ -796,7 +837,7 @@ One run writes all three report documents by default. Use `-Format` to write onl
 - **`-OpenReport`** opens `report.html` (with the executive overview and drift report) when HTML was written, otherwise `report.docx`, otherwise `report.pptx`.
 - **`-Redact`** applies to every document, their properties included (see [Sharing a report safely](#sharing-a-report-safely)).
 - **A document that cannot be written does not stop the run.** The script prints a warning, lists the reason under Limitations (in `run-summary.json` and in the other documents), leaves the file out and writes everything else.
-- **A wrong value is refused before the script signs in,** with the list of allowed values. A comma-separated list (`-Format Html,Docx`) also works when you start the script with `powershell.exe -File` or `pwsh -File`.
+- **A wrong value is refused before the script signs in,** with the list of allowed values. A comma-separated list (`-Format Html,Docx`) also works when you start the script with `pwsh -File`.
 
 ### The Word report and the PowerPoint deck
 
@@ -842,7 +883,7 @@ Both files are written from the same results as `report.html` (the same findings
 
 - **Fix these first** ranks every Fail and Warning (and Not verified items of High or Critical severity) by severity, then by Fail before Warning. Findings with the same root cause, such as orphaned assets, are shown once. The Summary shows the first five as **What do I do**, and `report.docx` lists the first eight under Fix these first.
 - **Roadmap** places the same items: Critical goes to Contain, High to Standardize, Medium to Standardize (Fail) or Automate and measure (Warning), and Low to Automate and measure (Fail) or Optimize (Warning).
-- **Start here** rolls up the framework's 16 highest-value checks: admin roles and PIM; tenant data policy; default environment; Managed Environments and developer environments; unauthenticated agents; maker-provided credentials; sharing with Everyone; HTTP triggers and secrets; knowledge oversharing; write tools and autonomy; audit and detection; ownership and orphaned assets; transcripts; spend controls; most-used assets; unused assets. The spend controls row rolls up every 15.2 finding, so the Microsoft 365 spending policy findings count in it too (the Warning for an enabled pay-as-you-go policy with no monthly limit turns the row to Warning).
+- **Start here** has 16 rows: the framework's 14 highest-value checks (admin roles and PIM; tenant data policy; default environment; Managed Environments and developer environments; unauthenticated agents; maker-provided credentials; sharing with Everyone; HTTP triggers and secrets; knowledge oversharing; write tools and autonomy; audit and detection; ownership and orphaned assets; transcripts; spend controls) and two usage-first rows (most-used assets; unused assets). The spend controls row rolls up every 15.2 finding, so the Microsoft 365 spending policy findings count in it too (the Warning for an enabled pay-as-you-go policy with no monthly limit turns the row to Warning).
 
 ### Owner routing and hand-off
 
@@ -1079,7 +1120,7 @@ For a one-screen answer to "is it safe to run this?", see [docs/security.md](doc
 - **Read-only.** The script never creates, changes or deletes anything in the tenant. The only POST requests are reads that the service requires as a POST: the inventory query and, only when the older credit consumption call is refused and `-SkipCreditReport` is not used, one request for the Copilot Credit usage report, which the service builds in the background (it reads consumption and changes nothing in the tenant).
 - **Tokens stay in memory.** The script never writes them to disk (the optional Az.Accounts, Power Apps admin, MSCommerce and MicrosoftTeams modules keep their own sign-in caches). Prefer `PPCS_ACCESS_TOKEN` to `-AccessToken` so a token stays out of shell history.
 - **Secrets are not recorded.** The secret scans in flows and agent topics report that a key, token or password-like value exists, never the value. Where evidence names a destination (agent HTTP nodes, knowledge sources, flow actions, service endpoints), only the host is recorded: a user name, password, query string or fragment in a URL is dropped.
-- **The output folder contains tenant data** such as user names, environment names and agent names. The script does not change the folder's permissions, so store and share it accordingly, or run with `-Redact` for a copy that is safer to share (see [Sharing a report safely](#sharing-a-report-safely)). `.gitignore` excludes `PPCS-Review-*/`, `exceptions*.csv` and `redaction-map*.csv` next to the script so they are not committed by accident.
+- **The output folder contains tenant data** such as user names, environment names and agent names. The script does not change the folder's permissions, so store and share it accordingly, or run with `-Redact` for a copy that is safer to share (see [Sharing a report safely](#sharing-a-report-safely)). `.gitignore` excludes `PPCS-Review-*/`, `exceptions*.csv`, `redaction-map*.csv` and `ppcs-checkpoint*/` next to the script so they are not committed by accident. A checkpoint folder (only with `-CheckpointPath`; see [Continuing an interrupted run](#continuing-an-interrupted-run)) holds the real names even with `-Redact`, so it is not for sharing; the script refuses one inside the output folder and deletes it when the reports are written.
 - **Some files are personal data.** The makers, the owners, the hand-off files and the privileged-access register name people and their accounts (the Estate and People and access pages and their files, `owner-outreach.csv` and the work item files). Treat them as personal data in your organization; `-Redact` replaces the names.
 - **The console is not redacted.** Neither are PowerShell transcripts. The console shows the account you signed in as, the tenant, your output folder, counts, times and the titles of the most urgent findings. Do not paste it into a public issue without reading it.
 - **Names from the tenant are treated as hostile.** Any maker can name an app, flow or agent `<script>...` or `=cmd|...`. The HTML report encodes every name, and every page carries a Content-Security-Policy that allows only the report's own script and loads nothing from outside. The Word and PowerPoint files clean and XML-escape every name, hold no macros, embedded objects, images, external templates or links to files (the only fields are the contents list and page numbers), and link only to Microsoft Learn and the one related tool named in the report. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an apostrophe so a spreadsheet shows them as text instead of running a formula (the apostrophe is part of the cell in the file; a script that reads these CSV files should strip it).
@@ -1111,7 +1152,7 @@ By default the output folder names real users, environments, agents and URLs, so
 - **Not verified findings:** **Appendix > Getting more coverage** (also `CoverageGaps` in `run-summary.json`) groups them by cause with one action each; `api-log.csv` has every call and its error.
 - **Slow, or it looks stuck:** a long step prints a progress line every 15 seconds. Use `-Profile Quick` or a scan limit.
 - **The report opens but a button does nothing, Ctrl+F finds nothing on other pages, or the printout is very long:** the table in [docs/troubleshooting.md](docs/troubleshooting.md) has a row for each.
-- **Ctrl+C:** what was found is kept under `partial\`; there is no resume.
+- **Ctrl+C:** what was found is kept under `partial\`. To be able to continue a long run, start it with `-CheckpointPath` (see [Continuing an interrupted run](#continuing-an-interrupted-run)).
 - **Before you share anything:** run with `-Redact`. The console and transcripts are not redacted.
 
 ## Repository contents
@@ -1129,8 +1170,9 @@ By default the output folder names real users, environments, agents and URLs, so
 | `docs/blog-post.md` | A blog post that walks through what version 2.2.0 added: the executive overview, tenant configuration drift, Microsoft 365 Copilot and Cowork checks, Dataverse team governance, hand-off files and share-safe mode. |
 | `docs/exceptions-template.csv` | A starting point for the exceptions file passed with `-ExceptionsPath`. |
 | `docs/sample-report/` | The sample report of a made-up tenant ("Contoso Energy") and the screenshots in this file, generated by `tools\New-SampleReport.ps1`. See `docs/sample-report/README.md`. |
-| `tools/Invoke-AllChecks.ps1` | Runs every check in `CONTRIBUTING.md` at once (PowerShell 7): both parses, lint, the check tables and every `tools/Test-*.ps1`, with a summary and a non-zero exit code on a failure. |
-| `tools/Test-*.ps1` | The regression tests. None needs a tenant: they run the real script against made-up answers. The header of each script says what it covers, and `CONTRIBUTING.md` lists them with the command to run each one. They run in CI on every push and pull request. |
+| `tools/Invoke-AllChecks.ps1` | Runs every check in `CONTRIBUTING.md` at once (PowerShell 7): the parse, lint, the check tables and every `tools/Test-*.ps1`, with a summary and a non-zero exit code on a failure. |
+| `tools/Test-*.ps1` | The regression tests. None needs a tenant: they run the real script against made-up answers, and they run on PowerShell 7 (each starts with `#requires -Version 7.0`; only `tools/Test-PowerShell7Required.ps1` starts Windows PowerShell 5.1, to prove that the script refuses it). The header of each script says what it covers, and `CONTRIBUTING.md` lists them with the command to run each one. They run in CI on every push and pull request. |
+| `tools/EndToEndMock.ps1` | The mock tenant ("Fabrikam Test Tenant") behind `tools/Test-EndToEnd.ps1`, which runs the whole review against it with no sign-in and no network: every file, consistent numbers, `-Redact` and the exit codes of `-FailOn`. `tools/Test-Checkpoint.ps1` uses it too, for a run that is stopped part-way and resumed with `-ResumeFrom`. |
 | `tools/Export-CheckTable.ps1`, `tools/Test-ReadmeCoverage.ps1`, `tools/Test-ReadmeFiles.ps1` | Build the check summary above, `docs/check-reference.md`, the terms in `docs/glossary.md` (copied word for word from the script) and the counts the docs quote (`-Check` fails when they are out of date; `-CheckLinks` requests every Learn link); check that every finding in the script has an entry in `docs/checks.md`; and check that the Output files section of this README says what the appendix of the report says about each file. |
 | `tools/Export-Checklist.ps1`, `tools/Test-Checklist.ps1` | Rebuild `PPCS-Checklist.csv` and the script's built-in checklist copy from the framework document, and check that the CSV is present, matches the framework document, equals the built-in copy and covers every check ID the script reports and every ID in the check reference. |
 | `tools/New-SampleReport.ps1` | Writes the sample report from a made-up tenant (PowerShell 7). |
@@ -1145,13 +1187,13 @@ It is linked from the report (About dialog, roadmap, agent risk register and app
 
 ## Contributing, license and contact
 
-Problems and ideas are welcome as [issues](https://github.com/russrimm/PowerPlatformGOVerview/issues/new/choose): use the first-run problem form when a first run failed, and attach an `api-log.csv` made with `-Redact`. To change the script or the docs, read [CONTRIBUTING.md](CONTRIBUTING.md) first (it starts with how to propose a change): the script must stay UTF-8 with a byte order mark, CRLF line endings and ASCII-only text so it parses in both PowerShell 7 and Windows PowerShell 5.1.
+Problems and ideas are welcome as [issues](https://github.com/russrimm/PowerPlatformGOVerview/issues/new/choose): use the first-run problem form when a first run failed, and attach an `api-log.csv` made with `-Redact`. To change the script or the docs, read [CONTRIBUTING.md](CONTRIBUTING.md) first (it starts with how to propose a change): the script must stay UTF-8 with a byte order mark, CRLF line endings and ASCII-only text, and Windows PowerShell 5.1 must still be able to parse it so that it can refuse to run with the install command. The script and the tests under `tools/` need PowerShell 7.
 
 ### License
 
 This project is licensed under the [MIT License](LICENSE). Copyright (c) 2026 Russ Rimmerman.
 
-Questions or feedback: Russ Rimmerman, Cloud Solution Architect, [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com), [linkedin.com/in/russrimm](https://www.linkedin.com/in/russrimm).
+Questions or feedback: Russ Rimmerman, Principal Microsoft Cloud Solution Architect, [russ.rimmerman@microsoft.com](mailto:russ.rimmerman@microsoft.com), [linkedin.com/in/russrimm](https://www.linkedin.com/in/russrimm).
 
 ### Disclaimer and trademarks
 

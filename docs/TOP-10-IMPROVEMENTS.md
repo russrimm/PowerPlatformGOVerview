@@ -4,11 +4,10 @@
 The highest-value, lowest-risk changes for this project, maintained with the `top-10-improvements` skill.
 
 - **Last refreshed:** 2026-12-08
-- **Reviewed at commit:** `2c8ea23`
-- **Active findings:** 5 of 10
-- **Completed to date:** 5
+- **Reviewed at commit:** `beff94b`
+- **Active findings:** 10 of 10
+- **Completed to date:** 11
 - **Keep-alive:** none
-- **Shortfall:** This round was limited to the five highest-impact improvements, which are implemented on the feature branch (PR #44) and stay In progress until merged to main. The remaining slots are not filled: the runners-up wait in the Backlog and two larger candidates wait in Needs a decision.
 
 ## How this list is maintained
 
@@ -25,8 +24,13 @@ The highest-value, lowest-risk changes for this project, maintained with the `to
 | 1 | T10-006 | Reliability | Read response headers on Windows PowerShell 5.1 | 4 | Low | S | In progress |
 | 2 | T10-007 | Performance | Speed up evidence CSV export and report tables | 4 | Low | M | In progress |
 | 3 | T10-008 | Usability | Group Not verified findings by cause with one action each | 4 | Low | M | In progress |
-| 4 | T10-009 | Usability | Add -FailOn and exit codes for pipelines | 3 | Low | M | In progress |
-| 5 | T10-010 | Observability | Print progress for the long per-environment steps | 3 | Low | M | In progress |
+| 4 | T10-015 | Reliability | Add an opt-in checkpoint and resume path for long runs | 4 | Low | L | In progress |
+| 5 | T10-011 | Performance | Speed up Add-EvidenceOwner for large evidence tables | 3 | Low | S | In progress |
+| 6 | T10-012 | Observability | Stop counting the expected Advisor HTTP 400 as a failed call | 3 | Low | S | In progress |
+| 7 | T10-013 | Documentation | Reconcile the documented check and checklist counts | 3 | Low | S | In progress |
+| 8 | T10-009 | Usability | Add -FailOn and exit codes for pipelines | 3 | Low | M | In progress |
+| 9 | T10-014 | Testing | Run Invoke-Review end to end against a mock tenant in CI | 3 | Low | M | In progress |
+| 10 | T10-010 | Observability | Print progress for the long per-environment steps | 3 | Low | M | In progress |
 
 ## Finding details
 
@@ -69,6 +73,58 @@ The highest-value, lowest-risk changes for this project, maintained with the `to
 - **Added:** 2026-12-07
 - **Work:** Implemented in 280d152 on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
 
+### T10-015 - Add an opt-in checkpoint and resume path for long runs
+- **Category:** Reliability
+- **Impact:** 4
+- **Risk:** Low
+- **Effort:** L
+- **Evidence:** `Invoke-PPCSReview.ps1:12917`: Invoke-Review kept the findings, the API log and every step result in script memory until Write-Report, so a closed window, lost connection or Ctrl+C in a large tenant lost the whole run.
+- **Why it matters:** Large tenants run for a long time, and an interrupted run meant starting over and repeating every API call, with the throttling that comes with it.
+- **Proposed change:** Implemented as an opt-in, default-off feature: -CheckpointPath saves a state snapshot after the inventory and each step, and -ResumeFrom skips the finished steps. It is bound to tenant, script version, edition, -Redact and scope, is read as untrusted input, holds no token, and is deleted after the report.
+- **Risk & rollback:** Without the two parameters nothing is saved: 45 data files of a run on the mock tenant were byte for byte what the previous script wrote. A mismatched resume is refused before any call. Remove the two parameters and the checkpoint functions.
+- **Verify:** tools\Test-Checkpoint.ps1 passes 249 checks on both editions, including a stopped and resumed run with the same findings and counts and fewer calls. A made-up 20,000-app tenant gave an 11 MB checkpoint.
+- **Added:** 2026-12-08
+- **Work:** Implemented in 9be6273 on russrimm-improvements-round-3 (PR #46, stacked on #44). Awaiting pull request review and merge.
+
+### T10-011 - Speed up Add-EvidenceOwner for large evidence tables
+- **Category:** Performance
+- **Impact:** 3
+- **Risk:** Low
+- **Effort:** S
+- **Evidence:** `Invoke-PPCSReview.ps1:5743`: Add-EvidenceOwner called a function for every evidence row and walked a pipeline for every table, about 2.4 s of the 17.5 s report write for 2,700 rows.
+- **Why it matters:** The report write is the slow tail of a run for a large tenant, most of all on Windows PowerShell 5.1.
+- **Proposed change:** Implemented: read each table's owner column in one pass without a function call per row, name each distinct account once, and find the accounts that need a Graph lookup with a set.
+- **Risk & rollback:** The evidence tables, CSV files and accounts looked up are identical to the original for every table shape in a test corpus. Revert Add-EvidenceOwner and Resolve-EvidenceOwnerName.
+- **Verify:** tools\Test-OutputFastPaths.ps1 compares the output with the original code (78 checks, both editions). For 2,700 rows the step fell from 4.1 s to 1.4 s on PowerShell 7 and from 3.8 s to 1.0 s on 5.1.
+- **Added:** 2026-12-07
+- **Work:** Implemented in f173612 on russrimm-improvements-round-3 (PR #46, stacked on #44). Awaiting pull request review and merge.
+
+### T10-012 - Stop counting the expected Advisor HTTP 400 as a failed call
+- **Category:** Observability
+- **Impact:** 3
+- **Risk:** Low
+- **Effort:** S
+- **Evidence:** `Invoke-PPCSReview.ps1:6132` counted every call with Ok false as failed, while `Invoke-PPCSReview.ps1:1496` treats the Advisor HTTP 400 "does not support resource listing" as expected.
+- **Why it matters:** A tenant-level recommendation lowered the success rate in Data collection health and added a failure cause nobody had to fix.
+- **Proposed change:** Implemented: mark the expected answer in memory, leave it out of the failed counts, causes and Not verified groups, and say how many answers were expected. api-log.csv is unchanged.
+- **Risk & rollback:** Every other failure, including any other 400, counts as before, and api-log.csv keeps its nine columns. Revert the marker, Get-ApiHealth and Get-CoverageGap.
+- **Verify:** tools\Test-AdvisorProgress.ps1 and tools\Test-CoverageGaps.ps1 test the counts, causes, files and unchanged log on both editions.
+- **Added:** 2026-12-07
+- **Work:** Implemented in f15d808 on russrimm-improvements-round-3 (PR #46, stacked on #44). Awaiting pull request review and merge.
+
+### T10-013 - Reconcile the documented check and checklist counts
+- **Category:** Documentation
+- **Impact:** 3
+- **Risk:** Low
+- **Effort:** S
+- **Evidence:** `CHANGELOG.md:32` said 177 automated checks while docs\check-reference.csv, the README and tools\Export-CheckTable.ps1 -Check say 178; one 2.2.0 entry said 98 of 167 items and others 102.
+- **Why it matters:** Contradictory figures in release notes weaken trust in the coverage claims, and a merged text had broken the Fixed heading.
+- **Proposed change:** Implemented: reconcile the figures (178 checks; 102 and 104 items), restore the heading and add tools\Test-DocsConsistency.ps1, which fails when documents disagree with the data.
+- **Risk & rollback:** Text and a read-only test; no script behavior changes. Revert the commit.
+- **Verify:** tools\Test-DocsConsistency.ps1 passes on both editions, fails against the previous text and runs in CI.
+- **Added:** 2026-12-07
+- **Work:** Implemented in 4288c34 on russrimm-improvements-round-3 (PR #46, stacked on #44). Awaiting pull request review and merge.
+
 ### T10-009 - Add -FailOn and exit codes for pipelines
 - **Category:** Usability
 - **Impact:** 3
@@ -81,6 +137,19 @@ The highest-value, lowest-risk changes for this project, maintained with the `to
 - **Verify:** tools\Test-RunGate.ps1 passes 46 checks on both editions, including the real exit code of a separate process; a demo run with -FailOn High printed the Gate line and exited 2.
 - **Added:** 2026-12-07
 - **Work:** Implemented in 7a00fad on russrimm-top-5-improvements-round-2. Awaiting pull request review and merge.
+
+### T10-014 - Run Invoke-Review end to end against a mock tenant in CI
+- **Category:** Testing
+- **Impact:** 3
+- **Risk:** Low
+- **Effort:** M
+- **Evidence:** `.github/workflows/validate.yml:20` lists parse, lint and unit-style tests only; no step ran Invoke-Review as a whole, so a wiring change between steps was untested.
+- **Why it matters:** The steps feed each other (inventory, Dataverse, writers); a renamed function or a dropped parameter shows up only in a real run.
+- **Proposed change:** Implemented: tools\EndToEndMock.ps1 (a deterministic made-up tenant) and tools\Test-EndToEnd.ps1 run the real script three times with no sign-in or network: every format with -FailOn High, -Redact, and a tenant that refuses every call.
+- **Risk & rollback:** Test and CI only; production code is untouched. The step has a 15-minute timeout and takes about 2 minutes per edition. Remove the two CI steps to roll back.
+- **Verify:** 108 checks pass on both editions, and a sabotaged call and a leaked mock name are both caught.
+- **Added:** 2026-12-07
+- **Work:** Implemented in c0890e8 on russrimm-improvements-round-3 (PR #46, stacked on #44). Awaiting pull request review and merge.
 
 ### T10-010 - Print progress for the long per-environment steps
 - **Category:** Observability
@@ -101,10 +170,7 @@ Qualifying candidates waiting for a slot (at most 10). Re-verify before promotio
 
 | ID | Category | Candidate | Impact | Risk | Effort | Evidence |
 |---|---|---|---:|---|---|---|
-| T10-011 | Performance | Speed up Add-EvidenceOwner for large evidence tables | 3 | Low | S | `Invoke-PPCSReview.ps1:5743`: per-row helper calls took about 2.4 s of the 17.5 s report write for 2,700 evidence rows in the benchmark |
-| T10-012 | Observability | Stop counting the expected Advisor HTTP 400 as a failed call in Data collection health | 3 | Low | S | `Invoke-PPCSReview.ps1:6132` counts every call with Ok false, and `Invoke-PPCSReview.ps1:1496` shows the tenant-level 400 is expected |
-| T10-013 | Documentation | Reconcile the automated check count in the CHANGELOG with the check table | 3 | Low | S | `CHANGELOG.md:32` says 177 automated checks; `tools\Export-CheckTable.ps1 -Check` reports 178 (the framework document and deck count of highest-value checks was not verified here) |
-| T10-014 | Testing | Run Invoke-Review end to end against a mock tenant in CI | 3 | Low | M | `.github/workflows/validate.yml:20` lists parse, lint and unit-style tests only; no step runs the whole review, so a wiring change between steps is untested |
+| T10-024 | Usability | Do not blame permissions in the Recommendation of a finding whose call answered HTTP 200 in the wrong shape | 3 | Low | S | `Invoke-PPCSReview.ps1:1248`: Get-ApiFailureAdvice returns "Check permissions or endpoint availability" for every status, so finding 7.1 with a 200 answer in the wrong shape tells the user to check permissions |
 
 ## Needs a decision
 
@@ -112,8 +178,7 @@ High-impact observations that fail only the Risk gate (at most five).
 
 | ID | Category | Observation | Impact | Why it is not Low | Evidence |
 |---|---|---|---:|---|---|
-| T10-015 | Reliability | An interrupted long run loses every finding because results are kept in memory until the report is written | 4 | Needs a persisted checkpoint format and a resume path, a multi-step rollout | `Invoke-PPCSReview.ps1:12917`: Invoke-Review keeps findings in script memory until Write-Report |
-| T10-016 | Performance | Per-environment Dataverse reads run one after another | 4 | Parallel reads change concurrency and throttling behavior on both PowerShell editions | `Invoke-PPCSReview.ps1:2593`: sixteen sequential loops, found by tools\Test-StepProgress.ps1 |
+| T10-016 | Performance | Per-environment Dataverse reads run one after another | 4 | Evaluated, not implemented: sixteen loops change shared script state (API log, token refresh, caches) and PowerShell 5.1 has no ForEach-Object -Parallel. It needs pure collectors, an in-order merge and a shared limiter that honors Retry-After. Not provable safe this round. | `Invoke-PPCSReview.ps1:2593`: sixteen sequential loops, found by tools\Test-StepProgress.ps1. Learn: 6,000 requests per user per 5 minutes and 52 concurrent calls (https://learn.microsoft.com/en-us/power-apps/developer/data-platform/api-limits) |
 | T10-017 | Reliability | Some checks covered only the first 10 environments (the Dataverse limit defaulted to 10, and the notice was one line among the limitations) | 4 | Implemented on russrimm-cover-all-environments (stacked on PR #44): the default becomes all environments, so a large tenant runs longer (about 34 calls each), and it touches more than 3 files; the owner decides whether to keep that default | `Invoke-PPCSReview.ps1:396` and `Invoke-PPCSReview.ps1:3496`: the four environment limits default to 0 (all) and Get-DataverseTargets records coverage; before, the default was 10 (line 390 at the base commit) |
 
 ## Archive
@@ -125,3 +190,9 @@ High-impact observations that fail only the Risk gate (at most five).
 | T10-003 | Reliability | Bound individual API request waits | Done | 2026-12-07 | PR #39, 0138b93 |
 | T10-004 | Reliability | Distinguish missing history evidence from empty tables | Done | 2026-12-07 | PR #41, b66e153 |
 | T10-005 | Usability | Preserve finding links when clipboard copying fails | Done | 2026-12-07 | PR #38, ee2bf2a |
+| T10-018 | Usability | Name an answer in the wrong shape correctly in Getting more coverage | Done | 2026-12-08 | 06d19c1 on russrimm-improvements-round-3 (PR #46) |
+| T10-019 | Documentation | Write the owner title as Principal Microsoft Cloud Solution Architect in the README, CONTRIBUTING, blog post, script header and About card | Done | 2026-12-08 | dc04ea8 on russrimm-improvements-round-3 (PR #46) |
+| T10-020 | Documentation | Remove the stale pull request wording from the security notes | Done | 2026-12-08 | 57dd50a on russrimm-improvements-round-3 (PR #46) |
+| T10-021 | Documentation | List every test script in the README and CONTRIBUTING.md and check it | Done | 2026-12-08 | fb8f97a on russrimm-improvements-round-3 (PR #46) |
+| T10-022 | Documentation | Give -AuthMethod its own help entry and check parameter documentation | Done | 2026-12-08 | 9f3be44 on russrimm-improvements-round-3 (PR #46) |
+| T10-023 | Documentation | Say Start here is 14 checks plus two usage-first rows | Done | 2026-12-08 | beff94b on russrimm-improvements-round-3 (PR #46) |

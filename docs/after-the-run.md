@@ -24,7 +24,7 @@ Then open the **Summary**. When the run is not OK, a note under the verdict repe
 3. Read **Dates that matter**: dated Microsoft changes (for example the suspension of unmanaged developer environments) with how many of your own environments each one hits, a Microsoft Learn link and the day the date was checked, plus the expiry dates of your accepted risks. Microsoft dates can move, so confirm a date on the linked page before you plan around it. `important-dates.csv` holds every date.
 4. Read **Decisions for you**: optional choices the review already evaluates, with where your tenant stands (the first six are shown; `decisions.csv` holds them all). A decision is information, never a gap, and it changes no score.
 5. Give leaders `executive-overview.html` or the first slides of `report.pptx`: the verdict and the overall risk level, how many fixes are urgent (Critical) or high risk (High), who has to act and how much work it is, the first dates and the decisions that are still open. The overview is a short document: use **Print** in its header for one page (up to six urgent and high-risk fixes) or two (up to ten), where the whole report runs to dozens of pages (about 112 Letter pages for the sample report in this repository, which has 179 findings; it varies with the tenant).
-6. **Start here** shows the 16 highest-value checks. **Roadmap** puts the same open items in four phases: Contain (days 0-30), Standardize (31-60), Automate and measure, and Optimize.
+6. **Start here** has 16 rows: the framework's 14 highest-value checks and two usage-first rows. **Roadmap** puts the same open items in four phases: Contain (days 0-30), Standardize (31-60), Automate and measure, and Optimize.
 
 ## 3. Hand the fixes to their owners
 

@@ -4,7 +4,9 @@
 .DESCRIPTION
     Exercises the real inventory checks and flow run reader with string, object,
     mixed and missing triggers. Only token acquisition and HTTP are mocked.
+    Needs PowerShell 7 and runs in CI on PowerShell 7.
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 
@@ -87,7 +89,7 @@ foreach ($case in $cases) {
     $summary = @($script:Findings | Where-Object Id -eq '8.2')
     Assert-That ($summary.Count -eq 1 -and $summary[0].Status -eq 'Info') "$($case.Name): expected one informational 8.2 finding."
     if ($summary.Count -eq 1) {
-        # Count ties have no guaranteed ordering on Windows PowerShell 5.1.
+        # Count ties have no guaranteed ordering.
         $actual = @($summary[0].Value -split ', ' | Sort-Object) -join '|'
         $expected = @($case.Summary | Sort-Object) -join '|'
         Assert-That ($actual -eq $expected) "$($case.Name): summary expected $expected; got $actual."

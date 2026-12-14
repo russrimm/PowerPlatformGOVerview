@@ -9,6 +9,7 @@
 .PARAMETER KeepReportPath
     Keeps a two-script, CSP-protected HTML fixture for browser verification.
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$KeepReportPath)
 

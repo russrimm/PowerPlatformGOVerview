@@ -5,7 +5,7 @@
 .DESCRIPTION
     The appendix of report.html and report.docx lists the files of the run under "Files in this folder". Invoke-PPCSReview.ps1 builds that list in Get-ReportFileRow, with one
     helper for each page that adds files (Get-EstateFileRow, Get-SpendFileRow, Get-PeopleFileRow and so on). This test reads the purpose of every file from the syntax tree of
-    the script (the script is not run, so it needs no tenant and works on Windows PowerShell 5.1 and PowerShell 7) and fails when:
+    the script (the script is not run, so it needs no tenant) and fails when:
       1. a purpose is not in README.md, word for word (code formatting with backticks and line breaks in the README are ignored), so the README and the appendix cannot say
          different things about a file;
       2. a file that the appendix names is not named in README.md;
@@ -24,6 +24,7 @@
 .EXAMPLE
     .\tools\Test-ReadmeFiles.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath, [string]$ReadmePath, [switch]$Show)
 

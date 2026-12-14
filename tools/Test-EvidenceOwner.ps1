@@ -9,11 +9,11 @@
       3. evidence that is not a table of owned resources (tenant settings, policies, counts) is left exactly as it was;
       4. the accounts that no earlier step named are looked up in one batched Graph call, and a failed lookup never adds a finding;
       5. the report shows the Owner column, hides OwnerId, and writes OwnerId to the evidence CSV.
-    It exits with code 1 when anything is wrong. It runs in CI.
-
+    It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .EXAMPLE
     .\tools\Test-EvidenceOwner.ps1
 #>
+#requires -Version 7.0
 [CmdletBinding()]
 param([string]$ScriptPath)
 

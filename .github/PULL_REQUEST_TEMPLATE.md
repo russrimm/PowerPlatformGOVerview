@@ -14,9 +14,8 @@ Run `.\tools\Invoke-AllChecks.ps1` (PowerShell 7) and paste its summary table, o
 | Edition | Tests run | Result |
 |---|---|---|
 | PowerShell 7 | | |
-| Windows PowerShell 5.1 | | |
 
-<!-- Run a test on both editions unless it needs PowerShell 7 (Test-ConsoleExperience.ps1 does). -->
+<!-- The tests run on PowerShell 7 only (each has `#requires -Version 7.0`); only Test-PowerShell7Required.ps1 starts Windows PowerShell 5.1, to prove that the script refuses it. -->
 
 - [ ] The tests above ran without a tenant, against made-up answers.
 - [ ] For a change to a check: I also ran it against a tenant I own and attached its `api-log.csv`, made with `-Redact`. I read the file first, because it still names API paths and error text.
