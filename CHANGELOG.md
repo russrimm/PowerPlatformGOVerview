@@ -341,6 +341,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
   **The owner's title is written one way.** The README and CONTRIBUTING.md contact lines, the blog post, the script header and the About card of every report now say "Principal Microsoft Cloud Solution Architect" (they said "Cloud Solution Architect", the About card "Cloud Solution Architect, Microsoft"). The generic suggestion to contact "a Microsoft Cloud Solution Architect (CSA)" is unchanged, and so are the names in the redaction keep list. The committed sample report under `docs\sample-report` is generated and shows the old title until it is regenerated. `tools/Test-DocsConsistency.ps1` fails when one of those places gives another title.
 
   </details>
+- **The README, the blog post and the sample report page are brought up to date: the PowerShell 7 support dates, what was tested on each platform, the GitHub Pages links and version 2.3.0 in the blog post.**
+
+  <details>
+  <summary>Details</summary>
+
+  **The README, the blog post and the sample report page are up to date.** The README says that the Microsoft Learn support lifecycle page lists 10 November 2026 as the end-of-support date of PowerShell 7.4 and 7.5 (that date has passed), recommends PowerShell 7.6 (long-term servicing, supported until 14 November 2028) and says that the script refuses to start below PowerShell 7.0. The Supported platforms table now says what was tested: CI runs on Windows only; `tools/Test-EndToEnd.ps1`, which runs the whole review against a made-up tenant, passed on Ubuntu 24.04 under WSL with PowerShell 7.6 (run by hand); macOS and Azure Cloud Shell were not tested (Microsoft Learn lists PowerShell 7.4 in Cloud Shell). The screenshot walkthrough and the interactive sample report are linked from the top of the README and from `docs/sample-report/README.md` now that GitHub Pages serves them, and the `-DeveloperEnvironmentDeadline` row says that 15 December 2026 has passed and that Microsoft Learn lists deletion from 15 January 2027. `docs/blog-post.md` is rewritten for version 2.3.0: how to run it, what to look at first, the answer-first paged report, the new pages, scanning every environment by default, `-FailOn`, `-Redact`, and why PowerShell 7 is required. The script is unchanged.
+
+  </details>
 
 ### Removed
 
