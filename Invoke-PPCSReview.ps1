@@ -3764,6 +3764,7 @@ function Test-Owners {
             -Value "$($subset.Count) of $tot $label have a deleted or disabled owner; $($noOwner.Count) assets report no owner" -Evidence $evSub `
             -Recommendation $(if ($subset.Count -gt 0) { 'Reassign ownership (PPAC, Reassign Copilot Agent API, or admin cmdlets) and add a leaver step to offboarding.' } else { '' })
     }
+    Test-OrphanRisk -Inv $Inv -EnvMap $EnvMap -AgentView $AgentView
 }
 
 # ------------------------------------------------------------------ Entra / Graph
@@ -4277,6 +4278,8 @@ function Test-Capacity {
 # ------------------------------------------------------------------ usage and adoption (highest used / not used)
 $script:Usage = [ordered]@{}
 $script:AdvisorData = @{}
+# The last use of each app, flow and agent by resource ID (lowercase), from the inventory usage table (Read-UsageRecord). Empty when that table was not read.
+$script:UsageLastUsed = @{}
 # The apps the admin apps API returned with their sharing counts (Get-AppReach), kept for the Estate page.
 $script:AppReach = $null
 
@@ -4519,8 +4522,127 @@ function Add-CreditConsumptionUnavailable {
     Add-Finding -Id '18.6' -Title 'Copilot credit consumption by agent' -Status Unavailable -Detail $detail -Source $Source -Recommendation $rec
 }
 
+function Read-UsageRecord {
+    $clauses = (New-TypeClause @('microsoft.powerplatformusage/usagerecords')) + @([ordered]@{ '$type' = 'project'; FieldList = @('resourceId = tostring(properties.resourceId)', 'lastUsed = tostring(properties.lastUsed)') })
+    return (Invoke-InventoryQuery 'Inventory: usage records' $clauses -MaxRows 200000)
+}
+
+# Adoption and usage recency across the whole inventory, as the Power Platform 360 sample reports them. The adoption counts use inventory fields that Microsoft Learn documents
+# (createdAt, lastModifiedAt, lastModifiedBy). The last use comes from the inventory usage table, which the Learn inventory schema does not document: the Power Platform 360 prompt
+# describes it as the usagerecords type with a resourceId and a lastUsed, so it is one optional read, reported as informational and as a heuristic, and Not verified when refused.
+function Test-UsageRecency {
+    param($Inv)
+    $src = 'api.powerplatform.com resourcequery (apps, flows, agents and usage records)'
+    $cut = [datetime]::UtcNow.AddDays(-30)
+    $kinds = @(
+        @{ Kind = 'Apps'; Answer = $Inv.Apps }
+        @{ Kind = 'Flows'; Answer = $Inv.Flows }
+        @{ Kind = 'Agents'; Answer = $Inv.Agents }
+    ) | Where-Object { $_.Answer -and $_.Answer.Ok }
+    if (@($kinds).Count -eq 0) { return }
+
+    $makers = @{}
+    $adoption = New-Object System.Collections.ArrayList
+    foreach ($k in $kinds) {
+        $rows = @(Get-OkRows $k.Answer)
+        $edited = @($rows | Where-Object { $d = ConvertTo-SpendDate (Get-Prop $_ 'properties.lastModifiedAt'); $d -and $d -ge $cut })
+        $reported = @($rows | Where-Object { ConvertTo-SpendDate (Get-Prop $_ 'properties.lastModifiedAt') }).Count
+        foreach ($e in $edited) { $by = Get-Prop $e 'properties.lastModifiedBy' ''; if ($by -is [string] -and $by) { $makers[$by.ToLower()] = 1 } }
+        [void]$adoption.Add([pscustomobject]@{
+                Kind = $k.Kind; Total = $rows.Count
+                NewIn30Days = @($rows | Where-Object { $d = ConvertTo-SpendDate (Get-Prop $_ 'properties.createdAt'); $d -and $d -ge $cut }).Count
+                EditedIn30Days = $(if ($reported -gt 0) { $edited.Count } else { 'Not reported' })
+            })
+    }
+    $text = (@($adoption | ForEach-Object { "$($_.Kind.ToLower()): $($_.Total) in total, $($_.NewIn30Days) new, $($_.EditedIn30Days) edited" }) -join '; ')
+    Add-Finding -Id '18.1' -Title 'Adoption in the last 30 days' -Status Info -Severity 'Medium' -Source $src `
+        -Value "$text; $($makers.Count) account(s) edited at least one item" -Evidence @($adoption) `
+        -Detail 'New is the created date and edited is the last-modified date, both in the last 30 days. The accounts are the last modifiers of the edited items, so one person with two accounts counts twice and a service account that updates items counts as well. These are inventory fields, not usage: see Usage recency for last use.'
+
+    $title = 'Usage recency of apps, flows and agents'
+    $q = Read-UsageRecord
+    if (-not $q.Ok) { Add-Unavailable '18.1' $title $q $src; return }
+    $records = @($q.Data)
+    $last = @{}
+    foreach ($r in $records) {
+        $id = ([string](Get-Prop $r 'resourceId' '')).ToLower()
+        $d = ConvertTo-SpendDate (Get-Prop $r 'lastUsed')
+        if (-not $id -or -not $d) { continue }
+        if (-not $last.ContainsKey($id) -or $d -gt $last[$id]) { $last[$id] = $d }
+    }
+    $limit = 'The usage table is not part of the inventory schema that Microsoft Learn documents; this script reads it the way the Power Platform 360 sample does, so treat the result as informational.'
+    if ($records.Count -eq 0) {
+        Add-Finding -Id '18.1' -Title $title -Status Info -Severity 'Medium' -Source $src -Confidence Heuristic -Value 'The inventory returned no usage records, so usage recency is not assessed.' -Detail $limit
+        return
+    }
+    if ($last.Count -eq 0) {
+        Add-Finding -Id '18.1' -Title $title -Status Unavailable -Severity 'Medium' -Source $src -Detail "Answered, but not in the shape this script expects: none of the $($records.Count) usage record(s) has both a resource ID and a last-used date, so usage recency is not assessed. $limit"
+        return
+    }
+    $script:UsageLastUsed = @{}
+    foreach ($id in $last.Keys) { $script:UsageLastUsed[$id] = $last[$id].ToString('o', [System.Globalization.CultureInfo]::InvariantCulture) }
+    $today = [datetime]::UtcNow.Date
+    $recency = New-Object System.Collections.ArrayList
+    foreach ($k in $kinds) {
+        $b = @{ Active = 0; Cooling = 0; Dormant = 0; None = 0 }
+        $rows = @(Get-OkRows $k.Answer)
+        foreach ($row in $rows) {
+            $key = ([string](Get-Prop $row 'name' '')).ToLower()
+            if (-not $last.ContainsKey($key)) { $b.None++; continue }
+            $days = [int][math]::Floor(($today - $last[$key].Date).TotalDays)
+            if ($days -le 30) { $b.Active++ } elseif ($days -le 90) { $b.Cooling++ } else { $b.Dormant++ }
+        }
+        [void]$recency.Add([pscustomobject]@{ Kind = $k.Kind; Total = $rows.Count; Active = $b.Active; CoolingOff = $b.Cooling; Dormant = $b.Dormant; NoUsageRecorded = $b.None })
+    }
+    $sum = { param($n) [int](($recency | Measure-Object -Property $n -Sum).Sum) }
+    Add-Finding -Id '18.1' -Title $title -Status Info -Severity 'Medium' -Source $src -Confidence Heuristic `
+        -Value "Active (used in the last 30 days): $(& $sum 'Active'); Cooling off (31 to 90 days): $(& $sum 'CoolingOff'); Dormant (over 90 days): $(& $sum 'Dormant'); No usage recorded: $(& $sum 'NoUsageRecorded'); of $(& $sum 'Total') items" `
+        -Evidence @($recency) `
+        -Detail "$limit An item is matched to its usage records by its ID, so a flow that a solution imported into several environments keeps one ID and its use is counted for each copy. No usage recorded does not prove an item was never used."
+}
+
+# The Power Platform 360 sample rates an orphaned item High when it is in use, an activated flow or shared with the whole organization, Medium when it was used within 90 days or is a
+# published agent, and Low otherwise. This script can see agents shared with the entire tenant, published agents and (when the usage table was read) last use. It cannot see whether a
+# flow is turned on or whether an app is shared with everyone, so those two signals are not used. Owners that are system accounts (00000000-0000-0000-0000-...) are left out.
+function Test-OrphanRisk {
+    param($Inv, $EnvMap, $AgentView)
+    $src = 'api.powerplatform.com resourcequery, the inventory usage table and Microsoft Graph (owner lookup)'
+    $title = 'Orphaned assets by risk'
+    $usageRead = ($script:UsageLastUsed.Count -gt 0)
+    $today = [datetime]::UtcNow.Date
+    $items = New-Object System.Collections.ArrayList
+    foreach ($r in (Get-OkRows $Inv.Apps)) { [void]$items.Add([pscustomobject]@{ Kind = 'App'; Name = (Get-Prop $r 'properties.displayName' $r.name); Owner = [string](Get-Prop $r 'properties.ownerId' ''); Env = [string](Get-Prop $r 'properties.environmentId' ''); Id = [string]$r.name; Tenant = $false; Published = $false }) }
+    foreach ($r in (Get-OkRows $Inv.Flows)) { [void]$items.Add([pscustomobject]@{ Kind = 'Flow'; Name = (Get-Prop $r 'properties.displayName' $r.name); Owner = [string](Get-Prop $r 'properties.ownerId' ''); Env = [string](Get-Prop $r 'properties.environmentId' ''); Id = [string]$r.name; Tenant = $false; Published = $false }) }
+    foreach ($a in @($AgentView)) { [void]$items.Add([pscustomobject]@{ Kind = 'Agent'; Name = $a.Agent; Owner = [string]$a.Owner; Env = [string]$a.EnvironmentId; Id = [string]$a.Id; Tenant = [bool]$a.EntireTenant; Published = [bool]$a.LastPublished }) }
+    $orphans = @($items | Where-Object { $_.Owner -and $script:OwnerState.ContainsKey($_.Owner.ToLower()) -and $script:OwnerState[$_.Owner.ToLower()] -in @('Deleted', 'Disabled') })
+    $system = @($orphans | Where-Object { $_.Owner -match '^00000000-0000-0000-0000-' })
+    $rated = @($orphans | Where-Object { $_.Owner -notmatch '^00000000-0000-0000-0000-' } | ForEach-Object {
+            $days = $null
+            $key = $_.Id.ToLower()
+            if ($usageRead -and $script:UsageLastUsed.ContainsKey($key)) { $d = ConvertTo-SpendDate $script:UsageLastUsed[$key]; if ($d) { $days = [int][math]::Floor(($today - $d.Date).TotalDays) } }
+            $risk = 'Low'; $why = 'Not used for over 90 days'
+            if ($_.Tenant) { $risk = 'High'; $why = 'Shared with the entire organization' }
+            elseif ($null -ne $days -and $days -le 30) { $risk = 'High'; $why = 'Used in the last 30 days' }
+            elseif ($null -ne $days -and $days -le 90) { $risk = 'Medium'; $why = 'Used in the last 90 days' }
+            elseif ($_.Published) { $risk = 'Medium'; $why = 'Published agent' }
+            elseif (-not $usageRead) { $risk = 'Not rated'; $why = 'Usage was not read' }
+            elseif ($null -eq $days) { $why = 'No usage recorded' }
+            [pscustomobject]@{ Kind = $_.Kind; Name = $_.Name; Environment = (Get-EnvLabel $EnvMap $_.Env); Owner = $_.Owner; OwnerState = [string]$script:OwnerState[$_.Owner.ToLower()]; Risk = $risk; Reason = $why; LastUsed = $(if ($null -ne $days) { $today.AddDays(-$days).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) } else { '' }) }
+        })
+    $order = @{ High = 0; Medium = 1; Low = 2; 'Not rated' = 3 }
+    $count = { param($r) @($rated | Where-Object Risk -eq $r).Count }
+    $systemText = if ($system.Count -gt 0) { "; $($system.Count) with a system account as owner left out" } else { '' }
+    $notRated = if ((& $count 'Not rated') -gt 0) { "; not rated: $(& $count 'Not rated') (usage was not read)" } else { '' }
+    Add-Finding -Id '5.8' -Title $title -Status $(if ($orphans.Count -gt 0) { 'Info' } else { 'Pass' }) -Severity 'Medium' -Source $src -Confidence Heuristic `
+        -Value $(if ($orphans.Count -eq 0) { 'No asset has a deleted or disabled owner' } else { "$($rated.Count) orphaned asset(s) rated: High $(& $count 'High'), Medium $(& $count 'Medium'), Low $(& $count 'Low')$notRated$systemText" }) `
+        -Evidence @($rated | Sort-Object @{ Expression = { $order[$_.Risk] } }, @{ Expression = { $_.LastUsed }; Descending = $true }, Name | Select-Object -First $EvidenceRowLimit) `
+        -Detail 'This ranks the orphaned assets that the findings above list. High: used in the last 30 days, or an agent shared with the entire tenant. Medium: used in the last 90 days, or a published agent. Low: the rest. Last use comes from the inventory usage table, which Microsoft Learn does not document, and is missing when that table was not read. This script cannot see whether a flow is turned on or whether an app is shared with everyone, so those signals are not used and a risk can be understated. Owners that are system accounts are left out.' `
+        -Recommendation $(if ((& $count 'High') -gt 0) { 'Reassign the High risk assets first, then the Medium ones: they are in use or reach everyone, so a broken connection or an unanswered question has an effect now.' } else { '' })
+}
+
 function Test-Usage {
     param($Inv, $EnvMap, $AgentView)
+    Test-UsageRecency -Inv $Inv
     $unusedPattern = 'unused|inactive|idle|not used|dormant|no traffic|without any traffic|without traffic'
     $highPattern = 'high.?value|highly used|heavily used|most used|used by over'
     $src = 'api.powerplatform.com analytics/advisorRecommendations (usage-based scenarios)'
@@ -13086,6 +13208,7 @@ $WhyRules = @(
     @{ Id = '^5\.4$'; Why = 'Application users with System Administrator hold powerful non-interactive access that is easy to forget and hard to audit.' }
     @{ Id = '^5\.7$'; Title = 'Guest access to Dataverse'; Why = 'Restricting guest access keeps external B2B users out of Dataverse data and apps in that environment, which matters most in production.' }
     @{ Id = '^5\.7$'; Why = 'Guest users can reach business data, so each one should be intentional and reviewed.' }
+    @{ Id = '^5\.8$'; Title = 'by risk'; Why = 'Orphaned assets that are in use or reach everyone do the most damage when nobody can fix them, so reassigning those first limits the harm while the rest of the clean-up takes time.' }
     @{ Id = '^5\.8$'; Why = 'Assets owned by deleted or disabled people have no one accountable and often keep running with stale connections.' }
     @{ Id = '^5\.10$'; Why = 'A secret stored as plain text in an environment variable can be read by anyone who can see the variable or export the solution, and it is hard to rotate.' }
     @{ Id = '^6\.1$'; Why = 'Many System Administrators means many people who can read all data and change security, so least privilege reduces risk.' }
@@ -13179,6 +13302,8 @@ $WhyRules = @(
     @{ Id = '^17\.7$'; Why = 'Quarantine lets you isolate a risky app, flow or agent quickly while you investigate.' }
     @{ Id = '^18\.[67]$'; Why = 'Credit consumption shows which agents cost money and which are idle but still exposed.' }
     @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Why = 'Licenses cost money whether or not they are used, so comparing what is bought and assigned with what is used finds seats to reclaim.' }
+    @{ Id = '^18\.1$'; Title = 'Adoption in the last 30 days'; Why = 'The number of new and edited items and of accounts that build them shows whether adoption is growing, and so where governance has to keep up.' }
+    @{ Id = '^18\.1$'; Title = 'Usage recency'; Why = 'Knowing which items are in use, cooling off or dormant tells you where to spend review effort and which items to retire.' }
     @{ Id = '^18\.'; Why = 'Usage shows where risk and value meet: heavily used assets deserve stronger controls, and unused ones are risk with no benefit.' }
 )
 
@@ -13462,6 +13587,7 @@ $LearnRules = @(
     @{ Id = '^17\.7$'; Links = 'CSQuarantine', 'Inventory' }
     @{ Id = '^18\.[67]$'; Links = 'CSCredits', 'CSAnalytics', 'CSGovernCredit' }
     @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Links = 'CopilotLicense', 'CopilotUsageReport' }
+    @{ Id = '^18\.1$'; Title = 'Adoption in the last 30 days|Usage recency'; Links = 'Inventory', 'InventoryApi', 'UsageInsights' }
     @{ Id = '^18\.'; Links = 'Advisor', 'UsageInsights', 'Inventory' }
 )
 
@@ -13604,6 +13730,7 @@ $OwnerRules = @(
     @{ Id = '^16\.'; Role = 'Security and compliance'; Effort = 'Policy or process change' }
     @{ Id = '^17\.6$'; Role = 'Maker or asset owner'; Effort = 'Project' }
     @{ Id = '^17\.'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
+    @{ Id = '^18\.1$'; Title = 'Adoption in the last 30 days|Usage recency'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^18\.1$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^18\.7$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
     @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
@@ -21623,7 +21750,7 @@ function Invoke-ReviewGuarded {
 # scope parameters. A script-scope variable that a step writes belongs in one of the two lists below; tools\Test-Checkpoint.ps1 fails when one is in neither.
 $script:Checkpoint = $null
 $script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
-$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel', 'EmptyInventory', 'InventoryRefused', 'InventoryFailed', 'AccessRows', 'AccessSource', 'AccessEnvRead', 'OwnerInfo', 'AppReach', 'Spend')
+$script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'UsageLastUsed', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel', 'EmptyInventory', 'InventoryRefused', 'InventoryFailed', 'AccessRows', 'AccessSource', 'AccessEnvRead', 'OwnerInfo', 'AppReach', 'Spend')
 # Results that start as nothing and become an object once a step has run (the data policy answer and the page built from it, and the app reach of the usage step).
 $script:CheckpointOptional = @('DataPolicyResult', 'PolicyModel', 'AppReach')
 $script:CheckpointParameters = @('AuthMethod', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')

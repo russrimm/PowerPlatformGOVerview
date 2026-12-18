@@ -69,6 +69,7 @@ function Initialize-TestState {
     $script:Findings.Clear(); $script:Limitations.Clear(); $script:ApiLog.Clear(); $script:Routes.Clear()
     $script:EnvFacts = @{}; $script:EnvMap = @{}; $script:Inventory = $null
     $script:OwnerNames.Clear(); $script:OwnerUpns.Clear(); $script:OwnerLookupFailed = $false
+    $script:OwnerState = @{}; $script:UsageLastUsed = @{}
     $script:Spend = @{ Capacity = $null; Billing = $null }
 }
 function Get-FindingsByTitle { param([string]$Title) @($script:Findings | Where-Object { $_.Title -eq $Title }) }
@@ -299,12 +300,147 @@ try {
 }
 finally { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
 
-# ---- 3: every new finding has its own Why, Learn and owner rule
+# ---- 3: adoption, usage recency and orphaned assets by risk (18.1 and 5.8)
+$adoptTitle = 'Adoption in the last 30 days'
+$recencyTitle = 'Usage recency of apps, flows and agents'
+$riskTitle = 'Orphaned assets by risk'
+function New-UsageAsset {
+    param([string]$Type, [string]$Name, [string]$Id, [int]$CreatedDaysAgo = 400, [int]$ModifiedDaysAgo = 400, [string]$By = '', [string]$Owner = '11111111-1111-1111-1111-111111111111')
+    [pscustomobject]@{ type = $Type; name = $Id; properties = [pscustomobject]@{ displayName = $Name; environmentId = 'e-prod'; ownerId = $Owner; createdAt = (Get-IsoIn (-$CreatedDaysAgo)); lastModifiedAt = (Get-IsoIn (-$ModifiedDaysAgo)); lastModifiedBy = $By } }
+}
+function New-UsageInventory {
+    param($Apps = @(), $Flows = @(), $Agents = @())
+    @{ Envs = (New-Result @()); Apps = (New-Result $Apps); Flows = (New-Result $Flows); Agents = (New-Result $Agents); Sites = (New-Result @()); Groups = (New-Result @()); EnvMgmt = (New-Result @()) }
+}
+function Set-UsageRoute { param($Rows) Set-Route 'resourcequery/resources/query' @{ data = @($Rows) } }
+$apps = @(
+    (New-UsageAsset $canvas 'A active' 'a1' -CreatedDaysAgo 3 -ModifiedDaysAgo 2 -By 'user-1'),
+    (New-UsageAsset $canvas 'A cooling' 'a2' -ModifiedDaysAgo 20 -By 'user-2'),
+    (New-UsageAsset $canvas 'A dormant' 'a3' -ModifiedDaysAgo 100 -By 'user-1'),
+    (New-UsageAsset $canvas 'A none' 'a4'))
+$flows = @((New-UsageAsset $cloud 'F active' 'f1' -CreatedDaysAgo 10 -ModifiedDaysAgo 40 -By 'user-3'))
+$agents = @([pscustomobject]@{ type = 'microsoft.copilotstudio/agents'; name = 'g1'; properties = [pscustomobject]@{ displayName = 'Agent one'; environmentId = 'e-prod'; createdAt = (Get-IsoIn -2) } })
+Initialize-TestState
+Set-UsageRoute @(
+    @{ resourceId = 'A1'; lastUsed = (Get-IsoIn -40) }, @{ resourceId = 'a1'; lastUsed = (Get-IsoIn -5) },
+    @{ resourceId = 'a2'; lastUsed = (Get-IsoIn -60) }, @{ resourceId = 'a3'; lastUsed = (Get-IsoIn -200) },
+    @{ resourceId = 'f1'; lastUsed = (Get-IsoIn -10) }, @{ resourceId = ''; lastUsed = (Get-IsoIn -1) }, @{ resourceId = 'broken'; lastUsed = '' })
+Test-UsageRecency -Inv (New-UsageInventory $apps $flows $agents)
+$f = Get-OneFinding $adoptTitle
+Assert-That ($f -and $f.Id -eq '18.1' -and $f.Status -eq 'Info') 'Adoption in the last 30 days: Info, on 18.1.'
+Assert-That ($f.Value -eq 'apps: 4 in total, 1 new, 2 edited; flows: 1 in total, 1 new, 0 edited; agents: 1 in total, 1 new, Not reported edited; 2 account(s) edited at least one item') "Adoption: the Value should count new and edited items and the accounts that edited (got '$($f.Value)')."
+Assert-That ($f.Evidence.Count -eq 3 -and ($f.Evidence | Where-Object Kind -eq 'Agents').EditedIn30Days -eq 'Not reported') 'Adoption: one evidence row per kind, and a kind that reports no last-modified date says Not reported (never 0).'
+$f = Get-OneFinding $recencyTitle
+Assert-That ($f -and $f.Status -eq 'Info' -and $f.Confidence -eq 'Heuristic' -and $f.Severity -eq 'Medium') 'Usage recency: Info and Heuristic (the usage table is not documented), never a gap.'
+$a = $f.Evidence | Where-Object Kind -eq 'Apps'
+Assert-That ($a.Active -eq 1 -and $a.CoolingOff -eq 1 -and $a.Dormant -eq 1 -and $a.NoUsageRecorded -eq 1 -and $a.Total -eq 4) 'Usage recency: the newest use per item wins, and the four buckets are 30, 31 to 90, over 90 days and none.'
+Assert-That (($f.Evidence | Where-Object Kind -eq 'Flows').Active -eq 1 -and ($f.Evidence | Where-Object Kind -eq 'Agents').NoUsageRecorded -eq 1) 'Usage recency: flows and agents are bucketed too.'
+Assert-That ($f.Value -like 'Active (used in the last 30 days): 2; Cooling off (31 to 90 days): 1; Dormant (over 90 days): 1; No usage recorded: 2; of 6 items' -and $f.Detail -like '*not part of the inventory schema*') 'Usage recency: the Value sums the kinds and the Detail says the table is undocumented.'
+Assert-That ($script:UsageLastUsed.Count -eq 4 -and $script:UsageLastUsed['a1'] -like "$((Get-IsoIn -5).Substring(0, 10))*") 'The newest last-used date of each item is kept for the orphan risk.'
+
+Initialize-TestState
+Set-UsageRoute @()
+Test-UsageRecency -Inv (New-UsageInventory $apps)
+$f = Get-OneFinding $recencyTitle
+Assert-That ($f.Status -eq 'Info' -and $f.Value -like '*no usage records*' -and $script:UsageLastUsed.Count -eq 0 -and (Get-OneFinding $adoptTitle)) 'No usage records: Info, nothing kept, and the adoption finding is still raised.'
+
+Initialize-TestState
+Set-UsageRoute @(@{ resourceId = 'a1' }, @{ lastUsed = (Get-IsoIn -1) })
+Test-UsageRecency -Inv (New-UsageInventory $apps)
+$f = Get-OneFinding $recencyTitle
+Assert-That ($f.Status -eq 'Unavailable' -and $f.Detail -like '*not in the shape this script expects*' -and $script:UsageLastUsed.Count -eq 0) 'Usage records without a resource ID and a date: Not verified, with the shape wording.'
+
+foreach ($code in 401, 403, 404) {
+    Initialize-TestState
+    Set-Route 'resourcequery/resources/query' '{}' $code
+    Test-UsageRecency -Inv (New-UsageInventory $apps)
+    $f = Get-OneFinding $recencyTitle
+    Assert-That ($f -and $f.Status -eq 'Unavailable' -and $f.Id -eq '18.1' -and $f.Detail -like "*$code*" -and (Get-OneFinding $adoptTitle)) "HTTP ${code}: usage recency is Not verified with the status, and the adoption finding is still raised."
+}
+Initialize-TestState
+Test-UsageRecency -Inv @{ Apps = [pscustomobject]@{ Ok = $false; Status = 403; Error = 'x'; Data = $null }; Flows = $null; Agents = $null }
+Assert-That ($script:Findings.Count -eq 0) 'No inventory could be read: no adoption or usage finding (the inventory steps already say so).'
+
+# Orphaned assets by risk
+$ownerDel = 'dddddddd-0000-0000-0000-000000000001'; $ownerDis = 'eeeeeeee-0000-0000-0000-000000000002'; $ownerSys = '00000000-0000-0000-0000-000000000003'; $ownerOk = '99999999-0000-0000-0000-000000000009'
+function New-AgentRow { param([string]$Id, [string]$Name, [string]$Owner, [bool]$Tenant = $false, [string]$Published = '') [pscustomobject]@{ Agent = $Name; Id = $Id; EnvironmentId = 'e-prod'; Owner = $Owner; EntireTenant = $Tenant; LastPublished = $Published } }
+function Invoke-RiskCheck { param($Apps, $Flows, $Agents) Test-OrphanRisk -Inv (New-UsageInventory $Apps $Flows) -EnvMap @{ 'e-prod' = (New-Env 'e-prod' 'Finance Production' 'Production') } -AgentView $Agents }
+$riskApps = @(
+    (New-UsageAsset $canvas 'Used app' 'u1' -Owner $ownerDel), (New-UsageAsset $canvas 'Recent app' 'u2' -Owner $ownerDis), (New-UsageAsset $canvas 'Old app' 'u3' -Owner $ownerDel),
+    (New-UsageAsset $canvas 'Never used app' 'u4' -Owner $ownerDel), (New-UsageAsset $canvas 'System app' 'u5' -Owner $ownerSys), (New-UsageAsset $canvas 'Healthy app' 'u6' -Owner $ownerOk))
+$riskAgents = @((New-AgentRow 'g1' 'Shared agent' $ownerDel -Tenant $true), (New-AgentRow 'g2' 'Published agent' $ownerDis -Published '2026-01-01'), (New-AgentRow 'g3' 'Draft agent' $ownerDel))
+Initialize-TestState
+$script:OwnerState = @{ $ownerDel = 'Deleted'; $ownerDis = 'Disabled'; $ownerSys = 'Deleted' }
+$script:UsageLastUsed = @{ u1 = (Get-IsoIn -3); u2 = (Get-IsoIn -50); u3 = (Get-IsoIn -300); u6 = (Get-IsoIn -1) }
+Invoke-RiskCheck -Apps $riskApps -Flows @() -Agents $riskAgents
+$f = Get-OneFinding $riskTitle
+Assert-That ($f -and $f.Id -eq '5.8' -and $f.Status -eq 'Info' -and $f.Severity -eq 'Medium' -and $f.Confidence -eq 'Heuristic') 'Orphaned assets by risk: Info (the orphan findings above already Fail), Medium, Heuristic, on 5.8.'
+Assert-That ($f.Value -eq '7 orphaned asset(s) rated: High 2, Medium 2, Low 3; 1 with a system account as owner left out') "Risk counts: used in 30 days and a tenant-shared agent are High; used in 90 days and a published agent are Medium; the rest Low; the system account is left out (got '$($f.Value)')."
+$risk = @{}; foreach ($e in $f.Evidence) { $risk[$e.Name] = $e }
+Assert-That ($risk['Used app'].Risk -eq 'High' -and $risk['Used app'].Reason -eq 'Used in the last 30 days' -and $risk['Shared agent'].Reason -eq 'Shared with the entire organization') 'High risk reasons are stated.'
+Assert-That ($risk['Recent app'].Risk -eq 'Medium' -and $risk['Published agent'].Risk -eq 'Medium' -and $risk['Old app'].Risk -eq 'Low' -and $risk['Never used app'].Reason -eq 'No usage recorded' -and $risk['Draft agent'].Risk -eq 'Low') 'Medium and Low risks and their reasons.'
+Assert-That (-not $risk.ContainsKey('System app') -and -not $risk.ContainsKey('Healthy app')) 'System account owners and healthy owners are not listed.'
+Assert-That ($f.Evidence[0].Risk -eq 'High' -and $f.Evidence[-1].Risk -eq 'Low' -and $risk['Used app'].Owner -eq $ownerDel -and $risk['Used app'].OwnerState -eq 'Deleted' -and $risk['Recent app'].OwnerState -eq 'Disabled') 'Evidence is ordered High first, keeps the owner ID in Owner and says Deleted or Disabled.'
+Assert-That ($f.Recommendation -like 'Reassign the High risk assets first*' -and $f.Detail -like '*whether a flow is turned on*') 'The recommendation and the unused signals (flow on, app shared with everyone) are stated.'
+
+# Usage not read: apps and flows cannot be rated, agents are rated by their own signals.
+Initialize-TestState
+$script:OwnerState = @{ $ownerDel = 'Deleted'; $ownerDis = 'Disabled' }
+Invoke-RiskCheck -Apps @($riskApps[0]) -Flows @() -Agents $riskAgents
+$f = Get-OneFinding $riskTitle
+Assert-That ($f.Value -like '*not rated: 2 (usage was not read)*' -and ($f.Evidence | Where-Object Name -eq 'Used app').Risk -eq 'Not rated' -and ($f.Evidence | Where-Object Name -eq 'Shared agent').Risk -eq 'High' -and ($f.Evidence | Where-Object Name -eq 'Draft agent').Risk -eq 'Not rated') 'Without the usage table an app is Not rated (never a false Low) and an agent keeps its own signals.'
+
+# No orphans: Pass.
+Initialize-TestState
+$script:OwnerState = @{}
+Invoke-RiskCheck -Apps $riskApps -Flows @() -Agents $riskAgents
+$f = Get-OneFinding $riskTitle
+Assert-That ($f.Status -eq 'Pass' -and $f.Value -eq 'No asset has a deleted or disabled owner' -and $f.Evidence.Count -eq 0) 'No orphaned asset: Pass.'
+
+# The same fixture through the real owner lookup step: Test-Owners ends with the risk finding.
+Initialize-TestState
+Set-Route 'directoryObjects/getByIds' @{ value = @(@{ '@odata.type' = '#microsoft.graph.user'; id = $ownerOk; displayName = 'Healthy Owner'; userPrincipalName = 'healthy@contoso.com' }) }
+Set-Route '\$batch' @{ responses = @() }
+$script:UsageLastUsed = @{ u1 = (Get-IsoIn -3) }
+Test-Owners -Inv (New-UsageInventory @($riskApps[0], $riskApps[5])) -EnvMap @{ 'e-prod' = (New-Env 'e-prod' 'Finance Production' 'Production') } -AgentView @()
+Assert-That ($null -ne (Get-OneFinding $riskTitle) -and (Get-OneFinding $riskTitle).Value -like '1 orphaned asset(s) rated: High 1*' -and (Get-OneFinding 'Orphaned apps (owner deleted or disabled)').Status -eq 'Fail') 'Test-Owners raises the risk finding after the orphan findings, which are unchanged (Fail).'
+
+# Hostile names through the report and -Redact.
+$hostileAgent = "<script>alert(3)</script> ""q"" & `u{1F4A5} " + ('y' * 600)
+function Set-RiskFixture {
+    Initialize-TestState
+    $script:OwnerState = @{ $ownerDel = 'Deleted' }
+    foreach ($t in 1, 2, 3, 6, 7, 9, 10, 12, 13, 14, 16, 17, 18) { Add-Finding -Id "$t.9" -Title "Area $t check" -Status Pass }
+    Invoke-RiskCheck -Apps @() -Flows @() -Agents @((New-AgentRow 'g9' $hostileAgent $ownerDel -Tenant $true))
+}
+Set-RiskFixture
+$f = Get-OneFinding $riskTitle
+$dir = Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-pp360-risk-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+try {
+    $html = [System.IO.File]::ReadAllText((Write-Report -Dir $dir -Started (Get-Date)))
+    Assert-That ($html.Contains((Format-Html $riskTitle)) -and -not $html.Contains('<script>alert(3)</script>')) 'The report shows the risk finding and escapes a hostile agent name.'
+    $csv = @(Get-ChildItem -LiteralPath (Join-Path $dir 'evidence') -Filter "$($f.Key)-5.8-*.csv")
+    Assert-That ($csv.Count -eq 1 -and @(Import-Csv -LiteralPath $csv[0].FullName)[0].Risk -eq 'High') 'The risk finding has an evidence CSV with its High row.'
+    Set-RiskFixture
+    $script:Redaction.Active = $true
+    $redDir = Join-Path $dir 'redacted'
+    try { [void](Write-Report -Dir $redDir -Started (Get-Date)) }
+    finally { $script:Redaction.Active = $false }
+    $redText = (@(Get-ChildItem -LiteralPath $redDir -Recurse -File | Where-Object { $_.Extension -in '.html', '.csv', '.json' } | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n")
+    Assert-That ($redText.Contains($riskTitle) -and -not $redText.Contains('alert(3)') -and -not $redText.Contains($ownerDel) -and -not $redText.Contains('Finance Production')) 'Redacted: the risk finding stays and the agent name, owner ID and environment are replaced.'
+}
+finally { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
+
+# ---- 4: every new finding has its own Why, Learn and owner rule
 $rules = @(
     @{ Title = $licTitle; Why = 'no longer fully active'; Learn = 'what-if-my-subscription-expires'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change'; Id = '15.4' }
     @{ Title = $tempTitle; Why = 'fixed date'; Learn = 'extend-capacity'; Role = 'Power Platform admin'; Effort = 'Policy or process change'; Id = '15.4' }
     @{ Title = $availTitle; Why = 'is covered'; Learn = 'extend-capacity'; Role = 'Power Platform admin'; Effort = 'Policy or process change'; Id = '15.3' }
     @{ Title = $premTitle; Why = 'license decision'; Learn = 'powerapps-flow-licensing-faq'; Role = 'Governance lead'; Effort = 'Policy or process change'; Id = '15.4' }
+    @{ Title = $adoptTitle; Why = 'adoption is growing'; Learn = 'power-platform-inventory'; Role = 'Governance lead'; Effort = 'Policy or process change'; Id = '18.1' }
+    @{ Title = $recencyTitle; Why = 'cooling off or dormant'; Learn = 'power-platform-inventory'; Role = 'Governance lead'; Effort = 'Policy or process change'; Id = '18.1' }
+    @{ Title = $riskTitle; Why = 'do the most damage'; Learn = 'power-platform-inventory'; Role = 'Power Platform admin'; Effort = 'Policy or process change'; Id = '5.8' }
 )
 foreach ($r in $rules) {
     $probe = [pscustomobject]@{ Id = $r.Id; Topic = [int]($r.Id.Split('.')[0]); Title = $r.Title }

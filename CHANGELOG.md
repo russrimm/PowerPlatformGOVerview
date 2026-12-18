@@ -36,6 +36,15 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
     </details>
 
+    - **Three informational findings report adoption in the last 30 days, usage recency (Active, Cooling off, Dormant, No usage recorded) and the risk of orphaned assets (18.1 and 5.8), from documented inventory fields and one optional read of the inventory usage table.**
+
+    <details>
+    <summary>Details</summary>
+
+    **Adoption, usage recency and orphan risk (18.1, 5.8).** **Adoption in the last 30 days** counts, for apps, flows and agents, how many exist, were created and were last modified in the last 30 days, and how many accounts edited an item; it uses documented inventory fields only. **Usage recency of apps, flows and agents** reads the inventory usage table once (type `microsoft.powerplatformusage/usagerecords`, a resource ID and a last-used date per record, as the Power Platform 360 prompt describes it) and counts items as Active (30 days or less), Cooling off (31 to 90), Dormant (over 90) or No usage recorded. Microsoft Learn does not document that table, so the finding is a heuristic, is never a gap, says so in its Detail, is Not verified when the call is refused or the records are not in the expected shape, and is skipped with `-SkipUsage`. **Orphaned assets by risk** ranks the assets that the orphan findings (5.8, 7.4, 8.1, 9.9) already list: High when used in the last 30 days or an agent is shared with the entire tenant, Medium when used in the last 90 days or an agent is published, Low otherwise, and Not rated when usage was not read. Owners that are system accounts are left out. The script cannot see whether a flow is turned on or an app is shared with everyone, so those signals are not used. The orphan findings keep their Fail rating and are unchanged. The last-use map is saved in the checkpoint, so a resumed run keeps it. No new permission or token is needed.
+
+    </details>
+
 - **A screenshot walkthrough of the whole output is published from the repository with GitHub Pages (`docs/index.html`), and the README is a shorter front door that no longer prints a sign-in address or code.**
 
   <details>
