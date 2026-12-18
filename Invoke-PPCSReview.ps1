@@ -4102,6 +4102,104 @@ function Test-DataverseEnvironmentSecurity {
 }
 
 # ------------------------------------------------------------------ capacity and licensing
+# What the tenant capacity answer already says about availability and licenses, with no extra call (Microsoft Learn, Tenant Capacity Details - Get Tenant Capacity Details):
+# every tenantCapacities entry has a status (None, Available, AvailableByOverflow or NotAvailable) and capacityEntitlements, and every entitlement lists licenses with the
+# units that are enabled, in warning or suspended (paid and trial), a capabilityStatus, an isTemporaryLicense flag and a temporaryLicenseExpiryDate. A license that backs
+# several capacity types is listed under each, so licenses are counted once per SKU and service plan. The next lifecycle date is not used to raise anything: it is also the
+# renewal date of a subscription that renews on its own.
+function Test-CapacityLicense {
+    param($Answer)
+    $src = 'api.powerplatform.com licensing/tenantCapacity'
+    $d = $Answer.Data
+    if ($null -eq $d -or $null -eq $d.PSObject.Properties['tenantCapacities']) {
+        Add-Finding -Id '15.4' -Title 'Licenses in warning or suspended state' -Status Unavailable -Severity 'Medium' -Source $src -Detail 'Answered, but not in the documented shape: the tenant capacity answer has no tenantCapacities list, so license states are not assessed.'
+        return
+    }
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    $caps = @(Get-Prop $d 'tenantCapacities' @() | Where-Object { $null -ne $_ })
+
+    # Availability: the status the service reports for each capacity type and for the tenant as a whole.
+    $typeRows = @($caps | ForEach-Object {
+            [pscustomobject]@{ CapacityType = [string](Get-Prop $_ 'capacityType' ''); Status = [string](Get-Prop $_ 'status' ''); Units = [string](Get-Prop $_ 'capacityUnits' ''); Total = (ConvertTo-SpendNumber (Get-Prop $_ 'totalCapacity')); Consumed = (ConvertTo-SpendNumber (Get-Prop $_ 'consumption.actual')) }
+        } | Where-Object { $_.Status -and $_.Status -ne 'None' })
+    $summary = [string](Get-Prop $d 'capacitySummary.status' '')
+    if ($summary -eq 'None') { $summary = '' }
+    if ($typeRows.Count -gt 0 -or $summary) {
+        $notAvail = @($typeRows | Where-Object Status -eq 'NotAvailable')
+        $overflow = @($typeRows | Where-Object Status -eq 'AvailableByOverflow')
+        $st = if ($notAvail.Count -gt 0 -or $summary -eq 'NotAvailable') { 'Warning' } elseif ($overflow.Count -gt 0 -or $summary -eq 'AvailableByOverflow') { 'Info' } else { 'Pass' }
+        $message = [string](Get-Prop $d 'capacitySummary.statusMessage' '')
+        if ($message.Length -gt 200) { $message = $message.Substring(0, 199).TrimEnd() + '...' }
+        $dist = (($typeRows | Group-Object Status | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ')
+        Add-Finding -Id '15.3' -Title 'Capacity availability status reported by the service' -Status $st -Severity $(if ($st -eq 'Warning') { 'High' } else { 'Medium' }) -Source $src `
+            -Value "Tenant status: $(if ($summary) { $summary } else { 'not returned' }); capacity types: $(if ($dist) { $dist } else { 'no status returned' })$(if ($message) { "; service message: $message" })" `
+            -Evidence @($typeRows | Sort-Object @{ Expression = { if ($_.Status -eq 'NotAvailable') { 0 } elseif ($_.Status -eq 'AvailableByOverflow') { 1 } else { 2 } } }, CapacityType) `
+            -Detail 'This is the status the service reports, not a percentage worked out by this script. Available means the capacity type has what it needs, AvailableByOverflow means unused capacity of another type covers it, and NotAvailable means it is not covered. The Dataverse capacity finding above rates the same figures by percentage of the entitlement.' `
+            -Recommendation $(if ($st -eq 'Warning') { 'Free up storage, delete environments nobody needs, or add capacity for the types that are not available (PPAC > Licensing > Capacity). Over-capacity can block backups, restores and new environments.' } else { '' })
+    }
+
+    # Licenses, counted once per SKU and service plan.
+    $seen = @{}
+    $licenses = New-Object System.Collections.ArrayList
+    $listed = $false
+    foreach ($c in $caps) {
+        foreach ($e in @(Get-Prop $c 'capacityEntitlements' @() | Where-Object { $null -ne $_ })) {
+            foreach ($l in @(Get-Prop $e 'licenses' @() | Where-Object { $null -ne $_ })) {
+                $listed = $true
+                $name = [string](Get-Prop $l 'displayName' '')
+                $key = ("{0}|{1}|{2}|{3}" -f (Get-Prop $l 'skuId' ''), (Get-Prop $l 'servicePlanId' ''), (Get-Prop $l 'entitlementCode' ''), $name).ToLower()
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = $true
+                $count = { param($path) $n = ConvertTo-SpendNumber (Get-Prop $l $path); if ($null -eq $n) { 0 } else { [int]$n } }
+                $enabled = (& $count 'paid.enabled') + (& $count 'trial.enabled')
+                $warning = (& $count 'paid.warning') + (& $count 'trial.warning')
+                $suspended = (& $count 'paid.suspended') + (& $count 'trial.suspended')
+                $status = [string](Get-Prop $l 'capabilityStatus' '')
+                $ends = ConvertTo-SpendDate (Get-Prop $l 'temporaryLicenseExpiryDate')
+                [void]$licenses.Add([pscustomobject]@{
+                        License = $(if ($name) { $name } else { [string](Get-Prop $l 'entitlementCode' 'Not named') }); Status = $status; Enabled = $enabled; Warning = $warning; Suspended = $suspended
+                        Temporary = [bool](Get-Prop $l 'isTemporaryLicense' $false); Ends = $ends
+                        Affected = ($warning -gt 0 -or $suspended -gt 0 -or $status -eq 'Warning' -or $status -eq 'Suspended')
+                    })
+            }
+        }
+    }
+    if (-not $listed) {
+        Add-Finding -Id '15.4' -Title 'Licenses in warning or suspended state' -Status Info -Severity 'Medium' -Source $src -Value 'The tenant capacity answer lists no license details, so license states are not assessed.'
+    }
+    else {
+        $affected = @($licenses | Where-Object Affected)
+        $susp = @($affected | Where-Object { $_.Suspended -gt 0 -or $_.Status -eq 'Suspended' })
+        $st = if ($affected.Count -gt 0) { 'Warning' } else { 'Pass' }
+        Add-Finding -Id '15.4' -Title 'Licenses in warning or suspended state' -Status $st -Severity $(if ($susp.Count -gt 0) { 'High' } else { 'Medium' }) -Source $src `
+            -Value "$($licenses.Count) license(s) listed; $($affected.Count) in a warning or suspended state ($($susp.Count) with suspended units)" `
+            -Evidence @($licenses | Sort-Object @{ Expression = { -[int]$_.Suspended } }, @{ Expression = { -[int]$_.Warning } }, License | Select-Object -First $EvidenceRowLimit | ForEach-Object {
+                    [pscustomobject]@{ License = $_.License; Status = $_.Status; Enabled = $_.Enabled; Warning = $_.Warning; Suspended = $_.Suspended; Temporary = $(if ($_.Temporary) { 'Yes' } else { 'No' }) }
+                }) `
+            -Detail 'The units come from the license list of the tenant capacity answer: enabled, warning and suspended units, paid and trial together. Microsoft documents that a subscription whose term ends moves through Expired and Disabled before it is deleted, and that users lose access to the service while it is Disabled. A license that backs several capacity types is counted once.' `
+            -Recommendation $(if ($st -ne 'Pass') { 'Renew or replace the licenses in a warning or suspended state before the people and apps that depend on them lose access (Microsoft 365 admin center > Billing > Your products).' } else { '' })
+
+        # Temporary licenses end on a fixed date. A date that has passed is listed as Ended and not counted as ending soon.
+        $today = [datetime]::UtcNow.Date
+        $window = 90
+        $temp = @($licenses | Where-Object { $_.Temporary -and $_.Ends } | ForEach-Object {
+                $left = [int][math]::Floor(($_.Ends.Date - $today).TotalDays)
+                [pscustomobject]@{ License = $_.License; Ends = $_.Ends.ToString('yyyy-MM-dd', $invariant); DaysLeft = $left; State = $(if ($left -lt 0) { 'Ended' } elseif ($left -le $window) { 'Ends soon' } else { 'Active' }) }
+            })
+        $topEnds = ConvertTo-SpendDate (Get-Prop $d 'temporaryLicenseInfo.temporaryLicenseExpiryDate')
+        if ($true -eq (Get-Prop $d 'temporaryLicenseInfo.hasTemporaryLicense' $false) -and $topEnds -and @($temp | Where-Object { $_.Ends -eq $topEnds.ToString('yyyy-MM-dd', $invariant) }).Count -eq 0) {
+            $left = [int][math]::Floor(($topEnds.Date - $today).TotalDays)
+            $temp += [pscustomobject]@{ License = '(tenant-level temporary license)'; Ends = $topEnds.ToString('yyyy-MM-dd', $invariant); DaysLeft = $left; State = $(if ($left -lt 0) { 'Ended' } elseif ($left -le $window) { 'Ends soon' } else { 'Active' }) }
+        }
+        $soon = @($temp | Where-Object State -eq 'Ends soon')
+        Add-Finding -Id '15.4' -Title 'Temporary licenses ending soon' -Status $(if ($soon.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'Medium' -Source $src `
+            -Value $(if ($temp.Count -eq 0) { 'No temporary license reported' } else { "$($temp.Count) temporary license(s) with an end date; $($soon.Count) end within $window days" }) `
+            -Evidence @($temp | Sort-Object DaysLeft) `
+            -Detail 'A temporary license has an end date, after which the capacity or service it provides is no longer available. Microsoft documents one kind of temporary entitlement: extending Dataverse capacity by an extra 25 percent for 45 days. The window of 90 days is this script''s own.' `
+            -Recommendation $(if ($soon.Count -gt 0) { 'Plan the permanent license or capacity before the end date so the services that rely on the temporary one are not interrupted (PPAC > Licensing).' } else { '' })
+    }
+}
+
 function Test-Capacity {
     $src = 'api.powerplatform.com licensing/tenantCapacity'
     $r = Invoke-Api -Name 'Licensing: tenant capacity' -Uri "https://$PowerPlatformApiHost/licensing/tenantCapacity?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
@@ -4134,6 +4232,8 @@ function Test-Capacity {
         }
     }
     else { Add-Unavailable '15.3' 'Tenant capacity' $r $src }
+    if ($r.Ok) { Test-CapacityLicense $r }
+    else { Add-Unavailable '15.4' 'Licenses in warning or suspended state' $r $src -Severity 'Medium' }
     $w = Invoke-Api -Name 'Licensing: storage warnings' -Uri "https://$PowerPlatformApiHost/licensing/storageWarning/getAllStorageWarnings?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost"
     if ($w.Ok) {
         $docs = @(Get-Prop $w.Data 'value' @($w.Data))
@@ -13036,7 +13136,10 @@ $WhyRules = @(
     @{ Id = '^14\.1$'; Why = 'Conversation audit logging records what agents said and did, which investigations and compliance reviews depend on.' }
     @{ Id = '^14\.3$'; Why = 'The weekly admin digest keeps new risks in front of admins without anyone having to go looking.' }
     @{ Id = '^14\.8$'; Why = 'Tracking these indicators over time shows whether governance is improving.' }
+    @{ Id = '^15\.3$'; Title = 'availability status'; Why = 'The service reports whether each capacity type is covered, so a type that is not available is the one that can block backups, restores and new environments.' }
     @{ Id = '^15\.3$'; Why = 'Running out of Dataverse capacity blocks new data and can stop apps from working.' }
+    @{ Id = '^15\.4$'; Title = 'warning or suspended'; Why = 'A license in a warning or suspended state is no longer fully active, so the people and apps that depend on it can lose access if nobody renews or replaces it.' }
+    @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Why = 'A temporary license ends on a fixed date, so what depends on it stops working unless a permanent license or capacity replaces it.' }
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Why = 'Add-on capacity is bought once and then assigned to environments, so deciding who can assign it keeps paid capacity from being spread across environments with nobody owning the choice.' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Why = 'A spending policy is what gives people access to Cowork, so who the policies cover is who can use it, however small the credit limit is.' }
     @{ Id = '^15\.2$'; Title = 'no monthly limit'; Why = 'Without a monthly limit, pay-as-you-go use can keep growing, so a limit is the control that keeps spending predictable.' }
@@ -13206,6 +13309,11 @@ $Learn = @{
     CopilotHub     = @('Track, manage, and scale Copilot adoption in the Power Platform', 'power-platform/admin/copilot/copilot-hub')
     PagesCopilotHub = @('Copilot hub for Power Pages', 'power-pages/admin/copilot-hub')
     CSCopilotFeatures = @('Manage Copilot features in Customer Service', 'dynamics365/customer-service/administer/configure-copilot-features')
+    SubscriptionEnds = @('What happens to my data and access when my Microsoft 365 for business subscription ends?', 'microsoft-365/commerce/subscriptions/what-if-my-subscription-expires')
+    ExtendCapacity = @('Extend Dataverse capacity for 45 days', 'power-platform/admin/extend-capacity')
+    PPLicensing    = @('Licensing overview for Microsoft Power Platform', 'power-platform/admin/pricing-billing-skus')
+    PPLicenseFaq   = @('Power Platform licensing FAQs', 'power-platform/admin/powerapps-flow-licensing-faq')
+    LicenseRecs    = @('View licensing and capacity recommendations', 'power-platform/admin/licensing-and-capacity-recommendations')
 }
 
 # First matching rule wins (checked in order); Title is an optional extra filter. Topic defaults fill up to three links.
@@ -13314,7 +13422,10 @@ $LearnRules = @(
     @{ Id = '^14\.3$'; Links = 'TenantSettings', 'EnvGroupRules' }
     @{ Id = '^14\.8$'; Links = 'GovernScale', 'AdminBP' }
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Links = 'CapacityAddOn', 'TenantSettings' }
+    @{ Id = '^15\.3$'; Title = 'availability status'; Links = 'Capacity', 'ExtendCapacity' }
     @{ Id = '^15\.3$'; Links = 'Capacity', 'TenantSettings' }
+    @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Links = 'ExtendCapacity', 'PPLicensing' }
+    @{ Id = '^15\.4$'; Title = 'warning or suspended'; Links = 'SubscriptionEnds', 'LicenseRecs', 'PPLicensing' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Links = 'CoworkAccess', 'CoworkGovern', 'CoworkUsage' }
     @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Links = 'CreditsManage', 'CreditsOverview', 'CostMgmtApi' }
     @{ Id = '^15\.7$'; Links = 'SelfServiceCmd', 'SelfServiceAdmin' }
@@ -13457,6 +13568,8 @@ $OwnerRules = @(
     @{ Id = '^14\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^14\.'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^15\.3$'; Title = 'Storage warning'; Role = 'Power Platform admin'; Effort = 'Quick win' }
+    @{ Id = '^15\.4$'; Title = 'warning or suspended'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
+    @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.2$'; Title = 'no monthly limit|policy alerts'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }

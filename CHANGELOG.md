@@ -18,6 +18,15 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
 
+- **Three findings read licenses and capacity status from the tenant capacity answer the script already requests: licenses in a warning or suspended state, temporary licenses that end within 90 days, and the capacity availability status the service reports (15.3 and 15.4).**
+
+  <details>
+  <summary>Details</summary>
+
+  **Licenses and capacity availability (15.3, 15.4).** These come from a review of the Power Platform 360 sample from Microsoft Power CAT against this script. They read `GET licensing/tenantCapacity`, which the Dataverse capacity finding already requests, so there is no new call, permission or token. **Licenses in warning or suspended state (15.4)** is a Warning when any license in the answer has units in a warning or suspended state (paid and trial together) or a `capabilityStatus` of Warning or Suspended; it is High when a suspended unit exists and Medium otherwise, and a license that backs several capacity types is counted once by SKU and service plan. **Temporary licenses ending soon (15.4)** is a Warning when a license the service marks as temporary, or the tenant-level temporary license, ends within 90 days (this script's own window). **Capacity availability status reported by the service (15.3)** is a Warning (High) when a capacity type is `NotAvailable`, Info when one is `AvailableByOverflow` and Pass when all are `Available`. The next lifecycle date is not used, because it is also the renewal date of a subscription that renews on its own. When the call fails the license finding is Not verified, and an answer without `tenantCapacities` is reported as not in the documented shape. The existing Dataverse capacity finding (15.3) is unchanged. `tools\Test-PowerPlatform360Parity.ps1` tests them.
+
+  </details>
+
 - **A screenshot walkthrough of the whole output is published from the repository with GitHub Pages (`docs/index.html`), and the README is a shorter front door that no longer prints a sign-in address or code.**
 
   <details>
