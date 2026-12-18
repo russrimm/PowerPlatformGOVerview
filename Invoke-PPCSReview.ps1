@@ -3652,6 +3652,27 @@ function Test-AppsFlowsSites {
             Add-Finding -Id '17.6' -Title 'Resources using deprecated connectors' -Status Warning -Source $src -Value "$($deprecated.Count) usage(s)" -Evidence @($deprecated | Select-Object -First $EvidenceRowLimit) `
                 -Recommendation 'Plan migration away from deprecated connectors before retirement.'
         }
+
+        # 15.4 licensing: the connector catalog gives each connector its tier, so an app or flow that is built with a Premium connector is listed with the connectors that make it so.
+        $premiumRows = New-Object System.Collections.ArrayList
+        foreach ($r in ($apps + $flows)) {
+            $premium = @(@(Get-Prop $r 'properties.powerPlatformConnectors' @()) | ForEach-Object { [string]$_.connectorId } | Where-Object { $_ -and $Catalog.ContainsKey($_) -and $Catalog[$_].Tier -eq 'Premium' } | Select-Object -Unique)
+            if ($premium.Count -eq 0) { continue }
+            $names = @($premium | ForEach-Object { if ($Catalog[$_].Name) { $Catalog[$_].Name } else { $_ } } | Sort-Object)
+            [void]$premiumRows.Add([pscustomobject]@{
+                    Kind = $(if ($r.type -match 'flow|workflow') { 'Flow' } else { 'App' }); Name = (Get-Prop $r 'properties.displayName' $r.name); Environment = (Get-EnvLabel $EnvMap (Get-Prop $r 'properties.environmentId' ''))
+                    Owner = (Get-Prop $r 'properties.ownerId' ''); PremiumConnectors = ($names -join ', '); Count = $names.Count
+                    InDefault = $(if ($EnvMap.ContainsKey(([string](Get-Prop $r 'properties.environmentId' '')).ToLower()) -and $EnvMap[([string](Get-Prop $r 'properties.environmentId' '')).ToLower()].Type -eq 'Default') { 'Yes' } else { 'No' })
+                })
+        }
+        $premiumApps = @($premiumRows | Where-Object Kind -eq 'App').Count
+        $premiumFlows = @($premiumRows | Where-Object Kind -eq 'Flow').Count
+        $premiumDefault = @($premiumRows | Where-Object InDefault -eq 'Yes').Count
+        Add-Finding -Id '15.4' -Title 'Apps and flows that use Premium connectors' -Status Info -Severity 'Medium' -Source $src `
+            -Value "$premiumApps of $($apps.Count) app(s) and $premiumFlows of $($flows.Count) flow(s) use at least one Premium connector; $premiumDefault of them are in the default environment$partialNote" `
+            -Evidence @($premiumRows | Sort-Object @{ Expression = { $_.InDefault -ne 'Yes' } }, @{ Expression = { -[int]$_.Count } }, Name | Select-Object -First $EvidenceRowLimit) `
+            -Detail 'The tier of each connector comes from the connector catalog of the inventory. The inventory lists the connectors an app or flow is built with, not the licenses of the people who use it, so this finding cannot say whether anyone is unlicensed. Custom connectors are not in the catalog and are not counted. Code apps, vibe apps and App Builder apps do not report connectors, and model-driven apps rarely do.' `
+            -Recommendation $(if ($premiumRows.Count -gt 0) { 'Recommended: confirm that everyone who runs these apps and flows holds a license that includes premium usage (for example Power Apps Premium, Power Automate Premium, or a per-app or per-flow plan), or replace the Premium connector with a standard one. Start with the default environment.' } else { '' })
     }
 
     # flows
@@ -13138,6 +13159,7 @@ $WhyRules = @(
     @{ Id = '^14\.8$'; Why = 'Tracking these indicators over time shows whether governance is improving.' }
     @{ Id = '^15\.3$'; Title = 'availability status'; Why = 'The service reports whether each capacity type is covered, so a type that is not available is the one that can block backups, restores and new environments.' }
     @{ Id = '^15\.3$'; Why = 'Running out of Dataverse capacity blocks new data and can stop apps from working.' }
+    @{ Id = '^15\.4$'; Title = 'Premium connectors'; Why = 'An app or flow that uses a Premium connector needs every person who runs it to hold a license that includes premium usage, so each one is a license decision that is easy to miss.' }
     @{ Id = '^15\.4$'; Title = 'warning or suspended'; Why = 'A license in a warning or suspended state is no longer fully active, so the people and apps that depend on it can lose access if nobody renews or replaces it.' }
     @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Why = 'A temporary license ends on a fixed date, so what depends on it stops working unless a permanent license or capacity replaces it.' }
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Why = 'Add-on capacity is bought once and then assigned to environments, so deciding who can assign it keeps paid capacity from being spread across environments with nobody owning the choice.' }
@@ -13424,6 +13446,7 @@ $LearnRules = @(
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Links = 'CapacityAddOn', 'TenantSettings' }
     @{ Id = '^15\.3$'; Title = 'availability status'; Links = 'Capacity', 'ExtendCapacity' }
     @{ Id = '^15\.3$'; Links = 'Capacity', 'TenantSettings' }
+    @{ Id = '^15\.4$'; Title = 'Premium connectors'; Links = 'PPLicenseFaq', 'PPLicensing', 'ConnClass' }
     @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Links = 'ExtendCapacity', 'PPLicensing' }
     @{ Id = '^15\.4$'; Title = 'warning or suspended'; Links = 'SubscriptionEnds', 'LicenseRecs', 'PPLicensing' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Links = 'CoworkAccess', 'CoworkGovern', 'CoworkUsage' }
@@ -13568,6 +13591,7 @@ $OwnerRules = @(
     @{ Id = '^14\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^14\.'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^15\.3$'; Title = 'Storage warning'; Role = 'Power Platform admin'; Effort = 'Quick win' }
+    @{ Id = '^15\.4$'; Title = 'Premium connectors'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^15\.4$'; Title = 'warning or suspended'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Role = 'Power Platform admin'; Effort = 'Quick win' }

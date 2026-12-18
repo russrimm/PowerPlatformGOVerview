@@ -217,11 +217,94 @@ try {
 }
 finally { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
 
-# ---- 2: every new finding has its own Why, Learn and owner rule
+# ---- 2: apps and flows that use Premium connectors (15.4), from the connector catalog the inventory already holds
+$premTitle = 'Apps and flows that use Premium connectors'
+function New-Result { param($Rows) [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @($Rows); Truncated = $false } }
+function New-Env {
+    param([string]$Id, [string]$Name, [string]$Type)
+    [pscustomobject]@{
+        Id = $Id; Name = $Name; Type = $Type; IsManaged = $false; GroupId = ''; Group = ''; Location = ''; CreatedAt = '2026-01-01'; LastModifiedAt = ''; SecurityGroupId = ''; State = 'Ready'; Geo = ''
+        Url = ''; DataverseId = ''; Retention = ''; Cmk = $false; Vnet = $false; ProtectionLevel = ''; AzureRegion = ''; CreatedById = ''; CreatedByType = ''; AdminMode = ''
+        Apps = 0; Flows = 0; Agents = 0; Sites = 0; InMgmtApi = $true
+    }
+}
+function New-Asset {
+    param([string]$Type, [string]$Name, [string]$Env, [string]$Owner = '11111111-1111-1111-1111-111111111111', $Connectors = @())
+    [pscustomobject]@{ type = $Type; name = [guid]::NewGuid().ToString(); properties = [pscustomobject]@{ displayName = $Name; environmentId = $Env; ownerId = $Owner; powerPlatformConnectors = @($Connectors | ForEach-Object { [pscustomobject]@{ connectorId = $_; operations = @() } }) } }
+}
+function New-Catalog {
+    $cat = @{}
+    foreach ($c in @(@('shared_sql', 'SQL Server', 'Premium'), @('shared_sap', 'SAP', 'Premium'), @('shared_sharepointonline', 'SharePoint', 'Standard'), @('shared_custom', 'Hostile <b>connector</b>', 'Premium'))) {
+        $cat[$c[0]] = [pscustomobject]@{ ConnectorId = $c[0]; Publisher = 'Microsoft'; Tier = $c[2]; Deprecated = $false; Name = $c[1] }
+    }
+    $cat
+}
+function Invoke-AssetCheck {
+    param($Apps, $Flows, $Catalog)
+    Initialize-TestState
+    $inv = @{ Envs = (New-Result @()); Apps = (New-Result $Apps); Flows = (New-Result $Flows); Agents = (New-Result @()); Sites = (New-Result @()); Groups = (New-Result @()); EnvMgmt = (New-Result @()) }
+    $envMap = @{ 'e-default' = (New-Env 'e-default' 'Contoso (default)' 'Default'); 'e-prod' = (New-Env 'e-prod' 'Finance Production' 'Production') }
+    [void](Test-AppsFlowsSites -Inv $inv -EnvMap $envMap -Catalog $Catalog)
+}
+$canvas = 'microsoft.powerapps/canvasapps'; $cloud = 'microsoft.powerautomate/cloudflows'
+Invoke-AssetCheck -Catalog (New-Catalog) `
+    -Apps @((New-Asset $canvas 'Sales tracker' 'e-default' -Connectors 'shared_sql'), (New-Asset $canvas 'Team notes' 'e-prod' -Connectors 'shared_sharepointonline')) `
+    -Flows @((New-Asset $cloud 'Nightly sync' 'e-prod' -Connectors 'shared_sql', 'shared_sap', 'shared_sharepointonline'), (New-Asset $cloud 'Plain flow' 'e-prod' -Connectors 'shared_sharepointonline'))
+$f = Get-OneFinding $premTitle
+Assert-That ($f -and $f.Id -eq '15.4' -and $f.Status -eq 'Info' -and $f.Severity -eq 'Medium') 'Premium connector use: Info, Medium, on 15.4 (it cannot see anyone''s license, so never a gap).'
+Assert-That ($f.Value -eq '1 of 2 app(s) and 1 of 2 flow(s) use at least one Premium connector; 1 of them are in the default environment') "Premium connector use: the Value should count apps, flows and the default environment (got '$($f.Value)')."
+Assert-That ($f.Evidence.Count -eq 2 -and $f.Evidence[0].Name -eq 'Sales tracker' -and $f.Evidence[0].InDefault -eq 'Yes' -and $f.Evidence[1].PremiumConnectors -eq 'SAP, SQL Server' -and $f.Evidence[1].Count -eq 2) 'Premium connector evidence: the default environment first, then the asset with the most Premium connectors, with connector display names.'
+Assert-That ($f.Evidence[0].Owner -eq '11111111-1111-1111-1111-111111111111' -and $f.Recommendation -like 'Recommended:*') 'Premium connector evidence keeps the owner ID in Owner (the report shows the name), and the recommendation is optional.'
+Assert-That (-not ($f.Evidence | Where-Object Name -in 'Team notes', 'Plain flow')) 'An asset that uses only Standard connectors must not be listed.'
+
+Invoke-AssetCheck -Catalog (New-Catalog) -Apps @((New-Asset $canvas 'Team notes' 'e-prod' -Connectors 'shared_sharepointonline')) -Flows @()
+$f = Get-OneFinding $premTitle
+Assert-That ($f.Status -eq 'Info' -and $f.Value -like '0 of 1 app(s) and 0 of 0 flow(s)*' -and $f.Recommendation -eq '' -and $f.Evidence.Count -eq 0) 'No Premium connector in use: Info with no recommendation and no evidence.'
+
+Invoke-AssetCheck -Catalog @{} -Apps @((New-Asset $canvas 'Sales tracker' 'e-default' -Connectors 'shared_sql')) -Flows @()
+Assert-That (@(Get-FindingsByTitle $premTitle).Count -eq 0) 'An empty connector catalog: no finding (tiers are unknown), the same as the other catalog findings.'
+
+$noTier = @{ shared_sql = [pscustomobject]@{ ConnectorId = 'shared_sql'; Publisher = 'Microsoft'; Tier = ''; Deprecated = $false; Name = 'SQL Server' } }
+Invoke-AssetCheck -Catalog $noTier -Apps @((New-Asset $canvas 'Sales tracker' 'e-default' -Connectors 'shared_sql')) -Flows @()
+Assert-That ((Get-OneFinding $premTitle).Value -like '0 of 1 app(s)*') 'A catalog entry with no tier is not counted as Premium.'
+
+# A connector list that is not in the documented shape must not stop the check.
+$odd = [pscustomobject]@{ type = $canvas; name = 'odd'; properties = [pscustomobject]@{ displayName = 'Odd app'; environmentId = 'e-prod'; ownerId = ''; powerPlatformConnectors = 'not a list' } }
+$nul = [pscustomobject]@{ type = $canvas; name = 'nul'; properties = [pscustomobject]@{ displayName = 'No connectors'; environmentId = 'e-prod' } }
+Invoke-AssetCheck -Catalog (New-Catalog) -Apps @($odd, $nul, (New-Asset $canvas 'Sales tracker' 'e-default' -Connectors 'shared_sql')) -Flows @()
+Assert-That ((Get-OneFinding $premTitle).Value -like '1 of 3 app(s)*') 'Connector lists that are missing or not lists: the check still runs and counts the valid asset.'
+
+# Hostile asset and connector names through the HTML and CSV writers and -Redact.
+$hostileApp = "<script>alert(2)</script> ""q"" & `u{1F4A5} " + ('x' * 600)
+function Set-PremiumFixture {
+    Invoke-AssetCheck -Catalog (New-Catalog) -Apps @((New-Asset $canvas $hostileApp 'e-default' -Connectors 'shared_custom', 'shared_sql')) -Flows @()
+    foreach ($t in 1, 2, 3, 6, 7, 9, 10, 12, 13, 14, 16, 17, 18) { Add-Finding -Id "$t.9" -Title "Area $t check" -Status Pass }
+}
+Set-PremiumFixture
+$f = Get-OneFinding $premTitle
+$dir = Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-pp360-premium-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+try {
+    $html = [System.IO.File]::ReadAllText((Write-Report -Dir $dir -Started (Get-Date)))
+    Assert-That ($html.Contains((Format-Html $premTitle)) -and -not $html.Contains('<script>alert(2)</script>') -and -not $html.Contains('<b>connector</b>')) 'The report shows the Premium connector finding and escapes hostile asset and connector names.'
+    $csv = @(Get-ChildItem -LiteralPath (Join-Path $dir 'evidence') -Filter "$($f.Key)-15.4-*.csv")
+    Assert-That ($csv.Count -eq 1 -and @(Import-Csv -LiteralPath $csv[0].FullName).Count -eq 1) 'The Premium connector finding has an evidence CSV with its row.'
+    Set-PremiumFixture
+    $script:Redaction.Active = $true
+    $redDir = Join-Path $dir 'redacted'
+    try { [void](Write-Report -Dir $redDir -Started (Get-Date)) }
+    finally { $script:Redaction.Active = $false }
+    $redText = (@(Get-ChildItem -LiteralPath $redDir -Recurse -File | Where-Object { $_.Extension -in '.html', '.csv', '.json' } | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n")
+    Assert-That ($redText.Contains($premTitle) -and -not $redText.Contains('alert(2)') -and -not $redText.Contains('Contoso (default)') -and -not $redText.Contains('11111111-1111-1111-1111-111111111111')) 'Redacted: the finding stays and the asset name, environment and owner ID are replaced.'
+}
+finally { if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force } }
+
+# ---- 3: every new finding has its own Why, Learn and owner rule
 $rules = @(
     @{ Title = $licTitle; Why = 'no longer fully active'; Learn = 'what-if-my-subscription-expires'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change'; Id = '15.4' }
     @{ Title = $tempTitle; Why = 'fixed date'; Learn = 'extend-capacity'; Role = 'Power Platform admin'; Effort = 'Policy or process change'; Id = '15.4' }
     @{ Title = $availTitle; Why = 'is covered'; Learn = 'extend-capacity'; Role = 'Power Platform admin'; Effort = 'Policy or process change'; Id = '15.3' }
+    @{ Title = $premTitle; Why = 'license decision'; Learn = 'powerapps-flow-licensing-faq'; Role = 'Governance lead'; Effort = 'Policy or process change'; Id = '15.4' }
 )
 foreach ($r in $rules) {
     $probe = [pscustomobject]@{ Id = $r.Id; Topic = [int]($r.Id.Split('.')[0]); Title = $r.Title }

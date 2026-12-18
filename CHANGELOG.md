@@ -27,6 +27,15 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
   </details>
 
+  - **A finding lists the apps and flows that use Premium connectors (15.4), from the connector catalog the inventory already holds.**
+
+    <details>
+    <summary>Details</summary>
+
+    **Premium connector use (15.4).** The connector catalog that the script already reads (`microsoft.powerplatformconnector/connectors`, with its documented `tier` field) tells which connectors are Premium, and the inventory tells which connectors each app and flow is built with. **Apps and flows that use Premium connectors** is informational: it counts them, lists them with the default environment first and says which Premium connectors each uses. It is never a gap, because the inventory does not say who runs an app or what license they hold. It adds no call, permission or token, is not raised when the catalog is empty, and does not count custom connectors, which are not in the catalog. Nothing else changed.
+
+    </details>
+
 - **A screenshot walkthrough of the whole output is published from the repository with GitHub Pages (`docs/index.html`), and the README is a shorter front door that no longer prints a sign-in address or code.**
 
   <details>
