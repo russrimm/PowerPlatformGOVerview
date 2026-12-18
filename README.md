@@ -1077,7 +1077,7 @@ An accepted risk is a decision, not a fix. Review the file at least every quarte
 
 ### All checks at a glance
 
-The one-row-per-check table (what each check evaluates, the recommended setting and a Microsoft Learn link) is [docs/check-reference.md](docs/check-reference.md). Every check also has a full entry, with how it is rated and the Do and Why text the report shows, in [docs/checks.md](docs/checks.md).
+The one-row-per-check table (what each check evaluates, the recommended setting and a Microsoft Learn link) is [docs/check-reference.md](docs/check-reference.md). Every check also has a full entry, with how it is rated and the Do and Why text the report shows, in [docs/checks.md](docs/checks.md). [docs/power-platform-360-parity.md](docs/power-platform-360-parity.md) maps what the Power Platform 360 sample from Microsoft Power CAT evaluates to these checks, and says what was added and what cannot be read.
 
 ## Risk signals behind the agent and environment ratings
 

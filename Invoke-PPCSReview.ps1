@@ -13456,7 +13456,7 @@ $Learn = @{
     CopilotHub     = @('Track, manage, and scale Copilot adoption in the Power Platform', 'power-platform/admin/copilot/copilot-hub')
     PagesCopilotHub = @('Copilot hub for Power Pages', 'power-pages/admin/copilot-hub')
     CSCopilotFeatures = @('Manage Copilot features in Customer Service', 'dynamics365/customer-service/administer/configure-copilot-features')
-    SubscriptionEnds = @('What happens to my data and access when my Microsoft 365 for business subscription ends?', 'microsoft-365/commerce/subscriptions/what-if-my-subscription-expires')
+    SubscriptionEnds = @('What happens to my data and access when my Microsoft 365 for business subscription ends?', 'microsoft-365/commerce/what-if-my-subscription-expires?view=o365-worldwide')
     ExtendCapacity = @('Extend Dataverse capacity for 45 days', 'power-platform/admin/extend-capacity')
     PPLicensing    = @('Licensing overview for Microsoft Power Platform', 'power-platform/admin/pricing-billing-skus')
     PPLicenseFaq   = @('Power Platform licensing FAQs', 'power-platform/admin/powerapps-flow-licensing-faq')
