@@ -4563,6 +4563,7 @@ function Test-UsageRecency {
     $q = Read-UsageRecord
     if (-not $q.Ok) { Add-Unavailable '18.1' $title $q $src; return }
     $records = @($q.Data)
+    if ($q.Truncated) { Add-Limitation 'Usage' "The inventory usage table reached its row cap ($($records.Count) rows), so some items can show No usage recorded although they were used." }
     $last = @{}
     foreach ($r in $records) {
         $id = ([string](Get-Prop $r 'resourceId' '')).ToLower()
@@ -4642,7 +4643,6 @@ function Test-OrphanRisk {
 
 function Test-Usage {
     param($Inv, $EnvMap, $AgentView)
-    Test-UsageRecency -Inv $Inv
     $unusedPattern = 'unused|inactive|idle|not used|dormant|no traffic|without any traffic|without traffic'
     $highPattern = 'high.?value|highly used|heavily used|most used|used by over'
     $src = 'api.powerplatform.com analytics/advisorRecommendations (usage-based scenarios)'
@@ -22305,7 +22305,7 @@ function Invoke-Review {
     # The step sets the agent view itself, so the checkpoint that Invoke-Step saves after the step already holds it.
     Add-ReviewStep 'Copilot Studio agents' '9.1' { $script:AgentView = @(Test-Agents -Inv $inv -EnvMap $envMap) }
     Add-ReviewStep 'Apps, flows and Power Pages sites' '7.4' { Test-AppsFlowsSites -Inv $inv -EnvMap $envMap -Catalog $catalog }
-    if (-not $SkipUsage) { Add-ReviewStep 'Usage and adoption' '18.1' { Test-Usage -Inv $inv -EnvMap $envMap -AgentView $script:AgentView } }
+    if (-not $SkipUsage) { Add-ReviewStep 'Usage and adoption' '18.1' { Test-Usage -Inv $inv -EnvMap $envMap -AgentView $script:AgentView; Test-UsageRecency -Inv $inv } }
     Add-ReviewStep 'Copilot credit controls' '15.2' { Test-CreditControls -EnvMap $envMap }
     if (-not $SkipEntra) {
         Add-ReviewStep 'Owners (Microsoft Graph)' '5.8' { Test-Owners -Inv $inv -EnvMap $envMap -AgentView $script:AgentView }

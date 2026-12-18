@@ -350,6 +350,16 @@ Test-UsageRecency -Inv (New-UsageInventory $apps)
 $f = Get-OneFinding $recencyTitle
 Assert-That ($f.Status -eq 'Unavailable' -and $f.Detail -like '*not in the shape this script expects*' -and $script:UsageLastUsed.Count -eq 0) 'Usage records without a resource ID and a date: Not verified, with the shape wording.'
 
+# A usage table that reached the row cap says so in the limitations.
+$originalRead = ${function:Read-UsageRecord}
+function Read-UsageRecord { [pscustomobject]@{ Ok = $true; Status = 200; Error = $null; Data = @([pscustomobject]@{ resourceId = 'a1'; lastUsed = (Get-IsoIn -2) }); Truncated = $true } }
+try {
+    Initialize-TestState
+    Test-UsageRecency -Inv (New-UsageInventory $apps)
+    Assert-That (@($script:Limitations | Where-Object { $_.Area -eq 'Usage' -and $_.Text -like '*row cap*' }).Count -eq 1 -and $script:UsageLastUsed.Count -eq 1) 'A truncated usage table: one limitation names the cap, and the records that were read are still used.'
+}
+finally { Set-Item -Path Function:\Read-UsageRecord -Value $originalRead }
+
 foreach ($code in 401, 403, 404) {
     Initialize-TestState
     Set-Route 'resourcequery/resources/query' '{}' $code
