@@ -171,3 +171,8 @@ jobs:
       - name: The Scorecard is one ranked list, and the executive overview and the drift report are documents that print and reflow
         shell: pwsh
         run: .\tools\Test-InsightPages.ps1
+
+      - name: The PDF files are opt-in, find their browser in order, print copies without paths, never change the exit code when a browser fails, and hold no name with -Redact
+        shell: pwsh
+        timeout-minutes: 20
+        run: .\tools\Test-PdfOutput.ps1
