@@ -419,10 +419,10 @@ An alert can only come from a run. If the schedule stops (the computer is off, t
 
 | Parameter | Default | What it does |
 |---|---|---|
-| `-TenantId` | (required) | The tenant: a domain such as `contoso.onmicrosoft.com`, or a tenant ID. Passed to the review. |
+| `-TenantId` | (required) | The tenant: a domain such as `contoso.onmicrosoft.com`, or a tenant ID. Passed to the review. With `-AuthMethod Certificate` or `ClientSecret` it must be the domain (it has a dot) or the ID: the review refuses `organizations`, `common` and `consumers`, and so does the registrar, so a task cannot end at its first run for that reason. |
 | `-AuthMethod` | (required) | `Certificate`, `ClientSecret` or `Az`. |
 | `-ClientId` | | The application (client) ID of the app registration. Needed for `Certificate` and `ClientSecret`, refused for `Az`. |
-| `-CertificateThumbprint` | | The thumbprint of the certificate in the store of the account that runs the task (`-AuthMethod Certificate`). |
+| `-CertificateThumbprint` | | The thumbprint of the certificate (`-AuthMethod Certificate`). The review looks for it in the Current User store of the account that runs the task (`Cert:\CurrentUser\My`) and then in the computer store (`Cert:\LocalMachine\My`). |
 | `-CertificatePath` | | A certificate file instead of a thumbprint; its password is read from `PPCS_CERTIFICATE_PASSWORD`. |
 | `-OutputRoot` | (required) | The folder that holds one folder for each tenant. Keep it in a protected place. |
 | `-Slug` | from `-TenantId` | The tenant folder name: lower-case letters, digits and hyphens (`contoso.onmicrosoft.com` gives `contoso`). |

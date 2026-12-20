@@ -22,13 +22,13 @@
     The task is defined with the Task Scheduler XML schema and registered with Register-ScheduledTask -Xml, because New-ScheduledTaskTrigger has no monthly trigger. Without -Alert and
     -WatchdogDays nothing but the review is scheduled. -WhatIf shows the task and its command lines and registers nothing. -Unregister removes the tasks again and never deletes a run folder.
 .PARAMETER TenantId
-    The tenant to review: a domain such as contoso.onmicrosoft.com or a tenant ID. Passed to the review as -TenantId.
+    The tenant to review: a domain such as contoso.onmicrosoft.com or a tenant ID. Passed to the review as -TenantId. With -AuthMethod Certificate or ClientSecret it must be the domain (it has a dot) or the ID, not organizations, common or consumers: the review refuses those, and the task would end at its first run.
 .PARAMETER AuthMethod
     Certificate, ClientSecret or Az: the unattended sign-in methods of the review.
 .PARAMETER ClientId
     The application (client) ID of the app registration. Required for Certificate and ClientSecret.
 .PARAMETER CertificateThumbprint
-    The thumbprint of the certificate in the certificate store of the account that runs the task (for -AuthMethod Certificate).
+    The thumbprint of the certificate (for -AuthMethod Certificate). The review looks for it in the Current User store of the account that runs the task (Cert:\CurrentUser\My) and then in the computer store (Cert:\LocalMachine\My).
 .PARAMETER CertificatePath
     A certificate file instead of a thumbprint. Its password must be in PPCS_CERTIFICATE_PASSWORD for the account that runs the task.
 .PARAMETER OutputRoot
@@ -294,6 +294,15 @@ function Test-AccountVariable {
     return $false
 }
 
+# The rule of Test-AuthSetting in Invoke-PPCSReview.ps1: an application has no home tenant, so it signs in to one tenant, named by its ID or by a domain name with at least two labels.
+# organizations, common and consumers are refused, and so is a name without a dot.
+function Test-ApplicationTenant {
+    param([string]$Tenant)
+    if ($Tenant -match '^(organizations|common|consumers)$') { return $false }
+    if ($Tenant -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { return $true }
+    return [bool]($Tenant -match '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$')
+}
+
 function Get-SchedulePlan {
     param([System.Collections.IDictionary]$Option)
     $o = $Option
@@ -308,8 +317,9 @@ function Get-SchedulePlan {
 
     # ---- the sign-in
     if ($o.AuthMethod -in @('Certificate', 'ClientSecret') -and -not $o.ClientId) { throw (ConvertTo-ScheduleError "-AuthMethod $($o.AuthMethod) needs -ClientId." 'Give the application (client) ID of the app registration.') }
+    if ($o.AuthMethod -in @('Certificate', 'ClientSecret') -and -not (Test-ApplicationTenant $o.TenantId)) { throw (ConvertTo-ScheduleError "-TenantId '$($o.TenantId)' is not a tenant an application can sign in to, and the review refuses it at its first run." 'Give the tenant domain (contoso.onmicrosoft.com) or the tenant ID (a GUID), not organizations, common, consumers or a name without a dot.') }
     if ($o.AuthMethod -eq 'Certificate') {
-        if (-not $o.CertificateThumbprint -and -not $o.CertificatePath) { throw (ConvertTo-ScheduleError '-AuthMethod Certificate needs a certificate.' 'Give -CertificateThumbprint (a certificate in the store of the account that runs the task) or -CertificatePath.') }
+        if (-not $o.CertificateThumbprint -and -not $o.CertificatePath) { throw (ConvertTo-ScheduleError '-AuthMethod Certificate needs a certificate.' 'Give -CertificateThumbprint (a certificate in the Current User store of the account that runs the task, or in the computer store) or -CertificatePath.') }
         if ($o.CertificateThumbprint -and $o.CertificatePath) { throw (ConvertTo-ScheduleError 'Both -CertificateThumbprint and -CertificatePath were given.' 'Give only one of them.') }
     }
     elseif ($o.CertificateThumbprint -or $o.CertificatePath) { throw (ConvertTo-ScheduleError '-CertificateThumbprint and -CertificatePath belong to -AuthMethod Certificate.' 'Use -AuthMethod Certificate, or leave the certificate out.') }

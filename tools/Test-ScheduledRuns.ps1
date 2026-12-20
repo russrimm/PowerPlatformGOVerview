@@ -970,6 +970,9 @@ else {
                 @{ Name = 'a thumbprint and a path'; Override = @{ CertificatePath = 'C:\x.pfx' }; Text = 'Both -CertificateThumbprint and -CertificatePath were given.' }
                 @{ Name = 'a certificate with ClientSecret'; Override = @{ AuthMethod = 'ClientSecret' }; Text = '-CertificateThumbprint and -CertificatePath belong to -AuthMethod Certificate.' }
                 @{ Name = 'no client ID'; Override = @{ ClientId = $null }; Text = '-AuthMethod Certificate needs -ClientId.' }
+                @{ Name = 'the tenant organizations with a certificate'; Override = @{ TenantId = 'organizations' }; Text = "-TenantId 'organizations' is not a tenant an application can sign in to" }
+                @{ Name = 'the tenant common with a client secret'; Override = @{ TenantId = 'common'; AuthMethod = 'ClientSecret'; CertificateThumbprint = $null }; Text = "-TenantId 'common' is not a tenant an application can sign in to" }
+                @{ Name = 'a tenant name without a dot'; Override = @{ TenantId = 'contoso' }; Text = "-TenantId 'contoso' is not a tenant an application can sign in to" }
                 @{ Name = 'a client ID with Az'; Override = @{ AuthMethod = 'Az'; CertificateThumbprint = $null }; Text = '-ClientId does not belong to -AuthMethod Az' }
                 @{ Name = 'Password without a credential'; Override = @{ LogonType = 'Password' }; Text = '-LogonType Password needs -Credential.' }
                 @{ Name = 'a credential with Interactive'; Override = @{ Credential = [pscredential]::new('CONTOSO\svc', [securestring]::new()) }; Text = '-Credential does not go with -LogonType Interactive' }
@@ -983,6 +986,14 @@ else {
                 @{ Name = 'a PowerShell that does not exist'; Override = @{ PwshPath = (Join-Path $work 'missing-pwsh.exe') }; Text = 'PowerShell 7 was not found' }
             )
             foreach ($r in $refused) { $message = Get-PlanError $r.Override; Assert-That ($message.Contains($r.Text)) "$($r.Name): the message should hold '$($r.Text)' (got '$message')." }
+            foreach ($tenant in '5d2f7a1c-3b84-4e6d-9a10-c47e8b2f6d35', 'contoso.com', 'contoso.onmicrosoft.com') {
+                foreach ($method in 'Certificate', 'ClientSecret') {
+                    $override = @{ TenantId = $tenant; AuthMethod = $method }
+                    if ($method -eq 'ClientSecret') { $override['CertificateThumbprint'] = $null }
+                    $message = Get-PlanError $override
+                    Assert-That ($message -eq '(no error)') "A tenant ID or a domain name ($tenant) is a tenant an application can sign in to with -AuthMethod $method (got '$message')."
+                }
+            }
         }
 
         # ---- the script itself, as the Task Scheduler user would start it
