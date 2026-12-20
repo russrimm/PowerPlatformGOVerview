@@ -113,7 +113,7 @@ Add these to the run command. Skip switches reduce coverage; they do not grant a
 
 ## Contents
 
-- **Run it:** [Quick start in three steps](#quick-start-in-three-steps) · [Common options](#common-options) · [Setup in detail](#setup-in-detail) · [Parameters](#parameters) · [Supported platforms](#supported-platforms) · [Access required](#access-required) · [Troubleshooting](#troubleshooting)
+- **Run it:** [Quick start in three steps](#quick-start-in-three-steps) · [Common options](#common-options) · [Setup in detail](#setup-in-detail) · [Parameters](#parameters) · [Supported platforms](#supported-platforms) · [Access required](#access-required) · [Running in a pipeline](#running-in-a-pipeline) · [Running on a schedule](#running-on-a-schedule) · [Reviewing many tenants](#reviewing-many-tenants) · [Troubleshooting](#troubleshooting)
 - **Use the results:** [What you get](#what-you-get) · [What to do next](#what-to-do-next) · [What you get, in detail](#what-you-get-in-detail) · [Output files](#output-files) · [Reading the report](#reading-the-report) · [After the run](docs/after-the-run.md) · [Reading guide by role](docs/reading-guide.md) · [Glossary](docs/glossary.md) · [Screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/)
 - **Trust it:** [Access at a glance](#access-at-a-glance) · [How a review runs](#how-a-review-runs) · [What it checks](#what-it-checks) · [What it does not check](#what-it-does-not-check) · [Data handling and safety](#data-handling-and-safety)
 - **About it:** [What's new](#whats-new) · [Repository contents](#repository-contents) · [Related tools](#related-tools) · [Contributing, license and contact](#contributing-license-and-contact)
