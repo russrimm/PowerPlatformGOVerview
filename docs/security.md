@@ -23,6 +23,8 @@ This page describes how `Invoke-PPCSReview.ps1` handles sign-in, tenant data and
 
 A read-only PowerShell script that a Power Platform or Microsoft 365 administrator runs on their own machine against their own tenant. It signs the administrator in, reads configuration through Microsoft APIs, evaluates checks and writes a report folder. It does not run a service, accept connections, change anything in the tenant or send data anywhere except the Microsoft endpoints it reads from.
 
+**The one companion that writes.** `companions\Publish-PPCSWorkItems.ps1` is a separate, optional script that the review never starts. It reads a finished run folder and creates, updates, closes and reopens work items in Azure DevOps or Jira, so it is the only part of this repository that writes anywhere other than the output folder and the only one that contacts a host that is not a Microsoft sign-in or API host (the tracker you name; Azure DevOps is a Microsoft service, Jira is not). It is a dry run unless you add `-Apply`. It takes its credential from an environment variable (never a parameter), sends it only to the host you configured over https, never follows a redirect and never prints it. It never deletes anything and never changes an item that does not carry its own tag, and it treats the text of a finding as hostile (HTML-encoded, built into Atlassian Document Format nodes or escaped). It was tested against mock servers only, not against a live service. See [Publish the findings to Azure DevOps or Jira](trackers.md).
+
 ## Threat model
 
 | Input | Who controls it | What could go wrong |
