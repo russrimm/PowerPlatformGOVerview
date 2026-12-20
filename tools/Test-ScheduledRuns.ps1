@@ -16,7 +16,11 @@
          registers nothing with -WhatIf and, when Task Scheduler allows it, registers and removes a real task in a scratch folder;
       5. the GitHub Actions and Azure DevOps templates are structurally sound (pinned actions, read-only permissions, secrets only as environment mappings, short artifact retention, the
          tenant data warning, pwsh everywhere) and are not under .github\workflows, and the same checks catch made-up violations;
-      6. the companions parse, are ASCII, have help and no Write-Host and (when PSScriptAnalyzer is installed) no lint warning, and docs\scheduling.md names every parameter and exit code.
+      6. the companions parse, are ASCII, have help and no Write-Host and (when PSScriptAnalyzer is installed) no lint warning, and docs\scheduling.md names every parameter and exit code and
+         its links work;
+      7. the command lines that Register-PPCSSchedule.ps1 builds (Certificate with a thumbprint, Certificate with a file, ClientSecret and Az, in the plan and in the task XML) and that the two
+         templates contain use only parameters of Invoke-PPCSReview.ps1 and Send-PPCSAlert.ps1, only values those scripts accept for -AuthMethod, -FailOn and the other ValidateSet
+         parameters, and the sign-in combinations the review accepts. The parameter blocks are read with the PowerShell parser, so a renamed or removed parameter fails this test.
     It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .PARAMETER RepoPath
     The repository to test. Default: the folder above this one.
@@ -751,6 +755,81 @@ try {
 }
 finally { $counter.Stop() }
 
+# ======================================================================== the real parameters: what the registrar and the templates put on a script must be declared by that script
+# The parameters of a script from its own parameter block (the PowerShell parser, so no module is needed), with the values of a ValidateSet and whether a parameter is a switch.
+function Get-DeclaredParameter {
+    param([string]$Path)
+    $declared = @{}
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$parseErrors)
+    foreach ($p in $ast.ParamBlock.Parameters) {
+        $set = $null
+        foreach ($a in @($p.Attributes | Where-Object { $_ -is [System.Management.Automation.Language.AttributeAst] -and $_.TypeName.Name -eq 'ValidateSet' })) { $set = @($a.PositionalArguments | ForEach-Object { [string]$_.Value }) }
+        $declared[$p.Name.VariablePath.UserPath] = [pscustomobject]@{ Switch = ($p.StaticType -eq [switch]); Set = $set }
+    }
+    return $declared
+}
+# The parameters that a list of command line words puts on a script: a word that starts with - is a name, and the word after it is its value unless the parameter is a switch.
+function Get-ParameterUse {
+    param([string[]]$Word, $Declared)
+    $use = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $Word.Count; $i++) {
+        if ($Word[$i] -notmatch '^-([A-Za-z][A-Za-z0-9]*)$') { continue }
+        $name = $Matches[1]
+        $value = $null
+        if ($Declared.ContainsKey($name) -and -not $Declared[$name].Switch -and $i + 1 -lt $Word.Count -and $Word[$i + 1] -notmatch '^-[A-Za-z]') { $value = $Word[$i + 1]; $i++ }
+        $use.Add([pscustomobject]@{ Name = $name; Value = $value })
+    }
+    return $use.ToArray()
+}
+# What is wrong with those parameters: one the script does not declare, a value that is not in its ValidateSet, or no value for a parameter that has a ValidateSet. A value that is a variable is not checked.
+function Get-ParameterProblem {
+    param($Use, $Declared)
+    foreach ($u in @($Use)) {
+        if (-not $Declared.ContainsKey($u.Name)) { "-$($u.Name) is not a parameter of the script"; continue }
+        $d = $Declared[$u.Name]
+        if ($d.Set -and $null -eq $u.Value) { "-$($u.Name) has no value"; continue }
+        if ($d.Set -and $u.Value -notmatch '^\$' -and $u.Value -notin $d.Set) { "-$($u.Name) $($u.Value) is not one of $($d.Set -join ', ')" }
+    }
+}
+# The sign-in rules of the review (Test-AuthSetting in Invoke-PPCSReview.ps1) for a command line: an application needs -TenantId and -ClientId, Certificate takes exactly one certificate source,
+# and the other methods take none.
+function Get-SignInProblem {
+    param($Use)
+    $names = @($Use | ForEach-Object { $_.Name })
+    $method = [string]@($Use | Where-Object { $_.Name -eq 'AuthMethod' })[0].Value
+    $sources = @($names | Where-Object { $_ -in 'CertificateThumbprint', 'CertificatePath' }).Count
+    if ($method -in 'ClientSecret', 'Certificate') { foreach ($n in 'TenantId', 'ClientId') { if ($names -notcontains $n) { "-AuthMethod $method needs -$n" } } }
+    if ($method -eq 'Certificate' -and $sources -ne 1) { "-AuthMethod Certificate takes exactly one of -CertificateThumbprint and -CertificatePath (found $sources)" }
+    if ($method -ne 'Certificate' -and $sources -gt 0) { "-CertificateThumbprint and -CertificatePath belong to -AuthMethod Certificate, not to -AuthMethod $method" }
+}
+# The words of a command line after the script that pwsh starts with -File <script>.
+function Get-WordAfterScript {
+    param([string[]]$Word)
+    $at = [array]::IndexOf(@($Word | ForEach-Object { $_.ToLowerInvariant() }), '-file')
+    if ($at -lt 0 -or $at + 2 -ge $Word.Count) { return @() }
+    return @($Word[($at + 2)..($Word.Count - 1)])
+}
+$reviewScript = Join-Path $RepoPath 'Invoke-PPCSReview.ps1'
+$reviewParams = Get-DeclaredParameter $reviewScript
+$alertParams = Get-DeclaredParameter $alertScript
+$registerParams = Get-DeclaredParameter $registerScript
+Assert-That ($reviewParams.Count -gt 40 -and $reviewParams.ContainsKey('AuthMethod') -and $null -ne $reviewParams['AuthMethod'].Set -and $reviewParams['Quiet'].Switch) 'The parameter block of Invoke-PPCSReview.ps1 should be readable: more than 40 parameters, -AuthMethod with a ValidateSet and -Quiet as a switch.'
+foreach ($method in 'Certificate', 'ClientSecret', 'Az') { Assert-That ($reviewParams['AuthMethod'].Set -contains $method) "Invoke-PPCSReview.ps1 should accept -AuthMethod $method (the registrar, the templates and the guide use it)." }
+foreach ($name in 'TenantId', 'ClientId', 'CertificateThumbprint', 'CertificatePath', 'FailOn', 'Quiet', 'OutputPath') { Assert-That ($reviewParams.ContainsKey($name)) "Invoke-PPCSReview.ps1 should have -$name (the registrar and the templates use it)." }
+# A value that the registrar offers and passes on has to be one that the script it starts accepts.
+foreach ($pair in @(@('AuthMethod', 'AuthMethod', $reviewParams), @('FailOn', 'FailOn', $reviewParams), @('AlertTarget', 'Target', $alertParams))) {
+    $offers = @($registerParams[$pair[0]].Set)
+    $accepts = @($pair[2][$pair[1]].Set)
+    Assert-That ($offers.Count -gt 0 -and $accepts.Count -gt 0 -and @($offers | Where-Object { $accepts -notcontains $_ }).Count -eq 0) "-$($pair[0]) of Register-PPCSSchedule.ps1 should offer only values that -$($pair[1]) of the script it starts accepts (offers: $($offers -join ', '); accepts: $($accepts -join ', '))."
+}
+# The check itself, against a command line that is wrong in each way it should notice.
+$wrongUse = @(Get-ParameterUse -Word @('-TenantId', 'contoso.onmicrosoft.com', '-AuthMethod', 'Password', '-ClientSecretX', 'abc', '-Quiet', '-FailOn') -Declared $reviewParams)
+$wrongProblem = @(Get-ParameterProblem $wrongUse $reviewParams) -join ' | '
+Assert-That ($wrongProblem.Contains('-ClientSecretX is not a parameter of the script') -and $wrongProblem.Contains('-AuthMethod Password is not one of') -and $wrongProblem.Contains('-FailOn has no value')) "The check of parameters should find a parameter that does not exist, a value outside the ValidateSet and a missing value (it found: $wrongProblem)."
+$wrongSignIn = @(Get-SignInProblem @(Get-ParameterUse -Word @('-AuthMethod', 'Certificate', '-CertificateThumbprint', 'AB', '-CertificatePath', 'x.pfx') -Declared $reviewParams)) -join ' | '
+Assert-That ($wrongSignIn.Contains('needs -TenantId') -and $wrongSignIn.Contains('needs -ClientId') -and $wrongSignIn.Contains('exactly one of')) "The check of the sign-in should find a missing tenant, a missing client and two certificate sources (it found: $wrongSignIn)."
+
 # ======================================================================== 6. Register-PPCSSchedule.ps1 (Windows only)
 if (-not $IsWindows) { $skipped.Add('Register-PPCSSchedule.ps1: Task Scheduler is a Windows feature, so the registration checks were skipped on this platform.') }
 else {
@@ -858,6 +937,32 @@ else {
             Assert-That (-not $plan.Xml.Contains($clientCanary) -and $plan.Xml -notmatch 'PPCS_CLIENT_SECRET' -and -not ($plan.Actions -join ' ').Contains($clientCanary)) 'The client secret may not be in the task, and the command line does not name the variable either.'
             $plan = Get-SchedulePlan -Option (Get-ScheduleOption @{ AuthMethod = 'Az'; ClientId = $null; CertificateThumbprint = $null; LogonType = 'S4U' })
             Assert-That (([xml]$plan.Xml).GetElementsByTagName('LogonType')[0].InnerText -eq 'S4U' -and $plan.LogonType -eq 'S4U' -and (@($plan.Warnings) -match 'only while this user is logged on').Count -eq 0) 'An S4U task has no password and no reminder to stay logged on.'
+
+            # ---- the command lines against the real parameters: the review, the alert and the watchdog as the task starts them (in the task XML and in the plan that is printed)
+            $startCases = @(
+                @{ Name = 'Certificate with a thumbprint'; Method = 'Certificate'; Override = @{ FailOn = 'High'; ReviewArgument = @('-Profile', 'Quick') } }
+                @{ Name = 'Certificate with a file'; Method = 'Certificate'; Override = @{ CertificateThumbprint = $null; CertificatePath = (Join-Path $work 'goverview.pfx') } }
+                @{ Name = 'ClientSecret'; Method = 'ClientSecret'; Override = @{ AuthMethod = 'ClientSecret'; CertificateThumbprint = $null; FailOn = 'Critical' } }
+                @{ Name = 'Az'; Method = 'Az'; Override = @{ AuthMethod = 'Az'; ClientId = $null; CertificateThumbprint = $null } }
+            )
+            foreach ($start in $startCases) {
+                $override = @{ Alert = $true; AlertTarget = 'Teams'; AlertArgument = @('-ScoreDropPoints', '3'); WatchdogDays = 40 }
+                foreach ($key in $start.Override.Keys) { $override[$key] = $start.Override[$key] }
+                $plan = Get-SchedulePlan -Option (Get-ScheduleOption $override)
+                $exec = @(([xml]$plan.Xml).GetElementsByTagName('Arguments'))
+                $watchdogExec = @(([xml]$plan.WatchdogXml).GetElementsByTagName('Arguments'))
+                $reviewWords = @(Split-CommandLine ($exec[0].InnerText))
+                $planWords = @(Split-CommandLine ($plan.Actions[0].Substring($plan.Actions[0].IndexOf(' -NoProfile') + 1)))
+                $reviewUse = @(Get-ParameterUse (Get-WordAfterScript $reviewWords) $reviewParams)
+                $reviewProblem = @(Get-ParameterProblem $reviewUse $reviewParams) + @(Get-SignInProblem $reviewUse)
+                Assert-That ($reviewUse.Count -ge 3 -and $reviewProblem.Count -eq 0 -and [string]@($reviewUse | Where-Object { $_.Name -eq 'AuthMethod' })[0].Value -eq $start.Method) "$($start.Name): the review command line should use only what Invoke-PPCSReview.ps1 declares and accepts (read $($reviewUse.Count) parameters; problems: $($reviewProblem -join '; '))."
+                Assert-That (($planWords -join '|') -ceq ($reviewWords -join '|')) "$($start.Name): the plan on the screen and the task XML should hold the same review command line."
+                $alertUse = @(Get-ParameterUse (Get-WordAfterScript @(Split-CommandLine ($exec[1].InnerText))) $alertParams)
+                $alertProblem = @(Get-ParameterProblem $alertUse $alertParams)
+                $watchdogUse = @(Get-ParameterUse (Get-WordAfterScript @(Split-CommandLine ($watchdogExec[0].InnerText))) $alertParams)
+                $watchdogProblem = @(Get-ParameterProblem $watchdogUse $alertParams)
+                Assert-That ($alertUse.Count -ge 4 -and $alertProblem.Count -eq 0 -and $watchdogUse.Count -ge 4 -and $watchdogProblem.Count -eq 0) "$($start.Name): the alert and the watchdog command lines should use only what Send-PPCSAlert.ps1 declares and accepts (problems: $(($alertProblem + $watchdogProblem) -join '; '))."
+            }
 
             # ---- input that is refused
             $refused = @(
@@ -1093,6 +1198,39 @@ Assert-That ((Test-TemplatePath (Join-Path $RepoPath '.github\workflows\govervie
 $validate = [IO.File]::ReadAllText((Join-Path $workflowFolder 'validate.yml'))
 Assert-That ($validate -match '(?m)^permissions:\s*\r?\n\s+contents: read' -and $ghText -match 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' -and $validate -match 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262') 'The template should pin actions/checkout to the same commit as validate.yml and read only, like validate.yml.'
 
+# ---- the command lines of the templates against the real parameters, and every -AuthMethod value they name (their comments included)
+# The words that a PowerShell script puts after the script that pwsh starts with -File <script> (the parser reads quoting, variables and line continuations).
+function Get-CommandWord {
+    param([string]$Code, [string]$Script)
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$null, [ref]$null)
+    foreach ($command in @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))) {
+        $element = @($command.CommandElements)
+        $at = -1
+        for ($i = 1; $i -lt $element.Count; $i++) { if ($element[$i].Extent.Text -like "*$Script*" -and $element[$i - 1].Extent.Text -ieq '-File') { $at = $i; break } }
+        if ($at -ge 0) { , @(for ($j = $at + 1; $j -lt $element.Count; $j++) { $element[$j].Extent.Text.Trim('"', "'") }) }
+    }
+}
+foreach ($t in @(@('GitHub Actions', $ghText), @('Azure DevOps', $adoText))) {
+    $scriptText = (@(Get-ScriptLine @($t[1] -split "`r?`n") | ForEach-Object { $_.Text }) -join "`n")
+    $scriptErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$null, [ref]$scriptErrors)
+    Assert-That ($scriptErrors.Count -eq 0) "The scripts of the $($t[0]) template should parse as PowerShell ($(@($scriptErrors | ForEach-Object { $_.Message })[0]))."
+    $reviewCommand = @(Get-CommandWord $scriptText 'Invoke-PPCSReview.ps1')
+    $alertCommand = @(Get-CommandWord $scriptText 'Send-PPCSAlert.ps1')
+    Assert-That ($reviewCommand.Count -eq 1 -and $alertCommand.Count -eq 1) "The $($t[0]) template should start the review once and the alert once (found $($reviewCommand.Count) and $($alertCommand.Count))."
+    foreach ($words in $reviewCommand) {
+        $use = @(Get-ParameterUse $words $reviewParams)
+        $problem = @(Get-ParameterProblem $use $reviewParams) + @(Get-SignInProblem $use)
+        Assert-That ($use.Count -ge 5 -and $problem.Count -eq 0) "The review command line of the $($t[0]) template should use only what Invoke-PPCSReview.ps1 declares and accepts (read $($use.Count) parameters; problems: $($problem -join '; '))."
+    }
+    foreach ($words in $alertCommand) {
+        $use = @(Get-ParameterUse $words $alertParams)
+        $problem = @(Get-ParameterProblem $use $alertParams)
+        Assert-That ($use.Count -ge 3 -and $problem.Count -eq 0) "The alert command line of the $($t[0]) template should use only what Send-PPCSAlert.ps1 declares and accepts (read $($use.Count) parameters; problems: $($problem -join '; '))."
+    }
+    foreach ($m in [regex]::Matches($t[1], '-AuthMethod\s+([A-Za-z]+)')) { Assert-That ($reviewParams['AuthMethod'].Set -contains $m.Groups[1].Value) "The $($t[0]) template names -AuthMethod $($m.Groups[1].Value), which Invoke-PPCSReview.ps1 does not accept." }
+}
+
 # ---- each rule, against a made-up violation
 function Assert-Finding {
     param([string]$Name, [string]$Kind, [string]$Original, [string]$Pattern, [string]$Replacement, [string]$Expected)
@@ -1202,7 +1340,6 @@ function Get-MarkdownAnchor {
     }
 }
 # Every link of a document that points at a file of this repository or at a heading must work. -Only limits the check to the links that match (the other documents have many links of their own).
-# service-principal.md belongs to the sign-in work and may not exist in every branch, so it is the one link not required to resolve.
 function Get-BrokenLink {
     param([string]$Relative, [string]$Only = '.')
     $file = Join-Path $RepoPath $Relative
@@ -1213,7 +1350,6 @@ function Get-BrokenLink {
         $target = $m.Groups[1].Value
         if ($target -match '^(https?:|mailto:)' -or $target -notmatch $Only) { continue }
         $path, $anchor = $target.Split('#', 2)
-        if ($path -like '*service-principal.md') { continue }
         $targetFile = if ($path) { [IO.Path]::GetFullPath((Join-Path $folder $path)) } else { $file }
         if (-not (Test-Path -LiteralPath $targetFile)) { "$Relative links to $target, which does not exist"; continue }
         if ($anchor -and $targetFile -like '*.md') {
@@ -1226,6 +1362,8 @@ $schedulingDoc = Join-Path $RepoPath 'docs\scheduling.md'
 Assert-That (Test-Path -LiteralPath $schedulingDoc) 'docs\scheduling.md should exist.'
 $doc = if (Test-Path -LiteralPath $schedulingDoc) { [IO.File]::ReadAllText($schedulingDoc) } else { '' }
 $bt = [char]96
+foreach ($m in [regex]::Matches($doc, '-AuthMethod\s+([A-Za-z]+)')) { Assert-That ($reviewParams['AuthMethod'].Set -contains $m.Groups[1].Value) "docs\scheduling.md names -AuthMethod $($m.Groups[1].Value), which Invoke-PPCSReview.ps1 does not accept." }
+Assert-That ($doc.Contains('(service-principal.md)') -and (Test-Path -LiteralPath (Join-Path $RepoPath 'docs\service-principal.md'))) 'docs\scheduling.md should link to docs\service-principal.md, and that guide should exist (the link check below enforces it).'
 foreach ($companion in @($alertScript, $registerScript)) {
     foreach ($declared in @((Get-Command $companion).Parameters.Keys | Where-Object { $_ -notin $commonParameter })) {
         Assert-That ($doc -match "(?m)^\| $bt-$declared$bt \|") "docs\scheduling.md should have a row for -$declared of $(Split-Path -Leaf $companion) in its parameter reference."
