@@ -8,7 +8,7 @@ The **Summary** has a door for each of the roles below (**Start with your questi
 
 To find your way in `report.html`: **Ctrl+F** searches every page in Edge and Chrome (another browser searches only the open page, so use the search box on **All findings**), `/` goes to the search box of the page you are on, the header has **Print this page** and **Print everything**, and every finding has **Copy link** and **Copy as ticket**. [Reading the report](../README.md#reading-the-report) has the details.
 
-Before you rely on any page, check how complete the picture is: the RESULT block at the end of the run, the note under the verdict on the **Summary** (Incomplete, Not reliable or Failed when the run is not OK), **Scope and confidence** on the Summary and **Appendix > Getting more coverage**. **Not verified** and **Not read** mean the data could not be read, never that a control passed or that a number is 0.
+Before you rely on any page, check how complete the picture is: the RESULT block at the end of the run, the note under the verdict on the **Summary** (Incomplete, Not reliable or Failed when the run is not OK), **Scope and confidence** on the Summary and **Appendix > Getting more coverage**. **Not verified** and **Not read** mean the data could not be read, never that a control passed or that a number is 0. A run that signed in as an application (the console and the cover say `application <client ID>`) reads only what that application was given, so expect more Not verified: **Appendix > Getting more coverage** names what to set up, and the Limitations say what an app-only run is expected to miss ([Unattended sign-in as an application](service-principal.md)).
 
 ## CIO, IT director or sponsor
 
