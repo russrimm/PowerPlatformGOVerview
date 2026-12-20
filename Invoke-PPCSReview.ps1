@@ -34,7 +34,7 @@
     Automated Power Platform and Copilot Studio security / best-practice review.
 
 .DESCRIPTION
-    Reads a Power Platform and Copilot Studio tenant and writes a report that shows what to fix first. It is read-only: it signs in as you, only reads, and never changes the tenant. A full review reads each environment one after the other, so it takes minutes for a small tenant and about an hour for 200 environments (see "Scan limits and large tenants" in the README); -Profile Quick is a much shorter first look.
+    Reads a Power Platform and Copilot Studio tenant and writes a report that shows what to fix first. It is read-only: it signs in as you (or, for a scheduled run or a pipeline, as an application with a client secret or a certificate), only reads, and never changes the tenant. A full review reads each environment one after the other, so it takes minutes for a small tenant and about an hour for 200 environments (see "Scan limits and large tenants" in the README); -Profile Quick is a much shorter first look.
 
     Runs read-only checks against a tenant and writes an HTML report, a Word report, a PowerPoint deck, and CSV and JSON files with
     Pass / Fail / Warning / Info results mapped to the review checklist (PPCS-Checklist.csv).
@@ -105,15 +105,22 @@
 
 .PARAMETER AuthMethod
     How the script signs in. DeviceCode (the default) needs no module: it shows a code to enter on microsoft.com/devicelogin, and you sign in as an administrator of the
-    tenant you want to review. Az uses an existing Az.Accounts session, or asks Connect-AzAccount to sign in. Token uses the token in -AccessToken (or the
-    PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft Graph, BAP and Dataverse checks are skipped. The inventory API supports
-    delegated user sign-in only (service principals get 403).
+    tenant you want to review. Az uses an existing Az.Accounts session (a user, or a service principal that signed in with Connect-AzAccount -ServicePrincipal or azure/login),
+    or asks Connect-AzAccount to sign in. Token uses the token in -AccessToken (or the PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft
+    Graph, BAP and Dataverse checks are skipped. ClientSecret and Certificate sign in as an application (a service principal) with no person, for a scheduled run or a
+    pipeline: both need -TenantId and -ClientId (the application (client) ID of your own app registration). The secret comes only from the environment variable
+    PPCS_CLIENT_SECRET, never from a parameter; the certificate comes from -CertificateThumbprint or -CertificatePath. The token is asked for again when it is about to
+    expire (this flow has no refresh token), so a long run keeps its access. What an app-only run can read depends on what the application was given: the Power Platform API
+    gives a service principal access through a Power Platform role such as Power Platform reader (role-based access control, a preview feature) and not through API
+    permissions, Microsoft Graph needs application permissions with admin consent, and Dataverse needs an application user with a security role in each environment.
+    Whatever the application cannot read is Not verified, never a pass. See docs\service-principal.md.
 
 .PARAMETER Profile
     A ready-made set of options. Quick is a first look: it skips the Dataverse checks (about 31 of the roughly 34 calls a full review makes for each environment), the
     agent and flow deep scan, the usage and adoption analysis and the hand-off files, and writes the HTML report only (-SkipDataverse -SkipDeepScan -SkipUsage
-    -SkipHandoff -Format Html). Standard (the default) is the full review with the defaults described below. Deep is Standard plus -UseAdminModules and
-    -EvidenceRowLimit 2000. A parameter you give yourself always wins over the profile (for example -Profile Quick -Format All writes every report).
+    -SkipHandoff -Format Html). Standard (the default) is the full review with the defaults described below. Deep is Standard plus -UseAdminModules (not with
+    -AuthMethod ClientSecret or Certificate: the modules sign in as a person) and -EvidenceRowLimit 2000. A parameter you give yourself always wins over the
+    profile (for example -Profile Quick -Format All writes every report).
     run-summary.json and the report's Run parameters name the profile.
 
 .PARAMETER Quiet
@@ -158,7 +165,7 @@
     Shown on the report cover and written to run-summary.json.
 
 .PARAMETER PreparedBy
-    Shown on the report cover. Defaults to the signed-in user.
+    Shown on the report cover. Defaults to the signed-in user, or to "application <client ID>" when the run signed in as an application.
 
 .PARAMETER Redact
     Share-safe mode. Replaces names, accounts, GUIDs and URLs from the tenant with consistent pseudonyms (Environment 001,
@@ -185,15 +192,27 @@
 
 .PARAMETER TenantId
     Tenant domain (for example contoso.onmicrosoft.com) or tenant ID (a GUID) to sign in to, not an e-mail address or a URL. Defaults to the home tenant of the
-    signed-in user. The console shows the tenant that you signed in to, so check it before you rely on the result.
+    signed-in user. The console shows the tenant that you signed in to, so check it before you rely on the result. Required with -AuthMethod ClientSecret and
+    Certificate (an application has no home tenant): organizations, common and consumers are refused.
 
 .PARAMETER ClientId
-    Optional. Public client used for device code sign-in; -AuthMethod Az and Token do not use it. Default is the
+    Optional for a person, required for an application. For device code sign-in it is the public client; -AuthMethod Az and Token do not use it. Default is the
     Microsoft Azure PowerShell client. If the Graph checks return 403 (the Microsoft 365 Copilot checks need
     permissions that client may not have), supply your own public-client app registration or use -AuthMethod Az.
     The app needs "Allow public client flows" turned on and delegated permissions, with admin consent, on every
     resource you want read: the sign-in asks for the Power Platform API first, then for Microsoft Graph, the BAP API
     and each Dataverse environment, always as <resource>/.default. See "Using your own app registration" in the README.
+    With -AuthMethod ClientSecret or Certificate it is the application (client) ID of your own app registration, which must be a confidential client ("Allow public
+    client flows" off): the default public client cannot sign in with a secret or a certificate, so the script refuses it. run-summary.json records it.
+
+.PARAMETER CertificateThumbprint
+    With -AuthMethod Certificate: the thumbprint (40 hexadecimal characters) of the certificate that signs the sign-in request. The script looks in the current user's
+    certificate store (Cert:\CurrentUser\My) and then in the computer's (Cert:\LocalMachine\My). The certificate needs its private key (an RSA key), must be inside its
+    validity period, and its public part must be uploaded to the app registration (Certificates & secrets). Give this or -CertificatePath, not both.
+
+.PARAMETER CertificatePath
+    With -AuthMethod Certificate: the path of a PFX file that holds the certificate and its private key. The password of the file comes only from the environment
+    variable PPCS_CERTIFICATE_PASSWORD (leave it unset when the file has none), never from a parameter. Give this or -CertificateThumbprint, not both.
 
 .PARAMETER OutputPath
     Folder for the report and exports. Default .\PPCS-Review-<timestamp>. The parent folder must exist. A folder that already contains files is refused unless you
@@ -274,7 +293,9 @@
     answer, the data policies (Get-DlpPolicy from the Microsoft.PowerApps.Administration.PowerShell module). Each module
     must already be installed. The script signs in to each one explicitly, which prompts you, and reports a check that
     cannot run as Not verified. Without this switch no module is imported and no module sign-in window opens, so an
-    unattended run never waits for one. Read-only: it only calls Get- cmdlets.
+    unattended run never waits for one. Read-only: it only calls Get- cmdlets. Not allowed with -AuthMethod ClientSecret or
+    Certificate (the modules sign in as a person, so an unattended run has nobody to sign in): the script refuses the
+    combination, and -Profile Deep does not turn the switch on for an application sign-in.
 
 .PARAMETER SkipDataverse
     Skip every per-environment Dataverse check.
@@ -374,6 +395,15 @@
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -FailOn High
 
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -AuthMethod Certificate -ClientId 00000000-0000-0000-0000-000000000000 -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567 -OutputPath .\out -FailOn High -Quiet
+    An unattended run as an application, with a certificate in the certificate store. For a PFX file use -CertificatePath and the environment variable PPCS_CERTIFICATE_PASSWORD.
+
+.EXAMPLE
+    $env:PPCS_CLIENT_SECRET = '<the secret value>'
+    .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -AuthMethod ClientSecret -ClientId 00000000-0000-0000-0000-000000000000 -OutputPath .\out -FailOn High -Quiet
+    An unattended run as an application with a client secret, which comes only from the environment variable. See docs\service-principal.md.
+
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
         report.html, report.docx, report.pptx (which of the three depends on -Format; all by default), findings.csv, findings.json,
@@ -404,6 +434,11 @@
     your own public-client app registration with those permissions consented using -ClientId, or skip them with
     -SkipM365Copilot.
     Anything the signed-in user cannot read is reported as "Not verified" (status Unavailable in the CSV and JSON files) rather than guessed.
+    As an application (-AuthMethod ClientSecret or Certificate) the access is what the application was given, not what a person can read: the Power Platform reader role
+    for the Power Platform API (role-based access control, preview), Microsoft Graph application permissions with admin consent (Directory.Read.All,
+    RoleManagement.Read.Directory, Policy.Read.All, LicenseAssignment.Read.All, Organization.Read.All and the Copilot permissions that Microsoft Learn lists for
+    applications), and an application user with a security role in each Dataverse environment. The Copilot Cloud Policy settings and limited mode (Graph), the BAP API
+    and the Copilot Credit usage report cannot be read that way and stay Not verified. docs\service-principal.md maps each permission to the checks it enables.
     A refused call shows the service's own error code and message in the finding and in api-log.csv (HTTP 403 Forbidden -
     InsufficientDelegatedPermissions: ... missing required delegated permissions: <name>), and the finding's recommendation
     says what to change. Credit consumption by agent (18.6, 18.7) falls back, when the entitlement insight call is refused,
@@ -435,11 +470,13 @@ param(
             if ("$_" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw '-TenantId takes a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID).' }
             $true
         })][string]$TenantId,
-    [ValidateSet('DeviceCode', 'Az', 'Token')][string]$AuthMethod = 'DeviceCode',
+    [ValidateSet('DeviceCode', 'Az', 'Token', 'ClientSecret', 'Certificate')][string]$AuthMethod = 'DeviceCode',
     [ValidateScript({
             if ("$_" -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { throw '-ClientId takes the application (client) ID of an app registration: a GUID such as 00000000-0000-0000-0000-000000000000.' }
             $true
         })][string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
+    [string]$CertificateThumbprint,
+    [string]$CertificatePath,
     [string]$AccessToken,
     [string]$OutputPath,
     [ArgumentCompleter({ 'All', 'Html', 'Docx', 'Pptx' | Where-Object { $_ -like "$($args[2])*" } })]
@@ -532,7 +569,8 @@ if ($Profile -eq 'Quick') {
     if (-not $PSBoundParameters.ContainsKey('Format')) { $Format = @('Html') }
 }
 elseif ($Profile -eq 'Deep') {
-    if (-not $PSBoundParameters.ContainsKey('UseAdminModules')) { $UseAdminModules = [switch]$true }
+    # The admin modules sign in as a person, in a window, so an application sign-in (unattended) does not turn them on.
+    if (-not $PSBoundParameters.ContainsKey('UseAdminModules') -and $AuthMethod -ne 'ClientSecret' -and $AuthMethod -ne 'Certificate') { $UseAdminModules = [switch]$true }
     if (-not $PSBoundParameters.ContainsKey('EvidenceRowLimit')) { $EvidenceRowLimit = 2000 }
 }
 if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location).Path ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
@@ -734,7 +772,12 @@ $script:ExceptionRows = @()
 $script:ExceptionsLoaded = $false
 $script:Inventory = $null
 $script:Redaction = @{ Active = [bool]$Redact; MapPath = [string]$RedactionMapPath; Ready = $false }
-$script:Auth = @{ Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tokens = @{}; StaticToken = $AccessToken; TenantGuid = $null; User = $null }
+$script:Auth = @{
+    Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tokens = @{}; StaticToken = $AccessToken; TenantGuid = $null; User = $null
+    # An application sign-in (-AuthMethod ClientSecret or Certificate, or an Az session or a token whose claims say so) has no user: AppId says which application. The secret,
+    # the certificate and the passwords to keep out of any text live here, in memory only, and are never saved (not in a checkpoint, not in a file).
+    AppOnly = ($AuthMethod -eq 'ClientSecret' -or $AuthMethod -eq 'Certificate'); AppId = $null; ClientSecret = $null; Certificate = $null; Secrets = @(); TokenFailedAt = @{}
+}
 # The Microsoft 365 Copilot Graph checks need a Graph token (not -AuthMethod Token) and are part of the Graph checks that -SkipEntra turns off. The admin modules are opt-in.
 $script:RunM365Copilot = (-not $SkipEntra) -and (-not $SkipM365Copilot) -and $AuthMethod -ne 'Token'
 $script:RunAdminModules = [bool]$UseAdminModules
@@ -876,6 +919,8 @@ function Protect-ErrorText {
     param([string]$Text, [int]$Max = 400)
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $t = [regex]::Replace($Text, '[\x00-\x1F\x7F]+', ' ')
+    # The secrets of an application sign-in (the client secret, the password of a certificate file) are removed wherever they appear, whatever surrounds them.
+    foreach ($known in @($script:Auth.Secrets)) { if ($known -and ([string]$known).Length -ge 4) { $t = $t.Replace([string]$known, '***') } }
     $t = [regex]::Replace($t, '(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer ***')
     $t = [regex]::Replace($t, '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)?', '***')
     $t = [regex]::Replace($t, '(?i)(https?://[^\s?#"''<>]+)[?#][^\s"''<>]*', '$1?***')
@@ -1333,7 +1378,9 @@ function ConvertTo-UserError {
     return $er
 }
 
-# The tenant ID and the account a token is for. v1 tokens carry upn, v2 tokens preferred_username; the account is only used to show who signed in.
+# The tenant ID and the account a token is for. v1 tokens carry upn, v2 tokens preferred_username; the account is only used to show who signed in. A token that has no
+# scp claim (Microsoft Learn: only user tokens carry it) and no user name, or whose idtyp claim says app, belongs to an application (the client credentials flow, an Az
+# service principal or managed identity session); the application is the appid claim of a v1.0 token or the azp claim of a v2.0 token.
 function Get-TokenIdentity {
     param($Claims)
     $user = ''
@@ -1341,7 +1388,10 @@ function Get-TokenIdentity {
         $v = [string](Get-Prop $Claims $n '')
         if ($v) { $user = $v; break }
     }
-    return [pscustomobject]@{ Tid = [string](Get-Prop $Claims 'tid' ''); User = $user }
+    $appId = [string](Get-Prop $Claims 'appid' '')
+    if (-not $appId) { $appId = [string](Get-Prop $Claims 'azp' '') }
+    $appOnly = ([string](Get-Prop $Claims 'idtyp' '') -eq 'app') -or ((-not $user) -and (-not [string](Get-Prop $Claims 'scp' '')) -and [bool]$appId)
+    return [pscustomobject]@{ Tid = [string](Get-Prop $Claims 'tid' ''); User = $user; AppId = $appId; AppOnly = $appOnly }
 }
 
 # A token you pass with -AccessToken is checked before any call is made: a token that is not a JWT, has expired or is for another service would otherwise be sent
@@ -1375,11 +1425,16 @@ function Write-UiSignInPrompt {
     Write-UiNote ('The code expires at {0}. Press Ctrl+C to cancel.' -f $until.ToString('HH:mm')) -Kind Dim -Always
 }
 
-# Who signed in and to which tenant, so a wrong tenant is seen at once. A value that is not known is said so, never printed empty.
+# Who signed in and to which tenant, so a wrong tenant is seen at once. A value that is not known is said so, never printed empty. An application says so too, and that
+# what it can read depends on what the app was given.
 function Write-UiSignedIn {
     $user = [string]$script:Auth.User
     $guid = [string]$script:Auth.TenantGuid
-    Write-UiNote $(if ($user) { "Signed in as $user" } else { 'Signed in (account unknown: the token has no user name claim)' }) -Kind Ok
+    if ($script:Auth.AppOnly) {
+        $app = [string]$script:Auth.AppId
+        Write-UiNote $(if ($app) { "Signed in as application $app" } else { 'Signed in as an application (the token has no application ID claim)' }) -Kind Ok
+    }
+    else { Write-UiNote $(if ($user) { "Signed in as $user" } else { 'Signed in (account unknown: the token has no user name claim)' }) -Kind Ok }
     $domain = ''
     if ($TenantId -and $TenantId -notmatch '^[0-9a-fA-F-]{32,36}$' -and $TenantId -notin 'organizations', 'common', 'consumers') { $domain = $TenantId }
     elseif ($user -match '@([^@\s]+)$') { $domain = $Matches[1] }
@@ -1387,6 +1442,233 @@ function Write-UiSignedIn {
     elseif ($domain -or $guid) { Write-UiNote "Tenant    $domain$guid" }
     else { Write-UiNote 'Tenant    unknown (the token has no tenant claim)' -Kind Warn }
     if ($guid -and $TenantId -match '^[0-9a-fA-F-]{32,36}$' -and $TenantId -ne $guid) { Write-UiWarn "You asked for tenant $TenantId, but this sign-in is for tenant $guid. Check that it is the tenant you want to review." }
+    if ($script:Auth.AppOnly) { Write-UiNote 'App-only run: it reads what this application was given (a Power Platform role, Microsoft Graph application permissions, Dataverse application users). Whatever it cannot read is Not verified; docs\service-principal.md lists what to set up.' -Kind Dim -Wrap }
+}
+
+# ---- application sign-in (-AuthMethod ClientSecret or Certificate): the client credentials flow of the Microsoft identity platform, with no person involved.
+# The secret and the certificate password come from environment variables only (never a parameter, so they stay out of the shell history and the process listing) and
+# live in memory; Protect-ErrorText removes them from any text that is shown or written, and nothing writes them to a file.
+function Format-Base64Url {
+    param([byte[]]$Bytes)
+    return [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+# The signed client assertion that proves the application owns its certificate (Microsoft Learn: Microsoft identity platform application authentication certificate
+# credentials): a JWT with the header alg PS256 (RSA with PSS padding and SHA-256), typ JWT and x5t#S256 (the SHA-256 thumbprint of the certificate), and the claims aud (the
+# token endpoint), iss and sub (the application), jti, nbf, iat and exp, valid for ten minutes. A new one is made for every token request and never kept.
+function Get-ClientAssertion {
+    param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate, [string]$Application, [string]$Audience)
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $thumb = Format-Base64Url ($sha.ComputeHash($Certificate.RawData)) } finally { $sha.Dispose() }
+    $header = ConvertTo-Json -InputObject ([ordered]@{ alg = 'PS256'; typ = 'JWT'; 'x5t#S256' = $thumb }) -Compress
+    $claims = ConvertTo-Json -InputObject ([ordered]@{ aud = $Audience; exp = ($now + 600); iss = $Application; jti = [guid]::NewGuid().ToString(); nbf = $now; sub = $Application; iat = $now }) -Compress
+    $signed = (Format-Base64Url ([System.Text.Encoding]::UTF8.GetBytes($header))) + '.' + (Format-Base64Url ([System.Text.Encoding]::UTF8.GetBytes($claims)))
+    $rsa = $null
+    try {
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if (-not $rsa) { throw (ConvertTo-UserError 'The certificate has no RSA private key, so it cannot sign the sign-in request.' 'Use a certificate with an RSA key and its private key, see docs\service-principal.md.') }
+        $signature = $rsa.SignData([System.Text.Encoding]::ASCII.GetBytes($signed), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pss)
+    }
+    catch [System.Security.Cryptography.CryptographicException] {
+        throw (ConvertTo-UserError 'The certificate cannot sign the sign-in request: its key provider does not support RSA with PSS padding, which Microsoft Entra ID expects for a client assertion (PS256).' 'Use a certificate whose key is in the Microsoft Software Key Storage Provider (CNG) or a PFX file, see docs\service-principal.md.')
+    }
+    finally { if ($rsa) { $rsa.Dispose() } }
+    return "$signed.$(Format-Base64Url $signature)"
+}
+
+# When a client credentials token expires: Microsoft Learn says expires_in is how many seconds it is valid. An answer without it is treated as valid for ten minutes, so
+# the token is asked for again soon.
+function Get-AppTokenExpiry {
+    param($Response)
+    $seconds = 0
+    if (-not [int]::TryParse([string](Get-Prop $Response 'expires_in' ''), [ref]$seconds) -or $seconds -le 0) { $seconds = 600 }
+    return (Get-Date).AddSeconds($seconds)
+}
+
+# One client credentials token request (Microsoft Learn: Microsoft identity platform and the OAuth 2.0 client credentials flow): client_id, scope as <resource>/.default and
+# grant_type client_credentials, with client_secret or, for a certificate, client_assertion_type and a signed client_assertion. This flow never returns a refresh token, so the
+# caller asks again before the token expires. A 429 or a server error is tried again twice. A failed request throws the HTTP error: the callers word it with Get-HttpErrorText,
+# which keeps the response and every secret out of the text.
+function Request-AppToken {
+    param([string]$Resource)
+    $attempt = 0
+    while ($true) {
+        $body = [ordered]@{ client_id = $ClientId; scope = "$($Resource.TrimEnd('/'))/.default"; grant_type = 'client_credentials' }
+        if ($script:Auth.Method -eq 'Certificate') {
+            $body['client_assertion_type'] = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+            $body['client_assertion'] = Get-ClientAssertion -Certificate $script:Auth.Certificate -Application $ClientId -Audience "$(Get-TokenEndpoint)/token"
+        }
+        else { $body['client_secret'] = [string]$script:Auth.ClientSecret }
+        try {
+            $r = Invoke-RestMethod -Method Post -Uri "$(Get-TokenEndpoint)/token" -Body $body -ContentType 'application/x-www-form-urlencoded' -TimeoutSec 60
+            if (-not $r -or -not [string](Get-Prop $r 'access_token' '')) { throw 'The token answer has no access token.' }
+            return $r
+        }
+        catch {
+            $status = Get-HttpStatus $_
+            if (($status -eq 429 -or $status -ge 500) -and $attempt -lt 2) {
+                $attempt++
+                Wait-ApiRetry -Seconds (Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)) -Attempt $attempt -MaxAttempts 2 -Status $status -Activity 'Sign-in'
+                continue
+            }
+            throw
+        }
+    }
+}
+
+# The certificate with this thumbprint, from the current user's store and then the computer's (Cert:\CurrentUser\My, then Cert:\LocalMachine\My), or $null.
+function Get-AuthCertificate {
+    param([string]$Thumbprint)
+    foreach ($location in @('CurrentUser', 'LocalMachine')) {
+        $store = $null
+        try {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', $location)
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+            $found = @($store.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $Thumbprint, $false))
+            if ($found.Count -gt 0) { return $found[0] }
+        }
+        catch { Write-Verbose "The $location certificate store could not be read." }
+        finally { if ($store) { $store.Dispose() } }
+    }
+    return $null
+}
+
+# What can be checked about an application sign-in before the run makes any call, and the load of its credential: -ClientId, -TenantId, one certificate source, a secret in
+# PPCS_CLIENT_SECRET, a certificate that opens, has an RSA private key and is in its validity period. Every mistake is an error with what is wrong and what to do.
+function Test-AuthSetting {
+    $method = [string]$script:Auth.Method
+    if ($method -ne 'ClientSecret' -and $method -ne 'Certificate') {
+        foreach ($n in 'CertificateThumbprint', 'CertificatePath') {
+            if ($script:Bound -contains $n) { throw (ConvertTo-UserError "-$n applies only to -AuthMethod Certificate, and this run uses -AuthMethod $method, which would wait for a person to sign in." "Add -AuthMethod Certificate (with -TenantId and -ClientId), or leave -$n out.") }
+        }
+        return
+    }
+    $docs = 'See docs\service-principal.md for the setup.'
+    if ($script:Bound -notcontains 'ClientId' -or $ClientId -eq '1950a258-227b-4e31-a9cf-717495945fc2') {
+        throw (ConvertTo-UserError "-AuthMethod $method needs -ClientId, the application (client) ID of your own app registration. The default sign-in client (Azure PowerShell) is a public client: it cannot sign in with a secret or a certificate." "Pass -ClientId <application ID>. $docs")
+    }
+    $tenant = [string]$script:Auth.Tenant
+    $domainPattern = '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+    if (-not $tenant) { throw (ConvertTo-UserError "-AuthMethod $method needs -TenantId: an application has no home tenant to fall back to." 'Pass -TenantId with the tenant domain (contoso.onmicrosoft.com) or the tenant ID (a GUID).') }
+    if ($tenant -match '^(organizations|common|consumers)$' -or ($tenant -notmatch $script:GuidRegex -and $tenant -notmatch $domainPattern)) {
+        throw (ConvertTo-UserError "-TenantId '$tenant' is not a tenant an application can sign in to. An application signs in to one tenant, named by its domain or its ID." 'Pass -TenantId with the tenant domain (contoso.onmicrosoft.com) or the tenant ID (a GUID), not organizations, common or consumers.')
+    }
+    if ($script:Bound -contains 'AccessToken') { throw (ConvertTo-UserError "-AccessToken is for -AuthMethod Token, not for -AuthMethod $method." 'Leave -AccessToken out: the application gets its own tokens.') }
+    if ($script:Bound -contains 'UseAdminModules' -and $UseAdminModules) {
+        throw (ConvertTo-UserError "-UseAdminModules is not for -AuthMethod ${method}: each admin module signs in on its own, as a person, in a window, so an unattended run would wait for a sign-in that nobody makes." 'Leave -UseAdminModules out. The checks it adds (self-service purchase policy, Copilot policies in Teams) stay Not verified in an app-only run.')
+    }
+    if ($method -eq 'ClientSecret') {
+        foreach ($n in 'CertificateThumbprint', 'CertificatePath') {
+            if ($script:Bound -contains $n) { throw (ConvertTo-UserError "-$n applies only to -AuthMethod Certificate, and this run uses -AuthMethod ClientSecret." "Use -AuthMethod Certificate to sign in with a certificate, or leave -$n out.") }
+        }
+        $secret = ([string][Environment]::GetEnvironmentVariable('PPCS_CLIENT_SECRET')).Trim()
+        if (-not $secret) {
+            throw (ConvertTo-UserError '-AuthMethod ClientSecret reads the client secret from the environment variable PPCS_CLIENT_SECRET, which is not set. The script takes no secret as a parameter, so it stays out of the shell history and the process listing.' "Set PPCS_CLIENT_SECRET from a secret store or a pipeline secret and run again. $docs")
+        }
+        $script:Auth.ClientSecret = $secret
+        $script:Auth.Secrets = @($script:Auth.Secrets) + @($secret)
+        return
+    }
+    $hasThumb = $script:Bound -contains 'CertificateThumbprint'
+    $hasPath = $script:Bound -contains 'CertificatePath'
+    if ($hasThumb -eq $hasPath) {
+        throw (ConvertTo-UserError $(if ($hasThumb) { '-AuthMethod Certificate takes exactly one certificate source, and both -CertificateThumbprint and -CertificatePath were given.' } else { '-AuthMethod Certificate needs the certificate: give -CertificateThumbprint or -CertificatePath.' }) "Use -CertificateThumbprint for a certificate in your certificate store, or -CertificatePath for a PFX file (its password in PPCS_CERTIFICATE_PASSWORD). $docs")
+    }
+    $cert = $null
+    if ($hasThumb) {
+        $thumb = ([string]$CertificateThumbprint -replace '[\s:]', '').ToUpperInvariant()
+        if ($thumb -notmatch '^[0-9A-F]{40}$') { throw (ConvertTo-UserError '-CertificateThumbprint is not a certificate thumbprint: it is 40 hexadecimal characters.' 'Copy the thumbprint from the certificate store (certmgr.msc) or from the Certificates & secrets page of the app registration.') }
+        $cert = Get-AuthCertificate $thumb
+        if (-not $cert) { throw (ConvertTo-UserError 'No certificate with that thumbprint was found in the CurrentUser\My or the LocalMachine\My store.' 'Check the thumbprint, install the certificate with its private key in one of those stores, or use -CertificatePath with a PFX file.') }
+    }
+    else {
+        if (-not (Test-Path -LiteralPath $CertificatePath -PathType Leaf)) { throw (ConvertTo-UserError "The certificate file was not found: $CertificatePath" 'Check the path of -CertificatePath. It is a PFX file that holds the private key.') }
+        $password = [string][Environment]::GetEnvironmentVariable('PPCS_CERTIFICATE_PASSWORD')
+        if ($password) { $script:Auth.Secrets = @($script:Auth.Secrets) + @($password) }
+        $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CertificatePath)
+        try {
+            try { $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($path, $password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet) }
+            catch [System.PlatformNotSupportedException] { $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($path, $password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::DefaultKeySet) }
+        }
+        catch { throw (ConvertTo-UserError 'The certificate file could not be opened: it is not a PFX file, or the password in PPCS_CERTIFICATE_PASSWORD is wrong or missing.' 'Check -CertificatePath, and set PPCS_CERTIFICATE_PASSWORD to the password of the PFX file (leave it unset when the file has none).') }
+    }
+    $rsa = $null
+    try { $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert) }
+    catch { Write-Verbose 'The private key of the certificate could not be opened.' }
+    if (-not $cert.HasPrivateKey -or -not $rsa) {
+        throw (ConvertTo-UserError 'The certificate has no usable RSA private key, so it cannot sign in. A certificate file that holds only the public key (a .cer file) is not enough.' 'Use the PFX file with the private key, or the certificate in the store where it was created (and check that your account may use its private key).')
+    }
+    $rsa.Dispose()
+    $now = Get-Date
+    if ($cert.NotAfter -le $now) { throw (ConvertTo-UserError "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd'))." 'Create a new certificate, upload it to the app registration (Certificates & secrets) and use that one. Remove the expired one from the app registration.') }
+    if ($cert.NotBefore -gt $now) { throw (ConvertTo-UserError "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd'))." 'Check the clock of this computer, or use a certificate that is valid now.') }
+    if ($cert.NotAfter -lt $now.AddDays(30)) { Write-UiWarn "The certificate expires on $($cert.NotAfter.ToString('yyyy-MM-dd')), in $([int][Math]::Ceiling(($cert.NotAfter - $now).TotalDays)) days. Replace it in good time: docs\service-principal.md says how." }
+    $script:Auth.Certificate = $cert
+}
+
+# Drops the credential from memory when the run ends. The environment variables are the caller's to clear.
+function Clear-AuthSecret {
+    if ($script:Auth.Certificate) { try { $script:Auth.Certificate.Dispose() } catch { Write-Verbose 'The certificate could not be released.' } }
+    $script:Auth.Certificate = $null
+    $script:Auth.ClientSecret = $null
+    $script:Auth.Secrets = @()
+}
+
+# Who the run signed in as, for a cover page or a file: the account of a person, or "application <client ID>" for an application.
+function Get-RunIdentity {
+    if ($script:Auth.AppOnly) {
+        if ($script:Auth.AppId) { return "application $($script:Auth.AppId)" }
+        return 'an application (app-only sign-in)'
+    }
+    return $script:Auth.User
+}
+
+# The authentication method for the Run parameters tables: the method, and the application of an app-only run.
+function Get-AuthMethodText {
+    if ($script:Auth.AppOnly -and $script:Auth.AppId) { return "$AuthMethod (application $($script:Auth.AppId))" }
+    return [string]$AuthMethod
+}
+
+# What an app-only run is expected to miss unless the application is set up (docs\service-principal.md), for the Limitations of the report. The facts are from Microsoft Learn:
+# the Power Platform API gives a service principal access through role-based access control (preview) and not through application permissions, the Cloud Policy settings and
+# limited mode of Microsoft 365 Copilot list no application permission, the BAP registration of an application gives it the permissions of a Power Platform Administrator,
+# and the Copilot Credit usage report supports a signed-in user only.
+function Get-AppOnlyLimitation {
+    return 'This run signed in as an application (app-only), not as a person, so it read only what that application was given; everything else is Not verified, never a pass. Expected gaps unless it is set up: the Power Platform API checks need the Power Platform reader role (preview); the Microsoft Graph checks need Graph application permissions with admin consent (the Cloud Policy settings and limited mode accept a signed-in user only); the Dataverse checks need an application user with a security role in each environment; tenant settings, tenant isolation, data policies and Managed Environment settings come from the BAP API, which an application can call only after it is registered as a Power Platform admin management application, a registration that gives it Power Platform Administrator permissions (not read-only) and that this review does not ask for; credit consumption by agent from the usage report (18.6, 18.7) needs a signed-in user. See docs\service-principal.md.'
+}
+
+# Who must be able to read a Dataverse environment, for the advice of a Not verified Dataverse check: the signed-in user, or the application user of an app-only run.
+function Get-DataverseReader {
+    if ($script:Auth.AppOnly) { return 'the application (through its application user in the environment)' }
+    return 'the signed-in user'
+}
+
+# Remembers who a token is for. An application (an Az service principal or a token for one) has no user to show: the run is app-only, which the limitations, the advice and
+# the cover pages say, and the usage report API (a signed-in user only, Microsoft Learn) is not requested.
+function Initialize-AuthIdentity {
+    param($Identity)
+    $script:Auth.TenantGuid = $Identity.Tid
+    $script:Auth.User = $Identity.User
+    if ($Identity.AppOnly) {
+        $script:Auth.AppOnly = $true
+        $script:Auth.AppId = ([string]$Identity.AppId).ToLowerInvariant()
+    }
+}
+
+# The tenant ID of a tenant that was given as a domain, from the OpenID configuration document of the Microsoft identity platform (its issuer holds the tenant ID), for
+# an application sign-in whose token has no tenant claim. Nothing is sent; an answer that does not hold a tenant ID gives an empty text.
+function Resolve-TenantGuid {
+    param([string]$Tenant)
+    if ($Tenant -match $script:GuidRegex) { return $Tenant }
+    if (-not $Tenant) { return '' }
+    try {
+        $doc = Invoke-RestMethod -Method Get -Uri "https://login.microsoftonline.com/$Tenant/v2.0/.well-known/openid-configuration" -TimeoutSec 60
+        $m = [regex]::Match([string](Get-Prop $doc 'issuer' ''), '(?i)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/')
+        if ($m.Success) { return $m.Groups[1].Value.ToLowerInvariant() }
+    }
+    catch { Write-Verbose 'The tenant ID could not be read from the OpenID configuration document.' }
+    return ''
 }
 
 function Initialize-Auth {
@@ -1394,8 +1676,7 @@ function Initialize-Auth {
         if (-not $script:Auth.StaticToken) { throw (ConvertTo-UserError '-AuthMethod Token needs a token.' 'Pass -AccessToken, or set the PPCS_ACCESS_TOKEN environment variable (a token for https://api.powerplatform.com).') }
         $claims = ConvertFrom-Jwt $script:Auth.StaticToken
         Test-AccessToken $claims
-        $id = Get-TokenIdentity $claims
-        $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
+        Initialize-AuthIdentity (Get-TokenIdentity $claims)
         return
     }
     if ($script:Auth.Method -eq 'Az') {
@@ -1405,8 +1686,26 @@ function Initialize-Auth {
             if ($TenantId) { Connect-AzAccount -Tenant $TenantId | Out-Null } else { Connect-AzAccount | Out-Null }
         }
         $tok = Get-AccessTokenFor "https://$PowerPlatformApiHost"
-        $id = Get-TokenIdentity (ConvertFrom-Jwt $tok)
-        $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
+        Initialize-AuthIdentity (Get-TokenIdentity (ConvertFrom-Jwt $tok))
+        return
+    }
+    if ($script:Auth.Method -eq 'ClientSecret' -or $script:Auth.Method -eq 'Certificate') {
+        # The credential was loaded and checked by Test-AuthSetting before the run started; a caller that skipped it gets the same check here.
+        if (-not $script:Auth.ClientSecret -and -not $script:Auth.Certificate) { Test-AuthSetting }
+        $tok = $null
+        try { $tok = Request-AppToken -Resource "https://$PowerPlatformApiHost" }
+        catch { throw (ConvertTo-UserError "Sign-in as the application failed: $(Get-HttpErrorText $_)" 'Check -TenantId, -ClientId and the secret or certificate (docs\service-principal.md), then run the script again.') }
+        $id = Get-TokenIdentity (ConvertFrom-Jwt ([string]$tok.access_token))
+        # The application is the one the credential belongs to, whatever the token's claims say; the tenant comes from the token, then from -TenantId, then from the OpenID
+        # configuration document.
+        $guid = [string]$id.Tid
+        if (-not $guid) { $guid = Resolve-TenantGuid ([string]$script:Auth.Tenant) }
+        $script:Auth.AppOnly = $true
+        $script:Auth.AppId = $ClientId.ToLowerInvariant()
+        $script:Auth.User = ''
+        $script:Auth.TenantGuid = $guid
+        if ($guid) { $script:Auth.Tenant = $guid }
+        $script:Auth.Tokens[("https://$PowerPlatformApiHost").ToLower()] = @{ Token = [string]$tok.access_token; Expires = (Get-AppTokenExpiry $tok) }
         return
     }
     if (-not $script:Auth.Tenant) { $script:Auth.Tenant = 'organizations' }
@@ -1488,6 +1787,20 @@ function Get-AccessTokenFor {
                 $script:Auth.Tokens[$key] = @{ Token = $token; Expires = (Get-Date).AddSeconds([int]$r.expires_in) }
             }
             catch { Write-TokenFailure $Resource $_; return $null }
+        }
+        { $_ -eq 'ClientSecret' -or $_ -eq 'Certificate' } {
+            # The client credentials flow has no refresh token: the token is asked for again, for this resource only, once it is within five minutes of its end. A resource
+            # whose request just failed is not asked again for a minute, so a wrong credential does not turn into one failing request for every call of the run.
+            if ($null -eq $script:Auth.TokenFailedAt) { $script:Auth.TokenFailedAt = @{} }
+            $failedAt = $script:Auth.TokenFailedAt[$key]
+            if ($failedAt -and ((Get-Date) - $failedAt).TotalSeconds -lt 60) { return $null }
+            try {
+                $r = Request-AppToken -Resource $Resource
+                $token = [string]$r.access_token
+                $script:Auth.Tokens[$key] = @{ Token = $token; Expires = (Get-AppTokenExpiry $r) }
+                $script:Auth.TokenFailedAt.Remove($key)
+            }
+            catch { $script:Auth.TokenFailedAt[$key] = Get-Date; Write-TokenFailure $Resource $_; return $null }
         }
     }
     return $token
@@ -1728,6 +2041,12 @@ function Get-TokenScope {
 # nothing is checked against the role and the consent. The permission and consent steps are the ones Microsoft Learn describes for a Power Platform API client app.
 function Get-PowerPlatformApiAdvice {
     param([int]$Status, [string]$ErrorText)
+    # An application has no delegated permissions: Microsoft Learn says the Power Platform API uses delegated permissions only and, for a service principal, access comes
+    # from a Power Platform role (role-based access control, preview) such as the Power Platform reader role.
+    if ($script:Auth.AppOnly) {
+        if ($Status -eq 401) { return 'The Power Platform API rejected the application token (HTTP 401). Check that -TenantId is the tenant that owns the app registration and -ClientId is its application (client) ID, then run the script again.' }
+        return 'The Power Platform API refused the application. An application gets its access from a Power Platform role, not from API permissions (Microsoft Learn: the API uses delegated permissions only): assign the Power Platform reader role to its service principal at the tenant scope (preview; a Power Platform Administrator can do it, see docs\service-principal.md), and do not add application permissions for the Power Platform API. If the role is assigned, the endpoint may not support role-based access for applications yet.'
+    }
     if ($Status -eq 401) { return 'The Power Platform API rejected the token (HTTP 401). Run the script again to sign in, with a user account of the tenant you are reviewing (-TenantId).' }
     $perm = @(Get-MissingPermission $ErrorText)
     if ($perm.Count -eq 0 -and $ErrorText -notmatch 'InsufficientDelegatedPermissions') {
@@ -1763,6 +2082,10 @@ function Add-Unavailable {
 function Add-TokenScopeLimitation {
     $refused = @($script:ApiLog | Where-Object { -not $_.Ok -and ([int]$_.Status -eq 401 -or [int]$_.Status -eq 403) -and ([string]$_.Endpoint) -like "https://$PowerPlatformApiHost/*" })
     if ($refused.Count -eq 0) { return }
+    if ($script:Auth.AppOnly) {
+        Add-Limitation 'Power Platform API' "$($refused.Count) call(s) to $PowerPlatformApiHost were refused (HTTP 401 or 403). The token of this run is an application token, which carries no delegated permissions: what the application may read comes from the Power Platform role assigned to it (the Power Platform reader role, preview), and an endpoint that does not support role-based access for applications refuses it whatever the role. The service's message is in the Error column of api-log.csv."
+        return
+    }
     $scopes = @(Get-TokenScope)
     if ($scopes.Count -gt 0) {
         $shown = (@($scopes | Select-Object -First 25) -join ', ')
@@ -2041,7 +2364,7 @@ function Test-AdvisorRecommendations {
     if ($sc.Ok) { foreach ($x in @($sc.Data)) { $names[[string](Get-Prop $x 'scenario' '')] = [string](Get-Prop $x 'scenarioName' '') } }
     else { Write-StepNote "Advisor: scenario names could not be read ($(Format-ApiStatus $sc)); scenario IDs are used instead." }
     if (-not $r.Ok) {
-        $denied = if ($r.Status -eq 403) { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' } elseif ($r.Status -eq 401) { ' The token was rejected; run the script again and sign in with an account of the tenant under review (-TenantId).' } else { '' }
+        $denied = if ($r.Status -eq 403) { $(if ($script:Auth.AppOnly) { ' Access was denied; the application needs the Power Platform reader role.' } else { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' }) } elseif ($r.Status -eq 401) { $(if ($script:Auth.AppOnly) { ' The token was rejected; check -TenantId, -ClientId and the secret or certificate.' } else { ' The token was rejected; run the script again and sign in with an account of the tenant under review (-TenantId).' }) } else { '' }
         Write-StepNote "Advisor: the recommendations call failed ($(Format-ApiStatus $r)).$denied The Advisor findings will be Not verified and the run continues."
         Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return
     }
@@ -3873,8 +4196,8 @@ function Test-Dataverse {
     $src = 'Dataverse Web API per environment (needs access to each environment)'
     $note = "$($targets.Count) environment(s) targeted" + $(if ($blocked -gt 0) { "; $blocked not accessible" } else { '' })
     Add-AccessSource '6.1' -Read $adminRead -Total $audit.Count -Partial $teamPartial
-    if ($blocked -gt 0) { Add-Limitation 'Dataverse' "$blocked of $($targets.Count) targeted environments were not accessible to the signed-in user, so auditing, admin counts, transcripts and solutions are unknown for them." }
-    if ($audit.Count -eq 0) { Add-Finding -Id '6.4' -Title 'Dataverse checks' -Status Unavailable -Detail "No environment was accessible ($note). Sign in with a user that has a role in the target environments." -Source $src; return }
+    if ($blocked -gt 0) { Add-Limitation 'Dataverse' "$blocked of $($targets.Count) targeted environments were not accessible to $(Get-DataverseReader), so auditing, admin counts, transcripts and solutions are unknown for them." }
+    if ($audit.Count -eq 0) { Add-Finding -Id '6.4' -Title 'Dataverse checks' -Status Unavailable -Detail "No environment was accessible ($note). $(if ($script:Auth.AppOnly) { 'Create an application user for the application in the target environments, with a security role that can read them (docs\service-principal.md).' } else { 'Sign in with a user that has a role in the target environments.' })" -Source $src; return }
     $offAudit = @($audit | Where-Object { -not $_.AuditEnabled })
     Add-Finding -Id '6.4' -Title 'Dataverse auditing enabled' -Status $(if ($offAudit.Count -gt 0) { 'Fail' } else { 'Pass' }) -Source $src -Value "Disabled in $($offAudit.Count) of $($audit.Count) environments ($note)" -Evidence @($audit) `
         -Recommendation $(if ($offAudit.Count -gt 0) { 'Turn on auditing and define retention (environment Settings > Audit settings).' } else { '' })
@@ -3918,7 +4241,7 @@ function Test-Dataverse {
             -Value "Highest count: $(if ($teamPartial -gt 0) { 'at least ' })$worst (warn above 5, fail above 10); System Administrators read in $adminRead of $($audit.Count) accessible environment(s)$teamNote; $note" -Evidence @($admins | Select-Object -First $EvidenceRowLimit) `
             -Detail ('The Power Platform admin center administrator privileges recommendation (managed environments, preview) currently lists environments with more than 20 System Administrators. The thresholds here are stricter and are this script''s own. ' +
                 'Each person is counted once: direct role assignments plus the members of teams that hold the role. Members of a Microsoft Entra group team are the people recorded in Dataverse, which are those who have signed in to the environment, so the real group can be larger and a person removed from the group can stay listed until their next sign-in.') `
-            -Recommendation $(if ($st -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in each environment, then run the review again.' } elseif ($st -ne 'Pass') { 'Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.' } else { '' })
+            -Recommendation $(if ($st -eq 'Unavailable') { "Make sure $(Get-DataverseReader) can read teams and team members in each environment, then run the review again." } elseif ($st -ne 'Pass') { 'Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.' } else { '' })
     }
     else { Add-Finding -Id '6.1' -Title 'Interactive System Administrators per environment' -Status Unavailable -Severity 'Critical' -Source $src -Detail "The System Administrator role members could not be read in any of the $($audit.Count) accessible environment(s). Needs a Dataverse role that can read security roles and users." }
     if ($tx.Count -gt 0) {
@@ -4013,7 +4336,7 @@ function Test-DataverseEnvironmentSecurity {
             })
     }
     if ($rows.Count -eq 0) {
-        $why = "No targeted environment could be read ($skipped not accessible). Sign in with a user that has a role in the target environments."
+        $why = "No targeted environment could be read ($skipped not accessible). $(if ($script:Auth.AppOnly) { 'Create an application user for the application in the target environments, with a security role that can read them (docs\service-principal.md).' } else { 'Sign in with a user that has a role in the target environments.' })"
         Add-Finding -Id '6.6' -Title 'IP firewall, cookie binding, content security policy and session settings' -Status Unavailable -Severity 'Medium' -Source $src -Detail $why
         Add-Finding -Id '5.7' -Title 'Guest access to Dataverse restricted per environment' -Status Unavailable -Severity 'Medium' -Source $src -Detail $why
         return
@@ -4312,6 +4635,12 @@ function Wait-CreditReport {
     }
 }
 
+# The Copilot Credit usage report is requested unless -SkipCreditReport says not to, and never for an application sign-in: its API supports a signed-in user only (Microsoft Learn:
+# application-only tokens are not supported). Read where the report would be requested, because the sign-in that tells an application from a person comes after the parameters.
+function Test-CreditReportAllowed {
+    return ([bool]$script:RunCreditReport -and -not [bool]$script:Auth.AppOnly)
+}
+
 # Returns Ok with Items shaped like the rows of the older call (resourceId, environmentId, unit, consumed, metadata.Feature and metadata.ProductName), highest first,
 # or the stage that failed with the service's own status and message. Credits are the billed plus the non-billed credits of each row.
 function Get-CopilotCreditReport {
@@ -4384,7 +4713,7 @@ function Add-CreditConsumptionUnavailable {
         if ($reportText -notmatch '[.!?]$') { $reportText += '.' }
         $detail += " Copilot Credit usage report ($($stageText[$Report.Stage]), POST copilotstudio/licensing/reports/FeatureDetailsPerResource): $reportText"
     }
-    elseif ($ReportSkipped) { $detail += ' The Copilot Credit usage report was not requested (-SkipCreditReport).' }
+    elseif ($ReportSkipped) { $detail += $(if ($script:Auth.AppOnly) { ' The Copilot Credit usage report was not requested: its API accepts a signed-in user only, not an application.' } else { ' The Copilot Credit usage report was not requested (-SkipCreditReport).' }) }
     $role = 'The usage report API is the route Microsoft Learn documents for Copilot credit consumption by agent. It is in public preview, needs a signed-in user (not a service principal) with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role, and is not available in sovereign clouds.'
     $old = 'The older entitlement insight call is marked deprecated in the Power Platform API reference and Microsoft Learn lists no delegated permission for it, so adding permissions to an app registration is not documented to change its result.'
     $admin = 'Meanwhile, the same data is in the Power Platform admin center under Licensing > Copilot Studio.'
@@ -4393,7 +4722,7 @@ function Add-CreditConsumptionUnavailable {
     elseif ($Report -and $rs -eq 429) { $rec = "The service limits how often reports can be requested. Run the script again later, after the interval the service asked for. $admin" }
     elseif ($Report -and ($rs -eq 401 -or $rs -eq 403)) { $rec = "$role Sign in as such a user and run the script again; if you already are one, see `"My app registration still gets 403`" in the README. $old $admin" }
     elseif ($Report) { $rec = "The report did not finish ($($stageText[$Report.Stage])). Run the script again later and check api-log.csv for the details. $old $admin" }
-    elseif ($ReportSkipped) { $rec = "Run without -SkipCreditReport so the script can request the Copilot Credit usage report. $role $old $admin" }
+    elseif ($ReportSkipped) { $rec = $(if ($script:Auth.AppOnly) { "Run the review with a user sign-in (-AuthMethod DeviceCode or Az) so the script can request the Copilot Credit usage report: its API accepts a signed-in user only, not an application. $role $old $admin" } else { "Run without -SkipCreditReport so the script can request the Copilot Credit usage report. $role $old $admin" }) }
     else { $rec = "$(Get-ApiFailureAdvice $Insight $Source) $admin" }
     Add-Finding -Id '18.6' -Title 'Copilot credit consumption by agent' -Status Unavailable -Detail $detail -Source $Source -Recommendation $rec
 }
@@ -4489,7 +4818,7 @@ function Test-Usage {
     $rep = $null
     $insight = $c
     # A refused or missing entitlement insight call falls back to the documented Copilot Credit usage report; any other failure (throttling, a server error) does not.
-    if (-not $c.Ok -and $script:RunCreditReport -and ($c.Status -eq 401 -or $c.Status -eq 403 -or $c.Status -eq 404)) {
+    if (-not $c.Ok -and (Test-CreditReportAllowed) -and ($c.Status -eq 401 -or $c.Status -eq 403 -or $c.Status -eq 404)) {
         Write-StepNote "Copilot credits: the entitlement insight call was refused ($(Format-ApiStatus $c)); requesting the Copilot Credit usage report instead. The service builds it in the background, so this can take several minutes."
         $rep = Get-CopilotCreditReport -Days $UsageLookbackDays
         if ($rep.Ok) {
@@ -4538,7 +4867,7 @@ function Test-Usage {
         [void]$sourceNotes.Add("Credit consumption rows: $($items.Count)")
     }
     else {
-        Add-CreditConsumptionUnavailable -Insight $insight -Report $rep -ReportSkipped ((-not $script:RunCreditReport) -and ($insight.Status -eq 401 -or $insight.Status -eq 403 -or $insight.Status -eq 404)) -Source $srcC
+        Add-CreditConsumptionUnavailable -Insight $insight -Report $rep -ReportSkipped ((-not (Test-CreditReportAllowed)) -and ($insight.Status -eq 401 -or $insight.Status -eq 403 -or $insight.Status -eq 404)) -Source $srcC
         Add-Finding -Id '18.7' -Title 'Published agents with no consumption' -Status Unavailable -Source $srcC -Detail 'Consumption data was not available, so idle agents could not be determined. Fall back to Copilot Studio analytics or the PPAC Copilot Studio consumption report.'
     }
     Save-CreditSource -Insight $insight -Report $rep -Item $items -From $from -To $to
@@ -4628,7 +4957,7 @@ function Get-DataverseTargets {
     $all = @($EnvMap.Values | Where-Object { $_.Url })
     if ($all.Count -eq 0 -and $EnvMap.Count -gt 0 -and -not $script:DvNoUrlNoted) {
         $script:DvNoUrlNoted = $true
-        Add-Limitation 'Dataverse' 'No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise the signed-in user may lack access to those APIs.'
+        Add-Limitation 'Dataverse' "No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise $(if ($script:Auth.AppOnly) { 'the application may lack the Power Platform reader role that the environment management API needs (the BAP environment list is not available to an application that is not registered for it, see docs\service-principal.md)' } else { 'the signed-in user may lack access to those APIs' })."
     }
     $targets = @(Get-EnvironmentScanOrder $all)
     $targets = @($targets | Select-Object -First (Get-CapCount $MaxDataverseEnvironments $targets.Count))
@@ -5457,7 +5786,7 @@ function Test-DataverseAccess {
     Add-Finding -Id '3.3' -Title 'Makers and customizers holding build roles in production' -Status $makerStatus -Severity 'High' -Source $src `
         -Value "$($prodMakers.Count) user/role assignment(s) of Environment Maker or System Customizer in production environments$makerNote (all targeted environments, direct assignments only: $(@($makers | Where-Object Via -eq 'Direct').Count))" -Evidence @($prodMakers | Select-Object -First $EvidenceRowLimit) `
         -Detail 'In production environments the list also includes the members of teams that hold these roles. A Microsoft Entra group team lists only the people recorded in Dataverse, which are those who have signed in to the environment.' `
-        -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in production environments, then run the review again.' } else { '' })
+        -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { "Make sure $(Get-DataverseReader) can read teams and team members in production environments, then run the review again." } else { '' })
     $prodGuests = @($guests | Where-Object { $_.Type -in @('Production', 'Default', 'Sandbox') })
     if ($guestCut -gt 0) { Add-Limitation 'Dataverse guest users' "The guest user list was cut at 200 users in $guestCut environment(s), so the guest count there is a lower bound." }
     Add-Finding -Id '5.7' -Title 'Guest users present in Dataverse environments' -Status $(if ($prodGuests.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src `
@@ -5672,7 +6001,7 @@ function Test-DataverseTeam {
     Add-Finding -Id '6.2' -AlsoCovers @('6.1') -Title 'Teams that hold administrator or build roles' -Status $privSt -Severity 'High' -Source $src `
         -Value "$($privRows.Count) team(s) hold an administrator or build role: $nFail rated Fail, $nWarn rated Warning$privNote" -Evidence @($privSorted | Select-Object -First $EvidenceRowLimit) `
         -Detail ('Administrator roles are System Administrator and System Customizer; build roles are Environment Maker, Bot Contributor and Bot Author. A role held by a team reaches every member of the team. The default team of a business unit has every user in that unit as a member, so a role on it reaches all of them: it is rated Fail when it holds System Administrator in a production or default environment. A team counts as having guests only when an enabled guest user was found among its members (the first 200 guests of each environment are read). Teams with neither concern are listed as Info for review. Members counts people recorded in Dataverse; a Microsoft Entra group team lists only people who have signed in.') `
-        -Recommendation $(if ($privSt -eq 'Fail' -or $privSt -eq 'Warning') { 'Remove the administrator or build role from the default team and from teams that include guests. Give these roles to named teams with a small, reviewed membership and keep guest accounts out of them.' } elseif ($privSt -eq 'Unavailable') { 'Make sure the signed-in user can read teams and their roles in each environment, then run the review again.' } else { '' })
+        -Recommendation $(if ($privSt -eq 'Fail' -or $privSt -eq 'Warning') { 'Remove the administrator or build role from the default team and from teams that include guests. Give these roles to named teams with a small, reviewed membership and keep guest accounts out of them.' } elseif ($privSt -eq 'Unavailable') { "Make sure $(Get-DataverseReader) can read teams and their roles in each environment, then run the review again." } else { '' })
 }
 
 # ---- Dataverse structure: business units (6.2) and column security (6.3)
@@ -6113,7 +6442,7 @@ function Get-ShapeFailure {
 
 # Why a Microsoft 365 Copilot read failed and what to do about it. Permission names are the delegated Microsoft Graph permissions Microsoft Learn lists.
 function Get-CopilotReadAdvice {
-    param($Result, [string]$Permission, [string]$NotFound = 'This feature may not be available in this tenant or region yet.')
+    param($Result, [string]$Permission, [string]$NotFound = 'This feature may not be available in this tenant or region yet.', [switch]$DelegatedOnly)
     $s = [int]$Result.Status
     $err = [string]$Result.Error
     if ($s -eq 200) {
@@ -6121,6 +6450,11 @@ function Get-CopilotReadAdvice {
     }
     $rec = 'Check permissions or endpoint availability, then verify this setting in the Microsoft 365 admin center.'
     if ($s -eq 0) { $rec = 'No Microsoft Graph token or no response. Sign in with a method that can reach Microsoft Graph (not -AuthMethod Token), or skip these checks with -SkipM365Copilot.' }
+    elseif (($s -eq 401 -or $s -eq 403) -and $script:Auth.AppOnly) {
+        # Microsoft Learn lists no application permission for the Cloud Policy settings and limited mode (Application: Not supported), so no setup makes them readable app-only.
+        if ($DelegatedOnly) { $rec = 'Microsoft Learn lists no application permission for this call, so an app-only run cannot read it. Read it with a user sign-in (-AuthMethod DeviceCode or Az), check the setting in the Microsoft 365 admin center, or skip these checks with -SkipM365Copilot.' }
+        else { $rec = "The application needs the Microsoft Graph application permission $Permission with admin consent (Microsoft Entra admin center > App registrations > your app > API permissions > Add a permission > Microsoft Graph > Application permissions; some Copilot permissions may not appear in that list yet, see docs\service-principal.md), or skip these checks with -SkipM365Copilot." }
+    }
     elseif ($s -eq 401 -or $s -eq 403) { $rec = "The sign-in needs the delegated Microsoft Graph permission $Permission with admin consent, and a role such as AI Administrator or Global Reader. The default sign-in client may not carry it, so supply your own public-client app registration with -ClientId, or skip these checks with -SkipM365Copilot." }
     elseif ($s -eq 404) { $rec = "The endpoint was not found. $NotFound Verify the setting in the Microsoft 365 admin center." }
     elseif ($s -eq 429 -or $s -ge 500) { $rec = 'The service was throttled or unavailable. Re-run later, or verify the setting in the Microsoft 365 admin center.' }
@@ -6136,7 +6470,7 @@ function Get-CopilotPolicyReadAdvice {
     if ([string]$Result.Error -match 'tooManyGroupPolicies') {
         return [pscustomobject]@{ Detail = 'The tenant has more group-level Cloud Policies than this preview endpoint supports.'; Recommendation = 'Check the setting in the Microsoft 365 Apps admin center (Cloud Policy).' }
     }
-    return (Get-CopilotReadAdvice $Result 'CopilotPolicySettings.Read')
+    return (Get-CopilotReadAdvice $Result 'CopilotPolicySettings.Read' -DelegatedOnly)
 }
 
 # A spending policy quantity is either limited (with a value) or unlimited; the type name decides, and "unlimited" contains "limited", so test it first.
@@ -6181,7 +6515,7 @@ function Test-M365CopilotSetting {
     # Optional settings can never be a gap, so an unreadable one is Medium and stays out of Fix these first; the Detail names the permission that is missing.
     if ($failed.Count -eq $items.Count) {
         $codes = (@($failed | Group-Object { [int]$_.Result.Status } | Sort-Object Count -Descending | ForEach-Object { "HTTP $($_.Name) in $($_.Count)" }) -join '; ')
-        $adv = Get-CopilotReadAdvice $failed[0].Result 'CopilotPolicySettings.Read, CopilotSettings-LimitedMode.Read and PeopleSettings.Read.All'
+        $adv = Get-CopilotReadAdvice $failed[0].Result $(if ($script:Auth.AppOnly) { 'PeopleSettings.Read.All (the Cloud Policy settings and limited mode in Teams meetings accept a signed-in user only: Microsoft Learn lists no application permission for them)' } else { 'CopilotPolicySettings.Read, CopilotSettings-LimitedMode.Read and PeopleSettings.Read.All' })
         Add-Finding -Id '2.3' -Title 'Microsoft 365 Copilot admin settings' -Status Unavailable -Severity 'Medium' -Source $src `
             -Detail "None of the $($items.Count) Microsoft 365 Copilot admin setting reads succeeded ($codes). $($adv.Detail)" -Recommendation $adv.Recommendation
         return
@@ -6200,7 +6534,7 @@ function Test-M365CopilotSetting {
         # When every Cloud Policy read fails the same way, the one finding above stands for all of them, so the five settings do not each repeat it.
         if ($collapsePolicy -and $it.Kind -eq 'Policy') { continue }
         if (-not $r.Ok) {
-            $adv = if ($it.Kind -eq 'Policy') { Get-CopilotPolicyReadAdvice $r } else { Get-CopilotReadAdvice $r $it.Permission }
+            $adv = if ($it.Kind -eq 'Policy') { Get-CopilotPolicyReadAdvice $r } else { Get-CopilotReadAdvice $r $it.Permission -DelegatedOnly:($it.Kind -eq 'Limited') }
             Add-Finding -Id $it.Id -Title $it.Title -Status Unavailable -Severity 'Medium' -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
             continue
         }
@@ -8898,11 +9232,31 @@ function Get-ApiHostClass {
     return 'local'
 }
 
+# What to do about a refused or missing answer when the run signed in as an application: the setup that gives an application access to each service (docs\service-principal.md).
+# An empty text leaves the answer to the general hints.
+function Get-AppOnlyFailureHint {
+    param([string]$HostName, [int]$Status)
+    if ($Status -eq 0) { return 'No token for this resource (the token request failed, see the Could not get a token line in the console) or no response.' }
+    if ($Status -ne 401 -and $Status -ne 403) { return '' }
+    if ($HostName -like 'Dataverse*') { return 'Create an application user for this application in the environment and give it a security role that can read what the Dataverse checks read (docs\service-principal.md), or lower -MaxDataverseEnvironments.' }
+    if ($HostName -like 'graph*') { return 'Grant the application the Microsoft Graph application permissions for these checks, with admin consent (docs\service-principal.md lists them by check). The Copilot Cloud Policy settings and limited mode accept a signed-in user only, so read them with a user sign-in. Use -SkipM365Copilot to skip only the Copilot checks, or -SkipEntra to skip all Graph checks.' }
+    if ($HostName -like '*bap*') { return 'The BAP API accepts an application only when it is registered as a Power Platform admin management application, which gives it the permissions of a Power Platform Administrator (not read-only), so this review does not ask for it. These checks stay Not verified: read them with a user sign-in, or use -SkipLegacyApis to leave them out.' }
+    if ($HostName -like '*powerplatform*') {
+        if ($Status -eq 401) { return 'The Power Platform API rejected the application token. Check -TenantId and -ClientId, and that the secret or certificate is still valid, then run the script again.' }
+        return 'Assign the Power Platform reader role to the application''s service principal at the tenant scope (preview, docs\service-principal.md). The Power Platform API gives an application access through that role, not through API permissions, and an endpoint that does not support role-based access for applications refuses it whatever the role.'
+    }
+    return ''
+}
+
 function Get-FailureHint {
     param([string]$HostName, $Status, [string]$ErrorText = '')
     $s = [int]$Status
     if ($s -ge 200 -and $s -lt 300) { return 'The service answered, but the response did not have the settings this check reads, so nothing could be verified. Check api-log.csv, then verify these settings in the admin center. A preview contract can change.' }
     if ($s -eq 429) { return 'Throttled. Re-run later or lower the scan caps.' }
+    if ($script:Auth.AppOnly) {
+        $appHint = Get-AppOnlyFailureHint $HostName $s
+        if ($appHint) { return $appHint }
+    }
     # A rejected token (401) is fixed by signing in again with an account of the tenant, a refusal (403) by a role or a permission: different advice.
     if ($s -eq 401 -and ($HostName -like 'Dataverse*' -or $HostName -like 'graph*' -or $HostName -like '*powerplatform*')) { return 'The service rejected the token. Run the script again and sign in with an account of the tenant under review (-TenantId); a token that expired or belongs to another tenant is rejected.' }
     if ($HostName -like 'Dataverse*') { if ($s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
@@ -8974,6 +9328,13 @@ function Get-GapCall {
     return $same
 }
 
+# The Microsoft 365 Copilot reads that accept a signed-in user only (Microsoft Learn lists no application permission for them): the Cloud Policy settings and limited mode in Teams meetings.
+function Test-DelegatedOnlyCopilotFinding {
+    param($Finding)
+    $titles = @($CopilotPolicySettings | ForEach-Object { [string]$_.Title }) + @('Microsoft 365 Copilot Cloud Policy settings', 'Microsoft 365 Copilot limited mode in Teams meetings')
+    return ($titles -contains [string]$Finding.Title)
+}
+
 function Get-CoverageGap {
     $open = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' })
     $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
@@ -8999,7 +9360,9 @@ function Get-CoverageGap {
             }
         }
         $perm = if ($status -eq 403 -or $status -eq 401) { (@(Get-MissingPermission $errText) -join ', ') } else { '' }
-        $key = if ($switchName) { "switch|$switchName" } elseif ($svc.Label -eq 'The script') { 'script' } else { "$($svc.Label)|$status|$perm" }
+        # In an app-only run the Microsoft 365 Copilot reads that accept a signed-in user only are a group of their own: no permission, role or setup makes them readable.
+        $delegatedOnly = [bool]($script:Auth.AppOnly -and ($status -eq 401 -or $status -eq 403) -and $svc.Label -eq 'Microsoft Graph' -and (Test-DelegatedOnlyCopilotFinding $f))
+        $key = if ($switchName) { "switch|$switchName" } elseif ($svc.Label -eq 'The script') { 'script' } elseif ($delegatedOnly) { "delegated|$status" } else { "$($svc.Label)|$status|$perm" }
         if (-not $groups.Contains($key)) {
             $cause = if ($switchName) { "Skipped with $switchName" }
             elseif ($svc.Label -eq 'The script') { 'A check stopped with an error' }
@@ -9010,9 +9373,10 @@ function Get-CoverageGap {
             $todo = ''
             if ($switchName) { $todo = "Run again without $switchName to verify these findings, or leave it out on purpose and treat them as unknown." }
             elseif ($svc.Label -eq 'The script') { $todo = 'Read the Detail of each finding. If it repeats, report it with api-log.csv (run with -Redact first).' }
+            elseif ($delegatedOnly) { $todo = 'These Microsoft 365 Copilot reads accept a signed-in user only: Microsoft Learn lists no application permission for them, so no setup makes them readable in an app-only run. Read them with a user sign-in (-AuthMethod DeviceCode or Az) or check the settings in the Microsoft 365 admin center.' }
             elseif ($status -gt 0 -or $detail -match '^No access token') { $todo = Get-FailureHint $svc.Host $status $errText }
             if (-not $todo) { $todo = 'Read the Detail of each finding: it says what could not be read and what to check.' }
-            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo; Kind = 'Not verified' }
+            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } elseif ($delegatedOnly) { 'Microsoft Graph, signed-in user only' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo; Kind = 'Not verified' }
         }
         $g = $groups[$key]
         $g.Findings++
@@ -10161,7 +10525,7 @@ function Save-CreditReport {
 function Save-CreditSource {
     param($Insight, $Report, $Item, [string]$From, [string]$To)
     $fail = { param($x) if ($null -eq $x) { return $null } [pscustomobject]@{ Ok = [bool]$x.Ok; Status = [int]$x.Status; Error = [string]$x.Error; Stage = [string]$x.Stage } }
-    $script:Spend.CreditRoute = [pscustomobject]@{ Insight = (& $fail $Insight); Report = (& $fail $Report); ReportAllowed = [bool]$script:RunCreditReport }
+    $script:Spend.CreditRoute = [pscustomobject]@{ Insight = (& $fail $Insight); Report = (& $fail $Report); ReportAllowed = [bool](Test-CreditReportAllowed) }
     if ($Report -and $Report.Ok) { return }
     if ($Insight -and $Insight.Ok) {
         $agg = Initialize-CreditAggregate
@@ -10617,7 +10981,7 @@ function Get-SpendCreditModel {
         $parts = New-Object System.Collections.ArrayList
         [void]$parts.Add("Entitlement insight: $(Format-ApiFailure $route.Insight).")
         if ($route.Report) { [void]$parts.Add("Copilot Credit usage report ($(@{ submit = 'request'; poll = 'status check'; download = 'download' }[[string]$route.Report.Stage])): $(Format-ApiFailure $route.Report).") }
-        elseif (-not $route.ReportAllowed) { [void]$parts.Add('The Copilot Credit usage report was not requested (-SkipCreditReport).') }
+        elseif (-not $route.ReportAllowed) { [void]$parts.Add($(if ($script:Auth.AppOnly) { 'The Copilot Credit usage report was not requested: its API accepts a signed-in user only, not an application.' } else { 'The Copilot Credit usage report was not requested (-SkipCreditReport).' })) }
         $res.Reason = ($parts -join ' ')
         $res.Next = 'The same data is in the Power Platform admin center under Licensing > Copilot Studio. Finding 18.6 explains what to change so the script can read it.'
         if ($route.Report -and [int]$route.Report.Status -eq 429) { $res.Next = 'The service was busy: it limits how often the usage report can be requested. Run the script again later, after the interval it asked for. The same data is in the Power Platform admin center under Licensing > Copilot Studio.' }
@@ -10915,7 +11279,8 @@ function Get-SpendReadRow {
     param($Cap, $Ent, $Use, $Lic, $Bill, $Bal, $Pol)
     $pp = [string]$PowerPlatformApiHost
     $gh = [string]$GraphHost
-    $adminAccess = 'Power Platform Administrator or Global Administrator (the same sign-in as the rest of the review).'
+    $app = [bool]$script:Auth.AppOnly
+    $adminAccess = if ($app) { 'The Power Platform reader role, assigned to the application (docs\service-principal.md).' } else { 'Power Platform Administrator or Global Administrator (the same sign-in as the rest of the review).' }
     $rows = New-Object System.Collections.ArrayList
     $add = { param($source, $where, $needs, $st, $detail) [void]$rows.Add([pscustomobject]@{ Source = $source; Where = $where; Needs = $needs; State = $st; Detail = $detail }) }
     & $add 'Tenant capacity' "$pp licensing/tenantCapacity" $adminAccess $Cap.State $(if ($Cap.State -eq 'Read') { "$(@($Cap.Row).Count) capacity $(Get-PluralText @($Cap.Row).Count 'type' -NoCount) returned." } else { $Cap.Reason })
@@ -10927,11 +11292,11 @@ function Get-SpendReadRow {
     $credWhere = if ($Use.Source -eq 'insight') { "$pp licensing/entitlements/MCSMessages/resources (older call)" } else { "$pp copilotstudio/licensing/reports/FeatureDetailsPerResource (preview)" }
     $credDetail = if ($Use.State -eq 'Read') { "$(Format-SpendNumber $Use.Rows 0) $(Get-PluralText $Use.Rows 'row' -NoCount) from $($Use.From) to $($Use.To). $($Use.Route)" + $(if ($Use.Unread -gt 0) { " $($Use.Unread) $(if ($Use.Unread -eq 1) { 'row had no number and was' } else { 'rows had no number and were' }) not added." } else { '' }) } else { $Use.Reason + $(if ($Use.Next) { " $($Use.Next)" } else { '' }) }
     & $add 'Copilot credit consumption' $credWhere 'Global, Power Platform or Dynamics 365 Administrator, signed in as a user (the usage report does not accept a service principal).' $Use.State $credDetail
-    & $add 'License SKUs' "$gh v1.0/subscribedSkus" 'Delegated LicenseAssignment.Read.All or Directory.Read.All, with a role that can read licenses.' $Lic.State $(if ($Lic.State -eq 'Read') { "$(@($Lic.Row).Count) $(Get-PluralText @($Lic.Row).Count 'SKU' -NoCount) returned." } else { $Lic.Reason })
+    & $add 'License SKUs' "$gh v1.0/subscribedSkus" $(if ($app) { 'Application LicenseAssignment.Read.All or Directory.Read.All, with admin consent.' } else { 'Delegated LicenseAssignment.Read.All or Directory.Read.All, with a role that can read licenses.' }) $Lic.State $(if ($Lic.State -eq 'Read') { "$(@($Lic.Row).Count) $(Get-PluralText @($Lic.Row).Count 'SKU' -NoCount) returned." } else { $Lic.Reason })
     $subState = if ($Lic.State -ne 'Read' -and $Lic.SubscriptionState -ne 'Read') { 'Not read' } else { $Lic.SubscriptionState }
-    & $add 'Subscriptions behind the SKUs (optional)' "$gh v1.0/directory/subscriptions" 'Delegated Organization.Read.All or Directory.Read.All, with Global Reader or Directory Readers.' $subState $(if ($subState -eq 'Read') { 'Status, trial flag, next lifecycle date and license count joined to the SKUs.' } else { $Lic.SubscriptionReason })
-    & $add 'Spending policies' "$gh beta/copilot/costManagement/spendingPolicies" 'Delegated CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All, with a role such as AI Administrator or Global Reader.' $Pol.State $(if ($Pol.State -eq 'Read') { "$(@($Pol.Row).Count) $(Get-PluralText @($Pol.Row).Count 'policy' 'policies' -NoCount) returned. $($Pol.Note)".Trim() } else { $Pol.Reason })
-    & $add 'Credit balance' "$gh beta/copilot/costManagement/getTenantCreditBalance" 'Delegated CopilotCostManagement.Read.All, with a role such as AI Administrator or Global Reader.' $Bal.State $(if ($Bal.State -eq 'Read') { "$(@($Bal.Row).Count) billing $(Get-PluralText @($Bal.Row).Count 'method' -NoCount) returned." } else { $Bal.Reason })
+    & $add 'Subscriptions behind the SKUs (optional)' "$gh v1.0/directory/subscriptions" $(if ($app) { 'Application Organization.Read.All or Directory.Read.All, with admin consent.' } else { 'Delegated Organization.Read.All or Directory.Read.All, with Global Reader or Directory Readers.' }) $subState $(if ($subState -eq 'Read') { 'Status, trial flag, next lifecycle date and license count joined to the SKUs.' } else { $Lic.SubscriptionReason })
+    & $add 'Spending policies' "$gh beta/copilot/costManagement/spendingPolicies" $(if ($app) { 'Application CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All, with admin consent.' } else { 'Delegated CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All, with a role such as AI Administrator or Global Reader.' }) $Pol.State $(if ($Pol.State -eq 'Read') { "$(@($Pol.Row).Count) $(Get-PluralText @($Pol.Row).Count 'policy' 'policies' -NoCount) returned. $($Pol.Note)".Trim() } else { $Pol.Reason })
+    & $add 'Credit balance' "$gh beta/copilot/costManagement/getTenantCreditBalance" $(if ($app) { 'Application CopilotCostManagement.Read.All, with admin consent.' } else { 'Delegated CopilotCostManagement.Read.All, with a role such as AI Administrator or Global Reader.' }) $Bal.State $(if ($Bal.State -eq 'Read') { "$(@($Bal.Row).Count) billing $(Get-PluralText @($Bal.Row).Count 'method' -NoCount) returned." } else { $Bal.Reason })
     return $rows.ToArray()
 }
 
@@ -11293,9 +11658,11 @@ function Get-RunTableSet {
 
 # What a run covered, so a change that comes from a different scope is not mistaken for drift.
 function Get-ScopeText {
-    param($Flags, [string]$Method)
+    param($Flags, [string]$Method, [bool]$AppOnly = $false)
     $parts = New-Object System.Collections.ArrayList
     if ($Method -eq 'Token') { [void]$parts.Add('AuthMethod Token') }
+    # An application reads less than an administrator unless it is set up for every source, so moving between the two is a change of scope and not drift.
+    if ($AppOnly -or $Method -eq 'ClientSecret' -or $Method -eq 'Certificate') { [void]$parts.Add('App-only sign-in') }
     foreach ($n in @('SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'SkipDataverse', 'SkipDeepScan', 'SkipUsage')) { if ($Flags[$n]) { [void]$parts.Add($n) } }
     if ($parts.Count -eq 0) { return 'Full' }
     return ($parts -join ', ')
@@ -11444,7 +11811,7 @@ function Read-RunSnapshot {
     $covBlock = Get-Prop $s 'Coverage' $null
     $covSet = if ($null -ne $covBlock) { ConvertTo-CoverageSet $covBlock } else { Get-LegacyCoverageSet $par }
     $snap = ConvertTo-RunSnapshot -Name $Candidate.Name -When $Candidate.When -Version ([string](Get-Prop $s 'ScriptVersion' '')) -Tenant $Candidate.Tenant -Customer ([string](Get-Prop $s 'Customer' '')) -Redacted $false `
-        -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' ''))) `
+        -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' '')) ([bool](Get-Prop $par 'AppOnly' $false))) `
         -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false -Coverage $covSet
     return [pscustomobject]@{ Snapshot = $snap; Problem = '' }
 }
@@ -13899,7 +14266,7 @@ function Write-Report {
         try {
             $skipFlags = @{ SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra; SkipM365Copilot = [bool]$SkipM365Copilot; SkipDataverse = [bool]$SkipDataverse; SkipDeepScan = [bool]$SkipDeepScan; SkipUsage = [bool]$SkipUsage }
             $curSnap = ConvertTo-RunSnapshot -Name ([System.IO.Path]::GetFileName(([string]$Dir).TrimEnd('\', '/'))) -When $Started.ToUniversalTime() -Version $ScriptVersion -Tenant ([string]$tenantLabel) -Customer ([string]$CustomerName) -Redacted ([bool]$script:Redaction.Active) `
-                -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod) `
+                -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod ([bool]$script:Auth.AppOnly)) `
                 -Envs $(if ($envProfile.Count -gt 0) { @(ConvertTo-CsvRowSet ($envProfile | Select-Object -Property $EnvProfileColumns)) } else { $null }) `
                 -Agents $(if ($agentRisk.Count -gt 0) { @(ConvertTo-CsvRowSet ($agentRisk | Select-Object -Property $AgentRiskColumns)) } else { $null }) `
                 -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true -Coverage (ConvertTo-CoverageSet @($script:CoverageRecords))
@@ -13972,7 +14339,7 @@ function Write-Report {
         }
     }
     $summary = [ordered]@{
-        SchemaVersion = 1; ScriptVersion = $ScriptVersion; GeneratedAt = ($Started.ToUniversalTime().ToString('s') + 'Z'); Customer = $CustomerName; Tenant = $tenantLabel; RunBy = $script:Auth.User
+        SchemaVersion = 1; ScriptVersion = $ScriptVersion; GeneratedAt = ($Started.ToUniversalTime().ToString('s') + 'Z'); Customer = $CustomerName; Tenant = $tenantLabel; RunBy = (Get-RunIdentity)
         Redacted = [bool]$script:Redaction.Active
         PowerShell = $PSVersionTable.PSVersion.ToString()
         Scores = [ordered]@{ Overall = $overall.Score; Band = $overall.Band.Name; Capped = $overall.Band.Capped; Provisional = $overall.Provisional; ScoredChecks = $overall.Scored; CriticalGaps = $overall.CriticalFail }
@@ -14002,6 +14369,7 @@ function Write-Report {
             SkipDataverse = [bool]$SkipDataverse; SkipUsage = [bool]$SkipUsage; SkipDeepScan = [bool]$SkipDeepScan; SkipHandoff = [bool]$SkipHandoff; ChecklistSource = $script:ChecklistSource
             PowerPlatformApiHost = $PowerPlatformApiHost; BapApiHost = $BapApiHost; GraphHost = $GraphHost; ExceptionsFile = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { '' })
             Profile = $Profile
+            ClientId = $ClientId; AppOnly = [bool]$script:Auth.AppOnly
         }
         Outcome = [ordered]@{ Class = $script:RunOutcome.Class; Reasons = @($script:RunOutcome.Reasons) }
     }
@@ -14131,7 +14499,7 @@ function Get-HtmlTenantId {
 # where the notice itself is read by a screen reader but not drawn). -Lead is extra markup a page adds after the tenant.
 function Get-HtmlHeroMeta {
     param($M, [string]$Lead = '')
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $by = if ($PreparedBy) { $PreparedBy } else { Get-RunIdentity }
     $badge = if ($script:Redaction.Active) { "<span class='pill red'>Redacted</span>" } else { "<span class='pill cf' aria-hidden='true'>Confidential</span>" }
     return "<div class='meta'><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Script</b>v$ScriptVersion</span><span><b>Tenant</b>$(Get-HtmlTenantId ([string]$M.TenantLabel))</span>$Lead$badge</div>"
 }
@@ -16062,7 +16430,7 @@ function Get-HtmlAppendix {
         $causeRows = @($h.Causes | Select-Object Host, Cause, Calls, @{ n = 'Example call'; e = { $_.Example } }, @{ n = 'Server message'; e = { Get-ShortText $_.Error 140 } }, @{ n = 'What to do'; e = { $_.WhatToDo } })
         [void]$sb.Append("<h3>Why some data is missing</h3>" + (Format-HtmlTable -Rows $causeRows -Columns @('Host', 'Cause', 'Calls', 'Example call', 'Server message', 'What to do') -Limit 15 -MoreLabel 'causes'))
     }
-    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = (Format-CapSetting $MaxDataverseEnvironments) }, @{ N = 'Environment settings calls (max)'; V = (Format-CapSetting $MaxEnvironmentSettingsCalls) }, @{ N = 'Credit entitlement environments (max)'; V = (Format-CapSetting $MaxEntitlementEnvironments) }, @{ N = 'App sharing environments (max)'; V = (Format-CapSetting $MaxAppSharingEnvironments) }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
+    $pr = @(@{ N = 'Authentication method'; V = (Get-AuthMethodText) }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = (Format-CapSetting $MaxDataverseEnvironments) }, @{ N = 'Environment settings calls (max)'; V = (Format-CapSetting $MaxEnvironmentSettingsCalls) }, @{ N = 'Credit entitlement environments (max)'; V = (Format-CapSetting $MaxEntitlementEnvironments) }, @{ N = 'App sharing environments (max)'; V = (Format-CapSetting $MaxAppSharingEnvironments) }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
     $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
@@ -16402,7 +16770,7 @@ function Get-HtmlDocHead {
     param($M, [string]$Title, [string]$Current)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $who = if ($CustomerName) { " for $(Format-Html $CustomerName)" } else { '' }
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $by = if ($PreparedBy) { $PreparedBy } else { Get-RunIdentity }
     $print = "<span class='pr-only'> &middot; Tenant $(Format-Html $M.TenantLabel) &middot; Prepared by $(Format-Html $by) &middot; GOVerview v$ScriptVersion &middot; An independent project, not an official Microsoft product</span>"
     return "<header class='dochead'><div class='dh-id'><p class='dh-title'>$(Format-Html $Title)$who</p><p class='dh-meta'>Run on $($M.Started.ToString('d MMMM yyyy', $inv)) at $($M.Started.ToString('HH:mm', $inv)) &middot; read-only snapshot$print</p></div>$(Get-HtmlDocMap $M $Current)</header>"
 }
@@ -16962,7 +17330,7 @@ function Get-OfficeAppXml {
 # The facts both documents show on the cover and in the properties.
 function Get-OfficeInfo {
     param($M)
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $by = if ($PreparedBy) { $PreparedBy } else { Get-RunIdentity }
     $customer = [string]$CustomerName
     $title = 'Power Platform and Copilot Studio review'
     $subject = if ($customer) { "Security, best-practice and risk review for $customer" } else { 'Security, best-practice and risk review' }
@@ -18662,7 +19030,7 @@ function Get-DocxAppendix {
     $fmt = Get-ReportFormat
     $formats = @(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { $fmt[$_[0]] } | ForEach-Object { $_[1] }) -join ', '
     $pr = @(
-        , @('Authentication method', $AuthMethod)
+        , @('Authentication method', (Get-AuthMethodText))
         , @('Report formats', $formats)
         , @('API request timeout (seconds)', "$script:ApiTimeoutSeconds")
         , @('Exit code gate (-FailOn)', $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }))
@@ -20049,8 +20417,8 @@ function Add-PptxAppendixSlide {
 function Add-PptxAboutSlide {
     $oc = $script:OfficeColor
     $body = Get-PptxText 'Method and scope' -Size 14 -Bold -Color $oc.Ink -After 4
-    $body += Get-PptxText 'One read-only run signed in as a person: it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse, and changes nothing.' -Size 12 -Color $oc.Ink -After 3 -Bullet
-    $body += Get-PptxText 'Anything the signed-in user could not read is reported as Not verified instead of being guessed.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $body += Get-PptxText $(if ($script:Auth.AppOnly) { 'One read-only run signed in as an application (app-only): it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse as far as that application was given access, and changes nothing.' } else { 'One read-only run signed in as a person: it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse, and changes nothing.' }) -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $body += Get-PptxText $(if ($script:Auth.AppOnly) { 'Anything the application could not read is reported as Not verified instead of being guessed.' } else { 'Anything the signed-in user could not read is reported as Not verified instead of being guessed.' }) -Size 12 -Color $oc.Ink -After 3 -Bullet
     $body += Get-PptxText 'Results are point-in-time. Findings are guidance: validate them against current Microsoft documentation before you act.' -Size 12 -Color $oc.Ink -After 8 -Bullet
     $body += Get-PptxText 'This is a personal project, not an official Microsoft product, provided as is without warranty. It is not supported or endorsed by Microsoft.' -Size 12 -Color $oc.Muted -After 8
     $lk = $LearnRoot + $Learn['AdminBP'][1]
@@ -20453,6 +20821,8 @@ function Register-RedactionSource {
         if ($label.Length -ge 4 -and -not $r.Vocabulary.Contains($label)) { [void]$tenantLabels.Add($label) }
     }
     foreach ($u in @($script:Auth.User, $PreparedBy)) { if ($u) { [void](Add-RedactionUser $u) } }
+    # The application of an app-only run is the identity on the cover pages and in run-summary.json, where a person's account would be.
+    if ($script:Auth.AppId) { [void](Add-RedactionValue ([string]$script:Auth.AppId) 'Guid') }
     # ---- owners found through Microsoft Graph
     $ownerKeys = @($script:OwnerNames.Keys | Sort-Object -Property @{ Expression = { [string]$script:OwnerNames[$_] } }, @{ Expression = { [string]$_ } })
     foreach ($k in $ownerKeys) {
@@ -21076,6 +21446,8 @@ function Get-BuiltInChecklist {
 # What can be checked before the run signs in, so a mistyped path costs seconds and not a whole run. The messages follow the one for -ExceptionsPath ("The exceptions
 # file was not found: <path>").
 function Test-ReviewSetting {
+    # The sign-in settings come first: an application sign-in with a mistake in it stops here, before a folder is made or a call is sent.
+    Test-AuthSetting
     if ($script:Bound -contains 'ChecklistPath' -and -not (Test-Path -LiteralPath $ChecklistPath -PathType Leaf)) { throw (ConvertTo-UserError "The checklist file was not found: $ChecklistPath" 'Check the path of -ChecklistPath, or leave it out to use the checklist built into the script.') }
     if ($BaselinePath -and -not (Test-Path -LiteralPath $BaselinePath)) { throw (ConvertTo-UserError "The baseline was not found: $BaselinePath" 'Give the folder of an earlier run (or its findings.json) as -BaselinePath, or leave it out.') }
     if ($HistoryPath -and -not (Test-Path -LiteralPath $HistoryPath -PathType Container)) { throw (ConvertTo-UserError "The history folder was not found: $HistoryPath" 'Give the folder that holds the earlier PPCS-Review-* folders as -HistoryPath, or leave it out.') }
@@ -21152,7 +21524,18 @@ function Test-InventoryAccess {
     if ($refused -gt 0) {
         $script:InventoryRefused = $refused
         Add-Limitation 'Inventory' "The Power Platform inventory was refused (HTTP $refused), so the checks that read environments, agents, apps and flows had little or nothing to look at. The result is not reliable."
-        if ($refused -eq 401) {
+        if ($script:Auth.AppOnly -and $refused -eq 401) {
+            Write-UiWarn 'The Power Platform API rejected the application token (HTTP 401), so the inventory could not be read.' -Detail @(
+                '1. Check that -TenantId is the tenant that owns the app registration and that -ClientId is its application (client) ID.',
+                "2. Check that this is the tenant you meant: $tenant.")
+        }
+        elseif ($script:Auth.AppOnly) {
+            Write-UiWarn 'Cannot read the Power Platform inventory (HTTP 403).' -Detail @(
+                '1. Assign the Power Platform reader role to the service principal of the application at the tenant scope (preview; docs\service-principal.md has the command). Use the object ID of the enterprise application, not the application ID.',
+                '2. Do not add application permissions for the Power Platform API: it gives an application access through that role.',
+                "3. Check that this is the tenant you meant: $tenant.")
+        }
+        elseif ($refused -eq 401) {
             Write-UiWarn 'The Power Platform API rejected the sign-in token (HTTP 401), so the inventory could not be read.' -Detail @(
                 '1. Run the script again and sign in with an account of the tenant you want to review (-TenantId).',
                 "2. Check that this is the tenant you meant: $tenant.")
@@ -21175,10 +21558,18 @@ function Test-InventoryAccess {
         }
         else {
             $why = if ($envs -and $envs.Ok) { 'is empty (0 environments)' } else { 'returned no environments' }
-            Add-Limitation 'Inventory' "The Power Platform inventory $why, so the checks that read environments, agents, apps and flows had nothing to look at. The result is not reliable: check the role of the signed-in account and the tenant (-TenantId)."
-            Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
-                '1. The account lacks the Power Platform Administrator role, or the role is eligible through PIM and not activated yet (activate it, then run again).',
-                "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+            $whoText = if ($script:Auth.AppOnly) { 'the Power Platform role of the application (the Power Platform reader role)' } else { 'the role of the signed-in account' }
+            Add-Limitation 'Inventory' "The Power Platform inventory $why, so the checks that read environments, agents, apps and flows had nothing to look at. The result is not reliable: check $whoText and the tenant (-TenantId)."
+            if ($script:Auth.AppOnly) {
+                Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
+                    '1. The application has no Power Platform role yet: assign the Power Platform reader role to its service principal at the tenant scope (docs\service-principal.md), then run again.',
+                    "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+            }
+            else {
+                Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
+                    '1. The account lacks the Power Platform Administrator role, or the role is eligible through PIM and not activated yet (activate it, then run again).',
+                    "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+            }
         }
     }
     else { return }
@@ -21232,7 +21623,7 @@ function Get-RunOutcome {
         $noAnswer = @($failed | Where-Object { [int]$_.Status -eq 0 }).Count
         $refused = @($failed | Where-Object { [int]$_.Status -eq 401 -or [int]$_.Status -eq 403 }).Count
         if (($noAnswer * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') got no answer: check your internet connection, proxy or VPN, then run again") }
-        elseif (($refused * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') were refused (HTTP 401 or 403): check the account, its role (Power Platform Administrator, activated if it is eligible through PIM) and the tenant") }
+        elseif (($refused * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') were refused (HTTP 401 or 403): $(if ($script:Auth.AppOnly) { 'check the application, its Power Platform role (the Power Platform reader role) and the tenant' } else { 'check the account, its role (Power Platform Administrator, activated if it is eligible through PIM) and the tenant' })") }
         else { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') failed") }
     }
     elseif ($script:EmptyInventory -or $script:InventoryRefused -gt 0) {
@@ -21364,14 +21755,22 @@ function Get-FriendlyError {
     if ($cm.Success) { $code = $cm.Groups[1].Value }
     $cause = ''
     $try = $action
+    $appOnly = [bool]$script:Auth.AppOnly
     switch ($code) {
-        '90002' { $cause = 'Microsoft sign-in could not find the tenant.'; $try = '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling, or leave -TenantId out to use your home tenant.' }
+        '90002' { $cause = 'Microsoft sign-in could not find the tenant.'; $try = $(if ($appOnly) { '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling: an application signs in to the tenant that owns its app registration.' } else { '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling, or leave -TenantId out to use your home tenant.' }) }
         '50020' { $cause = 'This account does not belong to the tenant you asked for.'; $try = 'Sign in with an account of that tenant (a guest account works only if it was invited), or check -TenantId.' }
         '53003' { $cause = 'A Conditional Access policy blocked the sign-in.'; $try = 'Ask your identity administrator, or run from a device and a location that the policy allows. -AuthMethod Az uses a different sign-in client.' }
         '65001' { $cause = 'The sign-in client has not been approved for this tenant.'; $try = 'Ask a Global Administrator to grant admin consent, or use your own app registration (-ClientId) that already has consent.' }
         '70000' { $cause = 'The sign-in was declined or not completed.'; $try = 'Run the script again and choose Continue when Microsoft asks you to approve the sign-in.' }
-        '700016' { $cause = 'The application (-ClientId) was not found in the tenant.'; $try = 'Check -ClientId, or leave it out to use the default sign-in client.' }
+        '700016' { $cause = 'The application (-ClientId) was not found in the tenant.'; $try = $(if ($appOnly) { 'Check -ClientId (the application (client) ID of the app registration) and -TenantId (the tenant that owns it).' } else { 'Check -ClientId, or leave it out to use the default sign-in client.' }) }
         '70008' { $cause = 'The sign-in code expired before the sign-in was finished.'; $try = 'Run the script again and finish the sign-in within the time it shows.' }
+        '7000215' { $cause = 'Microsoft Entra ID refused the client secret: it is not valid.'; $try = 'Put the secret value (shown only once, when the secret was created), not the secret ID, in PPCS_CLIENT_SECRET, or create a new secret in the app registration (Certificates & secrets).' }
+        '7000222' { $cause = 'The client secret has expired.'; $try = 'Create a new client secret in the app registration (Certificates & secrets), put it in PPCS_CLIENT_SECRET and run again. A certificate avoids this: see docs\service-principal.md.' }
+        '700027' { $cause = 'Microsoft Entra ID could not validate the signature of the certificate sign-in request.'; $try = 'Upload this certificate to the app registration (Certificates & secrets > Certificates), and check that -CertificateThumbprint or -CertificatePath and -ClientId belong together.' }
+        '50012' { $cause = 'Microsoft Entra ID could not authenticate the application with this certificate.'; $try = 'Upload this certificate to the app registration (Certificates & secrets > Certificates) and check that -CertificateThumbprint or -CertificatePath and -ClientId belong together.' }
+        '700025' { $cause = 'The app registration is a public client, so it cannot sign in with a secret or a certificate.'; $try = 'In the app registration, set Allow public client flows to No (Authentication > Advanced settings), or use an app registration that is a confidential client.' }
+        '7000112' { $cause = 'The application is disabled in the tenant.'; $try = 'Ask your identity administrator to enable the application (its enterprise application must be enabled for sign-in).' }
+        '500011' { $cause = 'The service the sign-in asked for has no service principal in this tenant.'; $try = 'If it is the Power Platform API, create its service principal once with az ad sp create --id 8578e004-a5c6-46e7-913e-12f58912df43 (docs\service-principal.md). Otherwise check -TenantId.' }
     }
     if (-not $cause) {
         if ($m -match 'authorization_declined|The user denied') { $cause = 'The sign-in was declined.'; $try = 'Run the script again and choose Continue when Microsoft asks you to approve the sign-in.' }
@@ -21470,6 +21869,7 @@ function Invoke-ReviewGuarded {
             }
         }
         Restore-UiStyle
+        Clear-AuthSecret
     }
     if ($failed) { exit 1 }
 }
@@ -21489,7 +21889,7 @@ $script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
 $script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel', 'EmptyInventory', 'InventoryRefused', 'InventoryFailed', 'AccessRows', 'AccessSource', 'AccessEnvRead', 'OwnerInfo', 'AppReach', 'Spend')
 # Results that start as nothing and become an object once a step has run (the data policy answer and the page built from it, and the app reach of the usage step).
 $script:CheckpointOptional = @('DataPolicyResult', 'PolicyModel', 'AppReach')
-$script:CheckpointParameters = @('AuthMethod', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
+$script:CheckpointParameters = @('AuthMethod', 'ClientId', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
 $script:CheckpointLimits = @{ Manifest = 1MB; Part = 256MB; Nodes = 30000000; Depth = 40; String = 16MB; Steps = 200 }
 $script:CheckpointEscape = [char[]](@(0..31) + @(34, 92))
 $script:CheckpointNameJson = New-Object 'System.Collections.Generic.Dictionary[string,string]'
@@ -21758,7 +22158,7 @@ function Initialize-CheckpointRun {
         $m = Read-CheckpointManifest $dir
         if ($m.ScriptVersion -cne $ScriptVersion) { throw "The checkpoint was made by script version $($m.ScriptVersion) and this is version $ScriptVersion. A checkpoint can only be resumed by the version that made it; start a new run." }
         if ($m.Redact -ne [bool]$script:Redaction.Active) { throw "The checkpoint was made $(if ($m.Redact) { 'with' } else { 'without' }) -Redact, and this run is $(if ($script:Redaction.Active) { 'with' } else { 'without' }) it. Resume it with the same setting (the checkpoint holds the real names either way)." }
-        if ($m.Fingerprint -cne $cp.Fingerprint) { throw 'The checkpoint was made with other scope or limit parameters (for example -SkipDataverse, -MaxDataverseEnvironments or -StaleDays) or another checklist. Resume it with the same ones, or start a new run.' }
+        if ($m.Fingerprint -cne $cp.Fingerprint) { throw 'The checkpoint was made with other scope or limit parameters (for example -AuthMethod, -ClientId, -SkipDataverse, -MaxDataverseEnvironments or -StaleDays) or another checklist. Resume it with the same ones, or start a new run.' }
         $cp.Manifest = $m
         foreach ($s in @($m.Steps)) { [void]$cp.Done.Add([string]$s.Label) }
     }
@@ -21979,6 +22379,7 @@ function Invoke-Review {
 
     if (-not $resumed) {
         if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph (including the Microsoft 365 Copilot checks), BAP and Dataverse checks could not run.' }
+        if ($script:Auth.AppOnly) { Add-Limitation 'Authentication' (Get-AppOnlyLimitation) }
         if ($SkipLegacyApis) { Add-Limitation 'Scope' 'Tenant settings, tenant isolation, data policies and Managed Environment settings were skipped (-SkipLegacyApis).' }
         if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access, owner lookups and the Microsoft 365 Copilot checks were skipped (-SkipEntra).' }
         elseif ($SkipM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot checks (Copilot admin settings, Copilot Credits spending policies and Cowork access, agent catalog and Copilot licenses) were skipped (-SkipM365Copilot).' }

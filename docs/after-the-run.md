@@ -57,7 +57,7 @@ See [Sharing a report safely](../README.md#sharing-a-report-safely).
 
 ## 7. Run it in a pipeline
 
-`-FailOn High` ends the run with exit code 2 when an open gap is High or Critical and 3 when the tenant could not be rated. Add `-Quiet` for a short log and `-Format Html` if you only need the page. The sign-in is a user's: use `-AuthMethod Az` with a session that is already signed in, or a token. See [Running in a pipeline](../README.md#running-in-a-pipeline).
+`-FailOn High` ends the run with exit code 2 when an open gap is High or Critical and 3 when the tenant could not be rated. Add `-Quiet` for a short log and `-Format Html` if you only need the page. Nobody can enter a device code in a pipeline, so sign in as an application (`-AuthMethod Certificate` or `ClientSecret`, with the secret in an environment variable; it reads only what the application was given, and the rest is Not verified), or use `-AuthMethod Az` with a session that is already signed in, or a token. See [Unattended sign-in as an application](service-principal.md) and [Running in a pipeline](../README.md#running-in-a-pipeline).
 
 To run the review every month or week and be told when something needs attention, use a scheduled task or pipeline with the alert companion: [Running the review on a schedule, and getting alerts](scheduling.md) has the templates, the exit codes and what to do with an alert.
 
