@@ -175,6 +175,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 38. The Pages walkthrough (docs\index.html) and the README links: no broken link or image, a strict Content-Security-Policy, nothing loaded from outside the site, picture sizes that match the files, and no sign-in address or code in the README (no tenant, no network)
 .\tools\Test-PagesSite.ps1
+
+# 39. The portfolio companion (companions\Invoke-PPCSPortfolio.ps1) ranks the newest review of many tenants from their run-summary.json files and runs the reviews of a tenant list: ordering, totals, the change since the previous run, stale, failed and unreadable runs, older and partial schemas, hostile names in the page and the CSV file, -Redact, the Content-Security-Policy and no inline script, links, 1, 10 and 500 tenants, and, against a stub review script, exit codes 0 to 3, timeouts, a tenant file with a secret, other mistakes in the tenant file, -WhatIf and -MaxParallel (PowerShell 7 only, no tenant, no network; about 5 minutes)
+.\tools\Test-Portfolio.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
