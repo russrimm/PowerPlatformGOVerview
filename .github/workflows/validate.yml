@@ -132,6 +132,11 @@ jobs:
         timeout-minutes: 15
         run: .\tools\Test-Checkpoint.ps1
 
+      - name: The application sign-in (client secret or certificate) requests and renews tokens, checks its input before any call, names the application and keeps the secret out of every file and line
+        shell: pwsh
+        timeout-minutes: 15
+        run: .\tools\Test-AppOnlyAuth.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely
         shell: pwsh
         run: .\tools\Test-Security.ps1
