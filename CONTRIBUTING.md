@@ -175,6 +175,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 38. The Pages walkthrough (docs\index.html) and the README links: no broken link or image, a strict Content-Security-Policy, nothing loaded from outside the site, picture sizes that match the files, and no sign-in address or code in the README (no tenant, no network)
 .\tools\Test-PagesSite.ps1
+
+# 39. Scheduling and alerting (companions\Send-PPCSAlert.ps1, companions\Register-PPCSSchedule.ps1 and companions\templates): the alert decision for each rule, alert.json and alert.md (no names, accounts or webhook address), webhook delivery against a loopback server (retries, Retry-After, redirects, https only, dry run), the Task Scheduler XML, the plan and -WhatIf, a real task in a scratch folder of Task Scheduler that is removed again (Windows; -SkipTaskScheduler leaves it out), and the structure of the two pipeline templates (no tenant, no internet; about 2 minutes)
+.\tools\Test-ScheduledRuns.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.

@@ -171,3 +171,8 @@ jobs:
       - name: The Scorecard is one ranked list, and the executive overview and the drift report are documents that print and reflow
         shell: pwsh
         run: .\tools\Test-InsightPages.ps1
+
+      - name: The alert decision, its files and the webhook delivery, the Task Scheduler registration and the pipeline templates behave as expected
+        shell: pwsh
+        timeout-minutes: 15
+        run: .\tools\Test-ScheduledRuns.ps1
