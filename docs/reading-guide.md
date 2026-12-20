@@ -17,6 +17,7 @@ Open first: `executive-overview.html` (a short document that prints on one or tw
 | Question | Where |
 |---|---|
 | How risky is our Power Platform and Copilot estate, and is it getting better? | The verdict and the maturity band with its change since the last run on the **Summary**; `executive-overview.html` (the verdict, urgent and high-risk fixes, who has to act, the first dates and open decisions, the trend); `drift-report.html` after the second run (it opens with a verdict on what changed) |
+| Across all our customers or business units, which tenants are worst, which got better or worse, and whose review is stale or failed? | `portfolio.html` from `companions\Invoke-PPCSPortfolio.ps1`: one row per tenant, worst first, with the score, the change since the previous run, the risk level, the age of the run and links to its reports ([Reviewing many tenants](../README.md#reviewing-many-tenants), [portfolio.md](portfolio.md)). It names customers: keep it where only the right people can open it ([publishing.md](publishing.md)) |
 | What do we have? | **Summary** (Key numbers: environments, agents, makers and more) and **Estate** (makers, apps, flows, agents, sites, connectors) |
 | Will we run out of capacity or credits, and are licenses used? | **Spend and capacity**; `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv`. Credits and capacity units only: no prices. Idle Copilot seats come from the usage report, and say Not read when it could not be read |
 | What decisions and deadlines are coming? | **Summary** (Decisions for you, Dates that matter); `decisions.csv`, `important-dates.csv` |
@@ -52,6 +53,7 @@ Open first: the **Summary** (What do I do), then **Roadmap**, **Estate** and **E
 | Question | Where |
 |---|---|
 | What do I fix first, and how big is each job? | **Summary** (What do I do, Who does it), **Start here**, **Roadmap**; every finding names a suggested owner role and an effort level |
+| Which of the tenants I look after need attention first, and did the reviews run? | `portfolio.html`, `portfolio.csv` and `portfolio.json` from `companions\Invoke-PPCSPortfolio.ps1`, ranked worst first (a failed, not rated or unreadable tenant is shown, never hidden); with `-ConfigPath` it also runs the reviews for a list of tenants, with a log and an exit code for each ([portfolio.md](portfolio.md#run-mode-reviewing-every-tenant-of-a-list)) |
 | Which environments exist: type, creator, managed, group, security group, state? | **Environments**; `environment-profile.csv` |
 | Who has System Administrator in each environment, and who else can build there? | **People and access** (Environments by System Administrators, Who holds what), **Environments**; `privileged-access.csv` |
 | Who are the makers, what do they own, which assets have no owner? | **Estate**; `makers.csv`, `asset-register.csv`; `owner-outreach.csv` |

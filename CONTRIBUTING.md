@@ -184,6 +184,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 41. The cost, seat and access reads: the seat activity (18.9, the Microsoft 365 Copilot usage report as CSV and JSON, the period, concealed names, idle seats as a lower bound), the credits by funding class (15.2) and the Power Platform role assignments (2.1, the tenant-wide principals, thresholds, paging and truncation), each with valid and invalid shapes (a 200 answer in the wrong shape is Not verified, never "none"), an empty tenant, refused calls, the call counts, evidence caps, hostile names, -Redact (no account name survives), and no document that still says these are not read (PowerShell 7 only, no tenant)
 .\tools\Test-CostAccessContext.ps1
+
+# 42. The portfolio companion (companions\Invoke-PPCSPortfolio.ps1) ranks the newest review of many tenants from their run-summary.json files and runs the reviews of a tenant list: ordering, totals, the change since the previous run, stale, failed and unreadable runs, older and partial schemas, hostile names in the page and the CSV file, -Redact, the Content-Security-Policy and no inline script, links, 1, 10 and 500 tenants, and, against a stub review script, exit codes 0 to 3, timeouts, a tenant file with a secret, other mistakes in the tenant file, -WhatIf and -MaxParallel (PowerShell 7 only, no tenant, no network; about 5 minutes)
+.\tools\Test-Portfolio.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
