@@ -192,7 +192,7 @@ Run the review, then publish its latest run. `-RunFolder` accepts the folder of 
 - Keep `-MaxChanges` as a brake. A review that suddenly closes or creates many items (a tenant that was not read, a changed scope) stops with a message instead of rewriting the project.
 - A review that ended **FAILED** or **NOT RELIABLE**, or a Quick run, never closes items on the strength of what is missing; the plan says why they were left open.
 - The exit code is non-zero when an error stopped the run or an item failed, so a scheduler can alert on it.
-- The scheduling scripts and templates are `companions\Register-PPCSSchedule.ps1`, `companions\Send-PPCSAlert.ps1` and `templates\`.
+- The scheduling scripts and templates are `companions\Register-PPCSSchedule.ps1`, `companions\Send-PPCSAlert.ps1` and `templates\`; [scheduling.md](scheduling.md) explains them.
 
 ## Clean up after the wrong project
 

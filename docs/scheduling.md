@@ -380,7 +380,7 @@ An alert can only come from a run. If the schedule stops (the computer is off, t
 ## 11. Many tenants
 
 - Give each tenant its own folder, `<root>\<tenant>\PPCS-Review-<timestamp>`, and its own task (section 5), spread over the night with `-RandomDelayMinutes` so that the reviews do not all start together. Each tenant has to consent to the app registration you use ([service-principal.md](service-principal.md)), and a credential that belongs to one tenant only is easier to rotate, and safer, than one that opens several customers' data.
-- The portfolio script `companions/Invoke-PPCSPortfolio.ps1` ranks the latest review of every tenant on one page. Keep the run folders in the layout above so that it and the alert read the same folders (see its own documentation for its parameters).
+- The portfolio script `companions/Invoke-PPCSPortfolio.ps1` ranks the latest review of every tenant on one page. Keep the run folders in the layout above so that it and the alert read the same folders ([portfolio.md](portfolio.md) has its parameters). To keep a work item tracker in step after each review, run `companions/Publish-PPCSWorkItems.ps1` (a dry run first): see [trackers.md](trackers.md).
 - Send the alert for each tenant folder, so that the right team hears about the right tenant. Each call reads its address from `PPCS_ALERT_WEBHOOK`, so set the variable before each call from your own secret store. This only illustrates the loop (`Get-TenantWebhook` is a function you write; the addresses must never be in the script):
 
   ```powershell
