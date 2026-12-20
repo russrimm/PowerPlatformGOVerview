@@ -599,6 +599,35 @@ Add-AccessRow '6.1' (@($script:EnvMap.Values)[0]) 'Una Owner' 'una@contoso.test'
 $pm = Get-PeopleModel
 Assert-That (@($pm.Sources | Where-Object { $_.Id -eq 'rbac' }).Count -eq 0) 'A run that did not read role assignments shows the page exactly as before (no rbac source).'
 
+# ---- an application sign-in: the refusal advice names the application permission or the role, never a delegated permission or an Entra role for a person
+$script:Auth.AppOnly = $true
+try {
+    Initialize-State
+    Add-UsageAnswer @{ Status = 403; Reason = 'Forbidden'; ErrorDetails = '{"error":{"code":"Nope","message":"Not for you."}}' }
+    Invoke-Seat
+    $f = Get-F '18.9' $seatTitle
+    $a = Get-ActivityModel
+    Assert-That ($f.Status -eq 'Unavailable' -and $f.Recommendation -match 'application permission Reports\.Read\.All' -and $f.Recommendation -match 'admin consent' -and $f.Recommendation -match '-SkipSeatActivity' -and $f.Recommendation -notmatch 'delegated|Reports Reader|default sign-in client') 'App-only seat activity (HTTP 403): the finding names the application permission, not a delegated permission or a role for a person.'
+    Assert-That ($a.Next -match 'application permission Reports\.Read\.All' -and $a.Next -match '-SkipSeatActivity' -and $a.Next -notmatch 'delegated|Reports Reader|default sign-in client') 'App-only seat activity (HTTP 403): the Spend page says the same.'
+    Initialize-State
+    Add-Route $fundRoute @(@{ Status = 403; Reason = 'Forbidden'; ErrorDetails = '{"error":{"code":"Nope","message":"Not for you."}}' })
+    Invoke-Fund
+    $f = Get-F '15.2' $fundTitle
+    $fm = Get-SpendFundingModel
+    Assert-That ($f.Status -eq 'Unavailable' -and $f.Recommendation -match 'application permission CopilotCostManagement-Reports\.Read\.All' -and $f.Recommendation -notmatch 'delegated|default sign-in client') 'App-only funding (HTTP 403): the finding names the application permission.'
+    Assert-That ($fm.Next -match 'application permission CopilotCostManagement-Reports\.Read\.All' -and $fm.Next -notmatch 'delegated|default sign-in client') 'App-only funding (HTTP 403): the Spend page says the same.'
+    Initialize-State
+    Add-Route 'authorization/roleAssignments' @(@{ Status = 403; Reason = 'Forbidden'; ErrorDetails = '{"error":{"code":"Nope","message":"Not for you."}}' })
+    Invoke-Rbac
+    $f = Get-F '2.1' $rbacTitle
+    Assert-That ($f.Status -eq 'Unavailable' -and $f.Recommendation -match 'Power Platform reader role' -and $f.Recommendation -match 'service principal' -and $f.Recommendation -notmatch 'delegated Power Platform API permission') 'App-only role assignments (HTTP 403): the finding names the Power Platform reader role, not a delegated permission.'
+}
+finally { $script:Auth.AppOnly = $false }
+Initialize-State
+Add-UsageAnswer @{ Status = 403; Reason = 'Forbidden'; ErrorDetails = '{"error":{"code":"Nope","message":"Not for you."}}' }
+Invoke-Seat
+Assert-That ((Get-F '18.9' $seatTitle).Recommendation -match 'delegated Microsoft Graph permission Reports\.Read\.All') 'A signed-in user is still told about the delegated permission (the app-only wording does not leak).'
+
 # ---- names: when they cannot be read the rows show the account ID
 Initialize-State
 Add-Route 'directoryObjects/getByIds' @(@{ Status = 403; Reason = 'Forbidden' }) 'POST'

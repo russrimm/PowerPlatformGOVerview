@@ -321,7 +321,7 @@
     and 18.7 are then Not verified when the entitlement insight call is refused.
 
 .PARAMETER SkipSeatActivity
-    Do not read the Microsoft 365 Copilot usage report. That read (Microsoft Graph v1.0, delegated Reports.Read.All, plus a
+    Do not read the Microsoft 365 Copilot usage report. That read (Microsoft Graph v1.0, Reports.Read.All as a delegated or an application permission; a signed-in user also needs a
     Microsoft Entra role that can read usage reports) gives the date of each person's last Copilot activity, so the review can
     say how many assigned Microsoft 365 Copilot seats had no activity (finding 18.9, and the Spend and capacity page). It
     needs consent that the default sign-in client may not carry, and it reads one row for each person who holds a Copilot
@@ -4229,7 +4229,7 @@ function Test-PowerPlatformRbac {
         $script:AccessSource['rbac'] = [pscustomobject]@{ Id = 'rbac'; Read = 0; Total = 1; Partial = 0; Why = (Format-ApiFailure $r) }
         $advice = Get-ApiFailureAdvice $r $src
         if ([int]$r.Status -eq 401 -or [int]$r.Status -eq 403) {
-            $advice = "The role assignments API (preview) needs the delegated Power Platform API permission Authorization.Read with admin consent and, for the signed-in user, the Power Platform role-based access control permission Authorization.RoleAssignments.Read at /tenants/{tenantId} (the built-in Power Platform Reader role carries it, Microsoft Learn: Role-based access control for the Power Platform admin center). $advice"
+            $advice = $(if ($script:Auth.AppOnly) { "The role assignments API (preview) needs the Power Platform reader role on the application's service principal, assigned at the tenant scope (docs\service-principal.md, step 4); the role carries the Authorization.RoleAssignments.Read permission (Microsoft Learn: Role-based access control for the Power Platform admin center). $advice" } else { "The role assignments API (preview) needs the delegated Power Platform API permission Authorization.Read with admin consent and, for the signed-in user, the Power Platform role-based access control permission Authorization.RoleAssignments.Read at /tenants/{tenantId} (the built-in Power Platform Reader role carries it, Microsoft Learn: Role-based access control for the Power Platform admin center). $advice" })
         }
         Add-Finding -Id '2.1' -Title $title -Status Unavailable -Severity 'Medium' -Source $src -Detail (Format-ApiFailure $r) -Recommendation $advice
         return
@@ -6981,7 +6981,7 @@ function Get-CopilotUsageReportAdvice {
     $s = [int]$Result.Status
     $adv = Get-CopilotReadAdvice $Result 'Reports.Read.All' 'Microsoft Learn lists the usage report API for the global Microsoft 365 service only, so it may not be available in this cloud.'
     if ($s -eq 401 -or $s -eq 403) {
-        $adv.Recommendation = 'The sign-in needs the delegated Microsoft Graph permission Reports.Read.All with admin consent, and a Microsoft Entra role that can read usage reports (Microsoft Learn lists Company Administrator, AI Administrator, Exchange Administrator, SharePoint Administrator, Lync Administrator, Teams Service Administrator, Teams Communications Administrator and Reports Reader). The default sign-in client may not carry the consent, so supply your own public-client app registration with -ClientId (Microsoft Graph delegated permission Reports.Read.All, with admin consent), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.'
+        $adv.Recommendation = $(if ($script:Auth.AppOnly) { 'The application needs the Microsoft Graph application permission Reports.Read.All with admin consent (Microsoft Entra admin center > App registrations > your app > API permissions > Add a permission > Microsoft Graph > Application permissions; docs\service-principal.md lists it), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' } else { 'The sign-in needs the delegated Microsoft Graph permission Reports.Read.All with admin consent, and a Microsoft Entra role that can read usage reports (Microsoft Learn lists Company Administrator, AI Administrator, Exchange Administrator, SharePoint Administrator, Lync Administrator, Teams Service Administrator, Teams Communications Administrator and Reports Reader). The default sign-in client may not carry the consent, so supply your own public-client app registration with -ClientId (Microsoft Graph delegated permission Reports.Read.All, with admin consent), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' })
     }
     elseif ($s -eq 200) { $adv.Recommendation = 'Check api-log.csv, then compare with the Microsoft Copilot usage report in the Microsoft 365 admin center.' }
     return $adv
@@ -11582,7 +11582,7 @@ function Get-SpendLicenseModel {
 function Get-SpendActivityNext {
     param($Status)
     $s = [int]$Status
-    if ($s -eq 401 -or $s -eq 403) { return 'The usage report needs the delegated Microsoft Graph permission Reports.Read.All with admin consent and a Microsoft Entra role that can read usage reports (for example Reports Reader or AI Administrator; Microsoft Learn lists them). The default sign-in client may not carry that consent: supply your own app registration with -ClientId, or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' }
+    if ($s -eq 401 -or $s -eq 403) { return $(if ($script:Auth.AppOnly) { 'The usage report needs the Microsoft Graph application permission Reports.Read.All with admin consent (docs\service-principal.md lists it), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' } else { 'The usage report needs the delegated Microsoft Graph permission Reports.Read.All with admin consent and a Microsoft Entra role that can read usage reports (for example Reports Reader or AI Administrator; Microsoft Learn lists them). The default sign-in client may not carry that consent: supply your own app registration with -ClientId, or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' }) }
     return (Get-SpendNextStep $Status)
 }
 
@@ -11640,7 +11640,7 @@ function Get-SpendFundingModel {
     $res.Month = [string]$f.Month
     if (-not $f.Ok) {
         $res.Reason = Format-ApiFailure $f
-        $res.Next = if ([int]$f.Status -eq 401 -or [int]$f.Status -eq 403) { 'The usage report needs the delegated Microsoft Graph permission CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it) with admin consent, and a role such as Billing Administrator or Global Reader. The default sign-in client may not carry that consent: supply your own app registration with -ClientId. See Permissions and consent in the README.' } else { Get-SpendNextStep $f.Status }
+        $res.Next = if ([int]$f.Status -eq 401 -or [int]$f.Status -eq 403) { $(if ($script:Auth.AppOnly) { 'The funding report needs the Microsoft Graph application permission CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it) with admin consent (docs\service-principal.md lists it). See Permissions and consent in the README.' } else { 'The usage report needs the delegated Microsoft Graph permission CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it) with admin consent, and a role such as Billing Administrator or Global Reader. The default sign-in client may not carry that consent: supply your own app registration with -ClientId. See Permissions and consent in the README.' }) } else { Get-SpendNextStep $f.Status }
         return $res
     }
     $res.State = 'Read'
@@ -11792,7 +11792,7 @@ function Get-SpendLedger {
         $c = $Lic.Copilot
         $seatRow = & $row 'Microsoft 365 Copilot seats assigned' (Format-SpendNumber $c.Assigned 0) "of $(Format-SpendNumber $c.Purchased 0) purchased in $($c.Skus) $(& $noun $c.Skus 'SKU' 'SKUs'); $(Format-SpendNumber $c.NotAssigned 0) not assigned." 'No rule' '#spend-licenses' $defSeat
     }
-    $defIdle = 'Assigned Microsoft 365 Copilot seats that cannot be matched with a person who had Copilot activity in the period, from the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, delegated Reports.Read.All). The report lists everyone who held a license in the past 180 days, so this is a lower bound: at least this many assigned seats had no activity. It is a cost to reclaim, not a security gap.'
+    $defIdle = 'Assigned Microsoft 365 Copilot seats that cannot be matched with a person who had Copilot activity in the period, from the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, Reports.Read.All). The report lists everyone who held a license in the past 180 days, so this is a lower bound: at least this many assigned seats had no activity. It is a cost to reclaim, not a security gap.'
     $idleLabel = "Microsoft 365 Copilot seats idle ($($Act.Days) days)"
     if ($Act.State -ne 'Read') { $idleRow = & $row $idleLabel 'Not read' ((@($Act.Reason, $Act.Next) | Where-Object { $_ }) -join ' ') '' '#spend-licenses' $defIdle }
     elseif ($null -eq $Act.IdleAtLeast) { $idleRow = & $row $idleLabel 'Not read' 'The assigned seats of finding 18.9 are not known, so the seats cannot be compared with the people who were active.' '' '#spend-licenses' $defIdle }
@@ -16010,7 +16010,7 @@ function Get-HtmlSpendActivity {
     $f = @($script:Findings | Where-Object { [string]$_.Id -eq '18.9' -and [string]$_.Title -eq 'Microsoft 365 Copilot seat activity' } | Select-Object -First 1)
     if ($f.Count -gt 0 -and [string]$f[0].Key -match '^F\d+$') { $key = [string]$f[0].Key }
     $where = if ($key) { " The people with no activity are listed in the evidence of <a href='#f-$key'>finding 18.9</a>." } else { '' }
-    $html = "<p class='small'>From the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, delegated Reports.Read.All). A person is active when the last Copilot activity is fewer than $($act.Days) days before the report date. Idle seats are a cost to reclaim, not a security gap.$where</p>"
+    $html = "<p class='small'>From the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, Reports.Read.All). A person is active when the last Copilot activity is fewer than $($act.Days) days before the report date. Idle seats are a cost to reclaim, not a security gap.$where</p>"
     if ($act.Concealed) { $html += "<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind info -Title 'User names are concealed.' -Html (Format-Html "The tenant's report privacy setting conceals user, group and site names in usage reports (Microsoft 365 admin center > Settings > Org settings > Services > Reports), so this page and the finding give counts only."))</div>" }
     $html += Format-HtmlTable -Rows $rows -Columns @('Measure', 'Count', 'Basis') -WideColumns @('Basis')
     return (Get-HtmlSpendBlock 'Seats assigned vs active' $html)
@@ -19117,7 +19117,7 @@ function Get-DocxSpendActivity {
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append((Get-DocxHeading 'Seats assigned vs active' 3))
     if ($act.State -ne 'Read') { [void]$sb.Append((Get-DocxSpendNotRead $act 'Microsoft 365 Copilot seat activity was not read.')); return $sb.ToString() }
-    [void]$sb.Append((Get-DocxText "From the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, delegated Reports.Read.All). A person is active when the last Copilot activity is fewer than $($act.Days) days before the report date. Idle seats are a cost to reclaim, not a security gap. The people with no activity are listed in the evidence of finding 18.9 in the HTML report and in the evidence files." -Style 'Small' -KeepNext))
+    [void]$sb.Append((Get-DocxText "From the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, Reports.Read.All). A person is active when the last Copilot activity is fewer than $($act.Days) days before the report date. Idle seats are a cost to reclaim, not a security gap. The people with no activity are listed in the evidence of finding 18.9 in the HTML report and in the evidence files." -Style 'Small' -KeepNext))
     $rows = @(foreach ($r in @(Get-SpendActivityRow $act)) { , @(@{ Text = $r.Measure; Bold = $true; Max = 70 }, @{ Text = $r.Count; Align = 'right'; Bold = $true }, @{ Text = $r.Basis; Max = 260 }) })
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 3300 }, @{ Title = 'Count'; Width = 1100; Align = 'right' }, @{ Title = 'Basis'; Width = 5680 }) -Rows $rows -Caption 'Seats assigned vs active' -Description 'The Microsoft 365 Copilot seats assigned, the people in the usage report, how many were active and how many had no activity in the period, and the assigned seats with no activity (at least).'))
     if ($act.Concealed) { [void]$sb.Append((Get-DocxNote -Text "The tenant's report privacy setting conceals user, group and site names in usage reports (Microsoft 365 admin center > Settings > Org settings > Services > Reports), so this section and the finding give counts only." -Tone 'Info' -Label 'User names are concealed.')) }
