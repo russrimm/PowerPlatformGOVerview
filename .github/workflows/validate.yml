@@ -165,6 +165,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-PeoplePage.ps1
 
+      - name: The seat activity, credits by funding class and Power Platform role assignment reads handle valid and invalid answers, refusals, paging, redaction and hostile names
+        shell: pwsh
+        run: .\tools\Test-CostAccessContext.ps1
+
       - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart
         shell: pwsh
         run: .\tools\Test-ConsoleExperience.ps1

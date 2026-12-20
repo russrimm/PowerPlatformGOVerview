@@ -47,6 +47,11 @@ $global:E2E = [ordered]@{
     Scenario = $(if ($env:PPCS_E2E_SCENARIO) { $env:PPCS_E2E_SCENARIO } else { 'standard' })
     TenantGuid = (New-E2EGuid ('tenant' + $env:PPCS_E2E_TENANT))
     Calls = 0
+    # A group and a service principal that Microsoft Graph names for the Power Platform role assignments (getByIds answers users and these two).
+    Directory = @(
+        [ordered]@{ Id = (New-E2EGuid 'fabrikam-platform-admins'); Type = '#microsoft.graph.group'; Name = 'Fabrikam Platform Admins' }
+        [ordered]@{ Id = (New-E2EGuid 'fabrikam-deploy-pipeline'); Type = '#microsoft.graph.servicePrincipal'; Name = 'Fabrikam Deploy Pipeline' }
+    )
 }
 $global:E2EUsers = @(
     [ordered]@{ Id = (New-E2EGuid 'avery'); Name = 'Avery Nguyen'; Upn = 'avery.nguyen@fabrikam.example'; Enabled = $true }
@@ -61,7 +66,7 @@ $global:E2EEnvs = @(
 )
 # Every GUID the mock hands out, so a test can check that -Redact removed them.
 function global:Get-E2EIdentifierJson {
-    $ids = @($global:E2EEnvs | ForEach-Object { $_.Id }) + @($global:E2EUsers | ForEach-Object { $_.Id }) + $global:E2E.TenantGuid + @('def', 'prod', 'sbx', 'dev' | ForEach-Object { New-E2EGuid ('dv-' + $_) })
+    $ids = @($global:E2EEnvs | ForEach-Object { $_.Id }) + @($global:E2EUsers | ForEach-Object { $_.Id }) + @($E2E.Directory | ForEach-Object { $_.Id }) + $global:E2E.TenantGuid + @('def', 'prod', 'sbx', 'dev' | ForEach-Object { New-E2EGuid ('dv-' + $_) })
     $ids | ConvertTo-Json -Compress
 }
 function global:Get-E2EEnv { param([string]$Key) $global:E2EEnvs | Where-Object { $_.Key -eq $Key } | Select-Object -First 1 }
@@ -168,6 +173,34 @@ function global:Get-E2EResponse {
                     [ordered]@{ scenario = 'UnusedApps'; details = [ordered]@{ resourceCount = 1; lastRefreshedTimestamp = (Get-E2EAgo 1) } }
                     [ordered]@{ scenario = 'TenantRoutingRule'; details = [ordered]@{ resourceCount = 1; lastRefreshedTimestamp = (Get-E2EAgo 1) } }) }
         }
+        # Power Platform role-based access control (preview): the four built-in roles, one granular role that is not counted, and assignments at the tenant scope (a user, a group, a
+        # service principal and a read-only user), at an environment, expired, and as a virtual grant from an Entra role.
+        if ($dec -match '/authorization/roleDefinitions') {
+            return [ordered]@{ value = @(
+                    [ordered]@{ roleDefinitionId = '95e94555-018c-447b-8691-bdac8e12211e'; roleDefinitionName = 'Power Platform Role Based Access Control Administrator' }
+                    [ordered]@{ roleDefinitionId = 'c886ad2e-27f7-4874-8381-5849b8d8a090'; roleDefinitionName = 'Power Platform Reader' }
+                    [ordered]@{ roleDefinitionId = 'ff954d61-a89a-4fbe-ace9-01c367b89f87'; roleDefinitionName = 'Power Platform Contributor' }
+                    [ordered]@{ roleDefinitionId = '0cb07c69-1631-4725-ab35-e59e001c51ea'; roleDefinitionName = 'Power Platform Owner' }
+                    [ordered]@{ roleDefinitionId = (New-E2EGuid 'role-backup-reader'); roleDefinitionName = 'Power Platform Environment Backup Reader' }) }
+        }
+        if ($dec -match '/authorization/roleAssignments') {
+            $tid = $E2E.TenantGuid
+            $tenantScope = "/tenants/$tid"
+            $one = { param($n, $scope, $role, $type, $who, $extra) $a = [ordered]@{ roleAssignmentId = (New-E2EGuid "ra-$n"); scope = $scope; principalType = $type; principalObjectId = $who; roleDefinitionId = $role
+                    createdByPrincipalType = 'User'; createdByPrincipalObjectId = (New-E2EGuid 'avery'); createdOn = (Get-E2EAgo 90); expiresOn = $null; source = 'Direct'; entraRoleName = $null; dataverseRoleName = $null }
+                foreach ($k in $extra.Keys) { $a[$k] = $extra[$k] }
+                $a }
+            $owner = '0cb07c69-1631-4725-ab35-e59e001c51ea'; $contributor = 'ff954d61-a89a-4fbe-ace9-01c367b89f87'; $reader = 'c886ad2e-27f7-4874-8381-5849b8d8a090'
+            return [ordered]@{ '@odata.context' = "https://api.powerplatform.com/authorization/tenants/$tid/`$metadata#roleAssignments"; value = @(
+                    (& $one 1 $tenantScope $owner 'User' (New-E2EGuid 'avery') @{})
+                    (& $one 2 $tenantScope $contributor 'Group' $E2E.Directory[0].Id @{})
+                    (& $one 3 $tenantScope $contributor 'ApplicationUser' $E2E.Directory[1].Id @{})
+                    (& $one 4 $tenantScope $reader 'User' (New-E2EGuid 'blake') @{})
+                    (& $one 5 "$tenantScope/environments/$((Get-E2EEnv 'prod').Id)" $contributor 'User' (New-E2EGuid 'casey') @{})
+                    (& $one 6 $tenantScope $owner 'User' (New-E2EGuid 'casey') @{ expiresOn = (Get-E2EAgo 10) })
+                    (& $one 7 $tenantScope $owner 'User' (New-E2EGuid 'blake') @{ source = 'EntraRole'; entraRoleName = 'Global Administrator' })
+                    (& $one 8 $tenantScope (New-E2EGuid 'role-backup-reader') 'User' (New-E2EGuid 'casey') @{})) }
+        }
         return $empty
     }
     if ($hostName -eq 'api.bap.microsoft.com') {
@@ -178,7 +211,30 @@ function global:Get-E2EResponse {
     if ($hostName -eq 'graph.microsoft.com') {
         if ($dec -match 'directoryObjects/getByIds') {
             $ids = @($req.ids)
-            return [ordered]@{ value = @($global:E2EUsers | Where-Object { $ids -contains $_.Id } | ForEach-Object { [ordered]@{ '@odata.type' = '#microsoft.graph.user'; id = $_.Id; displayName = $_.Name; userPrincipalName = $_.Upn } }) }
+            $found = @($global:E2EUsers | Where-Object { $ids -contains $_.Id } | ForEach-Object { [ordered]@{ '@odata.type' = '#microsoft.graph.user'; id = $_.Id; displayName = $_.Name; userPrincipalName = $_.Upn } })
+            # A group and a service principal are answered only when the request asks for that type, as the real service does.
+            $found += @($E2E.Directory | Where-Object { $ids -contains $_.Id -and @($req.types) -contains ($_.Type -replace '^#microsoft\.graph\.', '') } | ForEach-Object { [ordered]@{ '@odata.type' = $_.Type; id = $_.Id; displayName = $_.Name } })
+            return [ordered]@{ value = $found }
+        }
+        # Microsoft 365 Copilot: one license SKU with the Copilot service plan (five seats bought, three assigned), the usage report that says who used it (CSV, as the v1.0 service
+        # answers), and last month's credits by funding class.
+        if ($dec -match '/v1\.0/subscribedSkus') {
+            return [ordered]@{ value = @([ordered]@{ skuId = (New-E2EGuid 'sku-copilot'); skuPartNumber = 'Microsoft_365_Copilot'; capabilityStatus = 'Enabled'; appliesTo = 'User'
+                        prepaidUnits = [ordered]@{ enabled = 5; suspended = 0; warning = 0 }; consumedUnits = 3; servicePlans = @([ordered]@{ servicePlanName = 'M365_COPILOT_APPS' }) }) }
+        }
+        if ($dec -match '/v1\.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail') {
+            $refresh = [datetime]::UtcNow.Date.AddDays(-1)
+            $day = { param($ago) if ($null -eq $ago) { '' } else { $refresh.AddDays(-$ago).ToString('yyyy-MM-dd') } }
+            $line = { param($u, $ago) '{0},{1},{2},{3},{4},{5}' -f $refresh.ToString('yyyy-MM-dd'), $u.Upn, $u.Name, (& $day $ago), (& $day $ago), 'D28' }
+            $lines = @('Report Refresh Date,User Principal Name,Display Name,Last Activity Date,Microsoft Teams Copilot Last Activity Date,Report Period')
+            $lines += (& $line (Get-E2EUser 'avery') 2)
+            $lines += (& $line (Get-E2EUser 'blake') 60)
+            $lines += (& $line (Get-E2EUser 'casey') $null)
+            return ($lines -join "`r`n")
+        }
+        if ($dec -match '/beta/copilot/costManagement/usageReports/fundingUsageRecords') {
+            $row = { param($class, $n) [ordered]@{ id = $class; fundingClass = $class; consumedQuantity = $n; unit = 'copilotCredit'; dataStatus = [ordered]@{ latestSourceDateTime = (Get-E2EAgo 1) } } }
+            return [ordered]@{ value = @((& $row 'prepaid' 41250.5), (& $row 'payAsYouGo' 1200), (& $row 'overage' 310)) }
         }
         if ($dec -match '/\$batch') {
             $responses = @()
@@ -291,7 +347,9 @@ function global:Invoke-WebRequest {
     }
     $res = Get-E2EResponse -Method $Method -Uri $Uri -Body $Body
     if ($res -is [System.Management.Automation.ErrorRecord]) { $PSCmdlet.ThrowTerminatingError($res) }
-    [pscustomobject]@{ StatusCode = 200; Content = ($res | ConvertTo-Json -Depth 16 -Compress) }
+    # A string is a file (the usage report is CSV) and is sent as it is; anything else is JSON.
+    $content = if ($res -is [string]) { $res } else { $res | ConvertTo-Json -Depth 16 -Compress }
+    [pscustomobject]@{ StatusCode = 200; Content = $content }
 }
 
 # The tenant has no administration module installed whatever this computer has: the data policy check would otherwise try the Power Apps module, which asks for a sign-in.

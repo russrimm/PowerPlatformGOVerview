@@ -14,7 +14,10 @@
       4. -Redact leaves none of the mock tenant's names, accounts, addresses or IDs in any text file or inside the Word and PowerPoint files, changes no result
          (the same IDs, statuses and severities as the run without it) and exits 0 without -FailOn;
       5. a tenant where every call is refused (HTTP 403) is Not verified, not rated and exits with 3 under -FailOn, with the missing permission named in the coverage
-         groups, and writes only the formats it was asked for.
+         groups, and writes only the formats it was asked for;
+      6. the cost, seat and access context reads (the Microsoft 365 Copilot usage report, last month's credits by funding class and the Power Platform role assignments) raise
+         their findings, fill licenses.csv, credit-consumption.csv and privileged-access.csv, leave no name or ID of the mock tenant behind under -Redact, and -SkipSeatActivity
+         leaves out the usage report and nothing else.
     It prints how long each run took and exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7; the real script is started in the
     same PowerShell that runs the test.
 .PARAMETER KeepPath
@@ -165,6 +168,26 @@ try {
     $gapTotal = 0; foreach ($g in @($summary.CoverageGaps)) { $gapTotal += [int]$g.Findings }
     Assert-That ($gapTotal -eq [int]$summary.Counts.Unavailable -and $gapTotal -gt 0) "The coverage groups ($gapTotal) should add up to the Not verified findings ($($summary.Counts.Unavailable))."
 
+    # ---- the cost, seat and access context: the mock has one Copilot SKU (5 seats bought, 3 assigned), the usage report (one person active, one idle for 60 days, one with no activity
+    # on record), last month's credits by funding class, and Power Platform role assignments (a user, a group and a service principal at the tenant scope, and four more that are listed and not counted)
+    $seatF = @($findings | Where-Object { $_.Id -eq '18.9' -and $_.Title -eq 'Microsoft 365 Copilot seat activity' })
+    Assert-That ($seatF.Count -eq 1 -and $seatF[0].Status -eq 'Info' -and $seatF[0].Recommendation -match '^Recommended:' -and $seatF[0].Value -match '^At least 2 of 3 assigned seats' -and [int]$seatF[0].EvidenceCount -eq 2) 'The seat activity finding should say that at least 2 of 3 assigned seats had no activity, as Info with a Recommended action, and list the two people.'
+    $fundF = @($findings | Where-Object { $_.Id -eq '15.2' -and $_.Title -like 'Copilot Credits used by funding class*' })
+    Assert-That ($fundF.Count -eq 1 -and $fundF[0].Status -eq 'Info' -and $fundF[0].Value -match 'Prepaid credits 41,250\.5' -and [int]$fundF[0].EvidenceCount -eq 3) 'The funding class finding should list last month''s credits for the three classes the mock returns.'
+    $rbacF = @($findings | Where-Object { $_.Id -eq '2.1' -and $_.Title -like 'Power Platform role-based access control*' })
+    Assert-That ($rbacF.Count -eq 1 -and $rbacF[0].Status -eq 'Info' -and $rbacF[0].Recommendation -match '^Recommended:' -and $rbacF[0].Value -match '^3 principals hold' -and [int]$rbacF[0].EvidenceCount -eq 8) 'The role-based access control finding should count 3 principals at the tenant scope (a group among them: Info with a Recommended action) and list the 8 assignments.'
+    $priv = @(Import-Csv -LiteralPath (Join-Path $d1 'privileged-access.csv') | Where-Object { $_.SourceCheck -eq '2.1' -and $_.Role -like 'Power Platform *' })
+    Assert-That ($priv.Count -eq 3 -and @($priv | Where-Object { $_.Kind -eq 'Group' }).Count -eq 1 -and @($priv | Where-Object { $_.Kind -eq 'Application' }).Count -eq 1 -and @($priv | Where-Object { $_.Role -eq 'Power Platform Owner' -and $_.Principal -eq 'Avery Nguyen' }).Count -eq 1) 'privileged-access.csv should hold the three tenant-wide Power Platform role holders (a user, a group and an application) and none of the assignments that are not counted.'
+    $lic = @(Import-Csv -LiteralPath (Join-Path $d1 'licenses.csv'))
+    Assert-That ($lic.Count -eq 1 -and $lic[0].CopilotSeatsIdleAtLeast -eq '2' -and $lic[0].CopilotPeopleActive -eq '1' -and $lic[0].CopilotPeopleNoActivity -eq '2' -and $lic[0].CopilotActivityDays -eq '28') 'licenses.csv should carry the seat activity on the Copilot SKU row.'
+    $crd = @(Import-Csv -LiteralPath (Join-Path $d1 'credit-consumption.csv') | Where-Object { $_.Dimension -eq 'Funding class (last month)' })
+    Assert-That ($crd.Count -eq 3 -and @($crd | Where-Object { $_.Name -eq 'Overage (unbilled)' -and [double]$_.Credits -eq 310 }).Count -eq 1) 'credit-consumption.csv should hold one row for each funding class of last month.'
+    foreach ($call in @(@('usage report', 'GET', 'Graph: Microsoft 365 Copilot usage report*'), @('funding report', 'GET', 'Graph: Copilot credits by funding class*'), @('role assignments', 'GET', 'Power Platform: RBAC role assignments*'))) {
+        $made = @($apiLog | Where-Object { $_.Name -like $call[2] })
+        Assert-That ($made.Count -eq 1 -and $made[0].Method -eq $call[1] -and $made[0].Ok -eq 'True') "The $($call[0]) should be read once, with a $($call[1]), and answer."
+    }
+    Assert-That (@($apiLog | Where-Object { $_.Method -ne 'GET' -and $_.Name -notmatch 'Inventory|list tenant settings|getByIds|batch' }).Count -eq 0) 'Only the documented reads that need a POST (the inventory query, tenant settings and the Graph lookups) should not be a GET.'
+
     # ---- 2. the three report formats say what run-summary.json says
     $html = [System.IO.File]::ReadAllText((Join-Path $d1 'report.html'))
     Assert-That ($html.StartsWith('<!DOCTYPE html>') -and $html -match 'http-equiv="Content-Security-Policy"' -and $html -notmatch '(?i)<script[^>]*\ssrc=' -and ([System.IO.File]::ReadAllText((Join-Path $d1 'executive-overview.html')) -match 'http-equiv="Content-Security-Policy"')) 'The HTML pages should start with a doctype and carry a Content-Security-Policy, and report.html should load no script file.'
@@ -221,6 +244,17 @@ try {
     Assert-That ($apiLog3.Count -gt 3 -and [int]$summary3.Api.Failed -eq @($apiLog3 | Where-Object { $_.Ok -eq 'False' }).Count -and [int]$summary3.Api.Expected -eq 0 -and @($apiLog3 | Where-Object { $_.Status -eq '403' }).Count -gt 0) 'Every refused call should be a failed call in api-log.csv and in run-summary.json.'
     $permissionGroups = @($summary3.CoverageGaps | Where-Object { $_.Cause -match '403' -and $_.Cause -match 'EnvironmentManagement\.Environments\.Read' })
     Assert-That ($permissionGroups.Count -ge 1) 'A coverage group should name the permission the service said was missing.'
+
+    # ---- 6. -SkipSeatActivity: the usage report is not read, nothing else is left out, and the Spend page and the limitations say so
+    $r4 = Invoke-Run 'run-4-skip-seat-activity' @{ Format = @('Html'); SkipSeatActivity = $true; SkipDrift = $true }
+    $d4 = $r4.Dir
+    Assert-That ($r4.Code -eq 0) "A run with -SkipSeatActivity should exit with 0 (got $($r4.Code))."
+    $findings4 = @(Read-Json (Join-Path $d4 'findings.json'))
+    $apiLog4 = @(Import-Csv -LiteralPath (Join-Path $d4 'api-log.csv'))
+    Assert-That (@($apiLog4 | Where-Object { $_.Name -like 'Graph: Microsoft 365 Copilot usage report*' }).Count -eq 0 -and @($findings4 | Where-Object { $_.Title -eq 'Microsoft 365 Copilot seat activity' }).Count -eq 0) '-SkipSeatActivity should neither read the usage report nor raise the seat activity finding.'
+    Assert-That (@($findings4 | Where-Object { $_.Title -like 'Microsoft Copilot licenses*' }).Count -eq 1 -and @($findings4 | Where-Object { $_.Title -like 'Copilot Credits used by funding class*' }).Count -eq 1) '-SkipSeatActivity should leave the other Microsoft 365 Copilot reads alone.'
+    $html4 = [System.IO.File]::ReadAllText((Join-Path $d4 'report.html'))
+    Assert-That ($html4 -match 'seat activity read was skipped \(-SkipSeatActivity\)' -and $html4 -match 'usage report that says which assigned seats had no activity\) was skipped') 'The Spend and capacity page and the limitations should say that the seat activity was skipped.'
 }
 finally { if (-not $KeepPath -and (Test-Path -LiteralPath $root)) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue } }
 

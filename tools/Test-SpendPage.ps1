@@ -319,11 +319,11 @@ $bal = $m.Balance
 Assert-That ($bal.State -eq 'Read' -and @($bal.Row).Count -eq 2 -and $bal.Row[0].BillingMethod -eq 'Prepaid credits' -and $bal.Row[0].Remaining -eq 38749.5 -and $null -eq $bal.Row[1].Purchased) 'The balance has prepaid credits with a remaining figure and pay-as-you-go with no pool.'
 # ledger
 $rows = @($m.Ledger | ForEach-Object { @($_.Rows) })
-Assert-That ($m.Ledger.Count -eq 3 -and $rows.Count -eq 6) 'The ledger should have three groups and six numbers.'
-Assert-That (($rows | ForEach-Object { $_.Value }) -join '|' -eq '120%|2|21,626|420|2|2') "Ledger values: 120%|2|21,626|420|2|2 expected (found $(($rows | ForEach-Object { $_.Value }) -join '|'))."
-Assert-That (($rows | ForEach-Object { $_.State }) -join '|' -eq 'Needs action|Needs action|No rule|No rule|No rule|No rule') "Ledger states (found $(($rows | ForEach-Object { $_.State }) -join '|'))."
+Assert-That ($m.Ledger.Count -eq 3 -and $rows.Count -eq 7) 'The ledger should have three groups and seven numbers (the idle Copilot seats are the seventh).'
+Assert-That (($rows | ForEach-Object { $_.Value }) -join '|' -eq '120%|2|21,626|420|Not read|2|2') "Ledger values: 120%|2|21,626|420|Not read|2|2 expected (the seat activity step did not run here; found $(($rows | ForEach-Object { $_.Value }) -join '|'))."
+Assert-That (($rows | ForEach-Object { $_.State }) -join '|' -eq 'Needs action|Needs action|No rule|No rule||No rule|No rule') "Ledger states (found $(($rows | ForEach-Object { $_.State }) -join '|'))."
 Assert-That (@($rows | Where-Object { -not $_.Basis -or -not $_.Definition }).Count -eq 0) 'Every ledger number should have a basis and a definition.'
-Assert-That (@($m.Read | Where-Object { $_.State -ne 'Read' }).Count -eq 1 -and @($m.Read | Where-Object { $_.State -eq 'Partly read' -and $_.Source -match 'Entitlements' }).Count -eq 1) 'What the page read: all sources read but the entitlements, which are partly read.'
+Assert-That (@($m.Read | Where-Object { $_.State -ne 'Read' }).Count -eq 3 -and @($m.Read | Where-Object { $_.State -eq 'Partly read' -and $_.Source -match 'Entitlements' }).Count -eq 1 -and @($m.Read | Where-Object { $_.State -eq 'Not read' -and $_.Source -match 'usage report|funding class' }).Count -eq 2) 'What the page read: all sources read but the entitlements, which are partly read, and the usage report and funding class reads, which this scenario does not run.'
 # nothing about money
 $allText = ((ConvertTo-Json -InputObject $m -Depth 8 -Compress)) 
 Assert-That ($allText -notmatch '(?i)\$\s?\d|\bUSD\b|\bEUR\b|\bGBP\b|price per|per credit') 'The model should speak of credits and capacity units only, never of money.'
@@ -457,7 +457,7 @@ Initialize-Scenario
 Set-Route 'licensing/billingPolicies\?' @(@{ Status = 403; Reason = 'Forbidden' })
 Invoke-Collect
 $m = Get-SpendModel
-Assert-That ($m.Billing.State -eq 'Not read' -and (Get-CallCount 'billingPolicies/[^/]+/environments') -eq 0 -and @($m.Ledger[2].Rows)[1].Value -eq 'Not read' -and @($m.Ledger[2].Rows)[2].Value -ne 'Not read') 'Billing policies refused: Not read, the environment read is not attempted, and the pay-as-you-go environments fall back to the entitlement count.'
+Assert-That ($m.Billing.State -eq 'Not read' -and (Get-CallCount 'billingPolicies/[^/]+/environments') -eq 0 -and @($m.Ledger[2].Rows)[2].Value -eq 'Not read' -and @($m.Ledger[2].Rows)[3].Value -ne 'Not read') 'Billing policies refused: Not read, the environment read is not attempted, and the pay-as-you-go environments fall back to the entitlement count.'
 foreach ($case in @(
         @{ Label = '403'; Answer = @{ Status = 403; Reason = 'Forbidden' }; Calls = 1; Rest = 'stops' }
         @{ Label = '404'; Answer = @{ Status = 404; Reason = 'Not Found' }; Calls = 2; Rest = 'goes on' }
@@ -470,7 +470,7 @@ foreach ($case in @(
     $m = Get-SpendModel
     $b = $m.Billing
     Assert-That ($b.State -eq 'Read' -and @($b.Row).Count -eq 2 -and $b.LinkState -eq 'Not read' -and $b.LinkRead -eq 0 -and @($b.Row | Where-Object { $null -ne $_.Environments }).Count -eq 0 -and @($b.Link).Count -eq 0) "Billing environments ($($case.Label)): the policies are listed, their environments are Not read and none is invented."
-    Assert-That ($null -eq $b.PayGoEnvironment -and @($m.Ledger[2].Rows)[2].Basis -match 'finding 15\.2' -and @($m.Ledger[2].Rows)[2].Value -eq '2') "Billing environments ($($case.Label)): the pay-as-you-go environments fall back to the entitlement count and say so."
+    Assert-That ($null -eq $b.PayGoEnvironment -and @($m.Ledger[2].Rows)[3].Basis -match 'finding 15\.2' -and @($m.Ledger[2].Rows)[3].Value -eq '2') "Billing environments ($($case.Label)): the pay-as-you-go environments fall back to the entitlement count and say so."
     Assert-That ((Get-CallCount 'billingPolicies/[^/]+/environments') -eq $case.Calls) "Billing environments ($($case.Label)): $($case.Calls) call(s) expected, not retried (made $(Get-CallCount 'billingPolicies/[^/]+/environments'))."
 }
 Initialize-Scenario
@@ -531,7 +531,7 @@ Set-Route 'licensing/entitlements|licensing/environments|copilotstudio|graph\.mi
 Invoke-Collect
 $m = Get-SpendModel
 Assert-That ($null -ne $m -and $m.Capacity.State -eq 'Read' -and $m.Credits.State -eq 'Not read' -and $m.Licenses.State -eq 'Not read' -and $m.Billing.State -eq 'Not read' -and $m.Entitlement.State -eq 'Not read') 'When only capacity answers the page still exists and every other section says Not read.'
-Assert-That ((@($m.Ledger | ForEach-Object { @($_.Rows) } | Where-Object { $_.Value -eq 'Not read' }).Count) -eq 5) 'Five of the six ledger numbers say Not read when only capacity answers.'
+Assert-That ((@($m.Ledger | ForEach-Object { @($_.Rows) } | Where-Object { $_.Value -eq 'Not read' }).Count) -eq 6) 'Six of the seven ledger numbers say Not read when only capacity answers.'
 
 # ---- 4 to 8: the outputs, from hostile data
 $root = if ($KeepReportPath) { New-Item -ItemType Directory -Force -Path $KeepReportPath | Select-Object -ExpandProperty FullName } else { Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-spend-' + [guid]::NewGuid().ToString('N')) }
@@ -596,7 +596,7 @@ $frag = Get-HtmlSpend @{ Spend = $m }
 $tail = $html.Substring($html.IndexOf("<section class='panel' id='spend'>"))
 Assert-That ($tail.StartsWith($frag)) 'The page in report.html should be the page the model builds (no stray markup before the next page).'
 Assert-That ($frag.Length -gt 8000 -and $frag -notmatch '(?i)<script') 'The page should be written and use no script of its own.'
-Assert-That (([regex]::Matches($frag, "class='lgrow'")).Count -eq 6 -and ([regex]::Matches($frag, '<h2>')).Count -eq 1 -and $frag -match "id='spend-read'" -and $frag -match "class='lead'") 'The page has one H2, a lead sentence, a six-number ledger and a "What this page read" block.'
+Assert-That (([regex]::Matches($frag, "class='lgrow'")).Count -eq 7 -and ([regex]::Matches($frag, '<h2>')).Count -eq 1 -and $frag -match "id='spend-read'" -and $frag -match "class='lead'") 'The page has one H2, a lead sentence, a seven-number ledger and a "What this page read" block.'
 $hrefs = @([regex]::Matches($frag, "href='([^']*)'") | ForEach-Object { $_.Groups[1].Value })
 Assert-That (@($hrefs | Where-Object { $_ -notmatch '^#' -and $_ -notmatch '^https://learn\.microsoft\.com/en-us/' }).Count -eq 0) "Links on the page should be in-page or Microsoft Learn only (found: $((@($hrefs | Where-Object { $_ -notmatch '^#' -and $_ -notmatch '^https://learn\.microsoft\.com/' }) | Select-Object -First 3) -join ', '))."
 $allIds = @([regex]::Matches($html, " id='([^']+)'") | ForEach-Object { $_.Groups[1].Value })

@@ -18,7 +18,7 @@ Open first: `executive-overview.html` (a short document that prints on one or tw
 |---|---|
 | How risky is our Power Platform and Copilot estate, and is it getting better? | The verdict and the maturity band with its change since the last run on the **Summary**; `executive-overview.html` (the verdict, urgent and high-risk fixes, who has to act, the first dates and open decisions, the trend); `drift-report.html` after the second run (it opens with a verdict on what changed) |
 | What do we have? | **Summary** (Key numbers: environments, agents, makers and more) and **Estate** (makers, apps, flows, agents, sites, connectors) |
-| Will we run out of capacity or credits, and are licenses used? | **Spend and capacity**; `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv`. Credits and capacity units only: no prices, and whether an assigned seat is used is not read |
+| Will we run out of capacity or credits, and are licenses used? | **Spend and capacity**; `capacity.csv`, `credit-consumption.csv`, `environment-entitlements.csv`, `licenses.csv`, `billing-policies.csv`. Credits and capacity units only: no prices. Idle Copilot seats come from the usage report, and say Not read when it could not be read |
 | What decisions and deadlines are coming? | **Summary** (Decisions for you, Dates that matter); `decisions.csv`, `important-dates.csv` |
 | Who can administer or change production? | **People and access**; `privileged-access.csv` |
 | What should we fix first, and who does it? | **Summary** (What do I do, Who does it), **Roadmap** |
@@ -70,7 +70,7 @@ Open first: `checklist-coverage.csv`, **Manual checks** and **Accepted risks**. 
 | Can we evidence a control: what was read, when and how? | `findings.csv` and `findings.json` (value, detail, source, confidence), `evidence\*.csv`, `api-log.csv`, `run-summary.json`; [what each check does](checks.md) |
 | Which framework items are automated, attempted but unavailable, or manual? | `checklist-coverage.csv`, **Manual checks** |
 | Which exceptions exist, who owns them and when do they expire? | **Accepted risks**, `accepted-risks.csv`, finding 1.5; **Dates that matter** on the Summary |
-| Who holds administrator, build or transcript access, and through which check was it read? | **People and access** (the **Check** column links each row to its finding); `privileged-access.csv` (it names people, so handle it as personal data); findings 2.1, 2.2, 3.3, 5.4, 6.1, 6.2 and 6.5 |
+| Who holds administrator, build or transcript access, and through which check was it read? | **People and access** (the **Check** column links each row to its finding, including who holds Power Platform Owner, Contributor or RBAC Administrator for the whole tenant); `privileged-access.csv` (it names people, so handle it as personal data); findings 2.1, 2.2, 3.3, 5.4, 6.1, 6.2 and 6.5 |
 | Who can read conversation transcripts, and how long are audit data, transcripts and backups kept? | **People and access** (Bot Transcript Viewer rows); findings 6.4 (audit), 6.5 (transcripts and who can read them), 6.9 (backups) and 14.1 (conversation audit logging) in **All findings** |
 | Which third parties can receive data (external connectors, public sites, MCP, webhooks)? | Findings 4.6, 8.6, 10.5, 11.5 and 16.6; **Estate** (connectors) |
 | Is there a repeatable review trail? | Keep the dated run folders side by side: `drift-report.html`, `drift-history.csv`, `drift-changes.csv`, **Since last run** |
@@ -86,13 +86,13 @@ Open first: **Spend and capacity**, then **Usage**. The Cost and licensing door 
 | Question | Where |
 |---|---|
 | What capacity do we own and use (Database, File, Log, add-ons), and where do the totals come from? | **Spend and capacity** (Capacity); `capacity.csv`; finding 15.3 |
-| Where do Copilot Credits go: which environment, product, feature, channel or model, billed or not billed? | **Spend and capacity** (Credits), **Usage**; `credit-consumption.csv`; findings 18.6 and 18.7 |
+| Where do Copilot Credits go: which environment, product, feature, channel or model, billed or not billed? And how was last month funded? | **Spend and capacity** (Credits), **Usage**; `credit-consumption.csv` (the funding class rows too); findings 18.6, 18.7 and 15.2 (credits used by funding class) |
 | Which environments are in overage, can draw on the shared credit pool or have no allocation? | **Spend and capacity** (Allocations by environment); `environment-entitlements.csv`; finding 15.2 |
 | Which spending policies and billing policies exist, and which environments are on pay-as-you-go? | **Spend and capacity** (Credits and Billing policies); `billing-policies.csv`; finding 15.2 |
-| Which licenses do we own and assign, and which seats are idle? | **Spend and capacity** (Licenses: purchased, assigned and not assigned; trial and next change when read); `licenses.csv`; finding 18.9 |
-| What can we reclaim? | **Spend and capacity** (storage the service says could be reclaimed, seats not assigned), **Usage** (not used lists), findings 18.3, 18.7 and 18.10 |
+| Which licenses do we own and assign, and which Copilot seats are idle? | **Spend and capacity** (Licenses: purchased, assigned and not assigned; trial and next change when read; Seats assigned vs active, from the Microsoft 365 Copilot usage report); `licenses.csv`; finding 18.9 (the evidence lists the people with no activity, unless your tenant conceals user names in reports) |
+| What can we reclaim? | **Spend and capacity** (storage the service says could be reclaimed, seats not assigned, assigned seats with no activity), **Usage** (not used lists), findings 18.3, 18.7, 18.9 and 18.10 |
 
-The numbers are credits and capacity units. The script reads no prices, so the report shows no currency; money is in Azure Cost Management (pay-as-you-go) and in billing in the Microsoft 365 admin center. Three things are not read: whether an assigned Copilot seat is used (that needs the Microsoft 365 Copilot usage report and `Reports.Read.All`), the storage use of single environments, and how much of each spending policy's limit has been used.
+The numbers are credits and capacity units. No source the review reads returns a price (the Copilot Cost Management API says it returns no currency, invoice, price or settlement amounts), so the report shows no currency; money is in your agreement, in Azure Cost Management (pay-as-you-go is billed in Azure) and in the billing pages of the Microsoft 365 admin center. Two things are not read: the storage use of single environments, and how much of each spending policy's limit has been used (no usage report is split by spending policy, so the page lists the limits and alerts and shows no estimate). Whether an assigned Copilot seat is used is read from the usage report when your sign-in may read it (`Reports.Read.All`; the page says Not read when not), and the idle seat count is a lower bound.
 
 ## Service desk and IT support
 
