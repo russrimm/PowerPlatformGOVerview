@@ -102,6 +102,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-ResponseHeaders.ps1
 
+      - name: The work item publisher creates, updates, closes and reopens work items without duplicates, never deletes, keeps secrets out of its output and neutralizes hostile text
+        shell: pwsh
+        run: .\tools\Test-WorkItemPublisher.ps1
+
       - name: Plain cells skip the per-cell helpers and the evidence files and tables are written exactly as before
         shell: pwsh
         run: .\tools\Test-OutputFastPaths.ps1
@@ -132,6 +136,16 @@ jobs:
         timeout-minutes: 15
         run: .\tools\Test-Checkpoint.ps1
 
+      - name: The application sign-in (client secret or certificate) requests and renews tokens, checks its input before any call, names the application and keeps the secret out of every file and line
+        shell: pwsh
+        timeout-minutes: 15
+        run: .\tools\Test-AppOnlyAuth.ps1
+
+      - name: The portfolio ranks the newest review of many tenants, handles hostile names, redacts, and its run mode keeps going when a review fails, times out or is refused a secret
+        shell: pwsh
+        timeout-minutes: 15
+        run: .\tools\Test-Portfolio.ps1
+
       - name: Hostile tenant data, credentials in URLs and token hosts are handled safely
         shell: pwsh
         run: .\tools\Test-Security.ps1
@@ -160,6 +174,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-PeoplePage.ps1
 
+      - name: The seat activity, credits by funding class and Power Platform role assignment reads handle valid and invalid answers, refusals, paging, redaction and hostile names
+        shell: pwsh
+        run: .\tools\Test-CostAccessContext.ps1
+
       - name: The console speaks with one voice, fails with a cause and an action, saves what a stopped run found and keeps the modes apart
         shell: pwsh
         run: .\tools\Test-ConsoleExperience.ps1
@@ -176,3 +194,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 15
         run: .\tools\Test-ScheduledRuns.ps1
+
+      - name: The PDF files are opt-in, find their browser in order, print copies without paths, never change the exit code when a browser fails, and hold no name with -Redact
+        shell: pwsh
+        timeout-minutes: 20
+        run: .\tools\Test-PdfOutput.ps1
