@@ -348,13 +348,13 @@ try {
     # ---- 1b: an invalid value is rejected before anything runs
     $exe = (Get-Process -Id $PID).Path
     $ErrorActionPreference = 'Continue'
-    $bad1 = & $exe -NoProfile -ExecutionPolicy Bypass -File $ScriptPath -Format Pdf -OutputPath (Join-Path $root 'never') 2>&1 | Out-String
+    $bad1 = & $exe -NoProfile -ExecutionPolicy Bypass -File $ScriptPath -Format Rtf -OutputPath (Join-Path $root 'never') 2>&1 | Out-String
     $code1 = $LASTEXITCODE
     $bad2 = & $exe -NoProfile -ExecutionPolicy Bypass -File $ScriptPath -Format 'Html,Rtf' -OutputPath (Join-Path $root 'never') 2>&1 | Out-String
     $code2 = $LASTEXITCODE
     $global:LASTEXITCODE = 0
     $ErrorActionPreference = 'Stop'
-    Assert-That ($code1 -ne 0 -and $bad1 -match 'Format' -and $bad1 -match 'Html') '-Format Pdf should be rejected, naming the allowed values.'
+    Assert-That ($code1 -ne 0 -and $bad1 -match 'Format' -and $bad1 -match 'Html' -and $bad1 -match 'Pdf') '-Format Rtf should be rejected, naming the allowed values (Pdf is one of them).'
     Assert-That (-not (Test-Path -LiteralPath (Join-Path $root 'never'))) 'A rejected -Format should not create the output folder.'
     Assert-That ($code2 -ne 0) '-Format Html,Rtf should be rejected.'
 
