@@ -175,9 +175,12 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 38. The Pages walkthrough (docs\index.html) and the README links: no broken link or image, a strict Content-Security-Policy, nothing loaded from outside the site, picture sizes that match the files, and no sign-in address or code in the README (no tenant, no network)
 .\tools\Test-PagesSite.ps1
+
+# 39. The work item publisher (companions\Publish-PPCSWorkItems.ps1) creates, updates, closes and reopens work items in Azure DevOps and Jira without duplicates, never deletes and never touches an item that is not its own, makes no write call in a dry run or past -MaxChanges, keeps every secret out of its output, does not follow a redirect and neutralizes hostile finding text; it runs against mock servers on the loopback address, then against deliberately broken copies of the script that it must notice (no tenant, no network, about three minutes)
+.\tools\Test-WorkItemPublisher.ps1
 ```
 
-New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow.
+New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow. A script under `companions\` is linted the same way (`Invoke-ScriptAnalyzer -Path .\companions\Publish-PPCSWorkItems.ps1 -Severity Error, Warning`: 0 errors and 0 warnings today) and is not part of the read-only review: it is opt-in, a dry run by default and tested against mock servers only. The work item publisher accepts http for a loopback address only through a variable that its test sets in its own session; see [docs/trackers.md](docs/trackers.md#for-contributors-how-the-test-reaches-a-mock-server).
 
 Run these checks with PowerShell 7. The finding-link check and check 30 use the installed Node.js runtime to exercise the generated report JavaScript; Node.js is needed only for these tests, never to run a review or write a report.
 

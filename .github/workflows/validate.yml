@@ -102,6 +102,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-ResponseHeaders.ps1
 
+      - name: The work item publisher creates, updates, closes and reopens work items without duplicates, never deletes, keeps secrets out of its output and neutralizes hostile text
+        shell: pwsh
+        run: .\tools\Test-WorkItemPublisher.ps1
+
       - name: Plain cells skip the per-cell helpers and the evidence files and tables are written exactly as before
         shell: pwsh
         run: .\tools\Test-OutputFastPaths.ps1
