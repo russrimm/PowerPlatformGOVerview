@@ -102,7 +102,9 @@
 
     The same results are written as report.html, report.docx (a Word report) and report.pptx (a PowerPoint deck), so the numbers in
     the three always match. Use -Format to write only the ones you need. The Word and PowerPoint files are built in PowerShell: no
-    Office, module or download is needed to create them.
+    Office, module or download is needed to create them. -Format Pdf (opt-in, not part of All) also prints the HTML pages to PDF files
+    with a Chromium-based browser that is already installed (Microsoft Edge, Google Chrome or Chromium), so a scheduled run can produce
+    files to share or archive.
 
 .PARAMETER AuthMethod
     How the script signs in. DeviceCode (the default) needs no module: it shows a code to enter on microsoft.com/devicelogin, and you sign in as an administrator of the
@@ -220,15 +222,34 @@
     give -Force, so the results of two runs are never mixed.
 
 .PARAMETER Format
-    The report documents to write: All (the default), Html, Docx or Pptx. Give one value or several, for example -Format Docx or
+    The report documents to write: All (the default), Html, Docx, Pptx or Pdf. Give one value or several, for example -Format Docx or
     -Format Html,Pptx. All writes report.html (with executive-overview.html, and drift-report.html when earlier runs are found),
     report.docx and report.pptx. Html is the interactive report and its two extra pages, Docx is a Word report with a contents list,
-    every finding and its evidence for reading and editing, and Pptx is a deck with speaker notes for a readout. The CSV and JSON
+    every finding and its evidence for reading and editing, and Pptx is a deck with speaker notes for a readout. Pdf is opt-in and is
+    not part of All: add it (-Format All,Pdf or -Format Html,Pdf) to also write report.pdf (the whole report, as Print everything prints
+    it), executive-overview.pdf and, when drift-report.html is written, drift-report.pdf. A Chromium-based browser that is already
+    installed prints them (Microsoft Edge, Google Chrome or Chromium; -BrowserPath chooses one), so a scheduled run can produce files to
+    share or archive. -Format Pdf alone keeps only the PDF files (the pages they are printed from are built in a temporary folder). The CSV and JSON
     files, api-log.csv and the other data files are written whatever -Format says. The two extra HTML pages belong to Html, so they
     are not written without it. The Word and PowerPoint files are built from the same results as report.html, need no Office, module
-    or download to create, and follow -Redact like every other file. If one of them cannot be written, the run goes on, writes
-    the rest and records a limitation. With -OpenReport the first document that was written opens: HTML, then Word, then PowerPoint.
-    A comma-separated list also works when you start the script with pwsh -File.
+    or download to create, and follow -Redact like every other file; the PDF files are printed from the HTML pages after redaction.
+    If one of them cannot be written, the run goes on, writes the rest and records a limitation (a PDF file that cannot be printed is
+    a warning and a limitation too, and never changes the exit code). With -OpenReport the first document that was written opens:
+    HTML, then Word, then PowerPoint, then PDF. A comma-separated list also works when you start the script with pwsh -File.
+
+.PARAMETER BrowserPath
+    Only for -Format Pdf. The full path of the Chromium-based browser that prints the PDF files, for example
+    C:\Program Files\Google\Chrome\Application\chrome.exe. Without it the script looks for Microsoft Edge, then Google Chrome, then Chromium
+    (on Windows in Program Files and the App Paths registry keys, on macOS in /Applications, on Linux on the PATH) and uses the first one that
+    prints a test page. The script checks at the start that the file exists. The browser runs headless and private with a temporary profile that
+    is deleted afterwards, and it is started so that a request to a remote host fails at once.
+
+.PARAMETER PdfPageSize
+    Only for -Format Pdf. The paper size of the PDF files: Letter (the default) or A4.
+
+.PARAMETER PdfTimeoutSec
+    Only for -Format Pdf. How many seconds the browser may take for one PDF file before the script stops it (with everything it started) and
+    leaves that file out. Default 300 (five minutes). The test page that the script prints before the run to check the browser gets at most 60 seconds.
 
 .PARAMETER ChecklistPath
     The framework checklist CSV (Id, Topic, Feature, Check, Verify, Target, Priority). Default PPCS-Checklist.csv
@@ -376,7 +397,7 @@
     Evidence rows written per finding CSV. Default 500. The report shows the first 50. Must be 1 or more.
 
 .PARAMETER OpenReport
-    Open the report when the run finishes: report.html, or, when -Format leaves HTML out, the first document that was written (Word, then PowerPoint). Only that one
+    Open the report when the run finishes: report.html, or, when -Format leaves HTML out, the first document that was written (Word, then PowerPoint, then PDF). Only that one
     file opens; the other pages (the executive overview and the drift report) are listed in the FILES block of the console. If the file cannot be opened, the script
     says so and goes on, and the exit code is not affected.
 
@@ -392,6 +413,10 @@
 
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -Format Html,Pptx -CustomerName Contoso -PreparedBy 'Jane Doe'
+
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -Format All,Pdf -Redact -PdfPageSize A4
+    Every document and, as well, PDF files (report.pdf, executive-overview.pdf and drift-report.pdf) printed from the redacted HTML pages by an installed Edge, Chrome or Chromium.
 
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -SkipDataverse -SkipEntra
@@ -419,7 +444,8 @@
 
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
-        report.html, report.docx, report.pptx (which of the three depends on -Format; all by default), findings.csv, findings.json,
+        report.html, report.docx, report.pptx (which of the three depends on -Format; all by default; report.pdf, executive-overview.pdf and
+        drift-report.pdf only with -Format Pdf), findings.csv, findings.json,
         findings-register.csv (framework template, owner/date blank),
         agent-risk-register.csv, environment-profile.csv, run-summary.json, checklist-coverage.csv, api-log.csv,
         usage-*.csv, evidence\*.csv, accepted-risks.csv (only with -ExceptionsPath)
@@ -492,13 +518,16 @@ param(
     [string]$CertificatePath,
     [string]$AccessToken,
     [string]$OutputPath,
-    [ArgumentCompleter({ 'All', 'Html', 'Docx', 'Pptx' | Where-Object { $_ -like "$($args[2])*" } })]
+    [ArgumentCompleter({ $word = $args[2]; 'All', 'Html', 'Docx', 'Pptx', 'Pdf' | Where-Object { $_ -like "$word*" } })]
     [ValidateScript({
             foreach ($item in ("$_" -split ',')) {
-                if ($item.Trim() -and $item.Trim() -notin 'All', 'Html', 'Docx', 'Pptx') { throw "-Format takes All, Html, Docx or Pptx, one or several separated by commas (for example Html,Docx). '$($item.Trim())' is not one of them." }
+                if ($item.Trim() -and $item.Trim() -notin 'All', 'Html', 'Docx', 'Pptx', 'Pdf') { throw "-Format takes All, Html, Docx, Pptx or Pdf, one or several separated by commas (for example Html,Docx). '$($item.Trim())' is not one of them." }
             }
             $true
         })][string[]]$Format = 'All',
+    [string]$BrowserPath,
+    [ValidateSet('Letter', 'A4')][string]$PdfPageSize = 'Letter',
+    [ValidateRange(10, 86400)][int]$PdfTimeoutSec = 300,
     [string]$ChecklistPath,
     [string]$PowerPlatformApiHost = 'api.powerplatform.com',
     [string]$BapApiHost = 'api.bap.microsoft.com',
@@ -812,6 +841,9 @@ $script:Executive = $null
 $script:ExtraReports = [ordered]@{}
 # The Word and PowerPoint files this run wrote (Docx and Pptx, path by format).
 $script:OfficeFiles = [ordered]@{}
+# The PDF files (-Format Pdf): the browser that prints them (Ready is $null until it is checked, $true when a test page printed, $false when it cannot print), why not, whether -Format Pdf alone kept the HTML pages
+# because no PDF file could be made, and the files this run wrote (path by file name).
+$script:Pdf = @{ Ready = $null; Browser = ''; Label = ''; Reason = ''; HtmlKept = $false; Files = [ordered]@{} }
 # The Not verified findings grouped by what blocked them (Get-CoverageGap), set when the report is written.
 $script:CoverageGaps = @()
 # The exit code gate (Get-RunGate), set when the report is written.
@@ -13432,10 +13464,16 @@ window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all
 function Get-ReportJs {
     $base = Get-ReportJsBase
     # The People and access page adds the few lines of its register filters to the same inline script.
-    if ($script:PeopleModel -and (Get-ReportFormat).Html) { $base += "`n" + (Get-PeopleScript) }
+    if ($script:PeopleModel -and (Test-ReportHtml)) { $base += "`n" + (Get-PeopleScript) }
     # The Data policies page adds its own script to the same inline script, so the page keeps the two inline scripts the content security policy allows by hash.
-    if ($script:PolicyModel -and (Get-ReportFormat).Html) { return $base + "`n" + (Get-PolicyScript) }
+    if ($script:PolicyModel -and (Test-ReportHtml)) { return $base + "`n" + (Get-PolicyScript) }
     return $base
+}
+
+# True when the HTML pages are built: to be written (Html) or only to print the PDF files from them (-Format Pdf alone).
+function Test-ReportHtml {
+    $fmt = Get-ReportFormat
+    return [bool]($fmt.Html -or $fmt.Pdf)
 }
 
 function Get-ReportJsBase {
@@ -14805,8 +14843,18 @@ function Format-FindingCard {
 }
 
 function Write-Report {
-    param([string]$Dir, $Started, [switch]$AfterRedactionCheck)
+    param([string]$Dir, $Started, [switch]$AfterRedactionCheck, [switch]$AfterPdfStep)
+    # The browser that prints the PDF files is checked once (at the start of a run, or here when the report is written on its own). -Format Pdf alone keeps only the PDF files, so when no PDF
+    # file can be made, the HTML pages are written instead and the appendix says so.
+    if ((Get-ReportFormat).Pdf -and -not $AfterPdfStep) { Initialize-PdfBrowser }
+    if ((Get-ReportFormat).Pdf -and -not (Get-ReportFormat).Html -and -not $script:Pdf.HtmlKept -and ((-not $script:Pdf.Ready) -or ($AfterPdfStep -and @($script:Pdf.Files.Keys).Count -eq 0))) {
+        $script:Pdf.HtmlKept = $true
+        Add-Limitation 'PDF files' 'No PDF file could be written, so report.html (with executive-overview.html and drift-report.html when they apply) was written instead: -Format Pdf was the only document asked for.'
+    }
     $fmt = Get-ReportFormat
+    # The HTML pages are built to be written (Html) or, with -Format Pdf alone, only to print the PDF files from (in a temporary folder that is deleted after printing). The second pass that
+    # follows a problem with a PDF file (-AfterPdfStep) prints nothing, so it builds the pages only to write them.
+    $buildHtml = [bool]($fmt.Html -or ($fmt.Pdf -and -not $AfterPdfStep))
     $evDir = Join-Path $Dir 'evidence'
     New-Item -ItemType Directory -Force -Path $evDir | Out-Null
     Add-EvidenceOwner
@@ -14926,7 +14974,7 @@ function Write-Report {
     }
     # The model every report format is written from. The extra HTML pages belong to the HTML format, so they are listed only when it is written.
     $pages = New-Object System.Collections.ArrayList
-    if ($fmt.Html) {
+    if ($buildHtml) {
         if ($exec) { [void]$pages.Add([pscustomobject]@{ File = 'executive-overview.html'; Label = 'Executive overview' }) }
         if ($drift -and $drift.Used -gt 0) { [void]$pages.Add([pscustomobject]@{ File = 'drift-report.html'; Label = 'Tenant drift' }) }
     }
@@ -15000,9 +15048,9 @@ function Write-Report {
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed; Expected = $health.Expected }
         CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
         Coverage = @($script:CoverageRecords | ForEach-Object { [ordered]@{ Key = $_.Key; Step = $_.Step; Unit = $_.Unit; Scanned = $_.Scanned; Total = $_.Total; Cap = $_.Cap; Parameter = $_.Parameter; Truncated = $_.Truncated; WhatToDo = $_.WhatToDo } })
-        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }) + @($lensFiles))
+        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | Where-Object { $fmt.Html } | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }) + @(Get-PdfReportFile -Pages @($pages) -AfterPdfStep:$AfterPdfStep) + @($lensFiles))
         Parameters = [ordered]@{
-            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
+            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx', 'Pdf') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
@@ -15023,10 +15071,13 @@ function Write-Report {
     }
     ConvertTo-Json -InputObject $summaryOut -Depth 6 | Out-File -FilePath (Join-Path $Dir 'run-summary.json') -Encoding UTF8
 
-    # ---- HTML (report.html, executive-overview.html and drift-report.html: written when -Format is All or Html)
+    # ---- HTML (report.html, executive-overview.html and drift-report.html: written when -Format is All or Html; built in a temporary folder when -Format Pdf alone asks for the PDF files)
     $html = $null
     $script:ExtraReports = [ordered]@{}
-    if ($fmt.Html) {
+    $stage = ''
+    $htmlDir = $Dir
+    if ($buildHtml -and -not $fmt.Html) { $stage = Initialize-PdfWorkFolder; $htmlDir = $stage }
+    if ($buildHtml) {
         # The extra pages are built before the report so a problem building one is listed under Limitations.
         $pageHtml = Get-InsightPage $m
         $sb = New-Object System.Text.StringBuilder
@@ -15059,7 +15110,7 @@ function Write-Report {
         [void]$sb.Append((Get-HtmlPagedBody $sections (Get-HtmlPrintId $m)))
         [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by GOVerview (Invoke-PPCSReview) v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
 
-        $html = Join-Path $Dir 'report.html'
+        $html = Join-Path $htmlDir 'report.html'
         $htmlText = $sb.ToString()
         if ($script:Redaction.Active) {
             # The banners are added after redaction so their wording can never be changed by it.
@@ -15068,10 +15119,31 @@ function Write-Report {
         $htmlText = $htmlText.Replace('<!--ppcs-csp-->', (Get-CspMeta))
         [System.IO.File]::WriteAllText($html, $htmlText, (New-Object System.Text.UTF8Encoding($true)))
         foreach ($file in @($pageHtml.Keys)) {
-            Write-HtmlPage -Path (Join-Path $Dir $file) -Html $pageHtml[$file]
-            $script:ExtraReports[$file] = Join-Path $Dir $file
+            Write-HtmlPage -Path (Join-Path $htmlDir $file) -Html $pageHtml[$file]
+            $script:ExtraReports[$file] = Join-Path $htmlDir $file
         }
     }
+
+    # ---- PDF (report.pdf, executive-overview.pdf and drift-report.pdf: the HTML pages as written, printed by an installed browser, when -Format has Pdf)
+    # The pages are printed after they are written, so a problem with a PDF file is recorded after the appendix was built: the files are written once more, with the limitation in them
+    # (the second pass prints nothing). The check below then reads the PDF files too.
+    $pdfDone = [bool]$AfterPdfStep
+    if ($fmt.Pdf -and -not $AfterPdfStep) {
+        $pdfDone = $true
+        $limitsBefore = @($script:Limitations).Count
+        $made = [ordered]@{}
+        try { $made = Write-PdfReport -Dir $Dir -SourceDir $htmlDir -Pages @($pages) }
+        catch {
+            Write-Verbose $_.ScriptStackTrace
+            Add-Limitation 'PDF files' "The PDF files could not be written, so they were left out. The other report files are not affected: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 200)"
+            Write-UiWarn "The PDF files could not be written and were left out: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 200). The other report files were still written."
+        }
+        finally { if ($stage) { [void](Clear-PdfFolder $stage -Warn) } }
+        $script:Pdf.Files = $made
+        if ($stage) { $html = $null }
+        if (@($script:Limitations).Count -gt $limitsBefore) { return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck:$AfterRedactionCheck -AfterPdfStep) }
+    }
+    elseif ($stage) { [void](Clear-PdfFolder $stage -Warn); $html = $null }
 
     if ($script:Redaction.Active) {
         $check = Test-RedactionOutput -Dir $Dir
@@ -15079,7 +15151,7 @@ function Write-Report {
             $where = Get-RedactionSurvivorText -Check $check -Dir $Dir -Started $Started
             Add-Limitation 'Redaction' "The post-write redaction check found $($check.Count) value(s) that were not replaced, in: $where. Review those files before you share this folder."
             Write-Warning "Redaction check FAILED: $(Format-Count $check.Count 'registered or unregistered value') survived in $where. Writing the files again with this noted as a limitation; review them before you share the folder."
-            return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck)
+            return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck -AfterPdfStep:$pdfDone)
         }
         Write-RedactionCheckResult -Check $check -Dir $Dir -Started $Started
         Export-RedactionMap -Dir $Dir
@@ -17104,7 +17176,7 @@ function Get-HtmlAppendix {
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
     $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
-    $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
+    $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint'), @('Pdf', 'PDF') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }) }
     $pr += @{ N = 'Profile'; V = $Profile }
@@ -17851,11 +17923,12 @@ function Get-InsightPage {
 # no macros, embedded objects, images, external templates or fields other than TOC, PAGE and NUMPAGES, and every part is checked to be
 # well-formed XML before the file is written.
 
-# Which report documents this run writes (-Format). An empty list means All.
+# Which report documents this run writes (-Format). An empty list means All. Pdf is opt-in: All does not include it (the PDF files are printed from the HTML pages, which are built for them when Html
+# is not asked for). When -Format Pdf alone could not print anything, the HTML pages are written instead so that the run still has a report (the PDF state says so), and Html is true then.
 function Get-ReportFormat {
     $f = @($Format | Where-Object { $_ })
     $all = ($f.Count -eq 0) -or ($f -contains 'All')
-    return [ordered]@{ Html = ($all -or ($f -contains 'Html')); Docx = ($all -or ($f -contains 'Docx')); Pptx = ($all -or ($f -contains 'Pptx')) }
+    return [ordered]@{ Html = ($all -or ($f -contains 'Html') -or [bool]$script:Pdf.HtmlKept); Docx = ($all -or ($f -contains 'Docx')); Pptx = ($all -or ($f -contains 'Pptx')); Pdf = ($f -contains 'Pdf') }
 }
 
 $script:OfficeColor = @{ Ink = '14202E'; Muted = '52606F'; Line = 'DBE3EC'; Soft = 'EAF1F9'; Band = 'F6F8FB'; Brand = '0F5FA8'; Accent = '0F6CBD'; White = 'FFFFFF' }
@@ -19643,6 +19716,7 @@ function Get-ReportFileRow {
     }
     if ($fmt.Docx) { [void]$rows.Add(@('report.docx', 'The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and the appendix. Built from the same results, so the numbers match this report.')) }
     if ($fmt.Pptx) { [void]$rows.Add(@('report.pptx', 'The same results as a PowerPoint deck with speaker notes, for a readout with leadership.')) }
+    if ($fmt.Pdf) { [void]$rows.Add(@('report.pdf, executive-overview.pdf, drift-report.pdf', 'The report, the executive overview and the drift report as PDF files, printed from the HTML pages by a Chromium-based browser on this computer (Microsoft Edge, Google Chrome or Chromium), to share or archive. Written only with -Format Pdf; the drift report only when an earlier run is found.')) }
     [void]$rows.Add(@('findings.csv, findings.json', 'Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).'))
     [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
     [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
@@ -19724,7 +19798,7 @@ function Get-DocxAppendix {
     [void]$sb.Append((Get-DocxHeading 'Run parameters' 2))
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $fmt = Get-ReportFormat
-    $formats = @(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { $fmt[$_[0]] } | ForEach-Object { $_[1] }) -join ', '
+    $formats = @(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint'), @('Pdf', 'PDF') | Where-Object { $fmt[$_[0]] } | ForEach-Object { $_[1] }) -join ', '
     $pr = @(
         , @('Authentication method', (Get-AuthMethodText))
         , @('Report formats', $formats)
@@ -21244,6 +21318,568 @@ function Write-PptxReport {
     return [pscustomobject]@{ Path = $Path; Pages = $slides.Count; Tables = ([regex]::Matches((($slides | ForEach-Object { $_.Xml }) -join ''), '<a:tbl>')).Count; Bytes = (Get-Item -LiteralPath $Path).Length }
 }
 
+# ------------------------------------------------------------------ PDF documents (-Format Pdf)
+# report.pdf, executive-overview.pdf and drift-report.pdf are the HTML pages as they were written (so already redacted with -Redact), printed by a Chromium-based browser that is installed on this
+# computer (Microsoft Edge, Google Chrome or Chromium). Nothing is downloaded and no library is added. The browser is started with an argument list (never a shell string, and nothing from the
+# tenant in it): headless and private, with a throwaway profile in a temporary folder that is deleted afterwards, the file:// address of a copy of the page in that folder, and flags that make a
+# network request impossible (the pages load nothing anyway: their Content-Security-Policy allows no remote address). The copy is the page with the links to other files of the folder turned into
+# plain text, which keeps the paths of this computer out of the PDF, and with the paper size set. The page keeps its own script: it opens the details that hold evidence while it prints and gives each
+# topic its own sheet, exactly as Print everything does. A browser that cannot print (none installed, a policy that blocks it, a hang) is a warning and a limitation, never an error: the other files
+# are written and neither the exit code nor the RESULT changes.
+# After the browser exits, a PDF that is already complete is accepted if the browser has not exited this many seconds later (the browser is stopped).
+$script:PdfLingerSeconds = 10
+
+# Where a Chromium-based browser can be, best first: Microsoft Edge, then Google Chrome, then Chromium, each in its usual places. Nothing is read from disk here, so the lookup can be tested with made-up
+# folders: $Platform is Windows, MacOS or Linux, $EnvironmentValue holds ProgramFiles, ProgramFiles(x86), LOCALAPPDATA and HOME, $AppPath the paths that the App Paths registry keys of Windows name, and
+# $PathFolder the folders of the PATH. The caller keeps the candidates that exist.
+function Get-PdfBrowserCandidate {
+    param([ValidateSet('Windows', 'MacOS', 'Linux')][string]$Platform, [hashtable]$EnvironmentValue = @{}, [string[]]$AppPath = @(), [string[]]$PathFolder = @())
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $list = New-Object System.Collections.ArrayList
+    $add = { param([string]$Path) if ($Path -and $seen.Add($Path)) { [void]$list.Add($Path) } }
+    if ($Platform -eq 'Windows') {
+        $roots = @($EnvironmentValue['ProgramFiles(x86)'], $EnvironmentValue['ProgramFiles'], $EnvironmentValue['LOCALAPPDATA']) | Where-Object { $_ }
+        foreach ($b in @(@('Microsoft\Edge\Application\msedge.exe', 'msedge.exe'), @('Google\Chrome\Application\chrome.exe', 'chrome.exe'), @('Chromium\Application\chrome.exe', ''))) {
+            foreach ($root in $roots) { & $add (([string]$root).TrimEnd('\') + '\' + $b[0]) }
+            if (-not $b[1]) { continue }
+            foreach ($p in @($AppPath | Where-Object { $_ -match ('(?i)\\' + [regex]::Escape($b[1]) + '$') })) { & $add $p }
+            foreach ($folder in $PathFolder) { & $add (([string]$folder).TrimEnd('\') + '\' + $b[1]) }
+        }
+    }
+    elseif ($Platform -eq 'MacOS') {
+        $bases = @('/Applications') + @(if ($EnvironmentValue['HOME']) { ([string]$EnvironmentValue['HOME']).TrimEnd('/') + '/Applications' })
+        foreach ($b in @('Microsoft Edge.app/Contents/MacOS/Microsoft Edge', 'Google Chrome.app/Contents/MacOS/Google Chrome', 'Chromium.app/Contents/MacOS/Chromium')) {
+            foreach ($base in $bases) { & $add "$base/$b" }
+        }
+    }
+    else {
+        foreach ($group in @(@('microsoft-edge-stable', 'microsoft-edge'), @('google-chrome-stable', 'google-chrome', 'chrome'), @('chromium-browser', 'chromium'))) {
+            foreach ($name in $group) { foreach ($folder in $PathFolder) { & $add (([string]$folder).TrimEnd('/') + '/' + $name) } }
+        }
+        foreach ($p in @('/opt/microsoft/msedge/msedge', '/opt/google/chrome/chrome', '/snap/bin/chromium')) { & $add $p }
+    }
+    return @($list)
+}
+
+# The paths that the App Paths registry keys of Windows name for Edge and Chrome (the way the Run box finds them), wherever the browser is installed. Nothing on another system.
+function Get-PdfBrowserAppPath {
+    if (-not $IsWindows) { return @() }
+    $paths = New-Object System.Collections.ArrayList
+    foreach ($hive in 'HKLM:', 'HKCU:') {
+        foreach ($sub in 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths') {
+            foreach ($exe in 'msedge.exe', 'chrome.exe') {
+                try {
+                    $value = [string](Get-Item -LiteralPath "$hive\$sub\$exe" -ErrorAction Stop).GetValue('')
+                    if ($value) { [void]$paths.Add($value.Trim('"')) }
+                }
+                catch { Write-Verbose "No App Paths entry for $exe under $hive." }
+            }
+        }
+    }
+    return @($paths)
+}
+
+# The browsers that exist on this computer, best first. The arguments let a test give made-up folders; without them the real system is read.
+function Find-PdfBrowser {
+    param([string]$Platform = '', [hashtable]$EnvironmentValue = $null, [string[]]$AppPath = $null, [string[]]$PathFolder = $null)
+    if (-not $Platform) { $Platform = if ($IsWindows) { 'Windows' } elseif ($IsMacOS) { 'MacOS' } else { 'Linux' } }
+    if ($null -eq $EnvironmentValue) {
+        $EnvironmentValue = @{}
+        foreach ($name in 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA', 'HOME') { $EnvironmentValue[$name] = [Environment]::GetEnvironmentVariable($name) }
+    }
+    if ($null -eq $AppPath) { $AppPath = @(Get-PdfBrowserAppPath) }
+    if ($null -eq $PathFolder) { $PathFolder = @(([string][Environment]::GetEnvironmentVariable('PATH')).Split([System.IO.Path]::PathSeparator) | Where-Object { $_ }) }
+    foreach ($candidate in @(Get-PdfBrowserCandidate -Platform $Platform -EnvironmentValue $EnvironmentValue -AppPath $AppPath -PathFolder $PathFolder)) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+    }
+}
+
+# What the console calls a browser: its product name and major version when the file has them (Microsoft Edge 159), otherwise the file name.
+function Get-PdfBrowserLabel {
+    param([string]$Path)
+    $label = [System.IO.Path]::GetFileName($Path)
+    try {
+        $info = (Get-Item -LiteralPath $Path -ErrorAction Stop).VersionInfo
+        $product = ([string]$info.ProductName).Trim()
+        $major = [regex]::Match([string]$info.ProductVersion, '^\d+').Value
+        if ($product) { $label = if ($major) { "$product $major" } else { $product } }
+    }
+    catch { Write-Verbose "The version of the browser could not be read: $($_.Exception.Message)" }
+    return (ConvertTo-ConsoleText $label 60)
+}
+
+# The command line of the browser, one argument per element (it is never joined into a string). Headless and private with a throwaway profile (a regular profile does not finish printing in a headless
+# Chromium; a private one does), no first-run page, no extensions, sync or update checks, a proxy that refuses every connection and a resolver that finds no host (the pages load nothing anyway), no header
+# and footer from the browser (the report prints its own), and the file to write and the page to print. Only the paths and the address that the caller gives are in it, never tenant text.
+function Get-PdfBrowserArgument {
+    param([string]$ProfileDir, [string]$OutputFile, [string]$Url, [string]$Proxy = '127.0.0.1:1', [switch]$Linux)
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($a in @('--headless=new', '--incognito', '--inprivate', "--user-data-dir=$ProfileDir", '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--disable-extensions', '--disable-sync',
+            '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-domain-reliability', '--disable-client-side-phishing-detection', '--no-pings', '--metrics-recording-only',
+            '--disable-features=OptimizationHints,Translate,MediaRouter,AutofillServerCommunication', "--proxy-server=$Proxy", '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost', '--no-pdf-header-footer', "--print-to-pdf=$OutputFile")) { [void]$list.Add($a) }
+    if ($Linux) { [void]$list.Add('--disable-dev-shm-usage') }
+    [void]$list.Add($Url)
+    return $list.ToArray()
+}
+
+# The page as the browser prints it: the links to other files of the folder become plain text (a PDF link to a file holds the path of this computer, and the file is not next to the PDF), and the paper size
+# is set. A link to a topic of the page (#...), to an https address or to a mail address stays. A related-document link (class pg) keeps its file name, as a PDF name, in the print rules, so the printed page
+# still says which file to open. The text of a script, a style or a comment is never touched, so the Content-Security-Policy hashes still cover the scripts, and no text of the page is changed.
+function ConvertTo-PdfSource {
+    param([string]$Html, [ValidateSet('Letter', 'A4')][string]$Paper = 'Letter')
+    $sb = New-Object System.Text.StringBuilder
+    $inLink = $false
+    $hrefRx = New-Object System.Text.RegularExpressions.Regex('\shref\s*=\s*(?:''([^'']*)''|"([^"]*)")', 'IgnoreCase')
+    foreach ($part in [regex]::Split($Html, '(?is)(<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<[^>]*>)')) {
+        if ($part.Length -eq 0) { continue }
+        if ($part[0] -ne '<' -or $part -match '(?i)^<(script|style|!--)') { [void]$sb.Append($part); continue }
+        if ($part -match '(?i)^</a\s*>$') {
+            if ($inLink) { [void]$sb.Append('</span>'); $inLink = $false } else { [void]$sb.Append($part) }
+            continue
+        }
+        if ($part -match '(?i)^<a\s') {
+            $m = $hrefRx.Match($part)
+            if ($m.Success) {
+                $target = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+                if ($target -notmatch '(?i)^(#|https://|mailto:)') {
+                    $attrs = $part.Remove($m.Index, $m.Length)
+                    $hint = ''
+                    if ($attrs -match '(?i)\sclass\s*=\s*[''"]pg[''"]' -and $target -match '(?i)^([A-Za-z0-9._-]+)\.html(#.*)?$') { $hint = " data-file='$($Matches[1]).pdf'" }
+                    [void]$sb.Append('<span').Append($attrs.Substring(2, $attrs.Length - 3)).Append($hint).Append('>')
+                    $inLink = $true
+                    continue
+                }
+            }
+        }
+        [void]$sb.Append($part)
+    }
+    $css = '@page{size:' + $Paper + '}@media print{nav.top span.pg{display:inline;margin-right:var(--s-3);padding:0;border:0;font-weight:600;color:#000}nav.top span.pg:after{content:" (" attr(data-file) ")";font-weight:400}nav.top span.pg svg{display:none}}'
+    $text = $sb.ToString()
+    $at = $text.IndexOf('</head>', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($at -ge 0) { return $text.Insert($at, "<style>$css</style>") }
+    return "<style>$css</style>" + $text
+}
+
+# A new folder for what the browser works on (its profile, the copy of the page and the file it prints), in the temporary folder of the user and named with a random ID. On Linux and macOS only the user
+# can enter it, because it holds a copy of the report.
+function Initialize-PdfWorkFolder {
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-pdf-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $path | Out-Null
+    if (-not $IsWindows) {
+        try { & chmod 700 $path }
+        catch { Write-Verbose "The permissions of the temporary folder could not be set: $($_.Exception.Message)" }
+    }
+    return $path
+}
+
+# Deletes a folder the browser worked in. The helper processes of a browser can hold a file for a moment after it exits, and for longer on a busy computer, so it tries again for a while and, after a few seconds,
+# stops any process that still has the folder on its command line. The waits are real (the tests that replace Start-Sleep must not shorten them). True when the folder is gone; with -Warn a folder that stays is
+# said once, because it holds a copy of the report pages.
+function Clear-PdfFolder {
+    param([string]$Path, [switch]$Warn, [int]$Attempts = 40)
+    if (-not $Path) { return $true }
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        if (-not (Test-Path -LiteralPath $Path)) { return $true }
+        try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
+        catch {
+            if ($i -eq 6) { Close-PdfStraggler -Folder $Path }
+            [System.Threading.Thread]::Sleep(500)
+        }
+    }
+    $gone = -not (Test-Path -LiteralPath $Path)
+    if (-not $gone -and $Warn) { Write-UiWarn "The temporary folder $Path could not be deleted, so a copy of the report pages is left in it. Delete it yourself." }
+    return $gone
+}
+
+# True when a file already ends like a finished PDF (%%EOF). The browser writes the file in one go, so a file like that is complete even when the browser has not exited yet.
+function Test-PdfComplete {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            if ($stream.Length -lt 1024) { return $false }
+            $tail = New-Object byte[] 64
+            [void]$stream.Seek(-64, [System.IO.SeekOrigin]::End)
+            [void]$stream.Read($tail, 0, 64)
+            return ([System.Text.Encoding]::ASCII.GetString($tail) -match '%%EOF\s*$')
+        }
+        finally { $stream.Dispose() }
+    }
+    catch { return $false }
+}
+
+# The number of pages of a PDF that a browser wrote: the page objects (/Type /Page) or, when they cannot be seen, the /Count of the page tree. Chromium writes plain objects, so no stream is opened.
+function Get-PdfPageCount {
+    param([byte[]]$Bytes)
+    $text = [System.Text.Encoding]::Latin1.GetString($Bytes)
+    $pages = [regex]::Matches($text, '/Type\s*/Page(?![A-Za-z])').Count
+    if ($pages -gt 0) { return $pages }
+    $count = 0
+    foreach ($m in [regex]::Matches($text, '/Type\s*/Pages\b[^>]*?/Count\s+(\d+)|/Count\s+(\d+)[^>]*?/Type\s*/Pages\b')) {
+        $n = if ($m.Groups[1].Success) { [int]$m.Groups[1].Value } else { [int]$m.Groups[2].Value }
+        $count = [Math]::Max($count, $n)
+    }
+    return $count
+}
+
+# Checks the file a browser wrote: it exists, is not trivially small, starts with %PDF-, ends with %%EOF and has at least one page. Reason says what is wrong in plain words.
+function Test-PdfFile {
+    param([string]$Path)
+    $r = [pscustomobject]@{ Ok = $false; Pages = 0; Bytes = 0; Reason = '' }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $r.Reason = 'no file'; return $r }
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $r.Bytes = $bytes.Length
+    if ($bytes.Length -eq 0) { $r.Reason = 'the file is empty'; return $r }
+    if ($bytes.Length -lt 1024) { $r.Reason = 'the file is too small to be a report'; return $r }
+    if ([System.Text.Encoding]::ASCII.GetString($bytes, 0, 5) -ne '%PDF-') { $r.Reason = 'it does not start with %PDF-'; return $r }
+    $tailLength = [Math]::Min(1024, $bytes.Length)
+    if ([System.Text.Encoding]::ASCII.GetString($bytes, $bytes.Length - $tailLength, $tailLength) -notmatch '%%EOF\s*$') { $r.Reason = 'it does not end with %%EOF'; return $r }
+    $r.Pages = Get-PdfPageCount -Bytes $bytes
+    if ($r.Pages -lt 1) { $r.Reason = 'it has no pages'; return $r }
+    $r.Ok = $true
+    return $r
+}
+
+# Stops every process that has the throwaway folder of a browser on its command line: the helper processes (renderers, GPU, crash handler) that a browser leaves behind when it is stopped, or for a moment
+# after it exits. Only a folder this script made (ppcs-pdf- and a random ID) is looked for, so no other process can be matched.
+function Close-PdfStraggler {
+    param([string]$Folder)
+    $leaf = [regex]::Match([string]$Folder, 'ppcs-pdf-[0-9a-fA-F]{32}').Value
+    if (-not $leaf) { return }
+    try {
+        if ($IsWindows) {
+            foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "CommandLine LIKE '%$leaf%'" -ErrorAction Stop)) {
+                if ([int]$p.ProcessId -ne $PID) { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        else {
+            $psTool = Get-Command -Name ps -CommandType Application -ErrorAction Stop
+            foreach ($line in @(& $psTool.Source -eo 'pid=,args=' 2>$null)) {
+                if ([string]$line -like "*$leaf*") {
+                    $id = [int](([string]$line).Trim() -split '\s+')[0]
+                    if ($id -ne $PID) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+    }
+    catch { Write-Verbose "Processes of the browser could not be looked for: $($_.Exception.Message)" }
+}
+
+# Stops a browser and everything it started (the renderers, the GPU and the crash handler): the process tree first, then any process that was re-parented and is found by the throwaway folder.
+function Close-PdfBrowser {
+    param($Process, [string]$ProfileDir)
+    try { if (-not $Process.HasExited) { $Process.Kill($true) } }
+    catch { Write-Verbose "The browser could not be stopped: $($_.Exception.Message)" }
+    try { [void]$Process.WaitForExit(5000) }
+    catch { Write-Verbose "The browser did not report that it stopped: $($_.Exception.Message)" }
+    if ($ProfileDir) { Close-PdfStraggler -Folder $ProfileDir }
+}
+
+# Prints one HTML file to a PDF with the browser and checks the result. Everything the browser writes (its profile, the file) stays in $Work, and the profile is deleted again. Returns Ok, in plain words
+# why when it is not Ok (never text from the browser or the page), and the pages and bytes of the file. A browser that has not finished after $TimeoutSec seconds is stopped with everything it started; one that
+# wrote a complete file and does not exit within PdfLingerSeconds is stopped and its file is used.
+function Invoke-PdfPrint {
+    param([string]$Browser, [string]$Work, [string]$Html, [string]$Name, [int]$TimeoutSec = 300)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $out = Join-Path $Work "$Name.pdf"
+    $profileDir = Join-Path $Work "profile-$Name"
+    $result = [pscustomobject]@{ Ok = $false; Reason = ''; Path = $out; Pages = 0; Bytes = 0; Seconds = 0.0 }
+    $proc = $null
+    try {
+        New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+        if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Browser
+        foreach ($a in @(Get-PdfBrowserArgument -ProfileDir $profileDir -OutputFile $out -Url ([System.Uri]$Html).AbsoluteUri -Linux:([bool]$IsLinux))) { [void]$psi.ArgumentList.Add($a) }
+        $psi.WorkingDirectory = $Work
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        try { $proc = [System.Diagnostics.Process]::Start($psi) }
+        catch {
+            Write-Verbose "The browser could not be started: $($_.Exception.Message)"
+            $result.Reason = 'the browser could not be started'
+            return $result
+        }
+        # The output is read as it comes (a full pipe would stop the browser) and shown only with -Verbose: it names temporary paths.
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $limit = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+        $finishedAt = $null
+        $stopped = ''
+        while (-not $proc.WaitForExit(250)) {
+            if ([DateTime]::UtcNow -ge $limit) { $stopped = 'timeout'; break }
+            if (Test-PdfComplete -Path $out) {
+                if ($null -eq $finishedAt) { $finishedAt = [DateTime]::UtcNow }
+                elseif (([DateTime]::UtcNow - $finishedAt).TotalSeconds -ge $script:PdfLingerSeconds) { $stopped = 'lingered'; break }
+            }
+        }
+        if ($stopped) { Close-PdfBrowser -Process $proc -ProfileDir $profileDir }
+        $exitCode = if ($stopped) { $null } else { $proc.ExitCode }
+        foreach ($task in @($stdout, $stderr)) {
+            if ($task.Wait(2000)) { foreach ($line in @(([string]$task.Result -split "`r?`n") | Where-Object { $_ } | Select-Object -Last 3)) { Write-Verbose "browser: $line" } }
+        }
+        if ($stopped -eq 'timeout') { $result.Reason = "the browser did not finish within $TimeoutSec seconds and was stopped"; return $result }
+        $check = Test-PdfFile -Path $out
+        if ($check.Ok) { $result.Ok = $true; $result.Pages = $check.Pages; $result.Bytes = $check.Bytes; return $result }
+        if ($check.Reason -eq 'no file') {
+            $result.Reason = if ($null -ne $exitCode -and $exitCode -ne 0) { "the browser ended with exit code $exitCode and wrote no file" } else { 'the browser ended without writing a file' }
+        }
+        else { $result.Reason = "the browser wrote a file that is not a usable PDF ($($check.Reason))" }
+        return $result
+    }
+    finally {
+        if ($proc) {
+            if (-not $proc.HasExited) { Close-PdfBrowser -Process $proc -ProfileDir $profileDir }
+            $proc.Dispose()
+        }
+        [void](Clear-PdfFolder $profileDir)
+        $result.Seconds = $timer.Elapsed.TotalSeconds
+    }
+}
+
+# Finds the browser and prints a test page with it, before the run (and once only), so a missing or blocked browser is known in seconds and not after a long review. -BrowserPath names the browser; without it
+# every browser found is tried, best first, until one prints. The answer is kept in $script:Pdf (Ready, Browser, Label, Reason). A browser that cannot print is one warning and one limitation; the run goes on.
+function Initialize-PdfBrowser {
+    $state = $script:Pdf
+    if ($null -ne $state.Ready) { return }
+    $state.Ready = $false
+    $state.Files = [ordered]@{}
+    $candidates = @()
+    if ($BrowserPath) { $candidates = @($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BrowserPath)) }
+    else { $candidates = @(Find-PdfBrowser) }
+    if ($candidates.Count -eq 0) {
+        $state.Reason = 'No Microsoft Edge, Google Chrome or Chromium was found on this computer'
+        Add-Limitation 'PDF files' "$($state.Reason), so no PDF files were written. The other report files are not affected."
+        Write-UiWarn "$($state.Reason), so the PDF files (-Format Pdf) will not be written." -Detail @('Install Microsoft Edge or Google Chrome, or give the full path of a Chromium-based browser with -BrowserPath. Everything else is written as usual.')
+        return
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $work = Initialize-PdfWorkFolder
+    $reasons = New-Object System.Collections.ArrayList
+    $number = 0
+    try {
+        $probe = Join-Path $work 'check.html'
+        [System.IO.File]::WriteAllText($probe, '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>GOVerview PDF check</title></head><body><p>A test page that checks that this browser can print a PDF.</p></body></html>', (New-Object System.Text.UTF8Encoding($false)))
+        foreach ($b in $candidates) {
+            $number++
+            $label = Get-PdfBrowserLabel $b
+            $r = Invoke-PdfPrint -Browser $b -Work $work -Html $probe -Name "check$number" -TimeoutSec ([Math]::Min(60, $PdfTimeoutSec))
+            if ($r.Ok) { $state.Ready = $true; $state.Browser = $b; $state.Label = $label; break }
+            [void]$reasons.Add("${label}: $($r.Reason)")
+        }
+    }
+    finally { [void](Clear-PdfFolder $work -Warn) }
+    if ($state.Ready) {
+        Write-StepNote "PDF files: $($state.Label) will print them (a test page printed in $(Format-StepTime $timer.Elapsed))."
+        return
+    }
+    $why = ($reasons -join '; ')
+    $state.Reason = "No browser could print a test page ($why)"
+    Add-Limitation 'PDF files' "$($state.Reason), so no PDF files were written. The other report files are not affected."
+    Write-UiWarn "$($state.Reason), so the PDF files (-Format Pdf) will not be written." -Detail @(
+        'Give the path of another Chromium-based browser (Microsoft Edge, Google Chrome or Chromium) with -BrowserPath, or open report.html in a browser and choose Save as PDF in the print dialog. Everything else is written as usual.',
+        'A browser that your organization manages can wait for a sign-in or be blocked by a policy (in Microsoft Edge, for example BrowserSignin or HeadlessModeEnabled), and a headless run cannot answer it.')
+}
+
+# The PDF files for ReportFiles in run-summary.json: the files that were written once the PDF step has run, otherwise the ones it is about to write (report.pdf and one for each extra page).
+function Get-PdfReportFile {
+    param($Pages, [switch]$AfterPdfStep)
+    if (-not (Get-ReportFormat).Pdf) { return @() }
+    if ($AfterPdfStep) { return @($script:Pdf.Files.Keys) }
+    if (-not $script:Pdf.Ready) { return @() }
+    return @('report.pdf') + @($Pages | Where-Object { $_ } | ForEach-Object { ([string]$_.File) -replace '\.html$', '.pdf' })
+}
+
+# Prints the HTML pages (report.html and the extra pages) to PDF files in $Dir, one browser run for each, and returns the files that were written (path by file name). A page that cannot be printed is a
+# warning and a limitation and the others still are: it never stops the run.
+function Write-PdfReport {
+    param([string]$Dir, [string]$SourceDir, $Pages)
+    $made = [ordered]@{}
+    $state = $script:Pdf
+    if (-not $state.Ready) { Write-StepNote 'No PDF files were written: the browser could not print (see the warning).'; return $made }
+    $jobs = New-Object System.Collections.ArrayList
+    [void]$jobs.Add(@{ Source = 'report.html'; File = 'report.pdf'; Name = 'report' })
+    foreach ($p in @($Pages | Where-Object { $_ })) {
+        $source = [string]$p.File
+        [void]$jobs.Add(@{ Source = $source; File = ($source -replace '\.html$', '.pdf'); Name = ($source -replace '\.html$', '') })
+    }
+    $work = Initialize-PdfWorkFolder
+    $failed = New-Object System.Collections.ArrayList
+    try {
+        Write-StepNote "Writing the PDF files with $($state.Label)..."
+        foreach ($job in $jobs) {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $reason = ''
+            try {
+                $copy = Join-Path $work ($job.Name + '.html')
+                $text = ConvertTo-PdfSource -Html ([System.IO.File]::ReadAllText((Join-Path $SourceDir $job.Source))) -Paper $PdfPageSize
+                [System.IO.File]::WriteAllText($copy, $text, (New-Object System.Text.UTF8Encoding($true)))
+                $r = Invoke-PdfPrint -Browser $state.Browser -Work $work -Html $copy -Name $job.Name -TimeoutSec $PdfTimeoutSec
+                if ($r.Ok) {
+                    $target = Join-Path $Dir $job.File
+                    Move-Item -LiteralPath $r.Path -Destination $target -Force
+                    $made[$job.File] = $target
+                    $size = if ($r.Bytes -ge 1MB) { ($r.Bytes / 1MB).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' MB' } else { "$([int][Math]::Max(1, [Math]::Round($r.Bytes / 1KB))) KB" }
+                    Write-StepNote "$($job.File) written: $(Format-Count $r.Pages 'page'), $size, in $(Format-StepTime $timer.Elapsed)."
+                }
+                else { $reason = $r.Reason }
+            }
+            catch {
+                Write-Verbose $_.ScriptStackTrace
+                $reason = "the file could not be saved ($(ConvertTo-ConsoleText ([string]$_.Exception.Message) 120))"
+            }
+            if ($reason) { [void]$failed.Add([pscustomobject]@{ File = $job.File; Reason = $reason }) }
+        }
+    }
+    finally { [void](Clear-PdfFolder $work -Warn) }
+    # One warning and one limitation for each cause, naming every file it left out.
+    foreach ($group in @($failed | Group-Object Reason)) {
+        $names = @($group.Group | ForEach-Object { $_.File })
+        $list = if ($names.Count -eq 1) { $names[0] } else { ($names[0..($names.Count - 2)] -join ', ') + ' and ' + $names[$names.Count - 1] }
+        $verb = if ($names.Count -eq 1) { 'was' } else { 'were' }
+        Add-Limitation 'PDF files' "$list could not be written, so $(if ($names.Count -eq 1) { 'it was' } else { 'they were' }) left out: $($group.Name). The other report files are not affected."
+        Write-UiWarn "$list could not be written and $verb left out: $($group.Name). The other report files were still written." -Detail @('-PdfTimeoutSec sets how long the browser may take and -BrowserPath chooses another browser. You can also open the HTML page in a browser and choose Save as PDF in the print dialog.')
+    }
+    return $made
+}
+
+# The hexadecimal string of a PDF (a code in a font map, a title) as text: UTF-16 big-endian, the way PDF writes it.
+function ConvertFrom-PdfHex {
+    param([string]$Hex)
+    $h = $Hex -replace '\s', ''
+    if ($h.Length % 2 -eq 1) { $h += '0' }
+    $bytes = New-Object byte[] ([int]($h.Length / 2))
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($h.Substring(2 * $i, 2), 16) }
+    return [System.Text.Encoding]::BigEndianUnicode.GetString($bytes)
+}
+
+# The data of a stream object as text (one character for each byte): decompressed when it is a Flate stream, empty when it is not a stream or cannot be read.
+function Get-PdfStreamText {
+    param([string]$Body)
+    $m = [regex]::Match($Body, '(?s)^(.*?)\bstream\r?\n(.*)\bendstream')
+    if (-not $m.Success) { return '' }
+    $data = [System.Text.Encoding]::Latin1.GetBytes($m.Groups[2].Value)
+    if ($m.Groups[1].Value -notmatch '/FlateDecode') { return [System.Text.Encoding]::Latin1.GetString($data) }
+    try {
+        if ($data.Length -lt 3) { return '' }
+        $in = New-Object System.IO.MemoryStream($data, 2, ($data.Length - 2))
+        $deflate = New-Object System.IO.Compression.DeflateStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+        $out = New-Object System.IO.MemoryStream
+        try { $deflate.CopyTo($out) } finally { $deflate.Dispose() }
+        return [System.Text.Encoding]::Latin1.GetString($out.ToArray())
+    }
+    catch { return '' }
+}
+
+# A font map (ToUnicode) as the width of its codes in hexadecimal digits (2 for the single-byte codes of a Type 3 font, 4 for the glyph codes of a Type 0 font) and a table of code to text. A browser writes
+# the glyph codes of its text as hexadecimal strings and this maps them back to the characters.
+function Get-PdfCMap {
+    param([string]$Text, [int]$DefaultWidth = 4)
+    $map = @{}
+    $width = $DefaultWidth
+    $space = [regex]::Match($Text, '(?s)begincodespacerange\s*<([0-9A-Fa-f]+)>')
+    if ($space.Success) { $width = $space.Groups[1].Value.Length }
+    foreach ($block in [regex]::Matches($Text, '(?s)beginbfchar(.*?)endbfchar')) {
+        foreach ($p in [regex]::Matches($block.Groups[1].Value, '<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>')) { $map[[Convert]::ToInt32($p.Groups[1].Value, 16)] = ConvertFrom-PdfHex $p.Groups[2].Value }
+    }
+    foreach ($block in [regex]::Matches($Text, '(?s)beginbfrange(.*?)endbfrange')) {
+        foreach ($p in [regex]::Matches($block.Groups[1].Value, '<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])')) {
+            $low = [Convert]::ToInt32($p.Groups[1].Value, 16)
+            $high = [Convert]::ToInt32($p.Groups[2].Value, 16)
+            if ($p.Groups[3].Success) {
+                $start = ConvertFrom-PdfHex $p.Groups[3].Value
+                if ($start.Length -eq 0) { continue }
+                for ($c = $low; $c -le $high; $c++) { $map[$c] = $start.Substring(0, $start.Length - 1) + [string][char]([int]$start[$start.Length - 1] + ($c - $low)) }
+            }
+            else {
+                $items = [regex]::Matches($p.Groups[4].Value, '<([0-9A-Fa-f]+)>')
+                for ($i = 0; $i -lt $items.Count -and ($low + $i) -le $high; $i++) { $map[$low + $i] = ConvertFrom-PdfHex $items[$i].Groups[1].Value }
+            }
+        }
+    }
+    return [pscustomobject]@{ Width = $width; Map = $map }
+}
+
+# The text of a PDF for the redaction check (-Redact): the text the pages show (read through the font maps the browser writes) and everything outside the page streams (the title, the link addresses). A
+# browser writes plain objects and Flate streams, which is all this reads; a stream it cannot read adds nothing. What is not found here is still in the HTML page the PDF was printed from, which the same check reads.
+function Get-PdfScanText {
+    param([string]$Path)
+    $latin = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($Path))
+    $objects = @{}
+    foreach ($m in [regex]::Matches($latin, '(?s)(\d+)\s+0\s+obj\b(.*?)endobj')) { $objects[[int]$m.Groups[1].Value] = $m.Groups[2].Value }
+    $sb = New-Object System.Text.StringBuilder
+    $fontMap = @{}
+    foreach ($num in @($objects.Keys | Sort-Object)) {
+        $body = $objects[$num]
+        # The dictionary of the object, without its stream: a page (its content is the streams it lists) or a form (the content is its own stream; a browser puts the layers of a page in forms).
+        $at = $body.IndexOf('stream')
+        $dictText = if ($at -ge 0) { $body.Substring(0, $at) } else { $body }
+        $isPage = $dictText -match '/Type\s*/Page(?![A-Za-z])'
+        $isForm = $dictText -match '/Subtype\s*/Form\b'
+        if (-not ($isPage -or $isForm)) { continue }
+        $resources = $dictText
+        $ref = [regex]::Match($dictText, '/Resources\s+(\d+)\s+0\s+R')
+        if ($ref.Success -and $objects.ContainsKey([int]$ref.Groups[1].Value)) { $resources = $objects[[int]$ref.Groups[1].Value] }
+        $dict = [regex]::Match($resources, '(?s)/Font\s*<<(.*?)>>')
+        if (-not $dict.Success) {
+            $indirect = [regex]::Match($resources, '/Font\s+(\d+)\s+0\s+R')
+            if ($indirect.Success -and $objects.ContainsKey([int]$indirect.Groups[1].Value)) { $dict = [regex]::Match($objects[[int]$indirect.Groups[1].Value], '(?s)<<(.*?)>>') }
+        }
+        # The fonts by the name the content uses (/F4): each font's map is read once.
+        $fonts = @{}
+        if ($dict.Success) {
+            foreach ($f in [regex]::Matches($dict.Groups[1].Value, '/(\w+)\s+(\d+)\s+0\s+R')) {
+                $fontNumber = [int]$f.Groups[2].Value
+                if (-not $fontMap.ContainsKey($fontNumber)) {
+                    $map = $null
+                    $fontBody = if ($objects.ContainsKey($fontNumber)) { $objects[$fontNumber] } else { '' }
+                    $toUnicode = [regex]::Match($fontBody, '/ToUnicode\s+(\d+)\s+0\s+R')
+                    if ($toUnicode.Success -and $objects.ContainsKey([int]$toUnicode.Groups[1].Value)) { $map = Get-PdfCMap (Get-PdfStreamText $objects[[int]$toUnicode.Groups[1].Value]) -DefaultWidth $(if ($fontBody -match '/Subtype\s*/Type3') { 2 } else { 4 }) }
+                    $fontMap[$fontNumber] = $map
+                }
+                $fonts[$f.Groups[1].Value] = $fontMap[$fontNumber]
+            }
+        }
+        $streams = New-Object System.Collections.ArrayList
+        if ($isPage) {
+            $contents = [regex]::Match($dictText, '/Contents\s*(\[[^\]]*\]|\d+\s+0\s+R)')
+            if ($contents.Success) {
+                foreach ($c in [regex]::Matches($contents.Groups[1].Value, '(\d+)\s+0\s+R')) {
+                    if ($objects.ContainsKey([int]$c.Groups[1].Value)) { [void]$streams.Add((Get-PdfStreamText $objects[[int]$c.Groups[1].Value])) }
+                }
+            }
+        }
+        else { [void]$streams.Add((Get-PdfStreamText $body)) }
+        foreach ($stream in $streams) {
+            $current = $null
+            foreach ($t in [regex]::Matches($stream, '/(\w+)\s+[-\d.]+\s+Tf|<([0-9A-Fa-f\s]*)>\s*Tj|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^()\\]|\\.)*)\)\s*Tj|\bET\b')) {
+                if ($t.Groups[1].Success) { $current = $fonts[$t.Groups[1].Value]; continue }
+                if ($t.Groups[4].Success) { [void]$sb.Append($t.Groups[4].Value); continue }
+                if (-not ($t.Groups[2].Success -or $t.Groups[3].Success)) { [void]$sb.Append(' '); continue }
+                if ($null -eq $current) { continue }
+                $hexes = if ($t.Groups[2].Success) { , $t.Groups[2].Value } else { @([regex]::Matches($t.Groups[3].Value, '<([0-9A-Fa-f\s]*)>') | ForEach-Object { $_.Groups[1].Value }) }
+                foreach ($hex in $hexes) {
+                    $h = if ($hex -match '\s') { $hex -replace '\s', '' } else { $hex }
+                    $width = $current.Width
+                    for ($i = 0; $i + $width -le $h.Length; $i += $width) {
+                        $s = $current.Map[[Convert]::ToInt32($h.Substring($i, $width), 16)]
+                        if ($null -ne $s) { [void]$sb.Append($s) }
+                    }
+                }
+            }
+            [void]$sb.Append("`n")
+        }
+    }
+    # The strings that are not in a stream: the title and the other properties, the link addresses and the names of the destinations.
+    $outside = [regex]::Replace($latin, '(?s)stream\r?\n.*?endstream', ' ')
+    [void]$sb.Append($outside).Append("`n")
+    foreach ($h in [regex]::Matches($outside, '<(FEFF[0-9A-Fa-f]*)>')) { [void]$sb.Append((ConvertFrom-PdfHex $h.Groups[1].Value.Substring(4))).Append("`n") }
+    return $sb.ToString()
+}
+
 # ---- redaction (-Redact share-safe mode)
 # Names, accounts, GUIDs and URLs from the tenant are replaced with consistent pseudonyms at the OUTPUT boundary only. The checks,
 # scores and rankings run on the real values; every string written to a file then passes through Protect-Text (CSV cells, JSON
@@ -21803,11 +22439,21 @@ function Get-OfficeScanText {
 function Test-RedactionOutput {
     param([string]$Dir)
     $root = (Resolve-Path -LiteralPath $Dir).Path
-    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.html', '.htm', '.csv', '.json', '.txt', '.md', '.xml', '.tsv', '.yml', '.yaml', '.log', '.docx', '.pptx') })
+    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.html', '.htm', '.csv', '.json', '.txt', '.md', '.xml', '.tsv', '.yml', '.yaml', '.log', '.docx', '.pptx', '.pdf') })
     $found = New-Object System.Collections.ArrayList
+    $unreadable = New-Object System.Collections.ArrayList
     foreach ($f in $files) {
         $ext = $f.Extension.ToLowerInvariant()
         if ($ext -eq '.docx' -or $ext -eq '.pptx') { $text = Get-OfficeScanText -Path $f.FullName }
+        elseif ($ext -eq '.pdf') {
+            # A PDF is binary: its text is read through the font maps and its other strings are read as they are, never the bytes as UTF-8 text. One that cannot be read is said, not passed.
+            try { $text = Get-PdfScanText -Path $f.FullName }
+            catch {
+                Write-Verbose "Could not read $($f.Name): $($_.Exception.Message)"
+                [void]$unreadable.Add($f.FullName.Substring($root.Length).TrimStart('\', '/'))
+                continue
+            }
+        }
         else { $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8) }
         if ($ext -eq '.html' -or $ext -eq '.htm') { $text = Convert-HtmlText -Html $text -Scan }
         elseif ($ext -eq '.json') { try { $text = [regex]::Unescape($text) } catch { Write-Verbose "Could not unescape $($f.Name): $($_.Exception.Message)" } }
@@ -21818,7 +22464,7 @@ function Test-RedactionOutput {
             [void]$found.Add([pscustomobject]@{ File = $f.FullName.Substring($root.Length).TrimStart('\', '/'); Count = $hits.Count; Kinds = $kinds })
         }
     }
-    return [pscustomobject]@{ Files = $files.Count; Survivors = $found.ToArray(); Count = [int](($found | Measure-Object -Property Count -Sum).Sum) }
+    return [pscustomobject]@{ Files = $files.Count; Survivors = $found.ToArray(); Count = [int](($found | Measure-Object -Property Count -Sum).Sum); Unreadable = $unreadable.ToArray() }
 }
 
 # How many of the files that still hold a value were not written by this run (older than the start of the run).
@@ -21846,7 +22492,9 @@ function Get-RedactionSurvivorText {
 # What the check after writing found, for the warnings (capped at five files) and for the result block, which says whether it passed.
 function Write-RedactionCheckResult {
     param($Check, [string]$Dir, $Started)
-    $script:RedactionCheck = [pscustomobject]@{ Files = $Check.Files; Values = @($script:Redaction.Entries).Count; Survivors = @($Check.Survivors).Count; Passed = ($Check.Count -eq 0) }
+    $unreadable = @($Check.Unreadable)
+    $script:RedactionCheck = [pscustomobject]@{ Files = $Check.Files; Values = @($script:Redaction.Entries).Count; Survivors = @($Check.Survivors).Count; Unreadable = $unreadable.Count; Passed = ($Check.Count -eq 0 -and $unreadable.Count -eq 0) }
+    foreach ($u in @($unreadable | Select-Object -First 5)) { Write-Warning "Redaction check: $u could not be read, so it was not checked. It was printed from the redacted HTML page; review it before you share the folder." }
     if ($Check.Count -eq 0) { return }
     foreach ($s in @($Check.Survivors | Select-Object -First 5)) { Write-Warning "Redaction check: $(Format-Count $s.Count 'value') survived in $($s.File) ($($s.Kinds)). Review this file before you share the folder." }
     $more = @($Check.Survivors).Count - 5
@@ -22159,6 +22807,7 @@ function Test-ReviewSetting {
     if ($BaselinePath -and -not (Test-Path -LiteralPath $BaselinePath)) { throw (ConvertTo-UserError "The baseline was not found: $BaselinePath" 'Give the folder of an earlier run (or its findings.json) as -BaselinePath, or leave it out.') }
     if ($HistoryPath -and -not (Test-Path -LiteralPath $HistoryPath -PathType Container)) { throw (ConvertTo-UserError "The history folder was not found: $HistoryPath" 'Give the folder that holds the earlier PPCS-Review-* folders as -HistoryPath, or leave it out.') }
     if ($ExceptionsPath -and -not (Test-Path -LiteralPath $ExceptionsPath -PathType Leaf)) { throw (ConvertTo-UserError "The exceptions file was not found: $ExceptionsPath" 'Check the path of -ExceptionsPath (docs\exceptions-template.csv is a template), or leave it out.') }
+    if ($BrowserPath -and -not (Test-Path -LiteralPath $BrowserPath -PathType Leaf)) { throw (ConvertTo-UserError "The browser was not found: $BrowserPath" 'Give the full path of msedge.exe, chrome.exe or another Chromium-based browser as -BrowserPath (it is used only for -Format Pdf), or leave it out to look for Microsoft Edge, Google Chrome and Chromium.') }
     $full = ''
     try { $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) }
     catch { throw (ConvertTo-UserError "The parent folder of -OutputPath was not found: $OutputPath" 'Check the drive and the path of -OutputPath.') }
@@ -22386,6 +23035,7 @@ function Write-ResultBlock {
     if (@($script:CoverageGaps).Count -gt 0) { Write-UiLine '' -Always; Write-CoverageGapSummary $script:CoverageGaps }
     if ($script:RedactionCheck) {
         if ($script:RedactionCheck.Passed) { Write-UiLine "  Redaction: passed. $(Format-Count $script:RedactionCheck.Files 'file') scanned for $(Format-Count $script:RedactionCheck.Values 'registered value') and the e-mail, GUID and tenant host patterns." -Always }
+        elseif ($script:RedactionCheck.Survivors -eq 0) { Write-UiLine "  Redaction: $(Format-Count $script:RedactionCheck.Unreadable 'file') could not be read, so it was not checked. Do not share this folder before you have read the warnings above." -Kind Warn -Always }
         else { Write-UiLine "  Redaction: values survived in $(Format-Count $script:RedactionCheck.Survivors 'file'). Do not share this folder before you have read the warnings above." -Kind Warn -Always }
     }
 }
@@ -22427,7 +23077,7 @@ function Write-FilesBlock {
         foreach ($l in @(Format-UiWrap -Text "$($present -join ', ') - $Text" -Width $script:Ui.Width -FirstIndent '  ' -NextIndent '    ')) { Write-UiLine $l }
     }
     $first = ''
-    if ($Html) { $first = 'report.html' } elseif ($script:OfficeFiles.Contains('Docx')) { $first = 'report.docx' } elseif ($script:OfficeFiles.Contains('Pptx')) { $first = 'report.pptx' }
+    if ($Html) { $first = 'report.html' } elseif ($script:OfficeFiles.Contains('Docx')) { $first = 'report.docx' } elseif ($script:OfficeFiles.Contains('Pptx')) { $first = 'report.pptx' } elseif ($script:Pdf.Files.Contains('report.pdf')) { $first = 'report.pdf' }
     if ($first -eq 'report.html') { & $line @('report.html') 'open this first (it opens on the Summary)' }
     elseif ($first) { & $line @($first) 'open this first' }
     $exec = if ($script:Executive) { " (overall risk: $($script:Executive.Fix.Level))" } else { '' }
@@ -22436,6 +23086,7 @@ function Write-FilesBlock {
     $office = @('report.docx', 'report.pptx' | Where-Object { $_ -ne $first -and (& $exists $_) })
     $officeText = if ($office.Count -eq 2) { 'the Word report and the PowerPoint deck, to edit and present' } elseif ($office -contains 'report.docx') { 'the Word report, to edit' } else { 'the PowerPoint deck, to present' }
     & $line $office $officeText
+    & $line @('report.pdf', 'executive-overview.pdf', 'drift-report.pdf' | Where-Object { $_ -ne $first }) 'the same pages as PDF files, to share or archive'
     $handoff = if (& $exists 'owner-outreach.csv') { 'hand-off to a tracker and to the owners' } else { 'hand-off to a tracker' }
     & $line @('workitems-azure-devops.csv', 'workitems-jira.csv', 'owner-outreach.csv') $handoff
     & $line @('findings.csv', 'findings.json', 'run-summary.json', 'api-log.csv') 'the data behind the report (run-summary.json has the gate and the coverage)'
@@ -23017,6 +23668,7 @@ function Invoke-Review {
     $script:RunTimer = [Diagnostics.Stopwatch]::StartNew()
     # What the console learned in an earlier run in this process (the tests run the review more than once) must not carry over.
     $script:EmptyInventory = $false; $script:InventoryRefused = 0; $script:InventoryFailed = $false; $script:RunOutcome = $null; $script:RedactionCheck = $null; $script:CurrentStep = ''
+    $script:Pdf = @{ Ready = $null; Browser = ''; Label = ''; Reason = ''; HtmlKept = $false; Files = [ordered]@{} }
     $started = Get-Date
     Test-ReviewSetting
     if ($ExceptionsPath) {
@@ -23052,6 +23704,8 @@ function Invoke-Review {
     # A checkpoint parameter that cannot be used is a mistake in an input: it is refused before the sign-in with the reason and what to do.
     try { Initialize-CheckpointRun }
     catch { throw (ConvertTo-UserError ([string]$_.Exception.Message) 'Check -CheckpointPath and -ResumeFrom (see "Continuing an interrupted run" in the README), or run without them.') }
+    # -Format Pdf: find the browser and print a test page before the run, so a missing or blocked browser is known in seconds and not after a long review (the run goes on either way).
+    if ((Get-ReportFormat).Pdf) { Initialize-PdfBrowser }
 
     Write-UiSection 'Sign in'
     Initialize-Auth
@@ -23241,9 +23895,9 @@ function Invoke-Review {
     Write-FilesBlock -Dir $OutputPath -Html $html -Elapsed $script:RunTimer.Elapsed
     try {
         if ($OpenReport) {
-            # Only the first report document opens: HTML when it was written, otherwise Word, otherwise PowerPoint. The other pages are listed above. A report that
+            # Only the first report document opens: HTML when it was written, otherwise Word, otherwise PowerPoint, otherwise PDF. The other pages are listed above. A report that
             # cannot be opened (no browser, no desktop) is said and never changes the exit code.
-            $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } else { $null }
+            $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } elseif ($script:Pdf.Files.Contains('report.pdf')) { $script:Pdf.Files['report.pdf'] } else { $null }
             if ($first) {
                 try { Start-Process $first }
                 catch { Write-UiWarn "The report could not be opened: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 160) Open it yourself: $(Get-UiPath $first)" }

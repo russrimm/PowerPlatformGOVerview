@@ -276,7 +276,11 @@ Test-Probe 'deep' @{ Profile = 'Deep' }
 Test-Probe 'deep-explicit' @{ Profile = 'Deep'; EvidenceRowLimit = 100; UseAdminModules = $false }
 Test-Probe 'format-list' @{ Format = 'Html, Docx' }
 Test-Probe 'format-array' @{ Format = @('Html', 'Pptx') }
-Test-Probe 'format-bad' @{ Format = 'Html,Pdf' }
+Test-Probe 'format-pdf' @{ Format = 'Html, Pdf' }
+Test-Probe 'format-all-pdf' @{ Format = @('All', 'Pdf') }
+Test-Probe 'format-bad' @{ Format = 'Html,Rtf' }
+Test-Probe 'pdf-size-bad' @{ PdfPageSize = 'Legal' }
+Test-Probe 'pdf-timeout-bad' @{ PdfTimeoutSec = 5 }
 Test-Probe 'tenant-email' @{ TenantId = 'admin@contoso.com' }
 Test-Probe 'tenant-url' @{ TenantId = 'https://login.microsoftonline.com/contoso.com' }
 Test-Probe 'tenant-domain' @{ TenantId = 'contoso.onmicrosoft.com' }
@@ -754,7 +758,9 @@ try {
     $de = & $state 'deep-explicit'
     Assert-That ($de.EvidenceRowLimit -eq 100 -and -not $de.UseAdminModules) 'probe: -EvidenceRowLimit and -UseAdminModules:$false win over the Deep profile.'
     Assert-That ((@((& $state 'format-list').Format) -join ',') -eq 'Html,Docx' -and (@((& $state 'format-array').Format) -join ',') -eq 'Html,Pptx') 'probe: -Format takes a comma list (as -File passes it) and an array.'
-    Assert-That (-not $probeRows['format-bad'].Ok -and $probeRows['format-bad'].Message -match "-Format takes All, Html, Docx or Pptx.*'Pdf' is not one of them") 'probe: -Format Pdf is refused with the allowed values.'
+    Assert-That ((@((& $state 'format-pdf').Format) -join ',') -eq 'Html,Pdf' -and (@((& $state 'format-all-pdf').Format) -join ',') -eq 'All,Pdf') 'probe: -Format takes Pdf, alone or with the other formats (it is opt-in).'
+    Assert-That (-not $probeRows['format-bad'].Ok -and $probeRows['format-bad'].Message -match "-Format takes All, Html, Docx, Pptx or Pdf.*'Rtf' is not one of them") 'probe: a format that does not exist is refused with the allowed values, Pdf included.'
+    Assert-That (-not $probeRows['pdf-size-bad'].Ok -and $probeRows['pdf-size-bad'].Message -match 'PdfPageSize' -and -not $probeRows['pdf-timeout-bad'].Ok -and $probeRows['pdf-timeout-bad'].Message -match 'PdfTimeoutSec') 'probe: -PdfPageSize takes Letter or A4 and -PdfTimeoutSec takes 10 to 86400 seconds.'
     Assert-That (-not $probeRows['tenant-email'].Ok -and $probeRows['tenant-email'].Message -match 'not an e-mail address\. Use the part after the @\.' -and -not $probeRows['tenant-url'].Ok -and $probeRows['tenant-url'].Message -match 'not a URL\.') 'probe: -TenantId refuses an e-mail address and a URL with a sentence that says what to give.'
     Assert-That ($probeRows['tenant-domain'].Ok -and $probeRows['tenant-guid'].Ok) 'probe: -TenantId takes a domain and a GUID.'
     Assert-That (-not $probeRows['client-bad'].Ok -and $probeRows['client-bad'].Message -match '-ClientId takes the application \(client\) ID of an app registration: a GUID' -and $probeRows['client-ok'].Ok) 'probe: -ClientId takes a GUID and refuses anything else with a sentence.'

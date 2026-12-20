@@ -194,3 +194,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 15
         run: .\tools\Test-ScheduledRuns.ps1
+
+      - name: The PDF files are opt-in, find their browser in order, print copies without paths, never change the exit code when a browser fails, and hold no name with -Redact
+        shell: pwsh
+        timeout-minutes: 20
+        run: .\tools\Test-PdfOutput.ps1
