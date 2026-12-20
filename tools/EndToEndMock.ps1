@@ -278,6 +278,7 @@ function global:Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, $TimeoutSec, [Parameter(ValueFromRemainingArguments)]$Rest)
     $global:E2E.Calls++
+    if ($env:PPCS_E2E_AZ_LOG) { Add-Content -LiteralPath $env:PPCS_E2E_AZ_LOG -Value "call|$(([uri]$Uri).Host.ToLower())" }
     # PPCS_E2E_KILL_AT ends the process abruptly at that call, as a closed window or a lost session would.
     if ($env:PPCS_E2E_KILL_AT -and $global:E2E.Calls -ge [int]$env:PPCS_E2E_KILL_AT) { [Environment]::Exit(137) }
     if ($global:E2E.Scenario -eq 'denied') {
@@ -295,11 +296,33 @@ function global:Invoke-WebRequest {
 }
 
 # The tenant has no administration module installed whatever this computer has: the data policy check would otherwise try the Power Apps module, which asks for a sign-in.
+# PPCS_E2E_AZ=1 is the one exception: it gives the script an Az.Accounts session that belongs to the application of PPCS_E2E_CLIENT_ID (see Get-AzAccessToken below).
 function global:Get-Module {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string[]]$Name, [switch]$ListAvailable, [Parameter(ValueFromRemainingArguments)]$Rest)
+    if ($env:PPCS_E2E_AZ -and $ListAvailable -and (@($Name) -contains 'Az.Accounts')) { return [pscustomobject]@{ Name = 'Az.Accounts' } }
     if ($ListAvailable -and (@($Name) -match 'PowerApps|MSCommerce|MicrosoftTeams|^Az')) { return $null }
     Microsoft.PowerShell.Core\Get-Module @PSBoundParameters
+}
+
+# -AuthMethod Az against the mock (PPCS_E2E_AZ=1): a session of an application, whose tokens carry the claims of an app-only token. PPCS_E2E_AZ_LOG is a file that gets, in the order
+# they happen, "token|<resource>" for each token asked for and "call|<host>" for each call to a service, so a test can see whether the tokens were asked for before the calls.
+if ($env:PPCS_E2E_AZ) {
+    function global:Import-Module {
+        [CmdletBinding()]
+        param([Parameter(Position = 0)][string[]]$Name)
+        if (@($Name) -contains 'Az.Accounts') { return }
+        Microsoft.PowerShell.Core\Import-Module @PSBoundParameters
+    }
+    function global:Get-AzContext { [pscustomobject]@{ Account = 'e2e-az-session' } }
+    function global:Get-AzAccessToken {
+        [CmdletBinding()]
+        param([string]$ResourceUrl)
+        $resource = $ResourceUrl.TrimEnd('/')
+        if ($env:PPCS_E2E_AZ_LOG) { Add-Content -LiteralPath $env:PPCS_E2E_AZ_LOG -Value "token|$resource" }
+        $claims = [ordered]@{ tid = $E2E.TenantGuid; appid = $env:PPCS_E2E_CLIENT_ID; oid = (New-E2EGuid 'sp-object'); idtyp = 'app'; aud = $resource; iss = 'e2e'; ver = '1.0' } | ConvertTo-Json -Compress
+        [pscustomobject]@{ Token = "$(ConvertTo-E2EBase64Url '{"alg":"none","typ":"JWT"}').$(ConvertTo-E2EBase64Url $claims).e2e"; ExpiresOn = [DateTimeOffset]::UtcNow.AddMinutes(60) }
+    }
 }
 
 # No waits: the sign-in poll and every retry return at once.
