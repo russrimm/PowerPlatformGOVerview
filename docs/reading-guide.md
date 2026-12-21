@@ -60,6 +60,7 @@ Open first: the **Summary** (What do I do), then **Roadmap**, **Estate** and **E
 | Which connectors are used, and where do the data policies apply? | **Estate** (connectors), **Data policies**; `connector-usage.csv` |
 | What is unused, orphaned, widely shared or heavily used? | **Usage**, **Estate** (flags); findings 5.8 (orphaned), 18.2 (widely shared), 18.3 and 18.10 (unused) |
 | How do I hand the work to the people who fix it? | `workitems-azure-devops.csv`, `workitems-jira.csv`, `owner-outreach.csv`; **Copy as ticket** on a finding, or on a fix under **What do I do** on the Summary, for a single ticket (see [After the run](after-the-run.md)); to create, update and close the work items in Azure DevOps or Jira directly instead of importing the files, [Publish the findings to Azure DevOps or Jira](trackers.md) |
+| Which team is Responsible and Accountable for each kind of agent work, and in which admin center or product is it done? | **Roadmap** and the **Summary** (Who does it) give a suggested owner role for each fix. For a RACI across your own teams, the independent [Agent Governance Navigator](https://akadrno.github.io/agent-governance-navigator-site/#/who) is a third-party web tool (not part of this script, not a Microsoft product; the report only links to it) |
 
 Skip for now: Manual checks, until the first fixes are done.
 

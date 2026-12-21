@@ -15,7 +15,10 @@
          contain the word azure or teams are not treated as Microsoft hosts;
       6. the regular expressions that scan maker-written topic YAML finish quickly on blank-line floods (they took minutes before);
       7. the output file names are built from the finding ID and a sanitized slug, never from tenant text;
-      8. the report page and the search still work, when Node.js is installed (the script syntax is checked).
+      8. the report page and the search still work, when Node.js is installed (the script syntax is checked);
+      9. the links to the third-party Agent Governance Navigator, in the report (normal and -Redact) and in the README and documents, go only to the fixed addresses
+         the script defines (no query string, nothing from the run), open in a new tab with rel noopener noreferrer, and sit in a sentence that says the site is an
+         independent third-party tool that is not part of the script and not a Microsoft product.
     It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER KeepReportPath
@@ -266,6 +269,42 @@ function Initialize-HostileState {
 
 function Get-TagList { param([string]$Html) @([regex]::Matches($Html, '<[A-Za-z][^>]*>') | ForEach-Object { $_.Value }) }
 
+# The report links to the third-party navigator only at fixed addresses, in a new tab, in a sentence that says what the site is.
+function Test-NavigatorLink {
+    param([string]$Name, [string]$Html, [string[]]$Pages = @('Home', 'Who'))
+    $base = [string]$script:NavigatorUrl
+    $allowed = @($script:NavigatorPage.Values | ForEach-Object { $base + $_ })
+    foreach ($u in $allowed) {
+        $uri = [Uri]$u
+        Assert-That ($uri.Scheme -eq 'https' -and ($script:OfficeLinkHost -contains $uri.Host) -and -not $uri.UserInfo -and -not $uri.Query -and $uri.IsDefaultPort) "$Name`: the navigator address $u should be a plain https address on an allowed host with no query string."
+    }
+    $anchors = @([regex]::Matches($Html, "(?s)<a href='(https://akadrno\.github\.io[^']*)'([^>]*)>"))
+    Assert-That ($anchors.Count -gt 0) "$Name`: the report should link to the navigator."
+    foreach ($a in $anchors) {
+        Assert-That ($allowed -contains $a.Groups[1].Value) "$Name`: a link to the navigator goes to $($a.Groups[1].Value), which is not one of its fixed addresses."
+        Assert-That ($a.Groups[2].Value.Contains("target='_blank'") -and $a.Groups[2].Value.Contains("rel='noopener noreferrer'")) "$Name`: the link to $($a.Groups[1].Value) should open in a new tab with rel noopener noreferrer."
+    }
+    foreach ($page in $Pages) {
+        $url = [regex]::Escape($base + $script:NavigatorPage[$page])
+        Assert-That ($Html -match "(?s)<p class='small'>[^<]*<a href='$url'[^>]*>.*?</a>[^<]*It is an independent third-party web tool by GitHub user akadrno, not part of this script and not a Microsoft product; nothing in this report is fetched from it\.</p>") "$Name`: the note that links to the navigator page '$page' should say that it is an independent third-party tool, not part of the script and not from Microsoft."
+    }
+}
+
+# The README and the documents name the navigator at the same fixed addresses, so one address change in the script is the only one to make.
+function Test-NavigatorDocLink {
+    $repo = Split-Path -Parent $toolsDir
+    $allowed = @($script:NavigatorPage.Values | ForEach-Object { [string]$script:NavigatorUrl + $_ })
+    $files = @(Get-Item -LiteralPath (Join-Path $repo 'README.md'), (Join-Path $repo 'CHANGELOG.md')) + @(Get-ChildItem -LiteralPath (Join-Path $repo 'docs') -Filter '*.md' -File -Recurse)
+    $found = 0
+    foreach ($f in $files) {
+        foreach ($m in [regex]::Matches([System.IO.File]::ReadAllText($f.FullName), "https://akadrno\.github\.io[^\s)>'""``\]]*")) {
+            $found++
+            Assert-That ($allowed -contains $m.Value) "$($f.Name) links to the navigator at $($m.Value), which is not one of the fixed addresses the script defines."
+        }
+    }
+    Assert-That ($found -ge 5) "The README and the documents should link to the navigator (found $found links)."
+}
+
 # Every cell of a CSV text (RFC 4180 quoting). The Jira file repeats the Labels header, which ConvertFrom-Csv refuses, so the cells are read by hand.
 function Read-CsvCell {
     param([string]$Text)
@@ -372,6 +411,15 @@ try {
     Assert-That ($html -match "id='changes'") 'The report should include the Since the last run page, so its hostile data is tested too.'
     $drift = [System.IO.File]::ReadAllText((Join-Path $full 'drift-report.html'))
     Assert-That ($drift.Contains('&lt;script&gt;')) 'The drift report should show the hostile control names, encoded.'
+    Test-NavigatorLink -Name 'normal run' -Html $html
+    Test-NavigatorDocLink
+    # The Manual checks page points to the RACI builder next to the governance charter and RACI item, and only there.
+    $manualRow = { param($id, $topic, $feature) [pscustomobject]@{ Id = $id; Topic = $topic; Feature = $feature; Check = $payload; Verify = $payload; Target = $payload; Priority = 'High'; Coverage = 'Manual' } }
+    $withRaci = Get-HtmlManual ([pscustomobject]@{ Coverage = @(1); Manual = @((& $manualRow '1.1' 1 'Governance charter and RACI'), (& $manualRow '2.9' 2 'Tenant setting')) })
+    Test-NavigatorLink -Name 'manual page' -Html $withRaci -Pages 'Raci'
+    Assert-That (([regex]::Matches($withRaci, 'akadrno\.github\.io')).Count -eq 1) 'The Manual checks page should link to the navigator once, for the governance charter and RACI item only.'
+    $withoutRaci = Get-HtmlManual ([pscustomobject]@{ Coverage = @(1); Manual = @(& $manualRow '2.9' 2 'Tenant setting') })
+    Assert-That (-not $withoutRaci.Contains('akadrno.github.io')) 'The Manual checks page should not link to the navigator when no item is about a RACI.'
 
     # The report script still has valid syntax and the page still works.
     $node = Get-Command node -ErrorAction SilentlyContinue
@@ -395,6 +443,7 @@ try {
     Test-HostileOutput -Name 'redacted run' -Dir $red
     $redText = [System.IO.File]::ReadAllText((Join-Path $red 'report.html'))
     Assert-That ($redText.Contains('Content-Security-Policy')) 'The redacted report should carry the policy, added after redaction.'
+    Test-NavigatorLink -Name 'redacted run' -Html $redText
     # An agent named like a word of the policy (script-src) must not make the post-write redaction check complain about the policy itself.
     $redCheck = Test-RedactionOutput -Dir $red
     Assert-That (@($redCheck.Survivors | Where-Object { $_.File -like '*.html' }).Count -eq 0) "The post-write redaction check should not report the policy as a survivor (survivors: $((@($redCheck.Survivors | ForEach-Object { $_.File })) -join ', '))."
