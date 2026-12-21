@@ -35,6 +35,8 @@ Then open the **Summary**. When the run is not OK, a note under the verdict repe
 
 These files name people. Store and share them like the rest of the folder. `-SkipHandoff` and `-Profile Quick` do not write the work item and owner files.
 
+The suggested owner roles are a starting point. To decide which team is Responsible and Accountable for each kind of agent work, and which Microsoft tool or admin center it is done in, you can use the independent [Agent Governance Navigator](https://akadrno.github.io/agent-governance-navigator-site/#/governance) (its RACI builder) alongside this report. It is a third-party web tool by GitHub user akadrno, not part of this script and not a Microsoft product; the report only links to it and the review never contacts it.
+
 ## 4. Decide on each gap: fix it or accept it
 
 - **Fix it**: follow the finding's Do text and its Microsoft Learn links in **All findings**.
