@@ -34,7 +34,7 @@
     Automated Power Platform and Copilot Studio security / best-practice review.
 
 .DESCRIPTION
-    Reads a Power Platform and Copilot Studio tenant and writes a report that shows what to fix first. It is read-only: it signs in as you, only reads, and never changes the tenant. A full review reads each environment one after the other, so it takes minutes for a small tenant and about an hour for 200 environments (see "Scan limits and large tenants" in the README); -Profile Quick is a much shorter first look.
+    Reads a Power Platform and Copilot Studio tenant and writes a report that shows what to fix first. It is read-only: it signs in as you (or, for a scheduled run or a pipeline, as an application with a client secret or a certificate), only reads, and never changes the tenant. A full review reads each environment one after the other, so it takes minutes for a small tenant and about an hour for 200 environments (see "Scan limits and large tenants" in the README); -Profile Quick is a much shorter first look.
 
     Runs read-only checks against a tenant and writes an HTML report, a Word report, a PowerPoint deck, and CSV and JSON files with
     Pass / Fail / Warning / Info results mapped to the review checklist (PPCS-Checklist.csv).
@@ -63,8 +63,9 @@
 
     Three more pages answer what IT as a whole asks, each with a matching Word section, PowerPoint slide and CSV files: Estate (the apps, flows, agents and Power Pages
     sites, their makers and the connectors they use: makers.csv, asset-register.csv, connector-usage.csv), People and access (who can administer or change production,
-    directly, through a team, as a standing or PIM eligible Entra role, or as an application: privileged-access.csv) and Spend and capacity (capacity by type, Copilot
-    credits by environment, product and feature, license SKUs, billing and spending policies, in credits and capacity units, never prices: capacity.csv,
+    directly, through a team, as a standing or PIM eligible Entra role, as an application, or through a tenant-wide Power Platform role-based access control role:
+    privileged-access.csv) and Spend and capacity (capacity by type, Copilot credits by environment, product and feature, last month's credits by funding class, license SKUs
+    with the Microsoft 365 Copilot seats that had no activity, billing and spending policies, in credits and capacity units, never prices: capacity.csv,
     credit-consumption.csv, environment-entitlements.csv, licenses.csv, billing-policies.csv). The Summary also writes important-dates.csv (the dated Microsoft changes that
     hit your environments) and decisions.csv (the optional settings each customer decides on). These pages only explain what the checks already read: they add no finding,
     change no score, and anything that could not be read says Not read, never 0.
@@ -101,19 +102,30 @@
 
     The same results are written as report.html, report.docx (a Word report) and report.pptx (a PowerPoint deck), so the numbers in
     the three always match. Use -Format to write only the ones you need. The Word and PowerPoint files are built in PowerShell: no
-    Office, module or download is needed to create them.
+    Office, module or download is needed to create them. -Format Pdf (opt-in, not part of All) also prints the HTML pages to PDF files
+    with a Chromium-based browser that is already installed (Microsoft Edge, Google Chrome or Chromium), so a scheduled run can produce
+    files to share or archive.
 
 .PARAMETER AuthMethod
     How the script signs in. DeviceCode (the default) needs no module: it shows a code to enter on microsoft.com/devicelogin, and you sign in as an administrator of the
-    tenant you want to review. Az uses an existing Az.Accounts session, or asks Connect-AzAccount to sign in. Token uses the token in -AccessToken (or the
-    PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft Graph, BAP and Dataverse checks are skipped. The inventory API supports
-    delegated user sign-in only (service principals get 403).
+    tenant you want to review. Az uses an existing Az.Accounts session (a user, a service principal that signed in with Connect-AzAccount -ServicePrincipal or azure/login, or a
+    managed identity that signed in with Connect-AzAccount -Identity), or asks Connect-AzAccount to sign in. A federated token (azure/login, an Azure Pipelines service connection)
+    can be exchanged for new tokens only for a short time (Microsoft Learn), so a long run in a pipeline should use Certificate or a managed identity. Token uses the token in
+    -AccessToken (or the PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft Graph, BAP and Dataverse checks are skipped. ClientSecret and
+    Certificate sign in as an application (a service principal) with no person, for a scheduled run or a
+    pipeline: both need -TenantId and -ClientId (the application (client) ID of your own app registration). The secret comes only from the environment variable
+    PPCS_CLIENT_SECRET, never from a parameter; the certificate comes from -CertificateThumbprint or -CertificatePath. The token is asked for again when it is about to
+    expire (this flow has no refresh token), so a long run keeps its access. What an app-only run can read depends on what the application was given: the Power Platform API
+    gives a service principal access through a Power Platform role such as Power Platform reader (role-based access control, a preview feature) and not through API
+    permissions, Microsoft Graph needs application permissions with admin consent, and Dataverse needs an application user with a security role in each environment.
+    Whatever the application cannot read is Not verified, never a pass. See docs\service-principal.md.
 
 .PARAMETER Profile
     A ready-made set of options. Quick is a first look: it skips the Dataverse checks (about 31 of the roughly 34 calls a full review makes for each environment), the
     agent and flow deep scan, the usage and adoption analysis and the hand-off files, and writes the HTML report only (-SkipDataverse -SkipDeepScan -SkipUsage
-    -SkipHandoff -Format Html). Standard (the default) is the full review with the defaults described below. Deep is Standard plus -UseAdminModules and
-    -EvidenceRowLimit 2000. A parameter you give yourself always wins over the profile (for example -Profile Quick -Format All writes every report).
+    -SkipHandoff -Format Html). Standard (the default) is the full review with the defaults described below. Deep is Standard plus -UseAdminModules (not with
+    -AuthMethod ClientSecret or Certificate: the modules sign in as a person) and -EvidenceRowLimit 2000. A parameter you give yourself always wins over the
+    profile (for example -Profile Quick -Format All writes every report).
     run-summary.json and the report's Run parameters name the profile.
 
 .PARAMETER Quiet
@@ -158,7 +170,7 @@
     Shown on the report cover and written to run-summary.json.
 
 .PARAMETER PreparedBy
-    Shown on the report cover. Defaults to the signed-in user.
+    Shown on the report cover. Defaults to the signed-in user, or to "application <client ID>" when the run signed in as an application.
 
 .PARAMETER Redact
     Share-safe mode. Replaces names, accounts, GUIDs and URLs from the tenant with consistent pseudonyms (Environment 001,
@@ -185,30 +197,61 @@
 
 .PARAMETER TenantId
     Tenant domain (for example contoso.onmicrosoft.com) or tenant ID (a GUID) to sign in to, not an e-mail address or a URL. Defaults to the home tenant of the
-    signed-in user. The console shows the tenant that you signed in to, so check it before you rely on the result.
+    signed-in user. The console shows the tenant that you signed in to, so check it before you rely on the result. Required with -AuthMethod ClientSecret and
+    Certificate (an application has no home tenant): organizations, common and consumers are refused.
 
 .PARAMETER ClientId
-    Optional. Public client used for device code sign-in; -AuthMethod Az and Token do not use it. Default is the
+    Optional for a person, required for an application. For device code sign-in it is the public client; -AuthMethod Az and Token do not use it. Default is the
     Microsoft Azure PowerShell client. If the Graph checks return 403 (the Microsoft 365 Copilot checks need
     permissions that client may not have), supply your own public-client app registration or use -AuthMethod Az.
     The app needs "Allow public client flows" turned on and delegated permissions, with admin consent, on every
     resource you want read: the sign-in asks for the Power Platform API first, then for Microsoft Graph, the BAP API
     and each Dataverse environment, always as <resource>/.default. See "Using your own app registration" in the README.
+    With -AuthMethod ClientSecret or Certificate it is the application (client) ID of your own app registration, which must be a confidential client ("Allow public
+    client flows" off): the default public client cannot sign in with a secret or a certificate, so the script refuses it. run-summary.json records it.
+
+.PARAMETER CertificateThumbprint
+    With -AuthMethod Certificate: the thumbprint (40 hexadecimal characters) of the certificate that signs the sign-in request. The script looks in the current user's
+    certificate store (Cert:\CurrentUser\My) and then in the computer's (Cert:\LocalMachine\My). The certificate needs its private key (an RSA key), must be inside its
+    validity period, and its public part must be uploaded to the app registration (Certificates & secrets). Give this or -CertificatePath, not both.
+
+.PARAMETER CertificatePath
+    With -AuthMethod Certificate: the path of a PFX file that holds the certificate and its private key. The password of the file comes only from the environment
+    variable PPCS_CERTIFICATE_PASSWORD (leave it unset when the file has none), never from a parameter. Give this or -CertificateThumbprint, not both.
 
 .PARAMETER OutputPath
     Folder for the report and exports. Default .\PPCS-Review-<timestamp>. The parent folder must exist. A folder that already contains files is refused unless you
     give -Force, so the results of two runs are never mixed.
 
 .PARAMETER Format
-    The report documents to write: All (the default), Html, Docx or Pptx. Give one value or several, for example -Format Docx or
+    The report documents to write: All (the default), Html, Docx, Pptx or Pdf. Give one value or several, for example -Format Docx or
     -Format Html,Pptx. All writes report.html (with executive-overview.html, and drift-report.html when earlier runs are found),
     report.docx and report.pptx. Html is the interactive report and its two extra pages, Docx is a Word report with a contents list,
-    every finding and its evidence for reading and editing, and Pptx is a deck with speaker notes for a readout. The CSV and JSON
+    every finding and its evidence for reading and editing, and Pptx is a deck with speaker notes for a readout. Pdf is opt-in and is
+    not part of All: add it (-Format All,Pdf or -Format Html,Pdf) to also write report.pdf (the whole report, as Print everything prints
+    it), executive-overview.pdf and, when drift-report.html is written, drift-report.pdf. A Chromium-based browser that is already
+    installed prints them (Microsoft Edge, Google Chrome or Chromium; -BrowserPath chooses one), so a scheduled run can produce files to
+    share or archive. -Format Pdf alone keeps only the PDF files (the pages they are printed from are built in a temporary folder). The CSV and JSON
     files, api-log.csv and the other data files are written whatever -Format says. The two extra HTML pages belong to Html, so they
     are not written without it. The Word and PowerPoint files are built from the same results as report.html, need no Office, module
-    or download to create, and follow -Redact like every other file. If one of them cannot be written, the run goes on, writes
-    the rest and records a limitation. With -OpenReport the first document that was written opens: HTML, then Word, then PowerPoint.
-    A comma-separated list also works when you start the script with pwsh -File.
+    or download to create, and follow -Redact like every other file; the PDF files are printed from the HTML pages after redaction.
+    If one of them cannot be written, the run goes on, writes the rest and records a limitation (a PDF file that cannot be printed is
+    a warning and a limitation too, and never changes the exit code). With -OpenReport the first document that was written opens:
+    HTML, then Word, then PowerPoint, then PDF. A comma-separated list also works when you start the script with pwsh -File.
+
+.PARAMETER BrowserPath
+    Only for -Format Pdf. The full path of the Chromium-based browser that prints the PDF files, for example
+    C:\Program Files\Google\Chrome\Application\chrome.exe. Without it the script looks for Microsoft Edge, then Google Chrome, then Chromium
+    (on Windows in Program Files and the App Paths registry keys, on macOS in /Applications, on Linux on the PATH) and uses the first one that
+    prints a test page. The script checks at the start that the file exists. The browser runs headless and private with a temporary profile that
+    is deleted afterwards, and it is started so that a request to a remote host fails at once.
+
+.PARAMETER PdfPageSize
+    Only for -Format Pdf. The paper size of the PDF files: Letter (the default) or A4.
+
+.PARAMETER PdfTimeoutSec
+    Only for -Format Pdf. How many seconds the browser may take for one PDF file before the script stops it (with everything it started) and
+    leaves that file out. Default 300 (five minutes). The test page that the script prints before the run to check the browser gets at most 60 seconds.
 
 .PARAMETER ChecklistPath
     The framework checklist CSV (Id, Topic, Feature, Check, Verify, Target, Priority). Default PPCS-Checklist.csv
@@ -264,9 +307,9 @@
 
 .PARAMETER SkipM365Copilot
     Skip the Microsoft 365 Copilot and Cowork checks (Copilot admin settings, Copilot Credits spending policies, the
-    agent catalog and Copilot licenses). They read Microsoft Graph beta and v1.0 endpoints that need Copilot-specific
-    delegated permissions, so on a sign-in without that consent they are reported as Not verified. Use this switch to
-    skip them instead.
+    Copilot credits used by funding class, the agent catalog, Copilot licenses and seat activity). They read Microsoft
+    Graph beta and v1.0 endpoints that need Copilot-specific delegated permissions, so on a sign-in without that consent
+    they are reported as Not verified. Use this switch to skip them instead.
 
 .PARAMETER UseAdminModules
     Opt in to checks that only a PowerShell module can read: the self-service purchase policy (MSCommerce module), the
@@ -274,7 +317,9 @@
     answer, the data policies (Get-DlpPolicy from the Microsoft.PowerApps.Administration.PowerShell module). Each module
     must already be installed. The script signs in to each one explicitly, which prompts you, and reports a check that
     cannot run as Not verified. Without this switch no module is imported and no module sign-in window opens, so an
-    unattended run never waits for one. Read-only: it only calls Get- cmdlets.
+    unattended run never waits for one. Read-only: it only calls Get- cmdlets. Not allowed with -AuthMethod ClientSecret or
+    Certificate (the modules sign in as a person, so an unattended run has nobody to sign in): the script refuses the
+    combination, and -Profile Deep does not turn the switch on for an application sign-in.
 
 .PARAMETER SkipDataverse
     Skip every per-environment Dataverse check.
@@ -297,6 +342,18 @@
     answers asynchronously (often after about five minutes); it reads consumption and changes nothing in the tenant,
     but report requests count toward service protection limits. Use this switch to skip the fallback; findings 18.6
     and 18.7 are then Not verified when the entitlement insight call is refused.
+
+.PARAMETER SkipSeatActivity
+    Do not read the Microsoft 365 Copilot usage report. That read (Microsoft Graph v1.0, Reports.Read.All as a delegated or an application permission; a signed-in user also needs a
+    Microsoft Entra role that can read usage reports) gives the date of each person's last Copilot activity, so the review can
+    say how many assigned Microsoft 365 Copilot seats had no activity (finding 18.9, and the Spend and capacity page). It
+    needs consent that the default sign-in client may not carry, and it reads one row for each person who holds a Copilot
+    license, so use this switch when you do not want the review to hold that permission. With it, the seat activity is not
+    read and the Spend and capacity page says so.
+
+.PARAMETER SeatActivityDays
+    How many days without Copilot activity make a seat idle: 7, 28, 90 or 180 (the report periods Microsoft documents).
+    Default 28. A person is active when the last activity is fewer than this many days before the report date.
 
 .PARAMETER MaxAgentComponentsPerEnvironment
     Agent components (topics, knowledge, triggers) read per environment. Default 2000. Must be 1 or more.
@@ -342,7 +399,7 @@
     Evidence rows written per finding CSV. Default 500. The report shows the first 50. Must be 1 or more.
 
 .PARAMETER OpenReport
-    Open the report when the run finishes: report.html, or, when -Format leaves HTML out, the first document that was written (Word, then PowerPoint). Only that one
+    Open the report when the run finishes: report.html, or, when -Format leaves HTML out, the first document that was written (Word, then PowerPoint, then PDF). Only that one
     file opens; the other pages (the executive overview and the drift report) are listed in the FILES block of the console. If the file cannot be opened, the script
     says so and goes on, and the exit code is not affected.
 
@@ -360,6 +417,10 @@
     .\Invoke-PPCSReview.ps1 -Format Html,Pptx -CustomerName Contoso -PreparedBy 'Jane Doe'
 
 .EXAMPLE
+    .\Invoke-PPCSReview.ps1 -Format All,Pdf -Redact -PdfPageSize A4
+    Every document and, as well, PDF files (report.pdf, executive-overview.pdf and drift-report.pdf) printed from the redacted HTML pages by an installed Edge, Chrome or Chromium.
+
+.EXAMPLE
     .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -SkipDataverse -SkipEntra
 
 .EXAMPLE
@@ -374,9 +435,19 @@
 .EXAMPLE
     .\Invoke-PPCSReview.ps1 -AuthMethod Az -TenantId contoso.onmicrosoft.com -Format Html -FailOn High
 
+.EXAMPLE
+    .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -AuthMethod Certificate -ClientId 00000000-0000-0000-0000-000000000000 -CertificateThumbprint 0123456789ABCDEF0123456789ABCDEF01234567 -OutputPath .\out -FailOn High -Quiet
+    An unattended run as an application, with a certificate in the certificate store. For a PFX file use -CertificatePath and the environment variable PPCS_CERTIFICATE_PASSWORD.
+
+.EXAMPLE
+    $env:PPCS_CLIENT_SECRET = '<the secret value>'
+    .\Invoke-PPCSReview.ps1 -TenantId contoso.onmicrosoft.com -AuthMethod ClientSecret -ClientId 00000000-0000-0000-0000-000000000000 -OutputPath .\out -FailOn High -Quiet
+    An unattended run as an application with a client secret, which comes only from the environment variable. See docs\service-principal.md.
+
 .NOTES
     Output (in -OutputPath, default .\PPCS-Review-<timestamp>):
-        report.html, report.docx, report.pptx (which of the three depends on -Format; all by default), findings.csv, findings.json,
+        report.html, report.docx, report.pptx (which of the three depends on -Format; all by default; report.pdf, executive-overview.pdf and
+        drift-report.pdf only with -Format Pdf), findings.csv, findings.json,
         findings-register.csv (framework template, owner/date blank),
         agent-risk-register.csv, environment-profile.csv, run-summary.json, checklist-coverage.csv, api-log.csv,
         usage-*.csv, evidence\*.csv, accepted-risks.csv (only with -ExceptionsPath)
@@ -404,6 +475,11 @@
     your own public-client app registration with those permissions consented using -ClientId, or skip them with
     -SkipM365Copilot.
     Anything the signed-in user cannot read is reported as "Not verified" (status Unavailable in the CSV and JSON files) rather than guessed.
+    As an application (-AuthMethod ClientSecret or Certificate) the access is what the application was given, not what a person can read: the Power Platform reader role
+    for the Power Platform API (role-based access control, preview), Microsoft Graph application permissions with admin consent (Directory.Read.All,
+    RoleManagement.Read.Directory, Policy.Read.All, LicenseAssignment.Read.All, Organization.Read.All and the Copilot permissions that Microsoft Learn lists for
+    applications), and an application user with a security role in each Dataverse environment. The Copilot Cloud Policy settings and limited mode (Graph), the BAP API
+    and the Copilot Credit usage report cannot be read that way and stay Not verified. docs\service-principal.md maps each permission to the checks it enables.
     A refused call shows the service's own error code and message in the finding and in api-log.csv (HTTP 403 Forbidden -
     InsufficientDelegatedPermissions: ... missing required delegated permissions: <name>), and the finding's recommendation
     says what to change. Credit consumption by agent (18.6, 18.7) falls back, when the entitlement insight call is refused,
@@ -435,20 +511,25 @@ param(
             if ("$_" -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw '-TenantId takes a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID).' }
             $true
         })][string]$TenantId,
-    [ValidateSet('DeviceCode', 'Az', 'Token')][string]$AuthMethod = 'DeviceCode',
+    [ValidateSet('DeviceCode', 'Az', 'Token', 'ClientSecret', 'Certificate')][string]$AuthMethod = 'DeviceCode',
     [ValidateScript({
             if ("$_" -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { throw '-ClientId takes the application (client) ID of an app registration: a GUID such as 00000000-0000-0000-0000-000000000000.' }
             $true
         })][string]$ClientId = '1950a258-227b-4e31-a9cf-717495945fc2',
+    [string]$CertificateThumbprint,
+    [string]$CertificatePath,
     [string]$AccessToken,
     [string]$OutputPath,
-    [ArgumentCompleter({ 'All', 'Html', 'Docx', 'Pptx' | Where-Object { $_ -like "$($args[2])*" } })]
+    [ArgumentCompleter({ $word = $args[2]; 'All', 'Html', 'Docx', 'Pptx', 'Pdf' | Where-Object { $_ -like "$word*" } })]
     [ValidateScript({
             foreach ($item in ("$_" -split ',')) {
-                if ($item.Trim() -and $item.Trim() -notin 'All', 'Html', 'Docx', 'Pptx') { throw "-Format takes All, Html, Docx or Pptx, one or several separated by commas (for example Html,Docx). '$($item.Trim())' is not one of them." }
+                if ($item.Trim() -and $item.Trim() -notin 'All', 'Html', 'Docx', 'Pptx', 'Pdf') { throw "-Format takes All, Html, Docx, Pptx or Pdf, one or several separated by commas (for example Html,Docx). '$($item.Trim())' is not one of them." }
             }
             $true
         })][string[]]$Format = 'All',
+    [string]$BrowserPath,
+    [ValidateSet('Letter', 'A4')][string]$PdfPageSize = 'Letter',
+    [ValidateRange(10, 86400)][int]$PdfTimeoutSec = 300,
     [string]$ChecklistPath,
     [string]$PowerPlatformApiHost = 'api.powerplatform.com',
     [string]$BapApiHost = 'api.bap.microsoft.com',
@@ -461,6 +542,7 @@ param(
     [switch]$SkipDataverse,
     [switch]$SkipUsage,
     [switch]$SkipCreditReport,
+    [switch]$SkipSeatActivity,
     [switch]$SkipDeepScan,
     [switch]$SkipHandoff,
     [ValidateRange(1, 2147483647)][int]$MaxAgentComponentsPerEnvironment = 2000,
@@ -468,6 +550,7 @@ param(
     [ValidateRange(1, 2147483647)][int]$MaxTeamsPerEnvironment = 500,
     [ValidateRange(0, 2147483647)][int]$MaxEntitlementEnvironments = 0,
     [ValidateRange(1, 2147483647)][int]$UsageLookbackDays = 30,
+    [ValidateSet(7, 28, 90, 180)][int]$SeatActivityDays = 28,
     [ValidateRange(0, 2147483647)][int]$FlowRunSampleLimit = 100,
     [ValidateRange(0, 2147483647)][int]$MaxAppSharingEnvironments = 0,
     [ValidateRange(1, 2147483647)][int]$TopN = 15,
@@ -532,7 +615,8 @@ if ($Profile -eq 'Quick') {
     if (-not $PSBoundParameters.ContainsKey('Format')) { $Format = @('Html') }
 }
 elseif ($Profile -eq 'Deep') {
-    if (-not $PSBoundParameters.ContainsKey('UseAdminModules')) { $UseAdminModules = [switch]$true }
+    # The admin modules sign in as a person, in a window, so an application sign-in (unattended) does not turn them on.
+    if (-not $PSBoundParameters.ContainsKey('UseAdminModules') -and $AuthMethod -ne 'ClientSecret' -and $AuthMethod -ne 'Certificate') { $UseAdminModules = [switch]$true }
     if (-not $PSBoundParameters.ContainsKey('EvidenceRowLimit')) { $EvidenceRowLimit = 2000 }
 }
 if (-not $OutputPath) { $OutputPath = Join-Path (Get-Location).Path ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
@@ -734,12 +818,20 @@ $script:ExceptionRows = @()
 $script:ExceptionsLoaded = $false
 $script:Inventory = $null
 $script:Redaction = @{ Active = [bool]$Redact; MapPath = [string]$RedactionMapPath; Ready = $false }
-$script:Auth = @{ Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tokens = @{}; StaticToken = $AccessToken; TenantGuid = $null; User = $null }
+$script:Auth = @{
+    Method = $AuthMethod; Tenant = $TenantId; Refresh = $null; Tokens = @{}; StaticToken = $AccessToken; TenantGuid = $null; User = $null
+    # An application sign-in (-AuthMethod ClientSecret or Certificate, or an Az session or a token whose claims say so) has no user: AppId says which application. The secret,
+    # the certificate and the passwords to keep out of any text live here, in memory only, and are never saved (not in a checkpoint, not in a file).
+    AppOnly = ($AuthMethod -eq 'ClientSecret' -or $AuthMethod -eq 'Certificate'); AppId = $null; ClientSecret = $null; Certificate = $null; Secrets = @(); TokenFailedAt = @{}
+}
 # The Microsoft 365 Copilot Graph checks need a Graph token (not -AuthMethod Token) and are part of the Graph checks that -SkipEntra turns off. The admin modules are opt-in.
 $script:RunM365Copilot = (-not $SkipEntra) -and (-not $SkipM365Copilot) -and $AuthMethod -ne 'Token'
 $script:RunAdminModules = [bool]$UseAdminModules
 # Credit consumption by agent falls back to the Copilot Credit usage report API when the entitlement insight call is refused, unless -SkipCreditReport says not to.
 $script:RunCreditReport = -not $SkipCreditReport
+# The seat activity read (the Microsoft 365 Copilot usage report, delegated Reports.Read.All) is one of the Microsoft 365 Copilot Graph checks. It needs a consent that the default
+# sign-in client may not carry and reads one row for each licensed person, so -SkipSeatActivity turns it off on its own.
+$script:RunSeatActivity = $script:RunM365Copilot -and (-not $SkipSeatActivity)
 $script:ApiTimeoutSeconds = $ApiTimeoutSec
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
@@ -751,6 +843,9 @@ $script:Executive = $null
 $script:ExtraReports = [ordered]@{}
 # The Word and PowerPoint files this run wrote (Docx and Pptx, path by format).
 $script:OfficeFiles = [ordered]@{}
+# The PDF files (-Format Pdf): the browser that prints them (Ready is $null until it is checked, $true when a test page printed, $false when it cannot print), why not, whether -Format Pdf alone kept the HTML pages
+# because no PDF file could be made, and the files this run wrote (path by file name).
+$script:Pdf = @{ Ready = $null; Browser = ''; Label = ''; Reason = ''; HtmlKept = $false; Files = [ordered]@{} }
 # The Not verified findings grouped by what blocked them (Get-CoverageGap), set when the report is written.
 $script:CoverageGaps = @()
 # The exit code gate (Get-RunGate), set when the report is written.
@@ -876,6 +971,8 @@ function Protect-ErrorText {
     param([string]$Text, [int]$Max = 400)
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $t = [regex]::Replace($Text, '[\x00-\x1F\x7F]+', ' ')
+    # The secrets of an application sign-in (the client secret, the password of a certificate file) are removed wherever they appear, whatever surrounds them.
+    foreach ($known in @($script:Auth.Secrets)) { if ($known -and ([string]$known).Length -ge 4) { $t = $t.Replace([string]$known, '***') } }
     $t = [regex]::Replace($t, '(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer ***')
     $t = [regex]::Replace($t, '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)?', '***')
     $t = [regex]::Replace($t, '(?i)(https?://[^\s?#"''<>]+)[?#][^\s"''<>]*', '$1?***')
@@ -1333,7 +1430,9 @@ function ConvertTo-UserError {
     return $er
 }
 
-# The tenant ID and the account a token is for. v1 tokens carry upn, v2 tokens preferred_username; the account is only used to show who signed in.
+# The tenant ID and the account a token is for. v1 tokens carry upn, v2 tokens preferred_username; the account is only used to show who signed in. A token that has no
+# scp claim (Microsoft Learn: only user tokens carry it) and no user name, or whose idtyp claim says app, belongs to an application (the client credentials flow, an Az
+# service principal or managed identity session); the application is the appid claim of a v1.0 token or the azp claim of a v2.0 token.
 function Get-TokenIdentity {
     param($Claims)
     $user = ''
@@ -1341,7 +1440,10 @@ function Get-TokenIdentity {
         $v = [string](Get-Prop $Claims $n '')
         if ($v) { $user = $v; break }
     }
-    return [pscustomobject]@{ Tid = [string](Get-Prop $Claims 'tid' ''); User = $user }
+    $appId = [string](Get-Prop $Claims 'appid' '')
+    if (-not $appId) { $appId = [string](Get-Prop $Claims 'azp' '') }
+    $appOnly = ([string](Get-Prop $Claims 'idtyp' '') -eq 'app') -or ((-not $user) -and (-not [string](Get-Prop $Claims 'scp' '')) -and [bool]$appId)
+    return [pscustomobject]@{ Tid = [string](Get-Prop $Claims 'tid' ''); User = $user; AppId = $appId; AppOnly = $appOnly }
 }
 
 # A token you pass with -AccessToken is checked before any call is made: a token that is not a JWT, has expired or is for another service would otherwise be sent
@@ -1375,11 +1477,16 @@ function Write-UiSignInPrompt {
     Write-UiNote ('The code expires at {0}. Press Ctrl+C to cancel.' -f $until.ToString('HH:mm')) -Kind Dim -Always
 }
 
-# Who signed in and to which tenant, so a wrong tenant is seen at once. A value that is not known is said so, never printed empty.
+# Who signed in and to which tenant, so a wrong tenant is seen at once. A value that is not known is said so, never printed empty. An application says so too, and that
+# what it can read depends on what the app was given.
 function Write-UiSignedIn {
     $user = [string]$script:Auth.User
     $guid = [string]$script:Auth.TenantGuid
-    Write-UiNote $(if ($user) { "Signed in as $user" } else { 'Signed in (account unknown: the token has no user name claim)' }) -Kind Ok
+    if ($script:Auth.AppOnly) {
+        $app = [string]$script:Auth.AppId
+        Write-UiNote $(if ($app) { "Signed in as application $app" } else { 'Signed in as an application (the token has no application ID claim)' }) -Kind Ok
+    }
+    else { Write-UiNote $(if ($user) { "Signed in as $user" } else { 'Signed in (account unknown: the token has no user name claim)' }) -Kind Ok }
     $domain = ''
     if ($TenantId -and $TenantId -notmatch '^[0-9a-fA-F-]{32,36}$' -and $TenantId -notin 'organizations', 'common', 'consumers') { $domain = $TenantId }
     elseif ($user -match '@([^@\s]+)$') { $domain = $Matches[1] }
@@ -1387,6 +1494,233 @@ function Write-UiSignedIn {
     elseif ($domain -or $guid) { Write-UiNote "Tenant    $domain$guid" }
     else { Write-UiNote 'Tenant    unknown (the token has no tenant claim)' -Kind Warn }
     if ($guid -and $TenantId -match '^[0-9a-fA-F-]{32,36}$' -and $TenantId -ne $guid) { Write-UiWarn "You asked for tenant $TenantId, but this sign-in is for tenant $guid. Check that it is the tenant you want to review." }
+    if ($script:Auth.AppOnly) { Write-UiNote 'App-only run: it reads what this application was given (a Power Platform role, Microsoft Graph application permissions, Dataverse application users). Whatever it cannot read is Not verified; docs\service-principal.md lists what to set up.' -Kind Dim -Wrap }
+}
+
+# ---- application sign-in (-AuthMethod ClientSecret or Certificate): the client credentials flow of the Microsoft identity platform, with no person involved.
+# The secret and the certificate password come from environment variables only (never a parameter, so they stay out of the shell history and the process listing) and
+# live in memory; Protect-ErrorText removes them from any text that is shown or written, and nothing writes them to a file.
+function Format-Base64Url {
+    param([byte[]]$Bytes)
+    return [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
+# The signed client assertion that proves the application owns its certificate (Microsoft Learn: Microsoft identity platform application authentication certificate
+# credentials): a JWT with the header alg PS256 (RSA with PSS padding and SHA-256), typ JWT and x5t#S256 (the SHA-256 thumbprint of the certificate), and the claims aud (the
+# token endpoint), iss and sub (the application), jti, nbf, iat and exp, valid for ten minutes. A new one is made for every token request and never kept.
+function Get-ClientAssertion {
+    param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate, [string]$Application, [string]$Audience)
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $thumb = Format-Base64Url ($sha.ComputeHash($Certificate.RawData)) } finally { $sha.Dispose() }
+    $header = ConvertTo-Json -InputObject ([ordered]@{ alg = 'PS256'; typ = 'JWT'; 'x5t#S256' = $thumb }) -Compress
+    $claims = ConvertTo-Json -InputObject ([ordered]@{ aud = $Audience; exp = ($now + 600); iss = $Application; jti = [guid]::NewGuid().ToString(); nbf = $now; sub = $Application; iat = $now }) -Compress
+    $signed = (Format-Base64Url ([System.Text.Encoding]::UTF8.GetBytes($header))) + '.' + (Format-Base64Url ([System.Text.Encoding]::UTF8.GetBytes($claims)))
+    $rsa = $null
+    try {
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if (-not $rsa) { throw (ConvertTo-UserError 'The certificate has no RSA private key, so it cannot sign the sign-in request.' 'Use a certificate with an RSA key and its private key, see docs\service-principal.md.') }
+        $signature = $rsa.SignData([System.Text.Encoding]::ASCII.GetBytes($signed), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pss)
+    }
+    catch [System.Security.Cryptography.CryptographicException] {
+        throw (ConvertTo-UserError 'The certificate cannot sign the sign-in request: its key provider does not support RSA with PSS padding, which Microsoft Entra ID expects for a client assertion (PS256).' 'Use a certificate whose key is in the Microsoft Software Key Storage Provider (CNG) or a PFX file, see docs\service-principal.md.')
+    }
+    finally { if ($rsa) { $rsa.Dispose() } }
+    return "$signed.$(Format-Base64Url $signature)"
+}
+
+# When a client credentials token expires: Microsoft Learn says expires_in is how many seconds it is valid. An answer without it is treated as valid for ten minutes, so
+# the token is asked for again soon.
+function Get-AppTokenExpiry {
+    param($Response)
+    $seconds = 0
+    if (-not [int]::TryParse([string](Get-Prop $Response 'expires_in' ''), [ref]$seconds) -or $seconds -le 0) { $seconds = 600 }
+    return (Get-Date).AddSeconds($seconds)
+}
+
+# One client credentials token request (Microsoft Learn: Microsoft identity platform and the OAuth 2.0 client credentials flow): client_id, scope as <resource>/.default and
+# grant_type client_credentials, with client_secret or, for a certificate, client_assertion_type and a signed client_assertion. This flow never returns a refresh token, so the
+# caller asks again before the token expires. A 429 or a server error is tried again twice. A failed request throws the HTTP error: the callers word it with Get-HttpErrorText,
+# which keeps the response and every secret out of the text.
+function Request-AppToken {
+    param([string]$Resource)
+    $attempt = 0
+    while ($true) {
+        $body = [ordered]@{ client_id = $ClientId; scope = "$($Resource.TrimEnd('/'))/.default"; grant_type = 'client_credentials' }
+        if ($script:Auth.Method -eq 'Certificate') {
+            $body['client_assertion_type'] = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+            $body['client_assertion'] = Get-ClientAssertion -Certificate $script:Auth.Certificate -Application $ClientId -Audience "$(Get-TokenEndpoint)/token"
+        }
+        else { $body['client_secret'] = [string]$script:Auth.ClientSecret }
+        try {
+            $r = Invoke-RestMethod -Method Post -Uri "$(Get-TokenEndpoint)/token" -Body $body -ContentType 'application/x-www-form-urlencoded' -TimeoutSec 60
+            if (-not $r -or -not [string](Get-Prop $r 'access_token' '')) { throw 'The token answer has no access token.' }
+            return $r
+        }
+        catch {
+            $status = Get-HttpStatus $_
+            if (($status -eq 429 -or $status -ge 500) -and $attempt -lt 2) {
+                $attempt++
+                Wait-ApiRetry -Seconds (Get-RetryAfterSeconds $_ ([Math]::Pow(2, $attempt) + 1)) -Attempt $attempt -MaxAttempts 2 -Status $status -Activity 'Sign-in'
+                continue
+            }
+            throw
+        }
+    }
+}
+
+# The certificate with this thumbprint, from the current user's store and then the computer's (Cert:\CurrentUser\My, then Cert:\LocalMachine\My), or $null.
+function Get-AuthCertificate {
+    param([string]$Thumbprint)
+    foreach ($location in @('CurrentUser', 'LocalMachine')) {
+        $store = $null
+        try {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My', $location)
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+            $found = @($store.Certificates.Find([System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint, $Thumbprint, $false))
+            if ($found.Count -gt 0) { return $found[0] }
+        }
+        catch { Write-Verbose "The $location certificate store could not be read." }
+        finally { if ($store) { $store.Dispose() } }
+    }
+    return $null
+}
+
+# What can be checked about an application sign-in before the run makes any call, and the load of its credential: -ClientId, -TenantId, one certificate source, a secret in
+# PPCS_CLIENT_SECRET, a certificate that opens, has an RSA private key and is in its validity period. Every mistake is an error with what is wrong and what to do.
+function Test-AuthSetting {
+    $method = [string]$script:Auth.Method
+    if ($method -ne 'ClientSecret' -and $method -ne 'Certificate') {
+        foreach ($n in 'CertificateThumbprint', 'CertificatePath') {
+            if ($script:Bound -contains $n) { throw (ConvertTo-UserError "-$n applies only to -AuthMethod Certificate, and this run uses -AuthMethod $method, which would wait for a person to sign in." "Add -AuthMethod Certificate (with -TenantId and -ClientId), or leave -$n out.") }
+        }
+        return
+    }
+    $docs = 'See docs\service-principal.md for the setup.'
+    if ($script:Bound -notcontains 'ClientId' -or $ClientId -eq '1950a258-227b-4e31-a9cf-717495945fc2') {
+        throw (ConvertTo-UserError "-AuthMethod $method needs -ClientId, the application (client) ID of your own app registration. The default sign-in client (Azure PowerShell) is a public client: it cannot sign in with a secret or a certificate." "Pass -ClientId <application ID>. $docs")
+    }
+    $tenant = [string]$script:Auth.Tenant
+    $domainPattern = '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+    if (-not $tenant) { throw (ConvertTo-UserError "-AuthMethod $method needs -TenantId: an application has no home tenant to fall back to." 'Pass -TenantId with the tenant domain (contoso.onmicrosoft.com) or the tenant ID (a GUID).') }
+    if ($tenant -match '^(organizations|common|consumers)$' -or ($tenant -notmatch $script:GuidRegex -and $tenant -notmatch $domainPattern)) {
+        throw (ConvertTo-UserError "-TenantId '$tenant' is not a tenant an application can sign in to. An application signs in to one tenant, named by its domain or its ID." 'Pass -TenantId with the tenant domain (contoso.onmicrosoft.com) or the tenant ID (a GUID), not organizations, common or consumers.')
+    }
+    if ($script:Bound -contains 'AccessToken') { throw (ConvertTo-UserError "-AccessToken is for -AuthMethod Token, not for -AuthMethod $method." 'Leave -AccessToken out: the application gets its own tokens.') }
+    if ($script:Bound -contains 'UseAdminModules' -and $UseAdminModules) {
+        throw (ConvertTo-UserError "-UseAdminModules is not for -AuthMethod ${method}: each admin module signs in on its own, as a person, in a window, so an unattended run would wait for a sign-in that nobody makes." 'Leave -UseAdminModules out. The checks it adds (self-service purchase policy, Copilot policies in Teams) stay Not verified in an app-only run.')
+    }
+    if ($method -eq 'ClientSecret') {
+        foreach ($n in 'CertificateThumbprint', 'CertificatePath') {
+            if ($script:Bound -contains $n) { throw (ConvertTo-UserError "-$n applies only to -AuthMethod Certificate, and this run uses -AuthMethod ClientSecret." "Use -AuthMethod Certificate to sign in with a certificate, or leave -$n out.") }
+        }
+        $secret = ([string][Environment]::GetEnvironmentVariable('PPCS_CLIENT_SECRET')).Trim()
+        if (-not $secret) {
+            throw (ConvertTo-UserError '-AuthMethod ClientSecret reads the client secret from the environment variable PPCS_CLIENT_SECRET, which is not set. The script takes no secret as a parameter, so it stays out of the shell history and the process listing.' "Set PPCS_CLIENT_SECRET from a secret store or a pipeline secret and run again. $docs")
+        }
+        $script:Auth.ClientSecret = $secret
+        $script:Auth.Secrets = @($script:Auth.Secrets) + @($secret)
+        return
+    }
+    $hasThumb = $script:Bound -contains 'CertificateThumbprint'
+    $hasPath = $script:Bound -contains 'CertificatePath'
+    if ($hasThumb -eq $hasPath) {
+        throw (ConvertTo-UserError $(if ($hasThumb) { '-AuthMethod Certificate takes exactly one certificate source, and both -CertificateThumbprint and -CertificatePath were given.' } else { '-AuthMethod Certificate needs the certificate: give -CertificateThumbprint or -CertificatePath.' }) "Use -CertificateThumbprint for a certificate in your certificate store, or -CertificatePath for a PFX file (its password in PPCS_CERTIFICATE_PASSWORD). $docs")
+    }
+    $cert = $null
+    if ($hasThumb) {
+        $thumb = ([string]$CertificateThumbprint -replace '[\s:]', '').ToUpperInvariant()
+        if ($thumb -notmatch '^[0-9A-F]{40}$') { throw (ConvertTo-UserError '-CertificateThumbprint is not a certificate thumbprint: it is 40 hexadecimal characters.' 'Copy the thumbprint from the certificate store (certmgr.msc) or from the Certificates & secrets page of the app registration.') }
+        $cert = Get-AuthCertificate $thumb
+        if (-not $cert) { throw (ConvertTo-UserError 'No certificate with that thumbprint was found in the CurrentUser\My or the LocalMachine\My store.' 'Check the thumbprint, install the certificate with its private key in one of those stores, or use -CertificatePath with a PFX file.') }
+    }
+    else {
+        if (-not (Test-Path -LiteralPath $CertificatePath -PathType Leaf)) { throw (ConvertTo-UserError "The certificate file was not found: $CertificatePath" 'Check the path of -CertificatePath. It is a PFX file that holds the private key.') }
+        $password = [string][Environment]::GetEnvironmentVariable('PPCS_CERTIFICATE_PASSWORD')
+        if ($password) { $script:Auth.Secrets = @($script:Auth.Secrets) + @($password) }
+        $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CertificatePath)
+        try {
+            try { $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($path, $password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet) }
+            catch [System.PlatformNotSupportedException] { $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($path, $password, [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::DefaultKeySet) }
+        }
+        catch { throw (ConvertTo-UserError 'The certificate file could not be opened: it is not a PFX file, or the password in PPCS_CERTIFICATE_PASSWORD is wrong or missing.' 'Check -CertificatePath, and set PPCS_CERTIFICATE_PASSWORD to the password of the PFX file (leave it unset when the file has none).') }
+    }
+    $rsa = $null
+    try { $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert) }
+    catch { Write-Verbose 'The private key of the certificate could not be opened.' }
+    if (-not $cert.HasPrivateKey -or -not $rsa) {
+        throw (ConvertTo-UserError 'The certificate has no usable RSA private key, so it cannot sign in. A certificate file that holds only the public key (a .cer file) is not enough.' 'Use the PFX file with the private key, or the certificate in the store where it was created (and check that your account may use its private key).')
+    }
+    $rsa.Dispose()
+    $now = Get-Date
+    if ($cert.NotAfter -le $now) { throw (ConvertTo-UserError "The certificate expired on $($cert.NotAfter.ToString('yyyy-MM-dd'))." 'Create a new certificate, upload it to the app registration (Certificates & secrets) and use that one. Remove the expired one from the app registration.') }
+    if ($cert.NotBefore -gt $now) { throw (ConvertTo-UserError "The certificate is not valid until $($cert.NotBefore.ToString('yyyy-MM-dd'))." 'Check the clock of this computer, or use a certificate that is valid now.') }
+    if ($cert.NotAfter -lt $now.AddDays(30)) { Write-UiWarn "The certificate expires on $($cert.NotAfter.ToString('yyyy-MM-dd')), in $([int][Math]::Ceiling(($cert.NotAfter - $now).TotalDays)) days. Replace it in good time: docs\service-principal.md says how." }
+    $script:Auth.Certificate = $cert
+}
+
+# Drops the credential from memory when the run ends. The environment variables are the caller's to clear.
+function Clear-AuthSecret {
+    if ($script:Auth.Certificate) { try { $script:Auth.Certificate.Dispose() } catch { Write-Verbose 'The certificate could not be released.' } }
+    $script:Auth.Certificate = $null
+    $script:Auth.ClientSecret = $null
+    $script:Auth.Secrets = @()
+}
+
+# Who the run signed in as, for a cover page or a file: the account of a person, or "application <client ID>" for an application.
+function Get-RunIdentity {
+    if ($script:Auth.AppOnly) {
+        if ($script:Auth.AppId) { return "application $($script:Auth.AppId)" }
+        return 'an application (app-only sign-in)'
+    }
+    return $script:Auth.User
+}
+
+# The authentication method for the Run parameters tables: the method, and the application of an app-only run.
+function Get-AuthMethodText {
+    if ($script:Auth.AppOnly -and $script:Auth.AppId) { return "$AuthMethod (application $($script:Auth.AppId))" }
+    return [string]$AuthMethod
+}
+
+# What an app-only run is expected to miss unless the application is set up (docs\service-principal.md), for the Limitations of the report. The facts are from Microsoft Learn:
+# the Power Platform API gives a service principal access through role-based access control (preview) and not through application permissions, the Cloud Policy settings and
+# limited mode of Microsoft 365 Copilot list no application permission, the BAP registration of an application gives it the permissions of a Power Platform Administrator,
+# and the Copilot Credit usage report supports a signed-in user only.
+function Get-AppOnlyLimitation {
+    return 'This run signed in as an application (app-only), not as a person, so it read only what that application was given; everything else is Not verified, never a pass. Expected gaps unless it is set up: the Power Platform API checks need the Power Platform reader role (preview); the Microsoft Graph checks need Graph application permissions with admin consent (the Cloud Policy settings and limited mode accept a signed-in user only); the Dataverse checks need an application user with a security role in each environment; tenant settings, tenant isolation, data policies and Managed Environment settings come from the BAP API, which an application can call only after it is registered as a Power Platform admin management application, a registration that gives it Power Platform Administrator permissions (not read-only) and that this review does not ask for; credit consumption by agent from the usage report (18.6, 18.7) needs a signed-in user. See docs\service-principal.md.'
+}
+
+# Who must be able to read a Dataverse environment, for the advice of a Not verified Dataverse check: the signed-in user, or the application user of an app-only run.
+function Get-DataverseReader {
+    if ($script:Auth.AppOnly) { return 'the application (through its application user in the environment)' }
+    return 'the signed-in user'
+}
+
+# Remembers who a token is for. An application (an Az service principal or a token for one) has no user to show: the run is app-only, which the limitations, the advice and
+# the cover pages say, and the usage report API (a signed-in user only, Microsoft Learn) is not requested.
+function Initialize-AuthIdentity {
+    param($Identity)
+    $script:Auth.TenantGuid = $Identity.Tid
+    $script:Auth.User = $Identity.User
+    if ($Identity.AppOnly) {
+        $script:Auth.AppOnly = $true
+        $script:Auth.AppId = ([string]$Identity.AppId).ToLowerInvariant()
+    }
+}
+
+# The tenant ID of a tenant that was given as a domain, from the OpenID configuration document of the Microsoft identity platform (its issuer holds the tenant ID), for
+# an application sign-in whose token has no tenant claim. Nothing is sent; an answer that does not hold a tenant ID gives an empty text.
+function Resolve-TenantGuid {
+    param([string]$Tenant)
+    if ($Tenant -match $script:GuidRegex) { return $Tenant }
+    if (-not $Tenant) { return '' }
+    try {
+        $doc = Invoke-RestMethod -Method Get -Uri "https://login.microsoftonline.com/$Tenant/v2.0/.well-known/openid-configuration" -TimeoutSec 60
+        $m = [regex]::Match([string](Get-Prop $doc 'issuer' ''), '(?i)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/')
+        if ($m.Success) { return $m.Groups[1].Value.ToLowerInvariant() }
+    }
+    catch { Write-Verbose 'The tenant ID could not be read from the OpenID configuration document.' }
+    return ''
 }
 
 function Initialize-Auth {
@@ -1394,8 +1728,7 @@ function Initialize-Auth {
         if (-not $script:Auth.StaticToken) { throw (ConvertTo-UserError '-AuthMethod Token needs a token.' 'Pass -AccessToken, or set the PPCS_ACCESS_TOKEN environment variable (a token for https://api.powerplatform.com).') }
         $claims = ConvertFrom-Jwt $script:Auth.StaticToken
         Test-AccessToken $claims
-        $id = Get-TokenIdentity $claims
-        $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
+        Initialize-AuthIdentity (Get-TokenIdentity $claims)
         return
     }
     if ($script:Auth.Method -eq 'Az') {
@@ -1405,8 +1738,26 @@ function Initialize-Auth {
             if ($TenantId) { Connect-AzAccount -Tenant $TenantId | Out-Null } else { Connect-AzAccount | Out-Null }
         }
         $tok = Get-AccessTokenFor "https://$PowerPlatformApiHost"
-        $id = Get-TokenIdentity (ConvertFrom-Jwt $tok)
-        $script:Auth.TenantGuid = $id.Tid; $script:Auth.User = $id.User
+        Initialize-AuthIdentity (Get-TokenIdentity (ConvertFrom-Jwt $tok))
+        return
+    }
+    if ($script:Auth.Method -eq 'ClientSecret' -or $script:Auth.Method -eq 'Certificate') {
+        # The credential was loaded and checked by Test-AuthSetting before the run started; a caller that skipped it gets the same check here.
+        if (-not $script:Auth.ClientSecret -and -not $script:Auth.Certificate) { Test-AuthSetting }
+        $tok = $null
+        try { $tok = Request-AppToken -Resource "https://$PowerPlatformApiHost" }
+        catch { throw (ConvertTo-UserError "Sign-in as the application failed: $(Get-HttpErrorText $_)" 'Check -TenantId, -ClientId and the secret or certificate (docs\service-principal.md), then run the script again.') }
+        $id = Get-TokenIdentity (ConvertFrom-Jwt ([string]$tok.access_token))
+        # The application is the one the credential belongs to, whatever the token's claims say; the tenant comes from the token, then from -TenantId, then from the OpenID
+        # configuration document.
+        $guid = [string]$id.Tid
+        if (-not $guid) { $guid = Resolve-TenantGuid ([string]$script:Auth.Tenant) }
+        $script:Auth.AppOnly = $true
+        $script:Auth.AppId = $ClientId.ToLowerInvariant()
+        $script:Auth.User = ''
+        $script:Auth.TenantGuid = $guid
+        if ($guid) { $script:Auth.Tenant = $guid }
+        $script:Auth.Tokens[("https://$PowerPlatformApiHost").ToLower()] = @{ Token = [string]$tok.access_token; Expires = (Get-AppTokenExpiry $tok) }
         return
     }
     if (-not $script:Auth.Tenant) { $script:Auth.Tenant = 'organizations' }
@@ -1446,14 +1797,30 @@ function Initialize-Auth {
 # A token that cannot be refreshed (a Conditional Access policy, a sign-in frequency limit, a revoked session) would otherwise show up only as many "No access token"
 # rows. It is said once for each resource, with the sign-in error code when there is one, and never the response itself.
 $script:TokenFailureNoted = @{}
+
+# What to say after the code when a sign-in error during the run has a cause that can be acted on. Microsoft Learn: AADSTS700024 is a signed request or a federated token that is
+# not within its valid time range (the certificate expired, the clock is wrong, or a pipeline's federated token was used for a new token after it expired); AADSTS50196 is the
+# throttling of token requests.
+function Get-TokenFailureHint {
+    param([string]$Code)
+    if ($Code -eq 'AADSTS700024') {
+        if ($script:Auth.Method -eq 'Az') { return ' A pipeline''s federated token can be exchanged for a new token only for a short time (about 10 minutes in Azure DevOps, Microsoft Learn): use -AuthMethod Certificate, or a managed identity, for a long run (docs\service-principal.md).' }
+        if ($script:Auth.Method -eq 'Certificate') { return ' Check that the certificate has not expired and that the date, time and time zone of this computer are right.' }
+        return ''
+    }
+    if ($Code -eq 'AADSTS50196') { return ' Microsoft Entra ID is throttling the token requests of this application: run again later.' }
+    return ''
+}
+
 function Write-TokenFailure {
     param([string]$Resource, $ErrorRecord)
     $key = $Resource.TrimEnd('/').ToLower()
     if ($script:TokenFailureNoted.ContainsKey($key)) { return }
     $script:TokenFailureNoted[$key] = $true
     $why = ''
-    try { $m = [regex]::Match((Get-HttpErrorText $ErrorRecord), 'AADSTS\d+'); if ($m.Success) { $why = " ($($m.Value))" } } catch { Write-Verbose 'The sign-in error could not be read.' }
-    Write-UiNote "Could not get a token for $($key -replace '^https?://', '')$why. The checks that need it will be Not verified." -Kind Warn -Always
+    $hint = ''
+    try { $m = [regex]::Match((Get-HttpErrorText $ErrorRecord), 'AADSTS\d+'); if ($m.Success) { $why = " ($($m.Value))"; $hint = Get-TokenFailureHint $m.Value } } catch { Write-Verbose 'The sign-in error could not be read.' }
+    Write-UiNote "Could not get a token for $($key -replace '^https?://', '')$why. The checks that need it will be Not verified.$hint" -Kind Warn -Always -Wrap:([bool]$hint)
 }
 
 function Get-AccessTokenFor {
@@ -1489,8 +1856,49 @@ function Get-AccessTokenFor {
             }
             catch { Write-TokenFailure $Resource $_; return $null }
         }
+        { $_ -eq 'ClientSecret' -or $_ -eq 'Certificate' } {
+            # The client credentials flow has no refresh token: the token is asked for again, for this resource only, once it is within five minutes of its end. A resource
+            # whose request just failed is not asked again for a minute, so a wrong credential does not turn into one failing request for every call of the run.
+            if ($null -eq $script:Auth.TokenFailedAt) { $script:Auth.TokenFailedAt = @{} }
+            $failedAt = $script:Auth.TokenFailedAt[$key]
+            if ($failedAt -and ((Get-Date) - $failedAt).TotalSeconds -lt 60) { return $null }
+            try {
+                $r = Request-AppToken -Resource $Resource
+                $token = [string]$r.access_token
+                $script:Auth.Tokens[$key] = @{ Token = $token; Expires = (Get-AppTokenExpiry $r) }
+                $script:Auth.TokenFailedAt.Remove($key)
+            }
+            catch { $script:Auth.TokenFailedAt[$key] = Get-Date; Write-TokenFailure $Resource $_; return $null }
+        }
     }
     return $token
+}
+
+# A session that was signed in with a federated token (azure/login, an Azure Pipelines service connection) can get a new token only while the token of the pipeline is valid (about
+# 10 minutes in Azure DevOps), and a token it already holds is cached for about an hour; Microsoft Learn advises asking for the tokens at the start. So an app-only -AuthMethod Az run
+# asks now for the tokens it is going to need that are not yet in hand: Microsoft Graph (unless -SkipEntra) and each Dataverse environment that will be scanned. The Power Platform
+# API token was asked for at sign-in, and the steps that use the BAP API come first in the run, so its token is not a late one. A token that cannot be had is named once, as at any other time.
+function Request-EarlyToken {
+    param($Target = @())
+    if ($script:Auth.Method -ne 'Az' -or -not $script:Auth.AppOnly) { return }
+    $resources = New-Object System.Collections.ArrayList
+    if (-not $SkipEntra) { [void]$resources.Add("https://$GraphHost") }
+    foreach ($t in @($Target)) { if ($t -and $t.Url) { [void]$resources.Add(([string]$t.Url).TrimEnd('/')) } }
+    $unique = @($resources | Select-Object -Unique)
+    if ($unique.Count -eq 0) { return }
+    Write-StepNote "Asking for the $(Format-Count $unique.Count 'token') the run will need now (Microsoft Graph and each Dataverse environment), while the sign-in can still give them."
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $next = [TimeSpan]::FromSeconds($script:ProgressSeconds)
+    $done = 0
+    foreach ($r in $unique) {
+        [void](Get-AccessTokenFor $r)
+        $done++
+        # A tenant with hundreds of environments takes minutes here, so the run says it is still working, as the steps do.
+        if ($done -lt $unique.Count -and $timer.Elapsed -ge $next) {
+            $next = $timer.Elapsed + [TimeSpan]::FromSeconds($script:ProgressSeconds)
+            Write-StepNote "Tokens: $done of $($unique.Count) done, $(Format-Elapsed $timer.Elapsed) elapsed..."
+        }
+    }
 }
 
 # ------------------------------------------------------------------ HTTP
@@ -1537,7 +1945,7 @@ function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
         [string]$Resource, [switch]$Paged, [int]$MaxPages = 100, [hashtable]$ExtraHeaders, [switch]$UseContinuationToken, [switch]$NoServerRetry,
-        [string]$Activity, [switch]$NoRetry,
+        [string]$Activity, [switch]$NoRetry, [switch]$AsText,
         [ValidateRange(1, 2147483647)][int]$TimeoutSec = $script:ApiTimeoutSeconds
     )
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -1577,7 +1985,9 @@ function Invoke-Api {
                 if ($code -gt 0) { $httpStatus = $code }
                 $text = ConvertTo-ResponseText $resp.Content
                 if ($text) {
-                    if ($Paged) {
+                    # -AsText is for the one answer that is a file and not JSON (the Microsoft 365 usage report is CSV): the caller reads the text and checks its shape.
+                    if ($AsText) { $json = $text }
+                    elseif ($Paged) {
                         try {
                             $json = $text | ConvertFrom-Json -ErrorAction Stop
                             # Validate the original JSON first; a property then preserves root arrays.
@@ -1728,6 +2138,12 @@ function Get-TokenScope {
 # nothing is checked against the role and the consent. The permission and consent steps are the ones Microsoft Learn describes for a Power Platform API client app.
 function Get-PowerPlatformApiAdvice {
     param([int]$Status, [string]$ErrorText)
+    # An application has no delegated permissions: Microsoft Learn says the Power Platform API uses delegated permissions only and, for a service principal, access comes
+    # from a Power Platform role (role-based access control, preview) such as the Power Platform reader role.
+    if ($script:Auth.AppOnly) {
+        if ($Status -eq 401) { return 'The Power Platform API rejected the application token (HTTP 401). Check that -TenantId is the tenant that owns the app registration and -ClientId is its application (client) ID, then run the script again.' }
+        return 'The Power Platform API refused the application. An application gets its access from a Power Platform role, not from API permissions (Microsoft Learn: the API uses delegated permissions only): assign the Power Platform reader role to its service principal at the tenant scope (preview; a Power Platform Administrator can do it, see docs\service-principal.md), and do not add application permissions for the Power Platform API. If the role is assigned, the endpoint may not support role-based access for applications yet.'
+    }
     if ($Status -eq 401) { return 'The Power Platform API rejected the token (HTTP 401). Run the script again to sign in, with a user account of the tenant you are reviewing (-TenantId).' }
     $perm = @(Get-MissingPermission $ErrorText)
     if ($perm.Count -eq 0 -and $ErrorText -notmatch 'InsufficientDelegatedPermissions') {
@@ -1763,6 +2179,10 @@ function Add-Unavailable {
 function Add-TokenScopeLimitation {
     $refused = @($script:ApiLog | Where-Object { -not $_.Ok -and ([int]$_.Status -eq 401 -or [int]$_.Status -eq 403) -and ([string]$_.Endpoint) -like "https://$PowerPlatformApiHost/*" })
     if ($refused.Count -eq 0) { return }
+    if ($script:Auth.AppOnly) {
+        Add-Limitation 'Power Platform API' "$($refused.Count) call(s) to $PowerPlatformApiHost were refused (HTTP 401 or 403). The token of this run is an application token, which carries no delegated permissions: what the application may read comes from the Power Platform role assigned to it (the Power Platform reader role, preview), and an endpoint that does not support role-based access for applications refuses it whatever the role. The service's message is in the Error column of api-log.csv."
+        return
+    }
     $scopes = @(Get-TokenScope)
     if ($scopes.Count -gt 0) {
         $shown = (@($scopes | Select-Object -First 25) -join ', ')
@@ -2041,7 +2461,7 @@ function Test-AdvisorRecommendations {
     if ($sc.Ok) { foreach ($x in @($sc.Data)) { $names[[string](Get-Prop $x 'scenario' '')] = [string](Get-Prop $x 'scenarioName' '') } }
     else { Write-StepNote "Advisor: scenario names could not be read ($(Format-ApiStatus $sc)); scenario IDs are used instead." }
     if (-not $r.Ok) {
-        $denied = if ($r.Status -eq 403) { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' } elseif ($r.Status -eq 401) { ' The token was rejected; run the script again and sign in with an account of the tenant under review (-TenantId).' } else { '' }
+        $denied = if ($r.Status -eq 403) { $(if ($script:Auth.AppOnly) { ' Access was denied; the application needs the Power Platform reader role.' } else { ' Access was denied; the signed-in account needs the Power Platform Administrator role.' }) } elseif ($r.Status -eq 401) { $(if ($script:Auth.AppOnly) { ' The token was rejected; check -TenantId, -ClientId and the secret or certificate.' } else { ' The token was rejected; run the script again and sign in with an account of the tenant under review (-TenantId).' }) } else { '' }
         Write-StepNote "Advisor: the recommendations call failed ($(Format-ApiStatus $r)).$denied The Advisor findings will be Not verified and the run continues."
         Add-Unavailable '2.6' 'Advisor (actions page) recommendations' $r $src; return
     }
@@ -3833,6 +4253,176 @@ function Test-Entra {
     else { Add-Unavailable '5.1' 'Conditional Access policies' $ca $src }
 }
 
+# ------------------------------------------------------------------ Power Platform role-based access control (finding 2.1, preview)
+# Power Platform role-based access control (RBAC, preview) assigns a built-in role to a user, a group or a service principal at the tenant, environment group or environment scope, and an
+# assignment at a broader scope is inherited by the narrower ones (Microsoft Learn, Role-based access control for Power Platform admin center). The Authorization API (preview,
+# api-version 2024-10-01) lists the assignments: GET authorization/roleAssignments answers { value: [ { roleAssignmentId, scope, principalType, principalObjectId, roleDefinitionId, createdOn,
+# expiresOn, source, entraRoleName, dataverseRoleName } ], @odata.nextLink } and GET authorization/roleDefinitions the role names. It needs the delegated permission Authorization.Read on the
+# Power Platform API and, for the signed-in user, the Power Platform RBAC permission Authorization.RoleAssignments.Read at /tenants/{tenantId}. The answer holds object IDs, not names.
+# The four built-in roles and their IDs are the ones Microsoft Learn lists. Owner can do everything, Contributor manages and reads all resources, RBAC Administrator reads everything and
+# manages role assignments (so it can grant itself any role), Reader reads only. Other role definitions the service returns are listed by name and not counted.
+$script:PpRbacRole = [ordered]@{
+    '0cb07c69-1631-4725-ab35-e59e001c51ea' = @{ Name = 'Power Platform Owner'; Privileged = $true }
+    'ff954d61-a89a-4fbe-ace9-01c367b89f87' = @{ Name = 'Power Platform Contributor'; Privileged = $true }
+    '95e94555-018c-447b-8691-bdac8e12211e' = @{ Name = 'Power Platform RBAC Administrator'; Privileged = $true }
+    'c886ad2e-27f7-4874-8381-5849b8d8a090' = @{ Name = 'Power Platform Reader'; Privileged = $false }
+}
+
+function Get-PpRbacKind {
+    param([string]$Type)
+    if ($Type -match '(?i)^user$') { return 'User' }
+    if ($Type -match '(?i)group') { return 'Group' }
+    if ($Type -match '(?i)application|serviceprincipal|managedidentity') { return 'Application' }
+    return 'Not read'
+}
+
+# True for the name of one of the four Power Platform role-based access control roles. The People and access page uses it to keep these holders out of the count of standing Entra admin assignments.
+function Test-PpRbacRoleName {
+    param([string]$Role)
+    foreach ($v in $script:PpRbacRole.Values) { if ($Role -eq [string]$v.Name) { return $true } }
+    return $false
+}
+
+# Names for the principals of the role assignments, from the same Microsoft Graph getByIds call that names owners (so no further permission). It is cosmetic: it never adds a finding, a
+# principal it cannot name shows its ID, and the answer is kept in the owner lookup maps that the People and access page and the redaction already read.
+function Resolve-PpRbacPrincipalName {
+    param([string[]]$Id)
+    if ($SkipEntra -or $AuthMethod -eq 'Token' -or $script:OwnerLookupFailed) { return }
+    $todo = @($Id | Where-Object { $_ -and -not $script:OwnerNames.ContainsKey($_) } | Select-Object -Unique)
+    for ($i = 0; $i -lt $todo.Count; $i += 1000) {
+        $chunk = @($todo[$i..([Math]::Min($i + 999, $todo.Count - 1))])
+        $r = Invoke-Api -Name 'Graph: directoryObjects/getByIds (Power Platform role assignment principals)' -Method POST -Uri "https://$GraphHost/v1.0/directoryObjects/getByIds" -Body @{ ids = $chunk; types = @('user', 'servicePrincipal', 'group') } -Resource "https://$GraphHost" -NoServerRetry
+        if (-not $r.Ok) {
+            $script:OwnerLookupFailed = $true
+            Add-Limitation 'Ownership' "Names for $(Format-Count $todo.Count 'principal') in the Power Platform role assignments could not be read from Microsoft Graph (HTTP $($r.Status)), so those rows show the account ID."
+            return
+        }
+        foreach ($o in @(Get-Prop $r.Data 'value' @())) {
+            $upn = [string](Get-Prop $o 'userPrincipalName' '')
+            $nm = [string](Get-Prop $o 'displayName' '')
+            if (-not $nm) { $nm = $upn }
+            $oid = ([string](Get-Prop $o 'id' '')).ToLower()
+            if ($nm -and $oid) { $script:OwnerNames[$oid] = $nm }
+            if ($upn -and $oid) { $script:OwnerUpns[$oid] = $upn }
+        }
+    }
+}
+
+# Finding 2.1 for Power Platform RBAC: who holds Owner, Contributor or RBAC Administrator at the tenant scope, where the role reaches every environment group and environment. A person, a group
+# or an application that holds it is a standing admin, so more than 5 principals (the threshold of the Entra admin roles above) is a Warning; a group is Info with a "Recommended" action,
+# because assigning a role to a group is good practice and only its membership, which is not read here, decides how many people it reaches. Assignments that come from an Entra or Dataverse
+# role (virtual grants, which the Entra checks already count), at a narrower scope, expired or read-only are listed and not counted. An empty list is "returned none", never a Pass.
+function Test-PowerPlatformRbac {
+    $res = "https://$PowerPlatformApiHost"
+    $src = "$PowerPlatformApiHost /authorization/roleAssignments (Power Platform API, preview)"
+    $title = 'Power Platform role-based access control: tenant-wide privileged roles'
+    $maxPrincipals = 5
+    $r = Invoke-Api -Name 'Power Platform: RBAC role assignments (preview)' -Uri "$res/authorization/roleAssignments?api-version=$ApiVersion" -Resource $res -Paged -NoServerRetry
+    $items = @()
+    if ($r.Ok) {
+        $items = @($r.Data | Where-Object { $null -ne $_ })
+        $bad = @($items | Where-Object { $null -eq $_.PSObject.Properties['principalObjectId'] -or $null -eq $_.PSObject.Properties['roleDefinitionId'] -or $null -eq $_.PSObject.Properties['scope'] })
+        if ($bad.Count -gt 0) { $r = Get-ShapeFailure "$(Format-Count $bad.Count 'item') in the answer $(if ($bad.Count -eq 1) { 'has' } else { 'have' }) no principalObjectId, roleDefinitionId or scope."; $items = @() }
+    }
+    if (-not $r.Ok) {
+        $script:AccessSource['rbac'] = [pscustomobject]@{ Id = 'rbac'; Read = 0; Total = 1; Partial = 0; Why = (Format-ApiFailure $r) }
+        $advice = Get-ApiFailureAdvice $r $src
+        if ([int]$r.Status -eq 401 -or [int]$r.Status -eq 403) {
+            $advice = $(if ($script:Auth.AppOnly) { "The role assignments API (preview) needs the Power Platform reader role on the application's service principal, assigned at the tenant scope (docs\service-principal.md, step 4); the role carries the Authorization.RoleAssignments.Read permission (Microsoft Learn: Role-based access control for the Power Platform admin center). $advice" } else { "The role assignments API (preview) needs the delegated Power Platform API permission Authorization.Read with admin consent and, for the signed-in user, the Power Platform role-based access control permission Authorization.RoleAssignments.Read at /tenants/{tenantId} (the built-in Power Platform Reader role carries it, Microsoft Learn: Role-based access control for the Power Platform admin center). $advice" })
+        }
+        Add-Finding -Id '2.1' -Title $title -Status Unavailable -Severity 'Medium' -Source $src -Detail (Format-ApiFailure $r) -Recommendation $advice
+        return
+    }
+    $truncated = [bool]$r.Truncated
+    if ($truncated) { Add-Limitation 'Power Platform API' 'The list of Power Platform role assignments has more pages than the script reads, so the number of tenant-wide privileged principals is a floor.' }
+    $dr = Invoke-Api -Name 'Power Platform: RBAC role definitions (preview)' -Uri "$res/authorization/roleDefinitions?api-version=$ApiVersion" -Resource $res -Paged -NoServerRetry
+    $defName = @{}
+    if ($dr.Ok) {
+        foreach ($d in @($dr.Data)) {
+            $rid = ([string](Get-Prop $d 'roleDefinitionId' '')).ToLower()
+            $rn = [string](Get-Prop $d 'roleDefinitionName' '')
+            if ($rid -and $rn) { $defName[$rid] = $rn }
+        }
+    }
+    $script:AccessSource['rbac'] = [pscustomobject]@{ Id = 'rbac'; Read = 1; Total = 1; Partial = [int]$truncated; Why = $(if ($truncated) { 'The list has more pages than the script reads, so the holders are a floor.' } else { '' }) }
+    Resolve-PpRbacPrincipalName -Id @($items | ForEach-Object { ([string]$_.principalObjectId).ToLower() })
+    $now = [datetime]::UtcNow
+    $all = New-Object System.Collections.ArrayList
+    foreach ($a in $items) {
+        $roleId = ([string]$a.roleDefinitionId).ToLower()
+        $info = $script:PpRbacRole[$roleId]
+        $roleName = if ($info) { [string]$info.Name } elseif ($defName.ContainsKey($roleId)) { $defName[$roleId] } else { "Role $roleId" }
+        $pid2 = ([string]$a.principalObjectId).ToLower()
+        $kind = Get-PpRbacKind ([string](Get-Prop $a 'principalType' ''))
+        $name = if ($script:OwnerNames.ContainsKey($pid2)) { [string]$script:OwnerNames[$pid2] } else { '' }
+        $upn = if ($script:OwnerUpns.ContainsKey($pid2)) { [string]$script:OwnerUpns[$pid2] } else { '' }
+        $scopeText = [string]$a.scope
+        $tenantWide = ($scopeText -match '(?i)^/tenants/[0-9a-f-]{36}/?$')
+        # A narrower scope is shown by the name of its environment when the run knows it (an environment group by its ID), so the evidence reads without looking up a GUID.
+        $scopeLabel = 'Tenant'
+        if (-not $tenantWide) {
+            $scopeLabel = ConvertTo-PolicyText $scopeText 200
+            if ($scopeText -match '(?i)^/tenants/[0-9a-f-]{36}/environments/([0-9a-f-]{36})/?$') { $scopeLabel = 'Environment: ' + (ConvertTo-PolicyText (Get-EnvLabel $script:EnvMap $Matches[1]) $script:PolicyCap.Text) }
+            elseif ($scopeText -match '(?i)^/tenants/[0-9a-f-]{36}/environmentgroups/([0-9a-f-]{36})/?$') { $scopeLabel = 'Environment group: ' + $Matches[1].ToLower() }
+        }
+        $source = [string](Get-Prop $a 'source' '')
+        $virtual = [bool]([string](Get-Prop $a 'entraRoleName' '') -or [string](Get-Prop $a 'dataverseRoleName' '') -or ($source -and $source -ne 'Direct'))
+        $expires = ConvertTo-SpendDate (Get-Prop $a 'expiresOn')
+        $expired = ($null -ne $expires -and $expires -lt $now)
+        $privileged = [bool]($info -and $info.Privileged)
+        $note = ''
+        if (-not $privileged) { $note = $(if ($info) { 'Read-only role' } else { 'Not one of the roles counted here' }) }
+        elseif ($virtual) { $note = 'Comes from an Entra or Dataverse role (counted by the Entra checks)' }
+        elseif (-not $tenantWide) { $note = 'Scope narrower than the tenant' }
+        elseif ($expired) { $note = 'Expired' }
+        [void]$all.Add([pscustomobject]@{
+                Role = $roleName; RoleId = $roleId; Privileged = $privileged; Counted = [bool]($privileged -and $tenantWide -and -not $virtual -and -not $expired); TenantWide = $tenantWide
+                Kind = $kind; PrincipalId = $pid2; Name = $name; Upn = $upn; Scope = $scopeText; ScopeLabel = $scopeLabel; Granted = (Format-SpendDate (Get-Prop $a 'createdOn')); Expires = (Format-SpendDate $expires); Note = $note
+            })
+    }
+    # The People and access page lists each principal that holds a privileged role at the tenant scope (a narrower scope, an expired assignment and a virtual grant are left to this finding).
+    foreach ($x in @($all | Where-Object { $_.Counted })) {
+        $display = if ($x.Name) { $x.Name } else { $x.Upn }
+        Add-AccessRow '2.1' $null $display $x.Upn $x.Kind $x.Role 'Direct' '' $x.PrincipalId
+    }
+    $counted = @($all | Where-Object { $_.Counted })
+    $people = @($counted | Group-Object PrincipalId)
+    $groups = @($people | Where-Object { @($_.Group | Where-Object { $_.Kind -eq 'Group' }).Count -gt 0 }).Count
+    $users = @($people | Where-Object { @($_.Group | Where-Object { $_.Kind -eq 'User' }).Count -gt 0 }).Count
+    $apps = @($people | Where-Object { @($_.Group | Where-Object { $_.Kind -eq 'Application' }).Count -gt 0 }).Count
+    $byRole = @($counted | Group-Object Role | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name -replace '^Power Platform ', '') $(Get-PluralText $_.Count 'assignment' -NoCount)" })
+    $order = @{ 'Power Platform Owner' = 0; 'Power Platform RBAC Administrator' = 1; 'Power Platform Contributor' = 2 }
+    $evidence = @($all | Sort-Object @{ Expression = { if ($_.Counted) { 0 } elseif ($_.Privileged) { 1 } else { 2 } } }, @{ Expression = { if ($order.ContainsKey($_.Role)) { $order[$_.Role] } else { 3 } } }, Role, @{ Expression = { if ($_.Name) { $_.Name } else { $_.PrincipalId } } } | Select-Object -First $EvidenceRowLimit | ForEach-Object {
+            [pscustomobject]@{
+                Role = (ConvertTo-PolicyText $_.Role 80); Scope = $_.ScopeLabel; Principal = $(if ($_.Name) { ConvertTo-PolicyText $_.Name $script:PolicyCap.Text } else { $_.PrincipalId })
+                Kind = $_.Kind; Account = (ConvertTo-PolicyText $_.Upn $script:PolicyCap.Text); PrincipalId = $_.PrincipalId; Granted = $_.Granted; Expires = $_.Expires; Note = $_.Note
+            }
+        })
+    $detail = "Power Platform role-based access control is a preview feature, and so is the Authorization API that lists the assignments (GET authorization/roleAssignments, api-version $ApiVersion; Microsoft Learn). An assignment at the tenant scope is inherited by every environment group and environment. Owner can do everything, Contributor manages and reads all resources, and RBAC Administrator reads everything and manages role assignments, so it can grant itself any role. A principal is counted once however many of these roles it holds; the threshold (more than $maxPrincipals) is this script's own, the same as for the Entra admin roles above, and Microsoft publishes none. Group membership is not read, so a group counts as one principal however many people it holds and its members are not listed. Assignments that come from an Entra or Dataverse role, assignments at a scope narrower than the tenant, expired assignments and the read-only Reader role are listed in the evidence and not counted. The service returns object IDs and no names: names come from Microsoft Graph when that read is allowed."
+    if ($truncated) { $detail += ' The list has more pages than the script reads, so the counts are a floor.' }
+    if ($items.Count -eq 0) {
+        Add-Finding -Id '2.1' -Title $title -Status Info -Severity 'High' -Source $src -Value 'The service returned no Power Platform role assignments' `
+            -Detail ("An empty list is not proof that nobody holds these roles through Power Platform RBAC. " + $detail)
+        return
+    }
+    $kindText = "$(Format-Count $users 'user'), $(Format-Count $groups 'group'), $(Format-Count $apps 'application')"
+    $cutNote = if ($truncated) { ', and the list has more pages than the script reads' } else { '' }
+    $value = if ($people.Count -eq 0) { "No principal holds Power Platform Owner, Contributor or RBAC Administrator at tenant scope in the $(Format-Count $items.Count 'assignment') $(if ($truncated) { 'read' } else { 'the service returned' })$cutNote" }
+    else { "$(if ($truncated) { 'At least ' })$($people.Count) $(Get-PluralText $people.Count 'principal' -NoCount) $(if ($people.Count -eq 1) { 'holds' } else { 'hold' }) Power Platform Owner, Contributor or RBAC Administrator at tenant scope ($($byRole -join ', '); $kindText); threshold $maxPrincipals" }
+    $status = 'Pass'
+    $rec = ''
+    if ($people.Count -gt $maxPrincipals) {
+        $status = 'Warning'
+        $rec = 'Review each principal in the evidence: remove the assignments that are no longer needed and give the Power Platform Reader role where read access is enough. Each of them can change access to every environment (an RBAC Administrator can grant itself any role).'
+    }
+    elseif ($groups -gt 0) {
+        $status = 'Info'
+        $rec = 'Recommended: confirm who the members of each group in the evidence are and who can change the group, because every member holds the role. The script does not read group membership.'
+    }
+    elseif ($truncated) { $status = 'Info' }
+    Add-Finding -Id '2.1' -Title $title -Status $status -Severity 'High' -Source $src -Confidence $(if ($truncated) { 'Sample' } else { '' }) -Value $value -Detail $detail -Evidence $evidence -Recommendation $rec
+}
+
 # ------------------------------------------------------------------ Dataverse
 function Test-Dataverse {
     param($EnvMap)
@@ -3895,8 +4485,8 @@ function Test-Dataverse {
     $src = 'Dataverse Web API per environment (needs access to each environment)'
     $note = "$($targets.Count) environment(s) targeted" + $(if ($blocked -gt 0) { "; $blocked not accessible" } else { '' })
     Add-AccessSource '6.1' -Read $adminRead -Total $audit.Count -Partial $teamPartial
-    if ($blocked -gt 0) { Add-Limitation 'Dataverse' "$blocked of $($targets.Count) targeted environments were not accessible to the signed-in user, so auditing, admin counts, transcripts and solutions are unknown for them." }
-    if ($audit.Count -eq 0) { Add-Finding -Id '6.4' -Title 'Dataverse checks' -Status Unavailable -Detail "No environment was accessible ($note). Sign in with a user that has a role in the target environments." -Source $src; return }
+    if ($blocked -gt 0) { Add-Limitation 'Dataverse' "$blocked of $($targets.Count) targeted environments were not accessible to $(Get-DataverseReader), so auditing, admin counts, transcripts and solutions are unknown for them." }
+    if ($audit.Count -eq 0) { Add-Finding -Id '6.4' -Title 'Dataverse checks' -Status Unavailable -Detail "No environment was accessible ($note). $(if ($script:Auth.AppOnly) { 'Create an application user for the application in the target environments, with a security role that can read them (docs\service-principal.md).' } else { 'Sign in with a user that has a role in the target environments.' })" -Source $src; return }
     $offAudit = @($audit | Where-Object { -not $_.AuditEnabled })
     Add-Finding -Id '6.4' -Title 'Dataverse auditing enabled' -Status $(if ($offAudit.Count -gt 0) { 'Fail' } else { 'Pass' }) -Source $src -Value "Disabled in $($offAudit.Count) of $($audit.Count) environments ($note)" -Evidence @($audit) `
         -Recommendation $(if ($offAudit.Count -gt 0) { 'Turn on auditing and define retention (environment Settings > Audit settings).' } else { '' })
@@ -3940,7 +4530,7 @@ function Test-Dataverse {
             -Value "Highest count: $(if ($teamPartial -gt 0) { 'at least ' })$worst (warn above 5, fail above 10); System Administrators read in $adminRead of $($audit.Count) accessible environment(s)$teamNote; $note" -Evidence @($admins | Select-Object -First $EvidenceRowLimit) `
             -Detail ('The Power Platform admin center administrator privileges recommendation (managed environments, preview) currently lists environments with more than 20 System Administrators. The thresholds here are stricter and are this script''s own. ' +
                 'Each person is counted once: direct role assignments plus the members of teams that hold the role. Members of a Microsoft Entra group team are the people recorded in Dataverse, which are those who have signed in to the environment, so the real group can be larger and a person removed from the group can stay listed until their next sign-in.') `
-            -Recommendation $(if ($st -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in each environment, then run the review again.' } elseif ($st -ne 'Pass') { 'Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.' } else { '' })
+            -Recommendation $(if ($st -eq 'Unavailable') { "Make sure $(Get-DataverseReader) can read teams and team members in each environment, then run the review again." } elseif ($st -ne 'Pass') { 'Replace System Administrator with least-privilege custom roles and review who holds the role in each environment listed in the evidence, including the teams that hold it.' } else { '' })
     }
     else { Add-Finding -Id '6.1' -Title 'Interactive System Administrators per environment' -Status Unavailable -Severity 'Critical' -Source $src -Detail "The System Administrator role members could not be read in any of the $($audit.Count) accessible environment(s). Needs a Dataverse role that can read security roles and users." }
     if ($tx.Count -gt 0) {
@@ -4035,7 +4625,7 @@ function Test-DataverseEnvironmentSecurity {
             })
     }
     if ($rows.Count -eq 0) {
-        $why = "No targeted environment could be read ($skipped not accessible). Sign in with a user that has a role in the target environments."
+        $why = "No targeted environment could be read ($skipped not accessible). $(if ($script:Auth.AppOnly) { 'Create an application user for the application in the target environments, with a security role that can read them (docs\service-principal.md).' } else { 'Sign in with a user that has a role in the target environments.' })"
         Add-Finding -Id '6.6' -Title 'IP firewall, cookie binding, content security policy and session settings' -Status Unavailable -Severity 'Medium' -Source $src -Detail $why
         Add-Finding -Id '5.7' -Title 'Guest access to Dataverse restricted per environment' -Status Unavailable -Severity 'Medium' -Source $src -Detail $why
         return
@@ -4436,6 +5026,12 @@ function Wait-CreditReport {
     }
 }
 
+# The Copilot Credit usage report is requested unless -SkipCreditReport says not to, and never for an application sign-in: its API supports a signed-in user only (Microsoft Learn:
+# application-only tokens are not supported). Read where the report would be requested, because the sign-in that tells an application from a person comes after the parameters.
+function Test-CreditReportAllowed {
+    return ([bool]$script:RunCreditReport -and -not [bool]$script:Auth.AppOnly)
+}
+
 # Returns Ok with Items shaped like the rows of the older call (resourceId, environmentId, unit, consumed, metadata.Feature and metadata.ProductName), highest first,
 # or the stage that failed with the service's own status and message. Credits are the billed plus the non-billed credits of each row.
 function Get-CopilotCreditReport {
@@ -4508,7 +5104,7 @@ function Add-CreditConsumptionUnavailable {
         if ($reportText -notmatch '[.!?]$') { $reportText += '.' }
         $detail += " Copilot Credit usage report ($($stageText[$Report.Stage]), POST copilotstudio/licensing/reports/FeatureDetailsPerResource): $reportText"
     }
-    elseif ($ReportSkipped) { $detail += ' The Copilot Credit usage report was not requested (-SkipCreditReport).' }
+    elseif ($ReportSkipped) { $detail += $(if ($script:Auth.AppOnly) { ' The Copilot Credit usage report was not requested: its API accepts a signed-in user only, not an application.' } else { ' The Copilot Credit usage report was not requested (-SkipCreditReport).' }) }
     $role = 'The usage report API is the route Microsoft Learn documents for Copilot credit consumption by agent. It is in public preview, needs a signed-in user (not a service principal) with the Global Administrator, Power Platform Administrator or Dynamics 365 Administrator role, and is not available in sovereign clouds.'
     $old = 'The older entitlement insight call is marked deprecated in the Power Platform API reference and Microsoft Learn lists no delegated permission for it, so adding permissions to an app registration is not documented to change its result.'
     $admin = 'Meanwhile, the same data is in the Power Platform admin center under Licensing > Copilot Studio.'
@@ -4517,7 +5113,7 @@ function Add-CreditConsumptionUnavailable {
     elseif ($Report -and $rs -eq 429) { $rec = "The service limits how often reports can be requested. Run the script again later, after the interval the service asked for. $admin" }
     elseif ($Report -and ($rs -eq 401 -or $rs -eq 403)) { $rec = "$role Sign in as such a user and run the script again; if you already are one, see `"My app registration still gets 403`" in the README. $old $admin" }
     elseif ($Report) { $rec = "The report did not finish ($($stageText[$Report.Stage])). Run the script again later and check api-log.csv for the details. $old $admin" }
-    elseif ($ReportSkipped) { $rec = "Run without -SkipCreditReport so the script can request the Copilot Credit usage report. $role $old $admin" }
+    elseif ($ReportSkipped) { $rec = $(if ($script:Auth.AppOnly) { "Run the review with a user sign-in (-AuthMethod DeviceCode or Az) so the script can request the Copilot Credit usage report: its API accepts a signed-in user only, not an application. $role $old $admin" } else { "Run without -SkipCreditReport so the script can request the Copilot Credit usage report. $role $old $admin" }) }
     else { $rec = "$(Get-ApiFailureAdvice $Insight $Source) $admin" }
     Add-Finding -Id '18.6' -Title 'Copilot credit consumption by agent' -Status Unavailable -Detail $detail -Source $Source -Recommendation $rec
 }
@@ -4732,7 +5328,7 @@ function Test-Usage {
     $rep = $null
     $insight = $c
     # A refused or missing entitlement insight call falls back to the documented Copilot Credit usage report; any other failure (throttling, a server error) does not.
-    if (-not $c.Ok -and $script:RunCreditReport -and ($c.Status -eq 401 -or $c.Status -eq 403 -or $c.Status -eq 404)) {
+    if (-not $c.Ok -and (Test-CreditReportAllowed) -and ($c.Status -eq 401 -or $c.Status -eq 403 -or $c.Status -eq 404)) {
         Write-StepNote "Copilot credits: the entitlement insight call was refused ($(Format-ApiStatus $c)); requesting the Copilot Credit usage report instead. The service builds it in the background, so this can take several minutes."
         $rep = Get-CopilotCreditReport -Days $UsageLookbackDays
         if ($rep.Ok) {
@@ -4781,7 +5377,7 @@ function Test-Usage {
         [void]$sourceNotes.Add("Credit consumption rows: $($items.Count)")
     }
     else {
-        Add-CreditConsumptionUnavailable -Insight $insight -Report $rep -ReportSkipped ((-not $script:RunCreditReport) -and ($insight.Status -eq 401 -or $insight.Status -eq 403 -or $insight.Status -eq 404)) -Source $srcC
+        Add-CreditConsumptionUnavailable -Insight $insight -Report $rep -ReportSkipped ((-not (Test-CreditReportAllowed)) -and ($insight.Status -eq 401 -or $insight.Status -eq 403 -or $insight.Status -eq 404)) -Source $srcC
         Add-Finding -Id '18.7' -Title 'Published agents with no consumption' -Status Unavailable -Source $srcC -Detail 'Consumption data was not available, so idle agents could not be determined. Fall back to Copilot Studio analytics or the PPAC Copilot Studio consumption report.'
     }
     Save-CreditSource -Insight $insight -Report $rep -Item $items -From $from -To $to
@@ -4871,7 +5467,7 @@ function Get-DataverseTargets {
     $all = @($EnvMap.Values | Where-Object { $_.Url })
     if ($all.Count -eq 0 -and $EnvMap.Count -gt 0 -and -not $script:DvNoUrlNoted) {
         $script:DvNoUrlNoted = $true
-        Add-Limitation 'Dataverse' 'No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise the signed-in user may lack access to those APIs.'
+        Add-Limitation 'Dataverse' "No environment reported a Dataverse URL (neither the environment management API nor the BAP environment list returned one), so the Dataverse checks for auditing, administrators, teams, transcripts, solutions and the rest did not run. That is expected when no environment has a Dataverse database; otherwise $(if ($script:Auth.AppOnly) { 'the application may lack the Power Platform reader role that the environment management API needs (the BAP environment list is not available to an application that is not registered for it, see docs\service-principal.md)' } else { 'the signed-in user may lack access to those APIs' })."
     }
     $targets = @(Get-EnvironmentScanOrder $all)
     $targets = @($targets | Select-Object -First (Get-CapCount $MaxDataverseEnvironments $targets.Count))
@@ -5700,7 +6296,7 @@ function Test-DataverseAccess {
     Add-Finding -Id '3.3' -Title 'Makers and customizers holding build roles in production' -Status $makerStatus -Severity 'High' -Source $src `
         -Value "$($prodMakers.Count) user/role assignment(s) of Environment Maker or System Customizer in production environments$makerNote (all targeted environments, direct assignments only: $(@($makers | Where-Object Via -eq 'Direct').Count))" -Evidence @($prodMakers | Select-Object -First $EvidenceRowLimit) `
         -Detail 'In production environments the list also includes the members of teams that hold these roles. A Microsoft Entra group team lists only the people recorded in Dataverse, which are those who have signed in to the environment.' `
-        -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { 'Make sure the signed-in user can read teams and team members in production environments, then run the review again.' } else { '' })
+        -Recommendation $(if ($makerStatus -eq 'Warning') { 'Remove build roles from production, including from teams; makers should work in development environments and deploy through pipelines.' } elseif ($makerStatus -eq 'Unavailable') { "Make sure $(Get-DataverseReader) can read teams and team members in production environments, then run the review again." } else { '' })
     $prodGuests = @($guests | Where-Object { $_.Type -in @('Production', 'Default', 'Sandbox') })
     if ($guestCut -gt 0) { Add-Limitation 'Dataverse guest users' "The guest user list was cut at 200 users in $guestCut environment(s), so the guest count there is a lower bound." }
     Add-Finding -Id '5.7' -Title 'Guest users present in Dataverse environments' -Status $(if ($prodGuests.Count -gt 0) { 'Warning' } else { 'Pass' }) -Severity 'High' -Source $src `
@@ -5915,7 +6511,7 @@ function Test-DataverseTeam {
     Add-Finding -Id '6.2' -AlsoCovers @('6.1') -Title 'Teams that hold administrator or build roles' -Status $privSt -Severity 'High' -Source $src `
         -Value "$($privRows.Count) team(s) hold an administrator or build role: $nFail rated Fail, $nWarn rated Warning$privNote" -Evidence @($privSorted | Select-Object -First $EvidenceRowLimit) `
         -Detail ('Administrator roles are System Administrator and System Customizer; build roles are Environment Maker, Bot Contributor and Bot Author. A role held by a team reaches every member of the team. The default team of a business unit has every user in that unit as a member, so a role on it reaches all of them: it is rated Fail when it holds System Administrator in a production or default environment. A team counts as having guests only when an enabled guest user was found among its members (the first 200 guests of each environment are read). Teams with neither concern are listed as Info for review. Members counts people recorded in Dataverse; a Microsoft Entra group team lists only people who have signed in.') `
-        -Recommendation $(if ($privSt -eq 'Fail' -or $privSt -eq 'Warning') { 'Remove the administrator or build role from the default team and from teams that include guests. Give these roles to named teams with a small, reviewed membership and keep guest accounts out of them.' } elseif ($privSt -eq 'Unavailable') { 'Make sure the signed-in user can read teams and their roles in each environment, then run the review again.' } else { '' })
+        -Recommendation $(if ($privSt -eq 'Fail' -or $privSt -eq 'Warning') { 'Remove the administrator or build role from the default team and from teams that include guests. Give these roles to named teams with a small, reviewed membership and keep guest accounts out of them.' } elseif ($privSt -eq 'Unavailable') { "Make sure $(Get-DataverseReader) can read teams and their roles in each environment, then run the review again." } else { '' })
 }
 
 # ---- Dataverse structure: business units (6.2) and column security (6.3)
@@ -6356,7 +6952,7 @@ function Get-ShapeFailure {
 
 # Why a Microsoft 365 Copilot read failed and what to do about it. Permission names are the delegated Microsoft Graph permissions Microsoft Learn lists.
 function Get-CopilotReadAdvice {
-    param($Result, [string]$Permission, [string]$NotFound = 'This feature may not be available in this tenant or region yet.')
+    param($Result, [string]$Permission, [string]$NotFound = 'This feature may not be available in this tenant or region yet.', [switch]$DelegatedOnly)
     $s = [int]$Result.Status
     $err = [string]$Result.Error
     if ($s -eq 200) {
@@ -6364,6 +6960,11 @@ function Get-CopilotReadAdvice {
     }
     $rec = 'Check permissions or endpoint availability, then verify this setting in the Microsoft 365 admin center.'
     if ($s -eq 0) { $rec = 'No Microsoft Graph token or no response. Sign in with a method that can reach Microsoft Graph (not -AuthMethod Token), or skip these checks with -SkipM365Copilot.' }
+    elseif (($s -eq 401 -or $s -eq 403) -and $script:Auth.AppOnly) {
+        # Microsoft Learn lists no application permission for the Cloud Policy settings and limited mode (Application: Not supported), so no setup makes them readable app-only.
+        if ($DelegatedOnly) { $rec = 'Microsoft Learn lists no application permission for this call, so an app-only run cannot read it. Read it with a user sign-in (-AuthMethod DeviceCode or Az), check the setting in the Microsoft 365 admin center, or skip these checks with -SkipM365Copilot.' }
+        else { $rec = "The application needs the Microsoft Graph application permission $Permission with admin consent (Microsoft Entra admin center > App registrations > your app > API permissions > Add a permission > Microsoft Graph > Application permissions; some Copilot permissions may not appear in that list yet, see docs\service-principal.md), or skip these checks with -SkipM365Copilot." }
+    }
     elseif ($s -eq 401 -or $s -eq 403) { $rec = "The sign-in needs the delegated Microsoft Graph permission $Permission with admin consent, and a role such as AI Administrator or Global Reader. The default sign-in client may not carry it, so supply your own public-client app registration with -ClientId, or skip these checks with -SkipM365Copilot." }
     elseif ($s -eq 404) { $rec = "The endpoint was not found. $NotFound Verify the setting in the Microsoft 365 admin center." }
     elseif ($s -eq 429 -or $s -ge 500) { $rec = 'The service was throttled or unavailable. Re-run later, or verify the setting in the Microsoft 365 admin center.' }
@@ -6379,7 +6980,7 @@ function Get-CopilotPolicyReadAdvice {
     if ([string]$Result.Error -match 'tooManyGroupPolicies') {
         return [pscustomobject]@{ Detail = 'The tenant has more group-level Cloud Policies than this preview endpoint supports.'; Recommendation = 'Check the setting in the Microsoft 365 Apps admin center (Cloud Policy).' }
     }
-    return (Get-CopilotReadAdvice $Result 'CopilotPolicySettings.Read')
+    return (Get-CopilotReadAdvice $Result 'CopilotPolicySettings.Read' -DelegatedOnly)
 }
 
 # A spending policy quantity is either limited (with a value) or unlimited; the type name decides, and "unlimited" contains "limited", so test it first.
@@ -6424,7 +7025,7 @@ function Test-M365CopilotSetting {
     # Optional settings can never be a gap, so an unreadable one is Medium and stays out of Fix these first; the Detail names the permission that is missing.
     if ($failed.Count -eq $items.Count) {
         $codes = (@($failed | Group-Object { [int]$_.Result.Status } | Sort-Object Count -Descending | ForEach-Object { "HTTP $($_.Name) in $($_.Count)" }) -join '; ')
-        $adv = Get-CopilotReadAdvice $failed[0].Result 'CopilotPolicySettings.Read, CopilotSettings-LimitedMode.Read and PeopleSettings.Read.All'
+        $adv = Get-CopilotReadAdvice $failed[0].Result $(if ($script:Auth.AppOnly) { 'PeopleSettings.Read.All (the Cloud Policy settings and limited mode in Teams meetings accept a signed-in user only: Microsoft Learn lists no application permission for them)' } else { 'CopilotPolicySettings.Read, CopilotSettings-LimitedMode.Read and PeopleSettings.Read.All' })
         Add-Finding -Id '2.3' -Title 'Microsoft 365 Copilot admin settings' -Status Unavailable -Severity 'Medium' -Source $src `
             -Detail "None of the $($items.Count) Microsoft 365 Copilot admin setting reads succeeded ($codes). $($adv.Detail)" -Recommendation $adv.Recommendation
         return
@@ -6443,7 +7044,7 @@ function Test-M365CopilotSetting {
         # When every Cloud Policy read fails the same way, the one finding above stands for all of them, so the five settings do not each repeat it.
         if ($collapsePolicy -and $it.Kind -eq 'Policy') { continue }
         if (-not $r.Ok) {
-            $adv = if ($it.Kind -eq 'Policy') { Get-CopilotPolicyReadAdvice $r } else { Get-CopilotReadAdvice $r $it.Permission }
+            $adv = if ($it.Kind -eq 'Policy') { Get-CopilotPolicyReadAdvice $r } else { Get-CopilotReadAdvice $r $it.Permission -DelegatedOnly:($it.Kind -eq 'Limited') }
             Add-Finding -Id $it.Id -Title $it.Title -Status Unavailable -Severity 'Medium' -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
             continue
         }
@@ -6597,6 +7198,194 @@ function Test-CopilotLicense {
     if ($notOn.Count -gt 0) { $detail += " $($notOn.Count) SKU(s) are not in Enabled status (see the Status column)." }
     Add-Finding -Id '18.9' -Title $title -Status Info -Source $src -Value "$($rows.Count) SKU(s) include Microsoft 365 Copilot: $bought purchased, $used assigned, $free not assigned" -Detail $detail `
         -Recommendation 'Recommended: compare the assigned seats with the Microsoft Copilot usage report in the Microsoft 365 admin center and reclaim the seats nobody uses.' -Evidence @($rows)
+}
+
+# ------------------------------------------------------------------ Microsoft 365 Copilot seat activity (finding 18.9): who has used the seats that the license read counted
+# The Microsoft 365 Copilot usage report has one row for each person who held a Microsoft 365 Copilot license at any point in the past 180 days, with the date of the person's last
+# activity (Microsoft Learn, Microsoft Copilot usage report: the user table "shows all users who were licensed for Microsoft Copilot at any point over the past 180 days, even if the user later
+# removed the license or never had any Copilot active usage", and the last activity date "remains fixed even if the timeframe of the report is changed"). Microsoft Graph v1.0 answers
+# GET /copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D28') with a CSV file (the beta version answers JSON; both shapes are read). It needs the delegated permission
+# Reports.Read.All and a Microsoft Entra role that can read usage reports. When the tenant's report privacy setting conceals names, the user columns hold hashes, so only counts can be reported.
+
+# The Microsoft 365 Copilot seats that finding 18.9 counted (the SKUs whose service plans include Microsoft 365 Copilot, and the seats assigned in them), from what the license read kept.
+function Get-CopilotSeatCount {
+    $s = $script:Spend
+    $out = [pscustomobject]@{ Known = $false; Skus = 0; Assigned = 0.0; Reason = '' }
+    if ($null -eq $s -or $null -eq $s.Sku) { $out.Reason = 'The Copilot licenses step (finding 18.9) did not run, so there are no assigned seats to compare with the usage report.'; return $out }
+    if (-not $s.Sku.Ok -or $null -eq $s.CopilotSku) { $out.Reason = 'Finding 18.9 did not read the license SKUs, so there are no assigned seats to compare with the usage report.'; return $out }
+    foreach ($r in @($s.Sku.Rows)) {
+        if (@($s.CopilotSku) -notcontains $r.Sku) { continue }
+        $out.Skus++
+        if ($null -ne $r.Assigned) { $out.Assigned += $r.Assigned }
+    }
+    $out.Known = $true
+    return $out
+}
+
+# The people in the usage report. The answer is a CSV file (Microsoft Graph v1.0) or JSON with a value list (beta). A report date and a last activity date are read for each person, and a
+# person is active when the last activity is fewer than $Days days before the report date (the date does not depend on the period that was requested). The text is untrusted: a shape that is
+# not the documented one comes back as a failure with the reason, never as an empty tenant.
+function ConvertFrom-CopilotUsageReport {
+    param([string]$Text, [int]$Days)
+    $fail = { param($why) [pscustomobject]@{ Ok = $false; Error = (Protect-ErrorText $why 300) } }
+    $t = ([string]$Text).Trim()
+    if (-not $t) { return (& $fail 'The answer was empty.') }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    $items = New-Object System.Collections.ArrayList
+    $format = 'CSV'
+    if ($t.StartsWith('{') -or $t.StartsWith('[')) {
+        $format = 'JSON'
+        $j = $null
+        try {
+            # A root array is read through a property, so that an array of one item or none stays a list.
+            if ($t.StartsWith('[')) { $j = ('{"page":' + $t + '}' | ConvertFrom-Json -ErrorAction Stop).page } else { $j = $t | ConvertFrom-Json -ErrorAction Stop }
+        }
+        catch { return (& $fail 'The answer looks like JSON but is not valid JSON.') }
+        $list = $null
+        if ($j -is [System.Array]) { $list = $j } elseif ($j -is [pscustomobject] -and $null -ne $j.PSObject.Properties['value']) { $list = $j.value }
+        if ($list -isnot [System.Array]) { return (& $fail 'The JSON answer has no value list.') }
+        foreach ($i in $list) {
+            if ($i -isnot [pscustomobject]) { return (& $fail 'An item in the JSON answer is not an object.') }
+            if ($null -eq $i.PSObject.Properties['userPrincipalName'] -or $null -eq $i.PSObject.Properties['lastActivityDate']) { return (& $fail 'An item in the JSON answer has no userPrincipalName or lastActivityDate.') }
+            $cells = @($i.lastActivityDate, $i.reportRefreshDate)
+            for ($c = 0; $c -lt 2; $c++) { if ($cells[$c] -is [datetime]) { $cells[$c] = $cells[$c].ToString('yyyy-MM-dd', $inv) } else { $cells[$c] = [string]$cells[$c] } }
+            [void]$items.Add(@([string]$i.userPrincipalName, [string]$i.displayName, $cells[0], $cells[1]))
+        }
+    }
+    else {
+        $head = @((($t -split "\r?\n", 2)[0] -replace '"', '').Split(',') | ForEach-Object { $_.Trim() })
+        $col = @{}
+        foreach ($want in @('User Principal Name', 'Display Name', 'Last Activity Date', 'Report Refresh Date')) { $col[$want] = [string]@($head | Where-Object { $_ -ieq $want })[0] }
+        foreach ($need in @('User Principal Name', 'Last Activity Date', 'Report Refresh Date')) {
+            if (-not $col[$need]) { return (& $fail "The CSV report has no '$need' column (its columns are: $(@($head | Select-Object -First 8) -join ', '))." ) }
+        }
+        try { $rows = @($t | ConvertFrom-Csv -ErrorAction Stop) } catch { return (& $fail 'The CSV report could not be read as a table.') }
+        foreach ($row in $rows) {
+            $name = ''
+            if ($col['Display Name']) { $name = [string]$row.($col['Display Name']) }
+            [void]$items.Add(@([string]$row.($col['User Principal Name']), $name, [string]$row.($col['Last Activity Date']), [string]$row.($col['Report Refresh Date'])))
+        }
+    }
+    $refresh = [datetime]::MinValue
+    $stamp = @{}
+    foreach ($i in $items) {
+        $txt = $i[3]
+        if (-not $txt -or $stamp.ContainsKey($txt)) { continue }
+        $d = [datetime]::MinValue
+        $stamp[$txt] = $true
+        if ([datetime]::TryParse($txt, $inv, $styles, [ref]$d) -and $d -gt $refresh) { $refresh = $d }
+    }
+    if ($items.Count -gt 0 -and $refresh -eq [datetime]::MinValue) { return (& $fail 'The report has no readable report refresh date, so the activity period cannot be worked out.') }
+    $active = 0; $never = 0; $bad = 0
+    $concealed = $true
+    $idle = New-Object System.Collections.ArrayList
+    foreach ($i in $items) {
+        if ($i[0].IndexOf('@') -ge 0) { $concealed = $false }
+        $last = $null
+        $d = [datetime]::MinValue
+        if ($i[2]) {
+            if ([datetime]::TryParse($i[2], $inv, $styles, [ref]$d)) { $last = $d } else { $bad++ }
+        }
+        if ($null -ne $last -and ($refresh.Date - $last.Date).TotalDays -lt $Days) { $active++; continue }
+        if ($null -eq $last) { $never++ }
+        [void]$idle.Add(@($i[0], $i[1], $last))
+    }
+    if ($bad -gt 0) { return (& $fail "$(Format-Count $bad 'row') in the report $(if ($bad -eq 1) { 'has' } else { 'have' }) a last activity date that is not a date.") }
+    return [pscustomobject]@{ Ok = $true; Format = $format; Refresh = $refresh; Listed = $items.Count; Active = $active; Never = $never; NoActivity = $idle.Count; Concealed = ($concealed -and $items.Count -gt 0); Idle = $idle.ToArray() }
+}
+
+# Why the usage report could not be read and what to do about it. The roles are the ones Microsoft Learn lists for a delegated call (Global Reader is not among them).
+function Get-CopilotUsageReportAdvice {
+    param($Result)
+    $s = [int]$Result.Status
+    $adv = Get-CopilotReadAdvice $Result 'Reports.Read.All' 'Microsoft Learn lists the usage report API for the global Microsoft 365 service only, so it may not be available in this cloud.'
+    if ($s -eq 401 -or $s -eq 403) {
+        $adv.Recommendation = $(if ($script:Auth.AppOnly) { 'The application needs the Microsoft Graph application permission Reports.Read.All with admin consent (Microsoft Entra admin center > App registrations > your app > API permissions > Add a permission > Microsoft Graph > Application permissions; docs\service-principal.md lists it), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' } else { 'The sign-in needs the delegated Microsoft Graph permission Reports.Read.All with admin consent, and a Microsoft Entra role that can read usage reports (Microsoft Learn lists Company Administrator, AI Administrator, Exchange Administrator, SharePoint Administrator, Lync Administrator, Teams Service Administrator, Teams Communications Administrator and Reports Reader). The default sign-in client may not carry the consent, so supply your own public-client app registration with -ClientId (Microsoft Graph delegated permission Reports.Read.All, with admin consent), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' })
+    }
+    elseif ($s -eq 200) { $adv.Recommendation = 'Check api-log.csv, then compare with the Microsoft Copilot usage report in the Microsoft 365 admin center.' }
+    return $adv
+}
+
+# Keeps what the seat activity step read, or why it did not read anything. The counts only: no name or account is kept here (the evidence of the finding holds the people).
+function Save-SpendSeatActivity {
+    param($Result, $Parsed, [int]$Days, [string]$Skipped = '')
+    if ($Skipped) { $script:Spend.SeatActivity = [pscustomobject]@{ Ran = $false; Reason = $Skipped; Ok = $false; Status = 0; Error = ''; Days = $Days; Refresh = ''; Listed = 0; Active = 0; Never = 0; NoActivity = 0; Concealed = $false }; return }
+    $ok = [bool]$Result.Ok
+    $script:Spend.SeatActivity = [pscustomobject]@{
+        Ran = $true; Reason = ''; Ok = $ok; Status = [int]$Result.Status; Error = [string]$Result.Error; Days = $Days
+        Refresh = $(if ($ok) { $Parsed.Refresh.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) } else { '' })
+        Listed = $(if ($ok) { [int]$Parsed.Listed } else { 0 }); Active = $(if ($ok) { [int]$Parsed.Active } else { 0 }); Never = $(if ($ok) { [int]$Parsed.Never } else { 0 })
+        NoActivity = $(if ($ok) { [int]$Parsed.NoActivity } else { 0 }); Concealed = $(if ($ok) { [bool]$Parsed.Concealed } else { $false })
+    }
+}
+
+# Finding 18.9: how many of the assigned Microsoft 365 Copilot seats had no Copilot activity in the period. The assigned seats come from the license read; the people come from the usage report.
+# Idle seats are a cost to reclaim, not a security gap, so the result is Info with a "Recommended" action (Pass when nobody in the report is idle). The report lists everyone who held a seat
+# in the past 180 days, so the idle figure for the seats is a lower bound: the assigned seats that cannot be matched with a person who was active.
+function Test-CopilotSeatActivity {
+    $res = "https://$GraphHost"
+    $src = "$GraphHost /v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail (Microsoft Graph)"
+    $title = 'Microsoft 365 Copilot seat activity'
+    $days = [int]$SeatActivityDays
+    $seats = Get-CopilotSeatCount
+    if (-not $seats.Known) { Save-SpendSeatActivity -Days $days -Skipped $seats.Reason; return }
+    if ($seats.Skus -eq 0) { Save-SpendSeatActivity -Days $days -Skipped 'No license SKU includes Microsoft 365 Copilot (finding 18.9), so there are no seats to compare with the usage report.'; return }
+    $assigned = [int]$seats.Assigned
+    if ($assigned -le 0) { Save-SpendSeatActivity -Days $days -Skipped 'No Microsoft 365 Copilot seat is assigned (finding 18.9), so there is no activity to compare.'; return }
+    $r = Invoke-Api -Name 'Graph: Microsoft 365 Copilot usage report (last activity of each licensed person)' -Uri "$res/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D$days')" -Resource $res -AsText -NoServerRetry -ExtraHeaders @{ Accept = '*/*' }
+    $p = $null
+    if ($r.Ok) {
+        $p = ConvertFrom-CopilotUsageReport -Text ([string]$r.Data) -Days $days
+        if (-not $p.Ok) { $r = Get-ShapeFailure $p.Error }
+        elseif ($p.Listed -eq 0) { $r = Get-ShapeFailure "The report listed no people, although $(Format-Count $assigned 'Microsoft 365 Copilot seat') $(if ($assigned -eq 1) { 'is' } else { 'are' }) assigned (finding 18.9). The report can lag by up to 48 hours (Microsoft Learn), so an empty answer says nothing about use." }
+    }
+    Save-SpendSeatActivity -Result $r -Parsed $p -Days $days
+    if (-not $r.Ok) {
+        $adv = Get-CopilotUsageReportAdvice $r
+        Add-Finding -Id '18.9' -Title $title -Status Unavailable -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
+        return
+    }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $refreshText = $p.Refresh.ToString('yyyy-MM-dd', $inv)
+    $idleMin = [Math]::Max(0, $assigned - $p.Active)
+    $window = "the last $days days"
+    $people = Format-Count $p.Listed 'person' 'people'
+    $wasWere = if ($p.Active -eq 1) { 'was' } else { 'were' }
+    if ($p.NoActivity -eq 0 -and $idleMin -eq 0) {
+        $value = "Every one of the $people in the usage report had Microsoft 365 Copilot activity in $window ($(Format-Count $assigned 'seat') assigned)"
+    }
+    elseif ($idleMin -gt 0) {
+        $value = "At least $(Format-SpendNumber $idleMin 0) of $(Format-Count $assigned 'assigned seat') had no Microsoft 365 Copilot activity in ${window}: $(Format-Count $p.Active 'person' 'people') $wasWere active, and the usage report lists $people, $(Format-SpendNumber $p.NoActivity 0) of them with no activity"
+    }
+    else {
+        $value = "$(Format-SpendNumber $p.NoActivity 0) of the $people in the usage report had no Microsoft 365 Copilot activity in $window, but $(Format-Count $p.Active 'person' 'people') $wasWere active, $(if ($p.Active -gt $assigned) { 'more than' } else { 'as many as' }) the $(Format-Count $assigned 'seat') assigned"
+    }
+    if ($p.Never -gt 0) { $value += "; $(Format-SpendNumber $p.Never 0) of the people with no activity $(if ($p.Never -eq 1) { 'has' } else { 'have' }) none on record" }
+    $detail = "The usage report (Microsoft Graph v1.0, reported up to $refreshText) lists everyone who held a Microsoft 365 Copilot license in the past 180 days with the date of the last activity in Copilot Chat or a Copilot-enabled app; that date does not depend on the period. A person counts as active when the last activity is fewer than $days days before the report date. The assigned seats are the ones finding 18.9 counts (seats per SKU, so a person who holds two SKUs counts twice). The report also lists people who held a license earlier and no longer do, so the people with no activity can include them, and the figure for the seats is the number of assigned seats that cannot be matched with a person who was active: a lower bound. The report is up to 48 hours behind (Microsoft Learn)."
+    $evidence = @()
+    if ($p.Concealed) {
+        $detail += " The tenant's report privacy setting conceals user names (Microsoft 365 admin center > Settings > Org settings > Services > Reports), so this finding reports counts only and lists no one: clear the concealing setting, or open the Microsoft Copilot usage report in the admin center, to see who it is."
+    }
+    elseif ($p.NoActivity -gt 0) {
+        $sorted = @($p.Idle | Sort-Object @{ Expression = { if ($null -eq $_[2]) { [datetime]::MinValue } else { $_[2] } } }, @{ Expression = { [string]$_[0] } })
+        $shown = @($sorted | Select-Object -First $EvidenceRowLimit)
+        $evidence = @($shown | ForEach-Object {
+                [pscustomobject]@{
+                    User = (ConvertTo-PolicyText ([string]$_[0]) $script:PolicyCap.Text); DisplayName = (ConvertTo-PolicyText ([string]$_[1]) $script:PolicyCap.Text)
+                    LastActivity = $(if ($null -ne $_[2]) { $_[2].ToString('yyyy-MM-dd', $inv) } else { 'None on record' })
+                    DaysSinceActivity = $(if ($null -ne $_[2]) { [int]($p.Refresh.Date - $_[2].Date).TotalDays } else { '' })
+                }
+            })
+        $detail += " The evidence lists the people with no activity, those with none on record first, then the longest idle (confirm in the Microsoft 365 admin center that a person still holds a seat before you reclaim it)."
+        if ($p.NoActivity -gt $evidence.Count) { $detail += " It shows $($evidence.Count) of $($p.NoActivity); -EvidenceRowLimit raises that." }
+    }
+    $rec = ''
+    if ($p.NoActivity -gt 0 -or $idleMin -gt 0) {
+        $rec = "Recommended: check with the people with no activity that they no longer need Microsoft 365 Copilot, then reclaim or reassign their seats (Microsoft 365 admin center > Billing > Licenses, or the person's Licenses and apps tab under Users > Active users). Seats cost the same whether or not they are used; this is a cost to reclaim, not a security gap."
+    }
+    $status = if ($rec) { 'Info' } else { 'Pass' }
+    Add-Finding -Id '18.9' -Title $title -Status $status -Source $src -Value $value -Detail $detail -Recommendation $rec -Evidence $evidence
 }
 
 # Spending policies (the access control for Cowork), their limits and alerts. The policy list carries the limits; services, groups and alerts are read for each enabled policy.
@@ -6851,6 +7640,94 @@ function Test-CopilotSpendingPolicy {
     else { 'The service returned no balance rows' }
     Add-Finding -Id '15.2' -Title $balTitle -Status Info -Source $src -Value $balValue -Evidence @($balRows) `
         -Detail 'A snapshot from the Microsoft 365 Copilot Cost Management API, one row per billing method. It returns credits only, with no prices or invoices, and the as-of time in the evidence shows how fresh it is.'
+}
+
+# ---- Copilot credits used by funding class (finding 15.2)
+# The Microsoft 365 Copilot Cost Management usage reports (Microsoft Graph beta, preview) report consumption by user, security group, governed service and funding class. The funding report
+# is for one UTC calendar month: GET /copilot/costManagement/usageReports/fundingUsageRecords?month=YYYY-MM answers one row for each funding class (prepaid, payAsYouGo, overage,
+# nonBillable) with consumedQuantity, unit and dataStatus.latestSourceDateTime, and is not paged. Delegated CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it).
+# The quantities are credits only: the API returns no currency, invoice, price or settlement amounts. No usage report is by spending policy, so the use of a policy's limit is not readable here.
+function Get-CopilotFundingLabel {
+    param([string]$Class)
+    switch ($Class) {
+        'prepaid' { return 'Prepaid credits' }
+        'payAsYouGo' { return 'Pay-as-you-go' }
+        'overage' { return 'Overage (unbilled)' }
+        'nonBillable' { return 'Non-billable' }
+    }
+    if ($Class) { return $Class }
+    return 'Not named'
+}
+
+# Keeps the funding answer: the month, when the service last synced the data and one row for each funding class that came back (a class that did not come back is absent, never zero).
+function Save-SpendFunding {
+    param($Result, $Row, [string]$Month)
+    $rows = New-Object System.Collections.ArrayList
+    $asOf = ''
+    if ($Result.Ok) {
+        $latest = $null
+        foreach ($x in @($Row)) {
+            [void]$rows.Add([pscustomobject]@{ Class = [string]$x.fundingClass; Credits = (ConvertTo-SpendNumber (Get-Prop $x 'consumedQuantity')); Unit = [string](Get-Prop $x 'unit' 'copilotCredit') })
+            $d = ConvertTo-SpendDate (Get-Prop $x 'dataStatus.latestSourceDateTime')
+            if ($null -ne $d -and ($null -eq $latest -or $d -gt $latest)) { $latest = $d }
+        }
+        if ($null -ne $latest) { $asOf = Format-IsoDate $latest }
+    }
+    $script:Spend.Funding = [pscustomobject]@{ Ok = [bool]$Result.Ok; Status = [int]$Result.Status; Error = [string]$Result.Error; Month = $Month; AsOf = $asOf; Rows = $rows.ToArray() }
+}
+
+function Test-CopilotFundingUsage {
+    $res = "https://$GraphHost"
+    $src = "$GraphHost /beta/copilot/costManagement/usageReports/fundingUsageRecords (Microsoft Graph beta)"
+    $title = 'Copilot Credits used by funding class (Microsoft 365)'
+    $perm = 'CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All, which the credit balance read uses, also covers it)'
+    $now = [datetime]::UtcNow
+    $month = (New-Object DateTime($now.Year, $now.Month, 1)).AddMonths(-1).ToString('yyyy-MM', [System.Globalization.CultureInfo]::InvariantCulture)
+    $r = Invoke-Api -Name 'Graph: Copilot credits by funding class (last month)' -Uri "$res/beta/copilot/costManagement/usageReports/fundingUsageRecords?month=$month" -Resource $res -Paged -NoServerRetry
+    $rows = @()
+    if ($r.Ok) {
+        $rows = @($r.Data | Where-Object { $null -ne $_ })
+        $bad = @($rows | Where-Object { $null -eq $_.PSObject.Properties['fundingClass'] -or $null -eq (ConvertTo-SpendNumber (Get-Prop $_ 'consumedQuantity')) })
+        $dupe = @($rows | Group-Object { [string]$_.fundingClass } | Where-Object { $_.Count -gt 1 })
+        if ($bad.Count -gt 0) { $r = Get-ShapeFailure "$(Format-Count $bad.Count 'item') in the answer $(if ($bad.Count -eq 1) { 'has' } else { 'have' }) no fundingClass or no number for consumedQuantity."; $rows = @() }
+        elseif ($dupe.Count -gt 0) { $r = Get-ShapeFailure 'The answer lists the same funding class more than once, so the credits cannot be added up.'; $rows = @() }
+    }
+    Save-SpendFunding -Result $r -Row $rows -Month $month
+    if (-not $r.Ok) {
+        $adv = Get-CopilotReadAdvice $r $perm
+        Add-Finding -Id '15.2' -Title $title -Status Unavailable -Severity 'Low' -Source $src -Detail $adv.Detail -Recommendation $adv.Recommendation
+        return
+    }
+    $order = @{ prepaid = 0; payAsYouGo = 1; overage = 2; nonBillable = 3 }
+    $sorted = @($rows | Sort-Object @{ Expression = { if ($order.ContainsKey([string]$_.fundingClass)) { $order[[string]$_.fundingClass] } else { 9 } } }, @{ Expression = { [string]$_.fundingClass } })
+    $detail = "Consumption of Copilot Credits in the last complete UTC calendar month ($month), split by funding class: prepaid (drawn from a prepaid pool), pay-as-you-go (billed on demand), overage (consumed above the purchased pool; unbilled, not an invoiced excess charge) and non-billable. It comes from the usage reports of the Microsoft 365 Copilot Cost Management API (Microsoft Graph beta). It is credits only: the API returns no currency, invoice, price or settlement amounts (Microsoft Learn), so what it cost is in Azure Cost Management for pay-as-you-go and in billing in the Microsoft 365 admin center. A funding class the service did not return for the month is not shown, and is not read as zero. The usage reports are by user, security group, service and funding class, never by spending policy, so how much of a policy's limit was used cannot be worked out from them."
+    if ($sorted.Count -eq 0) {
+        Add-Finding -Id '15.2' -Title $title -Status Info -Severity 'Low' -Source $src -Value "The service returned no funding rows for $month" -Detail ("An empty answer is not proof that no credits were used. " + $detail)
+        return
+    }
+    $units = @($sorted | ForEach-Object { [string](Get-Prop $_ 'unit' 'copilotCredit') } | Select-Object -Unique)
+    $total = 0.0
+    foreach ($x in $sorted) { $total += [double](ConvertTo-SpendNumber (Get-Prop $x 'consumedQuantity')) }
+    $asOf = ''
+    $latest = $null
+    foreach ($x in $sorted) {
+        $d = ConvertTo-SpendDate (Get-Prop $x 'dataStatus.latestSourceDateTime')
+        if ($null -ne $d -and ($null -eq $latest -or $d -gt $latest)) { $latest = $d }
+    }
+    if ($null -ne $latest) { $asOf = Format-IsoDate $latest }
+    $unitWord = if ($units.Count -eq 1 -and $units[0] -ne 'copilotCredit') { " $($units[0])" } else { ' credits' }
+    $parts = @($sorted | ForEach-Object { "$(Get-CopilotFundingLabel ([string]$_.fundingClass)) $(Format-SpendCredit (Get-Prop $_ 'consumedQuantity'))" })
+    $value = "${month}: $(Format-SpendCredit $total)$unitWord in all ($($parts -join ', '))"
+    if ($asOf) { $value += "; the service last synced this data $asOf" }
+    $evidence = @($sorted | ForEach-Object {
+            $n = [double](ConvertTo-SpendNumber (Get-Prop $_ 'consumedQuantity'))
+            [pscustomobject]@{
+                Month = $month; 'Funding class' = (Get-CopilotFundingLabel ([string]$_.fundingClass)); Credits = (Format-SpendCredit $n); Unit = [string](Get-Prop $_ 'unit' 'copilotCredit')
+                'Share of the month' = $(if ($total -gt 0) { "$([math]::Round(100 * $n / $total, 1).ToString('0.#', [System.Globalization.CultureInfo]::InvariantCulture))%" } else { 'Not worked out' })
+                'Data as of' = (Format-IsoDate (Get-Prop $_ 'dataStatus.latestSourceDateTime' ''))
+            }
+        })
+    Add-Finding -Id '15.2' -Title $title -Status Info -Severity 'Low' -Source $src -Value $value -Detail $detail -Evidence $evidence
 }
 
 # The agent catalog behind the Agents page of the Microsoft 365 admin center. Only packages that contain an agent are returned by default.
@@ -7669,6 +8546,8 @@ $script:PeopleHtmlRows = 2000
 function Get-AccessLevel {
     param([string]$Role)
     if ($Role -eq 'Global Administrator' -or $Role -eq 'Power Platform Administrator' -or $Role -eq 'Dynamics 365 Administrator') { return 'Admin' }
+    # The Power Platform role-based access control roles that administer or change resources (Reader is read-only and is not a privileged role here).
+    if ($Role -eq 'Power Platform Owner' -or $Role -eq 'Power Platform Contributor' -or $Role -eq 'Power Platform RBAC Administrator') { return 'Admin' }
     $kind = Get-TeamRoleKind $Role
     if ($kind) { return $kind }
     if ($Role -eq 'Bot Transcript Viewer') { return 'Transcripts' }
@@ -7880,6 +8759,14 @@ function Get-AccessSourceState {
     if ($snaps.Count -gt 0 -and $teamRead -eq 0) { $why = 'The roles of teams could not be read in any environment.' }
     if ($snaps.Count -eq 0) { $why = $noDv }
     [void]$out.Add((Get-AccessSourceObject 'teams' '6.2' 'Teams that hold an admin, build or transcript role' ($snaps.Count -gt 0) $teamRead $teamTotal $why))
+    # Power Platform role-based access control (preview): one read of the tenant's role assignments. It is listed only when the step ran, so a run that did not read it (an older
+    # checkpoint, a test that runs other steps) shows the page exactly as before.
+    $rb = $script:AccessSource['rbac']
+    if ($null -ne $rb) {
+        $rbWhy = [string]$rb.Why
+        if ([int]$rb.Read -le 0 -and -not $rbWhy) { $rbWhy = 'The Power Platform API did not return the role assignments.' }
+        [void]$out.Add((Get-AccessSourceObject 'rbac' '2.1' 'Power Platform role-based access control (preview): tenant-wide Owner, Contributor and RBAC Administrator' $true ([int]$rb.Read) ([int]$rb.Total) $rbWhy ([int]$rb.Partial)))
+    }
     return @($out)
 }
 
@@ -7889,6 +8776,12 @@ function Get-AccessFindingMap {
     foreach ($f in @($script:Findings)) {
         $id = [string]$f.Id
         $title = [string]$f.Title
+        # The Power Platform role-based access control finding (2.1) holds the evidence for its three privileged roles; it is not an Entra role, so it must not stand for check 2.1 as a whole.
+        if ($id -eq '2.1' -and $title -like 'Power Platform role-based access control*') {
+            foreach ($rn in @('Power Platform Owner', 'Power Platform Contributor', 'Power Platform RBAC Administrator')) { if (-not $map.ContainsKey("2.1|$rn")) { $map["2.1|$rn"] = [string]$f.Key } }
+            if (-not $map.ContainsKey('rbac')) { $map['rbac'] = [string]$f.Key }
+            continue
+        }
         if ($id -eq '2.1' -or $id -eq '2.2') {
             $role = ($title -split ': ')[0]
             if ($role -and $role -ne 'Admin role members' -and -not $map.ContainsKey("$id|$role")) { $map["$id|$role"] = [string]$f.Key }
@@ -7942,6 +8835,12 @@ function Get-PeopleModel {
     foreach ($s in $sources) { $state[$s.Id] = [string]$s.State }
     $tenantKnown = ($state['entra'] -ne 'Not read')
     $tenantPartial = ($state['entra'] -ne 'Read' -or $state['pim'] -ne 'Read')
+    # The holders of a Power Platform role-based access control role are tenant-wide people too: a run that read them knows the tenant side even when the Entra reads failed, and a run that tried
+    # and could not read them has a floor.
+    if ($state.ContainsKey('rbac')) {
+        if ($state['rbac'] -ne 'Not read') { $tenantKnown = $true }
+        if ($state['rbac'] -ne 'Read') { $tenantPartial = $true }
+    }
     $envKnown = ($state['6.1'] -ne 'Not read' -or $state['3.3'] -ne 'Not read')
     $envPartial = ($state['6.1'] -ne 'Read' -or $state['3.3'] -ne 'Read')
 
@@ -8030,7 +8929,7 @@ function Get-PeopleModel {
         if ($o.Scope -ne 'Tenant') { $pk = 'env:' + $o.EnvId }
         if ($w.Places.Add($pk)) { [void]$w.PlaceNames.Add($o.Place) }
         [void]$w.Roles.Add($o.Role)
-        if ($o.Scope -eq 'Tenant') { $w.Tenant = $true; if ($o.How -eq 'Direct') { $w.TenantDirect = $true } } else { $w.Env = $true }
+        if ($o.Scope -eq 'Tenant') { $w.Tenant = $true; if ($o.How -eq 'Direct' -and -not (Test-PpRbacRoleName $o.Role)) { $w.TenantDirect = $true } } else { $w.Env = $true }
         if ($o.How -eq 'PIM eligible') { $w.Eligible = $true }
     }
     $holders = @($who.Values)
@@ -8084,15 +8983,15 @@ function Get-PeopleModel {
     if ($known.Over5) { $overBasis = "$($num.Over10) with more than 10, of $(Get-PluralText $num.EnvironmentsRead 'environment') read" }
     $rowsDef = @(
         @{ Group = 'Who holds privileged access'; Label = 'People with privileged access'; Key = 'People'; Basis = (@($sideT, $sideE, $sideB) | Where-Object { $_ }) -join ', '; State = $(if ($known.People) { 'No rule' } else { '' })
-            Definition = 'People, not accounts: someone who holds an Entra admin role (Global, Power Platform or Dynamics 365 Administrator, standing or PIM eligible) or a Dataverse System Administrator, System Customizer or Environment Maker role, directly or through a team. A person with several roles counts once. Accounts that are only PIM eligible and have no name in the data this run read are not counted here, and neither are people who hold Bot Contributor or Bot Author directly: check 9.8 counts them but does not name them.'; Href = '' }
+            Definition = 'People, not accounts: someone who holds an Entra admin role (Global, Power Platform or Dynamics 365 Administrator, standing or PIM eligible), a Power Platform role-based access control role for the whole tenant (Owner, Contributor or RBAC Administrator; preview) or a Dataverse System Administrator, System Customizer or Environment Maker role, directly or through a team. A person with several roles counts once. Accounts that are only PIM eligible and have no name in the data this run read are not counted here, and neither are people who hold Bot Contributor or Bot Author directly: check 9.8 counts them but does not name them.'; Href = '' }
         @{ Group = 'Who holds privileged access'; Label = 'Guests with a privileged role'; Key = 'Guests'; Basis = 'external accounts among those people'; State = $guestState
             Definition = 'Guest accounts (a user name that contains #EXT#) that hold a role counted above. Guests can sign in from another organization, so each one should be intentional.'; Href = $(if ($fk.ContainsKey('5.7')) { '#f-' + $fk['5.7'] } else { '' }) }
         @{ Group = 'Who holds privileged access'; Label = 'Application users with an admin or build role'; Key = 'AppUsers'; Basis = 'Dataverse application users and Entra service principals'; State = $(if ($known.AppUsers) { 'No rule' } else { '' })
-            Definition = 'Applications (service principals) that act without a person signing in and hold an administrator or build role in an environment, or an Entra admin role. Each application counts once.'; Href = $(if ($fk.ContainsKey('5.4')) { '#f-' + $fk['5.4'] } else { '' }) }
+            Definition = 'Applications (service principals) that act without a person signing in and hold an administrator or build role in an environment, an Entra admin role or a Power Platform role-based access control role for the whole tenant. Each application counts once.'; Href = $(if ($fk.ContainsKey('5.4')) { '#f-' + $fk['5.4'] } else { '' }) }
         @{ Group = 'How and where it is held'; Label = 'Environments with more than 5 System Administrators'; Key = 'Over5'; Basis = $overBasis; State = $adminState
             Definition = 'Environments where more than 5 people hold System Administrator (directly or through a team); more than 10 is the point where finding 6.1 fails. Each person counts once per environment.'; Href = $(if ($fk.ContainsKey('6.1')) { '#f-' + $fk['6.1'] } else { '' }) }
         @{ Group = 'How and where it is held'; Label = 'Teams and groups with an admin or build role'; Key = 'TeamGroup'; Basis = 'Dataverse teams and Entra groups'; State = $(if ($known.TeamGroup) { 'No rule' } else { '' })
-            Definition = 'A role held by a team or group reaches every member, so the register lists the team and, where the checks read them, its members too.'; Href = $(if ($fk.ContainsKey('6.2')) { '#f-' + $fk['6.2'] } else { '' }) }
+            Definition = 'A role held by a team or group reaches every member, so the register lists the team and, where the checks read them, its members too. A group that holds a Power Platform role-based access control role is listed, and its members are not read.'; Href = $(if ($fk.ContainsKey('6.2')) { '#f-' + $fk['6.2'] } else { '' }) }
         @{ Group = 'How and where it is held'; Label = 'Standing Entra admin assignments'; Key = 'Standing'; Basis = $eligBasis; State = $(if ($known.Standing) { 'No rule' } else { '' })
             Definition = 'People who hold Global, Power Platform or Dynamics 365 Administrator all the time. An eligible (PIM) assignment has to be activated first, so it is listed separately.'; Href = $(if ($fk.ContainsKey('2.1')) { '#f-' + $fk['2.1'] } else { '' }) }
     )
@@ -8244,7 +9143,7 @@ function Get-PeopleSummary {
 function Get-PeopleFileRow {
     $m = $script:PeopleModel
     if (-not $m -or @($m.Rows).Count -eq 0) { return @() }
-    return @(, @('privileged-access.csv', 'Who can administer or change production: every holder of an Entra admin role (standing or PIM eligible) or of a Dataverse administrator, build or transcript role, directly or through a team, with the place, the role, how it is held and the check that read it. The data behind the People and access page.'))
+    return @(, @('privileged-access.csv', 'Who can administer or change production: every holder of an Entra admin role (standing or PIM eligible), of a tenant-wide Power Platform role-based access control role (Owner, Contributor or RBAC Administrator) or of a Dataverse administrator, build or transcript role, directly or through a team, with the place, the role, how it is held and the check that read it. The data behind the People and access page.'))
 }
 
 # How a row reads in the register on the page and in the Word report: a team or group with its member count, and the team a person holds a role through. The CSV keeps both in columns of their own.
@@ -9141,11 +10040,31 @@ function Get-ApiHostClass {
     return 'local'
 }
 
+# What to do about a refused or missing answer when the run signed in as an application: the setup that gives an application access to each service (docs\service-principal.md).
+# An empty text leaves the answer to the general hints.
+function Get-AppOnlyFailureHint {
+    param([string]$HostName, [int]$Status)
+    if ($Status -eq 0) { return 'No token for this resource (the token request failed, see the Could not get a token line in the console) or no response.' }
+    if ($Status -ne 401 -and $Status -ne 403) { return '' }
+    if ($HostName -like 'Dataverse*') { return 'Create an application user for this application in the environment and give it a security role that can read what the Dataverse checks read (docs\service-principal.md), or lower -MaxDataverseEnvironments.' }
+    if ($HostName -like 'graph*') { return 'Grant the application the Microsoft Graph application permissions for these checks, with admin consent (docs\service-principal.md lists them by check). The Copilot Cloud Policy settings and limited mode accept a signed-in user only, so read them with a user sign-in. Use -SkipM365Copilot to skip only the Copilot checks, or -SkipEntra to skip all Graph checks.' }
+    if ($HostName -like '*bap*') { return 'The BAP API accepts an application only when it is registered as a Power Platform admin management application, which gives it the permissions of a Power Platform Administrator (not read-only), so this review does not ask for it. These checks stay Not verified: read them with a user sign-in, or use -SkipLegacyApis to leave them out.' }
+    if ($HostName -like '*powerplatform*') {
+        if ($Status -eq 401) { return 'The Power Platform API rejected the application token. Check -TenantId and -ClientId, and that the secret or certificate is still valid, then run the script again.' }
+        return 'Assign the Power Platform reader role to the application''s service principal at the tenant scope (preview, docs\service-principal.md). The Power Platform API gives an application access through that role, not through API permissions, and an endpoint that does not support role-based access for applications refuses it whatever the role.'
+    }
+    return ''
+}
+
 function Get-FailureHint {
     param([string]$HostName, $Status, [string]$ErrorText = '')
     $s = [int]$Status
     if ($s -ge 200 -and $s -lt 300) { return 'The service answered, but the response did not have the settings this check reads, so nothing could be verified. Check api-log.csv, then verify these settings in the admin center. A preview contract can change.' }
     if ($s -eq 429) { return 'Throttled. Re-run later or lower the scan caps.' }
+    if ($script:Auth.AppOnly) {
+        $appHint = Get-AppOnlyFailureHint $HostName $s
+        if ($appHint) { return $appHint }
+    }
     # A rejected token (401) is fixed by signing in again with an account of the tenant, a refusal (403) by a role or a permission: different advice.
     if ($s -eq 401 -and ($HostName -like 'Dataverse*' -or $HostName -like 'graph*' -or $HostName -like '*powerplatform*')) { return 'The service rejected the token. Run the script again and sign in with an account of the tenant under review (-TenantId); a token that expired or belongs to another tenant is rejected.' }
     if ($HostName -like 'Dataverse*') { if ($s -eq 403) { return 'Add the signed-in user to a security role in the environment, or lower -MaxDataverseEnvironments.' } }
@@ -9217,6 +10136,13 @@ function Get-GapCall {
     return $same
 }
 
+# The Microsoft 365 Copilot reads that accept a signed-in user only (Microsoft Learn lists no application permission for them): the Cloud Policy settings and limited mode in Teams meetings.
+function Test-DelegatedOnlyCopilotFinding {
+    param($Finding)
+    $titles = @($CopilotPolicySettings | ForEach-Object { [string]$_.Title }) + @('Microsoft 365 Copilot Cloud Policy settings', 'Microsoft 365 Copilot limited mode in Teams meetings')
+    return ($titles -contains [string]$Finding.Title)
+}
+
 function Get-CoverageGap {
     $open = @($script:Findings | Where-Object { $_.Status -eq 'Unavailable' })
     $capped = @($script:CoverageRecords | Where-Object { $_.Truncated })
@@ -9242,7 +10168,9 @@ function Get-CoverageGap {
             }
         }
         $perm = if ($status -eq 403 -or $status -eq 401) { (@(Get-MissingPermission $errText) -join ', ') } else { '' }
-        $key = if ($switchName) { "switch|$switchName" } elseif ($svc.Label -eq 'The script') { 'script' } else { "$($svc.Label)|$status|$perm" }
+        # In an app-only run the Microsoft 365 Copilot reads that accept a signed-in user only are a group of their own: no permission, role or setup makes them readable.
+        $delegatedOnly = [bool]($script:Auth.AppOnly -and ($status -eq 401 -or $status -eq 403) -and $svc.Label -eq 'Microsoft Graph' -and (Test-DelegatedOnlyCopilotFinding $f))
+        $key = if ($switchName) { "switch|$switchName" } elseif ($svc.Label -eq 'The script') { 'script' } elseif ($delegatedOnly) { "delegated|$status" } else { "$($svc.Label)|$status|$perm" }
         if (-not $groups.Contains($key)) {
             $cause = if ($switchName) { "Skipped with $switchName" }
             elseif ($svc.Label -eq 'The script') { 'A check stopped with an error' }
@@ -9253,9 +10181,10 @@ function Get-CoverageGap {
             $todo = ''
             if ($switchName) { $todo = "Run again without $switchName to verify these findings, or leave it out on purpose and treat them as unknown." }
             elseif ($svc.Label -eq 'The script') { $todo = 'Read the Detail of each finding. If it repeats, report it with api-log.csv (run with -Redact first).' }
+            elseif ($delegatedOnly) { $todo = 'These Microsoft 365 Copilot reads accept a signed-in user only: Microsoft Learn lists no application permission for them, so no setup makes them readable in an app-only run. Read them with a user sign-in (-AuthMethod DeviceCode or Az) or check the settings in the Microsoft 365 admin center.' }
             elseif ($status -gt 0 -or $detail -match '^No access token') { $todo = Get-FailureHint $svc.Host $status $errText }
             if (-not $todo) { $todo = 'Read the Detail of each finding: it says what could not be read and what to check.' }
-            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo; Kind = 'Not verified' }
+            $groups[$key] = [pscustomobject]@{ Service = $(if ($switchName) { 'Skipped by a switch' } elseif ($delegatedOnly) { 'Microsoft Graph, signed-in user only' } else { $svc.Label }); Cause = $cause; Ids = (New-Object System.Collections.ArrayList); Findings = 0; WhatToDo = $todo; Kind = 'Not verified' }
         }
         $g = $groups[$key]
         $g.Findings++
@@ -10189,7 +11118,7 @@ function Get-ExecutiveOverview {
 function Initialize-SpendState {
     $script:Spend = [ordered]@{
         Capacity = $null; Billing = $null; BillingEnvironment = $null; Entitlement = $null; CreditReport = $null; CreditInsight = $null; CreditRoute = $null
-        Sku = $null; CopilotSku = $null; Subscription = $null; PolicyList = $null; Policy = $null; Balance = $null; Files = @()
+        Sku = $null; CopilotSku = $null; Subscription = $null; PolicyList = $null; Policy = $null; Balance = $null; SeatActivity = $null; Funding = $null; Files = @()
     }
 }
 Initialize-SpendState
@@ -10404,7 +11333,7 @@ function Save-CreditReport {
 function Save-CreditSource {
     param($Insight, $Report, $Item, [string]$From, [string]$To)
     $fail = { param($x) if ($null -eq $x) { return $null } [pscustomobject]@{ Ok = [bool]$x.Ok; Status = [int]$x.Status; Error = [string]$x.Error; Stage = [string]$x.Stage } }
-    $script:Spend.CreditRoute = [pscustomobject]@{ Insight = (& $fail $Insight); Report = (& $fail $Report); ReportAllowed = [bool]$script:RunCreditReport }
+    $script:Spend.CreditRoute = [pscustomobject]@{ Insight = (& $fail $Insight); Report = (& $fail $Report); ReportAllowed = [bool](Test-CreditReportAllowed) }
     if ($Report -and $Report.Ok) { return }
     if ($Insight -and $Insight.Ok) {
         $agg = Initialize-CreditAggregate
@@ -10860,7 +11789,7 @@ function Get-SpendCreditModel {
         $parts = New-Object System.Collections.ArrayList
         [void]$parts.Add("Entitlement insight: $(Format-ApiFailure $route.Insight).")
         if ($route.Report) { [void]$parts.Add("Copilot Credit usage report ($(@{ submit = 'request'; poll = 'status check'; download = 'download' }[[string]$route.Report.Stage])): $(Format-ApiFailure $route.Report).") }
-        elseif (-not $route.ReportAllowed) { [void]$parts.Add('The Copilot Credit usage report was not requested (-SkipCreditReport).') }
+        elseif (-not $route.ReportAllowed) { [void]$parts.Add($(if ($script:Auth.AppOnly) { 'The Copilot Credit usage report was not requested: its API accepts a signed-in user only, not an application.' } else { 'The Copilot Credit usage report was not requested (-SkipCreditReport).' })) }
         $res.Reason = ($parts -join ' ')
         $res.Next = 'The same data is in the Power Platform admin center under Licensing > Copilot Studio. Finding 18.6 explains what to change so the script can read it.'
         if ($route.Report -and [int]$route.Report.Status -eq 429) { $res.Next = 'The service was busy: it limits how often the usage report can be requested. Run the script again later, after the interval it asked for. The same data is in the Power Platform admin center under Licensing > Copilot Studio.' }
@@ -10908,7 +11837,7 @@ function Get-SpendSkuArea {
 
 # Every license SKU of the tenant (GET v1.0/subscribedSkus: prepaidUnits.enabled is what was bought, consumedUnits what is assigned), with the subscription behind it when the optional
 # directory/subscriptions read answered. The SKUs that finding 18.9 counted as Microsoft 365 Copilot are marked, and their totals use the same arithmetic as that finding. Whether an assigned
-# seat is used is not read: that is the Microsoft 365 Copilot usage report, which needs a permission this script does not ask for.
+# seat is used comes from the Microsoft 365 Copilot usage report (Test-CopilotSeatActivity, delegated Reports.Read.All); it is Not read when that read did not run or was refused.
 function Get-SpendLicenseModel {
     $s = $script:Spend
     $res = [pscustomobject]@{
@@ -10967,6 +11896,94 @@ function Get-SpendLicenseModel {
     foreach ($c in $cop) { if ($null -ne $c.Purchased) { $bought += $c.Purchased }; if ($null -ne $c.Assigned) { $used += $c.Assigned }; if ($null -ne $c.NotAssigned) { $free += $c.NotAssigned } }
     $res.Copilot = [pscustomobject]@{ Skus = $cop.Count; Purchased = $bought; Assigned = $used; NotAssigned = $free; Known = ($null -ne $s.CopilotSku) }
     return $res
+}
+
+# What to do about a seat activity read that was refused or malformed (the same exact action as the finding): the permission and consent, the roles that can read usage reports, and the switch.
+function Get-SpendActivityNext {
+    param($Status)
+    $s = [int]$Status
+    if ($s -eq 401 -or $s -eq 403) { return $(if ($script:Auth.AppOnly) { 'The usage report needs the Microsoft Graph application permission Reports.Read.All with admin consent (docs\service-principal.md lists it), or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' } else { 'The usage report needs the delegated Microsoft Graph permission Reports.Read.All with admin consent and a Microsoft Entra role that can read usage reports (for example Reports Reader or AI Administrator; Microsoft Learn lists them). The default sign-in client may not carry that consent: supply your own app registration with -ClientId, or leave this read out with -SkipSeatActivity. The same data is in the Microsoft Copilot usage report in the Microsoft 365 admin center.' }) }
+    return (Get-SpendNextStep $Status)
+}
+
+# Seat activity: how many of the assigned Microsoft 365 Copilot seats had no activity in the period, from the usage report that Test-CopilotSeatActivity read (the counts it kept; no name is in the
+# model). The report lists everyone who held a license in the past 180 days, so the figure for the seats is a lower bound: the assigned seats that cannot be matched with a person who was active.
+# A read that did not run, was skipped or was refused is Not read with the reason, never zero.
+function Get-SpendActivityModel {
+    param($Lic)
+    $a = $script:Spend.SeatActivity
+    $res = [pscustomobject]@{
+        State = 'Not read'; Reason = ''; Next = ''; Days = [int]$SeatActivityDays; Refresh = ''; Listed = $null; Active = $null; NoActivity = $null; Never = $null; Concealed = $false; Assigned = $null; IdleAtLeast = $null
+    }
+    if ($null -eq $a) {
+        $graph = Get-SpendGraphSkip
+        $res.Reason = if ($graph) { $graph } elseif ($SkipSeatActivity) { 'The seat activity read was skipped (-SkipSeatActivity).' } else { 'The Copilot seat activity step did not run.' }
+        return $res
+    }
+    $res.Days = [int]$a.Days
+    if (-not $a.Ran) { $res.Reason = [string]$a.Reason; return $res }
+    if (-not $a.Ok) { $res.Reason = Format-ApiFailure $a; $res.Next = Get-SpendActivityNext $a.Status; return $res }
+    $res.State = 'Read'
+    $res.Refresh = [string]$a.Refresh; $res.Listed = [int]$a.Listed; $res.Active = [int]$a.Active; $res.NoActivity = [int]$a.NoActivity; $res.Never = [int]$a.Never; $res.Concealed = [bool]$a.Concealed
+    if ($Lic.State -eq 'Read' -and $Lic.Copilot.Known) {
+        $res.Assigned = [double]$Lic.Copilot.Assigned
+        $res.IdleAtLeast = [double][math]::Max(0.0, $res.Assigned - $res.Active)
+    }
+    return $res
+}
+
+# The rows of the "Seats assigned vs active" table, shared by the HTML page and the Word report so the two cannot disagree: the measure, the count and the basis it is counted on.
+function Get-SpendActivityRow {
+    param($Act)
+    $num = { param($v) if ($null -eq $v) { 'Not read' } else { Format-SpendNumber $v 0 } }
+    $idle = 'Not read'
+    if ($null -ne $Act.IdleAtLeast) { $idle = (Format-SpendNumber $Act.IdleAtLeast 0) + $(if ($Act.IdleAtLeast -gt 0) { '+' } else { '' }) }
+    return @(
+        [pscustomobject]@{ Measure = 'Seats assigned'; Count = (& $num $Act.Assigned); Basis = 'Seats held by people in the SKUs that include Microsoft 365 Copilot, the same count as finding 18.9.' }
+        [pscustomobject]@{ Measure = 'People in the usage report'; Count = (& $num $Act.Listed); Basis = 'Everyone who held a Microsoft 365 Copilot license in the past 180 days, with the date of the last activity. It can include people who no longer hold a seat.' }
+        [pscustomobject]@{ Measure = "With activity in the last $($Act.Days) days"; Count = (& $num $Act.Active); Basis = "The last activity is fewer than $($Act.Days) days before the report date, $($Act.Refresh)." }
+        [pscustomobject]@{ Measure = "With no activity in the last $($Act.Days) days"; Count = (& $num $Act.NoActivity); Basis = "$(& $num $Act.Never) of them $(if ($Act.Never -eq 1) { 'has' } else { 'have' }) no activity on record at all." }
+        [pscustomobject]@{ Measure = 'Assigned seats with no activity (at least)'; Count = $idle; Basis = 'Assigned seats minus the people who were active: the seats that cannot be matched with an active person. It is a lower bound, because the report also lists people who no longer hold a seat.' }
+    )
+}
+
+# Copilot credits used last month by funding class (prepaid, pay-as-you-go, overage and non-billable), from the Cost Management funding report that Test-CopilotFundingUsage read. One row for each
+# class the service returned; a class it did not return is absent and never zero. Credits only: the API returns no price.
+function Get-SpendFundingModel {
+    $f = $script:Spend.Funding
+    $res = [pscustomobject]@{ State = 'Not read'; Reason = ''; Next = ''; Month = ''; AsOf = ''; Row = @(); Total = $null; Unit = 'credits' }
+    if ($null -eq $f) {
+        $graph = Get-SpendGraphSkip
+        $res.Reason = if ($graph) { $graph } else { 'The Copilot credit use by funding class step did not run.' }
+        return $res
+    }
+    $res.Month = [string]$f.Month
+    if (-not $f.Ok) {
+        $res.Reason = Format-ApiFailure $f
+        $res.Next = if ([int]$f.Status -eq 401 -or [int]$f.Status -eq 403) { $(if ($script:Auth.AppOnly) { 'The funding report needs the Microsoft Graph application permission CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it) with admin consent (docs\service-principal.md lists it). See Permissions and consent in the README.' } else { 'The usage report needs the delegated Microsoft Graph permission CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it) with admin consent, and a role such as Billing Administrator or Global Reader. The default sign-in client may not carry that consent: supply your own app registration with -ClientId. See Permissions and consent in the README.' }) } else { Get-SpendNextStep $f.Status }
+        return $res
+    }
+    $res.State = 'Read'
+    $res.AsOf = [string]$f.AsOf
+    $order = @{ prepaid = 0; payAsYouGo = 1; overage = 2; nonBillable = 3 }
+    $rows = @($f.Rows | Sort-Object @{ Expression = { if ($order.ContainsKey([string]$_.Class)) { $order[[string]$_.Class] } else { 9 } } }, @{ Expression = { [string]$_.Class } })
+    $units = @($rows | ForEach-Object { [string]$_.Unit } | Select-Object -Unique)
+    if ($units.Count -eq 1 -and $units[0] -and $units[0] -ne 'copilotCredit') { $res.Unit = $units[0] }
+    $total = 0.0
+    foreach ($x in $rows) { $total += [double]$x.Credits }
+    $res.Row = @($rows | ForEach-Object {
+            [pscustomobject]@{ Class = [string]$_.Class; Label = (Get-CopilotFundingLabel ([string]$_.Class)); Credits = [double]$_.Credits; Share = $(if ($total -gt 0) { [math]::Round(100 * [double]$_.Credits / $total, 1) } else { $null }) }
+        })
+    if ($rows.Count -gt 0) { $res.Total = $total }
+    return $res
+}
+
+# The sentence under the funding class table (the page and the Word report): what the figures are, that no price and no policy-level figure exists, and how fresh the data is.
+function Get-SpendFundingNote {
+    param($Fund)
+    $note = "Credits used in $($Fund.Month) (the last complete UTC calendar month), by how they were funded, from the Microsoft 365 Copilot Cost Management API (Microsoft Graph beta, preview). Overage is use above the purchased pool and is not an invoiced charge. A class the service did not return is not shown and is not zero. Credits only: the API returns no price. How much of each spending policy's limit was used is not read: no usage report is split by spending policy."
+    if ($Fund.AsOf) { $note += " Data as of $($Fund.AsOf)." }
+    return $note
 }
 
 # Pay-as-you-go billing policies from GET licensing/billingPolicies (Microsoft Learn, Billing Policy - List Billing Policies: status Enabled or Disabled, billingInstrument with the Azure
@@ -11033,14 +12050,15 @@ function Get-SpendStateRank {
     return -1
 }
 
-# The six numbers at the top of the page, in three groups: each has a value, the basis it is measured against, a state word (only where a rule judges it) and a one-line definition.
+# The seven numbers at the top of the page, in three groups: each has a value, the basis it is measured against, a state word (only where a rule judges it) and a one-line definition.
 # The same rows feed the HTML ledger, the Word tiles and the PowerPoint slide, so the numbers cannot disagree.
 function Get-SpendLedger {
-    param($Cap, $Ent, $Use, $Lic, $Bill)
+    param($Cap, $Ent, $Use, $Lic, $Bill, $Act = $null)
+    if ($null -eq $Act) { $Act = Get-SpendActivityModel $Lic }
     # Slide tiles are narrow, so each row also has a short label: the same words without the qualifier that the basis already carries.
     $row = {
         param($label, $value, $basis, $state, $href, $def)
-        $short = $label -replace '^Highest Dataverse storage use', 'Highest storage use' -replace ' \(Copilot credits\)$', '' -replace '^Microsoft 365 Copilot seats assigned$', 'Copilot seats assigned' -replace '^Pay-as-you-go billing policies$', 'Billing policies' -replace '^Environments on pay-as-you-go$', 'Pay-as-you-go environments'
+        $short = $label -replace '^Highest Dataverse storage use', 'Highest storage use' -replace ' \(Copilot credits\)$', '' -replace '^Microsoft 365 Copilot seats assigned$', 'Copilot seats assigned' -replace '^Microsoft 365 Copilot seats idle \((\d+) days\)$', 'Copilot seats idle ($1 d)' -replace '^Pay-as-you-go billing policies$', 'Billing policies' -replace '^Environments on pay-as-you-go$', 'Pay-as-you-go environments'
         @{ Label = $label; Short = $short; Value = $value; Basis = $basis; State = $state; Href = $href; Definition = $def }
     }
     $noun = { param($n, $one, $many) if ($n -eq 1) { $one } else { $many } }
@@ -11083,7 +12101,7 @@ function Get-SpendLedger {
     }
 
     # ---- seats and billing
-    $defSeat = 'Seats assigned to people in the SKUs that include Microsoft 365 Copilot (Microsoft Graph subscribedSkus), the same count as finding 18.9. A seat that is bought but not assigned is idle. Whether an assigned seat is used is not read here.'
+    $defSeat = 'Seats assigned to people in the SKUs that include Microsoft 365 Copilot (Microsoft Graph subscribedSkus), the same count as finding 18.9. A seat that is bought but not assigned is idle. Whether an assigned seat is used is the next number.'
     if ($Lic.State -ne 'Read') { $seatRow = & $row 'Microsoft 365 Copilot seats assigned' 'Not read' $Lic.Reason '' '#spend-licenses' $defSeat }
     elseif (-not $Lic.Copilot.Known) { $seatRow = & $row 'Microsoft 365 Copilot seats assigned' 'Not read' 'Finding 18.9 did not finish, so the SKUs that include Microsoft 365 Copilot are not known.' '' '#spend-licenses' $defSeat }
     elseif ($Lic.Copilot.Skus -eq 0) {
@@ -11092,7 +12110,16 @@ function Get-SpendLedger {
     }
     else {
         $c = $Lic.Copilot
-        $seatRow = & $row 'Microsoft 365 Copilot seats assigned' (Format-SpendNumber $c.Assigned 0) "of $(Format-SpendNumber $c.Purchased 0) purchased in $($c.Skus) $(& $noun $c.Skus 'SKU' 'SKUs'); $(Format-SpendNumber $c.NotAssigned 0) not assigned. Seats in use: not read." 'No rule' '#spend-licenses' $defSeat
+        $seatRow = & $row 'Microsoft 365 Copilot seats assigned' (Format-SpendNumber $c.Assigned 0) "of $(Format-SpendNumber $c.Purchased 0) purchased in $($c.Skus) $(& $noun $c.Skus 'SKU' 'SKUs'); $(Format-SpendNumber $c.NotAssigned 0) not assigned." 'No rule' '#spend-licenses' $defSeat
+    }
+    $defIdle = 'Assigned Microsoft 365 Copilot seats that cannot be matched with a person who had Copilot activity in the period, from the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, Reports.Read.All). The report lists everyone who held a license in the past 180 days, so this is a lower bound: at least this many assigned seats had no activity. It is a cost to reclaim, not a security gap.'
+    $idleLabel = "Microsoft 365 Copilot seats idle ($($Act.Days) days)"
+    if ($Act.State -ne 'Read') { $idleRow = & $row $idleLabel 'Not read' ((@($Act.Reason, $Act.Next) | Where-Object { $_ }) -join ' ') '' '#spend-licenses' $defIdle }
+    elseif ($null -eq $Act.IdleAtLeast) { $idleRow = & $row $idleLabel 'Not read' 'The assigned seats of finding 18.9 are not known, so the seats cannot be compared with the people who were active.' '' '#spend-licenses' $defIdle }
+    else {
+        $basis = "of $(Format-SpendNumber $Act.Assigned 0) assigned: $(Format-SpendNumber $Act.Active 0) $(& $noun $Act.Active 'person was' 'people were') active in the last $($Act.Days) days (report dated $($Act.Refresh)). The usage report lists $(Format-SpendNumber $Act.Listed 0) $(& $noun $Act.Listed 'person' 'people'), $(Format-SpendNumber $Act.NoActivity 0) with no activity."
+        $idleValue = if ($Act.IdleAtLeast -gt 0) { (Format-SpendNumber $Act.IdleAtLeast 0) + '+' } else { '0' }
+        $idleRow = & $row $idleLabel $idleValue $basis 'No rule' '#spend-licenses' $defIdle
     }
     $defBill = 'Pay-as-you-go billing policies of the Power Platform (GET licensing/billingPolicies). Each links environments to an Azure subscription that is billed for use beyond prepaid capacity.'
     if ($Bill.State -ne 'Read') { $billRow = & $row 'Pay-as-you-go billing policies' 'Not read' $Bill.Reason '' '#spend-billing' $defBill }
@@ -11117,7 +12144,7 @@ function Get-SpendLedger {
     return @(
         @{ Title = 'Capacity'; Rows = @($capRow) }
         @{ Title = 'Credits'; Rows = @($overRow, $credRow) }
-        @{ Title = 'Seats and billing'; Rows = @($seatRow, $billRow, $paygRow) }
+        @{ Title = 'Seats and billing'; Rows = @($seatRow, $idleRow, $billRow, $paygRow) }
     )
 }
 
@@ -11155,10 +12182,13 @@ function Get-SpendCallout {
 
 # "What this page read": every source with the host (never a URL), the access it needs, whether it was read and what is missing.
 function Get-SpendReadRow {
-    param($Cap, $Ent, $Use, $Lic, $Bill, $Bal, $Pol)
+    param($Cap, $Ent, $Use, $Lic, $Bill, $Bal, $Pol, $Act = $null, $Fund = $null)
+    if ($null -eq $Act) { $Act = Get-SpendActivityModel $Lic }
+    if ($null -eq $Fund) { $Fund = Get-SpendFundingModel }
     $pp = [string]$PowerPlatformApiHost
     $gh = [string]$GraphHost
-    $adminAccess = 'Power Platform Administrator or Global Administrator (the same sign-in as the rest of the review).'
+    $app = [bool]$script:Auth.AppOnly
+    $adminAccess = if ($app) { 'The Power Platform reader role, assigned to the application (docs\service-principal.md).' } else { 'Power Platform Administrator or Global Administrator (the same sign-in as the rest of the review).' }
     $rows = New-Object System.Collections.ArrayList
     $add = { param($source, $where, $needs, $st, $detail) [void]$rows.Add([pscustomobject]@{ Source = $source; Where = $where; Needs = $needs; State = $st; Detail = $detail }) }
     & $add 'Tenant capacity' "$pp licensing/tenantCapacity" $adminAccess $Cap.State $(if ($Cap.State -eq 'Read') { "$(@($Cap.Row).Count) capacity $(Get-PluralText @($Cap.Row).Count 'type' -NoCount) returned." } else { $Cap.Reason })
@@ -11170,11 +12200,15 @@ function Get-SpendReadRow {
     $credWhere = if ($Use.Source -eq 'insight') { "$pp licensing/entitlements/MCSMessages/resources (older call)" } else { "$pp copilotstudio/licensing/reports/FeatureDetailsPerResource (preview)" }
     $credDetail = if ($Use.State -eq 'Read') { "$(Format-SpendNumber $Use.Rows 0) $(Get-PluralText $Use.Rows 'row' -NoCount) from $($Use.From) to $($Use.To). $($Use.Route)" + $(if ($Use.Unread -gt 0) { " $($Use.Unread) $(if ($Use.Unread -eq 1) { 'row had no number and was' } else { 'rows had no number and were' }) not added." } else { '' }) } else { $Use.Reason + $(if ($Use.Next) { " $($Use.Next)" } else { '' }) }
     & $add 'Copilot credit consumption' $credWhere 'Global, Power Platform or Dynamics 365 Administrator, signed in as a user (the usage report does not accept a service principal).' $Use.State $credDetail
-    & $add 'License SKUs' "$gh v1.0/subscribedSkus" 'Delegated LicenseAssignment.Read.All or Directory.Read.All, with a role that can read licenses.' $Lic.State $(if ($Lic.State -eq 'Read') { "$(@($Lic.Row).Count) $(Get-PluralText @($Lic.Row).Count 'SKU' -NoCount) returned." } else { $Lic.Reason })
+    & $add 'License SKUs' "$gh v1.0/subscribedSkus" $(if ($app) { 'Application LicenseAssignment.Read.All or Directory.Read.All, with admin consent.' } else { 'Delegated LicenseAssignment.Read.All or Directory.Read.All, with a role that can read licenses.' }) $Lic.State $(if ($Lic.State -eq 'Read') { "$(@($Lic.Row).Count) $(Get-PluralText @($Lic.Row).Count 'SKU' -NoCount) returned." } else { $Lic.Reason })
     $subState = if ($Lic.State -ne 'Read' -and $Lic.SubscriptionState -ne 'Read') { 'Not read' } else { $Lic.SubscriptionState }
-    & $add 'Subscriptions behind the SKUs (optional)' "$gh v1.0/directory/subscriptions" 'Delegated Organization.Read.All or Directory.Read.All, with Global Reader or Directory Readers.' $subState $(if ($subState -eq 'Read') { 'Status, trial flag, next lifecycle date and license count joined to the SKUs.' } else { $Lic.SubscriptionReason })
-    & $add 'Spending policies' "$gh beta/copilot/costManagement/spendingPolicies" 'Delegated CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All, with a role such as AI Administrator or Global Reader.' $Pol.State $(if ($Pol.State -eq 'Read') { "$(@($Pol.Row).Count) $(Get-PluralText @($Pol.Row).Count 'policy' 'policies' -NoCount) returned. $($Pol.Note)".Trim() } else { $Pol.Reason })
-    & $add 'Credit balance' "$gh beta/copilot/costManagement/getTenantCreditBalance" 'Delegated CopilotCostManagement.Read.All, with a role such as AI Administrator or Global Reader.' $Bal.State $(if ($Bal.State -eq 'Read') { "$(@($Bal.Row).Count) billing $(Get-PluralText @($Bal.Row).Count 'method' -NoCount) returned." } else { $Bal.Reason })
+    & $add 'Subscriptions behind the SKUs (optional)' "$gh v1.0/directory/subscriptions" $(if ($app) { 'Application Organization.Read.All or Directory.Read.All, with admin consent.' } else { 'Delegated Organization.Read.All or Directory.Read.All, with Global Reader or Directory Readers.' }) $subState $(if ($subState -eq 'Read') { 'Status, trial flag, next lifecycle date and license count joined to the SKUs.' } else { $Lic.SubscriptionReason })
+    & $add 'Spending policies' "$gh beta/copilot/costManagement/spendingPolicies" $(if ($app) { 'Application CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All, with admin consent.' } else { 'Delegated CopilotCostManagement-Policy.Read.All and CopilotCostManagement-Assignment.Read.All, with a role such as AI Administrator or Global Reader.' }) $Pol.State $(if ($Pol.State -eq 'Read') { "$(@($Pol.Row).Count) $(Get-PluralText @($Pol.Row).Count 'policy' 'policies' -NoCount) returned. $($Pol.Note)".Trim() } else { $Pol.Reason })
+    & $add 'Credit balance' "$gh beta/copilot/costManagement/getTenantCreditBalance" $(if ($app) { 'Application CopilotCostManagement.Read.All, with admin consent.' } else { 'Delegated CopilotCostManagement.Read.All, with a role such as AI Administrator or Global Reader.' }) $Bal.State $(if ($Bal.State -eq 'Read') { "$(@($Bal.Row).Count) billing $(Get-PluralText @($Bal.Row).Count 'method' -NoCount) returned." } else { $Bal.Reason })
+    $actDetail = if ($Act.State -eq 'Read') { "$(Format-SpendNumber $Act.Listed 0) $(Get-PluralText $Act.Listed 'person' 'people' -NoCount) in the report dated $($Act.Refresh); $(Format-SpendNumber $Act.Active 0) active in the last $($Act.Days) days, $(Format-SpendNumber $Act.NoActivity 0) with no activity.$(if ($Act.Concealed) { ' User names are concealed by the tenant report privacy setting, so only counts are kept.' } else { '' })" } else { (@($Act.Reason, $Act.Next) | Where-Object { $_ }) -join ' ' }
+    & $add 'Microsoft 365 Copilot usage report: last activity of each licensed person (optional)' "$gh v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail" $(if ($app) { 'Application Reports.Read.All, with admin consent.' } else { 'Delegated Reports.Read.All with admin consent, and a Microsoft Entra role that can read usage reports (for example Reports Reader or AI Administrator). The default sign-in client may not carry the consent.' }) $Act.State $actDetail
+    $fundDetail = if ($Fund.State -eq 'Read') { "$(Get-PluralText @($Fund.Row).Count 'funding class' 'funding classes') returned for $($Fund.Month)$(if ($Fund.AsOf) { ", synced $($Fund.AsOf)" } else { '' })." } else { (@($Fund.Reason, $Fund.Next) | Where-Object { $_ }) -join ' ' }
+    & $add 'Credits used last month by funding class'     "$gh beta/copilot/costManagement/usageReports/fundingUsageRecords" $(if ($app) { 'Application CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it), with admin consent.' } else { 'Delegated CopilotCostManagement-Reports.Read.All (CopilotCostManagement.Read.All also covers it), with a role such as Billing Administrator or Global Reader.' }) $Fund.State $fundDetail
     return $rows.ToArray()
 }
 
@@ -11190,14 +12224,16 @@ function Get-SpendModel {
     $bill = Get-SpendBillingModel
     $bal = Get-SpendBalanceModel
     $pol = Get-SpendPolicyModel
+    $act = Get-SpendActivityModel $lic
+    $fund = Get-SpendFundingModel
     $hasData = ($cap.State -eq 'Read' -and @($cap.Row).Count -gt 0) -or ($ent.State -eq 'Read' -and @($ent.Row).Count -gt 0) -or ($cred.State -eq 'Read' -and $cred.Rows -gt 0) -or ($lic.State -eq 'Read' -and @($lic.Row).Count -gt 0) -or
-    ($bill.State -eq 'Read' -and @($bill.Row).Count -gt 0) -or ($bal.State -eq 'Read' -and @($bal.Row).Count -gt 0) -or ($pol.State -eq 'Read' -and @($pol.Row).Count -gt 0)
+    ($bill.State -eq 'Read' -and @($bill.Row).Count -gt 0) -or ($bal.State -eq 'Read' -and @($bal.Row).Count -gt 0) -or ($pol.State -eq 'Read' -and @($pol.Row).Count -gt 0) -or ($fund.State -eq 'Read' -and @($fund.Row).Count -gt 0)
     if (-not $hasData) { return $null }
     if ($cap.State -eq 'Read' -and @($cap.Row).Count -gt 0) { $script:Kpi['Capacity over entitlement (types)'] = [int]$cap.Over }
     if ($cred.State -eq 'Read') { $script:Kpi['Credits consumed (window)'] = [long][math]::Round([double]$cred.Total, 0) }
     return [pscustomobject]@{
-        Capacity = $cap; Entitlement = $ent; Credits = $cred; Licenses = $lic; Billing = $bill; Balance = $bal; Policies = $pol
-        Ledger = @(Get-SpendLedger $cap $ent $cred $lic $bill); Callouts = @(Get-SpendCallout $cap $ent $cred $lic); Read = @(Get-SpendReadRow $cap $ent $cred $lic $bill $bal $pol)
+        Capacity = $cap; Entitlement = $ent; Credits = $cred; Licenses = $lic; Billing = $bill; Balance = $bal; Policies = $pol; Activity = $act; Funding = $fund
+        Ledger = @(Get-SpendLedger $cap $ent $cred $lic $bill $act); Callouts = @(Get-SpendCallout $cap $ent $cred $lic); Read = @(Get-SpendReadRow $cap $ent $cred $lic $bill $bal $pol $act $fund)
     }
 }
 # yyyy-MM-dd for a date, or '' when it was not read.
@@ -11264,13 +12300,38 @@ function Get-SpendCsvRow {
         }
         $out.Credit = $rows.ToArray()
     }
+    # Last month by funding class (the Cost Management funding report): one row for each class the service returned, in the same file and the same columns. A class it did not return has no row.
+    $fund = $Model.Funding
+    if ($fund -and $fund.State -eq 'Read' -and @($fund.Row).Count -gt 0) {
+        $fundRows = New-Object System.Collections.ArrayList
+        $from = [datetime]::ParseExact(($fund.Month + '-01'), 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+        foreach ($x in @($fund.Row)) {
+            [void]$fundRows.Add([pscustomobject][ordered]@{
+                    Dimension = 'Funding class (last month)'; Name = $x.Label; Credits = [math]::Round([double]$x.Credits, 2); Billed = $null; NotBilled = $null; Source = 'Copilot Cost Management API (Microsoft Graph beta)'
+                    From = $from.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture); To = $from.AddMonths(1).AddDays(-1).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+                })
+        }
+        $out.Credit = @(@($out.Credit) + @($fundRows))
+    }
     # The entitlement rows (every row of every environment, 100,000 and more on a large tenant) are written line by line by Write-SpendEntitlementCsv, not built as objects here.
     $lic = $Model.Licenses
     if ($lic.State -eq 'Read') {
+        # The usage report is for all the SKUs that include Microsoft 365 Copilot together (it is not split by SKU), so the columns at the end hold the same tenant-wide figures on each of those rows,
+        # and a note says so. A seat activity that was not read leaves the numbers empty (never zero) and the note says why.
+        $act = $Model.Activity
+        $actNote = ''
+        if ($act) {
+            if ($act.State -eq 'Read') { $actNote = "Tenant-wide for all SKUs that include Microsoft 365 Copilot together (the usage report is not split by SKU), so do not add these rows up. Report dated $($act.Refresh); a person is active when the last activity is fewer than $($act.Days) days before the report date. People with no activity can include people who no longer hold a seat, so the idle seats are a lower bound." }
+            else { $actNote = "Not read: $((@($act.Reason, $act.Next) | Where-Object { $_ }) -join ' ')" }
+        }
         $out.License = @($lic.Row | ForEach-Object {
+                $isCop = [bool]$_.Copilot
+                $readAct = ($isCop -and $act -and $act.State -eq 'Read')
                 [pscustomobject][ordered]@{
                     Sku = $_.Sku; Area = $_.Area; IncludesMicrosoft365Copilot = (Format-SpendYesNo $_.Copilot); Status = $_.Status; AppliesTo = $_.AppliesTo; Purchased = $_.Purchased; Assigned = $_.Assigned; NotAssigned = $_.NotAssigned
                     PercentAssigned = $_.PercentAssigned; Suspended = $_.Suspended; Warning = $_.Warning; LockedOut = $_.LockedOut; Subscriptions = $_.Subscriptions; Trial = $_.Trial; NextChange = (Format-SpendDate $_.NextChange); SubscriptionStatus = $_.SubscriptionStatus
+                    CopilotActivityDays = $(if ($readAct) { $act.Days } else { $null }); CopilotPeopleActive = $(if ($readAct) { $act.Active } else { $null }); CopilotPeopleNoActivity = $(if ($readAct) { $act.NoActivity } else { $null })
+                    CopilotSeatsIdleAtLeast = $(if ($readAct -and $null -ne $act.IdleAtLeast) { $act.IdleAtLeast } else { $null }); CopilotActivityNote = $(if ($isCop) { $actNote } else { '' })
                 }
             })
     }
@@ -11378,6 +12439,13 @@ function Get-SpendSummary {
         CopilotSeatsAssigned = $(if ($lic.State -eq 'Read' -and $lic.Copilot.Known) { ConvertTo-SpendWhole $lic.Copilot.Assigned } else { $null })
         BillingPolicies = $(if ($bill.State -eq 'Read') { @($bill.Row).Count } else { $null }); EnvironmentsOnPayAsYouGo = $bill.PayGoEnvironment
         SpendingPolicies = $(if ($Model.Policies.State -eq 'Read') { @($Model.Policies.Row).Count } else { $null }); Files = @($script:Spend.Files)
+        # Appended in version 2.3.0 (never reordered): the seat activity from the Microsoft 365 Copilot usage report and last month's credits by funding class. Null when the source was not read.
+        CopilotSeatActivityDays = $(if ($Model.Activity.State -eq 'Read') { $Model.Activity.Days } else { $null }); CopilotPeopleInUsageReport = $(if ($Model.Activity.State -eq 'Read') { $Model.Activity.Listed } else { $null })
+        CopilotPeopleActive = $(if ($Model.Activity.State -eq 'Read') { $Model.Activity.Active } else { $null }); CopilotPeopleWithNoActivity = $(if ($Model.Activity.State -eq 'Read') { $Model.Activity.NoActivity } else { $null })
+        CopilotSeatsIdleAtLeast = $(if ($Model.Activity.State -eq 'Read' -and $null -ne $Model.Activity.IdleAtLeast) { ConvertTo-SpendWhole $Model.Activity.IdleAtLeast } else { $null })
+        CopilotUsageReportNamesConcealed = $(if ($Model.Activity.State -eq 'Read') { [bool]$Model.Activity.Concealed } else { $null })
+        CreditsByFundingMonth = $(if ($Model.Funding.State -eq 'Read') { $Model.Funding.Month } else { $null })
+        CreditsByFundingClass = $(if ($Model.Funding.State -eq 'Read') { $fc = [ordered]@{}; foreach ($x in @($Model.Funding.Row)) { $fc[[string]$x.Class] = (ConvertTo-SpendWhole ([math]::Round([double]$x.Credits, 2))) }; $fc } else { $null })
     }
 }
 
@@ -11385,9 +12453,9 @@ function Get-SpendSummary {
 function Get-SpendFileRow {
     $what = @{
         'capacity.csv' = 'Capacity by type (database, file, log and the others the service returns) with used, total and over in the service unit and in GB, the service status, and where each total comes from.'
-        'credit-consumption.csv' = 'Copilot credits consumed in the window by environment, product, feature, channel, model and resource type, with billed and not billed credits (long format).'
+        'credit-consumption.csv' = 'Copilot credits consumed in the window by environment, product, feature, channel, model and resource type, with billed and not billed credits (long format), and last month''s credits by funding class (prepaid, pay-as-you-go, overage and non-billable). Each part is written only when it was read.'
         'environment-entitlements.csv' = 'Every entitlement row of every environment that answered: allocation, consumption, overage status, tenant pool and pay-as-you-go use, add-ons and reclaimable storage.'
-        'licenses.csv' = 'Every license SKU of the tenant with purchased, assigned and not assigned seats and, when read, the subscription status, trial flag and next lifecycle date.'
+        'licenses.csv' = 'Every license SKU of the tenant with purchased, assigned and not assigned seats and, when read, the subscription status, trial flag and next lifecycle date, and, for the SKUs that include Microsoft 365 Copilot, the people active and with no activity in the period and the idle seats (at least) from the Microsoft 365 Copilot usage report.'
         'billing-policies.csv' = 'Every pay-as-you-go billing policy and, when read, the environments linked to it.'
     }
     return @(foreach ($n in @($script:Spend.Files)) { if ($what.ContainsKey($n)) { , @($n, $what[$n]) } })
@@ -11536,9 +12604,11 @@ function Get-RunTableSet {
 
 # What a run covered, so a change that comes from a different scope is not mistaken for drift.
 function Get-ScopeText {
-    param($Flags, [string]$Method)
+    param($Flags, [string]$Method, [bool]$AppOnly = $false)
     $parts = New-Object System.Collections.ArrayList
     if ($Method -eq 'Token') { [void]$parts.Add('AuthMethod Token') }
+    # An application reads less than an administrator unless it is set up for every source, so moving between the two is a change of scope and not drift.
+    if ($AppOnly -or $Method -eq 'ClientSecret' -or $Method -eq 'Certificate') { [void]$parts.Add('App-only sign-in') }
     foreach ($n in @('SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'SkipDataverse', 'SkipDeepScan', 'SkipUsage')) { if ($Flags[$n]) { [void]$parts.Add($n) } }
     if ($parts.Count -eq 0) { return 'Full' }
     return ($parts -join ', ')
@@ -11687,7 +12757,7 @@ function Read-RunSnapshot {
     $covBlock = Get-Prop $s 'Coverage' $null
     $covSet = if ($null -ne $covBlock) { ConvertTo-CoverageSet $covBlock } else { Get-LegacyCoverageSet $par }
     $snap = ConvertTo-RunSnapshot -Name $Candidate.Name -When $Candidate.When -Version ([string](Get-Prop $s 'ScriptVersion' '')) -Tenant $Candidate.Tenant -Customer ([string](Get-Prop $s 'Customer' '')) -Redacted $false `
-        -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' ''))) `
+        -Findings $rows.ToArray() -Kpis $kpis -ApiTotal (Get-Prop $s 'Api.Total' 0) -ApiOk (Get-Prop $s 'Api.Ok' 0) -Scope (Get-ScopeText $flags ([string](Get-Prop $par 'AuthMethod' '')) ([bool](Get-Prop $par 'AppOnly' $false))) `
         -Envs $csv['environment-profile'] -Agents $csv['agent-risk-register'] -Tables (Get-RunTableSet -Findings $rows.ToArray() -Dir $dir) -IsCurrent $false -Coverage $covSet
     return [pscustomobject]@{ Snapshot = $snap; Problem = '' }
 }
@@ -12682,10 +13752,16 @@ window.addEventListener('afterprint',function(){tbls.forEach(function(o,i){o.all
 function Get-ReportJs {
     $base = Get-ReportJsBase
     # The People and access page adds the few lines of its register filters to the same inline script.
-    if ($script:PeopleModel -and (Get-ReportFormat).Html) { $base += "`n" + (Get-PeopleScript) }
+    if ($script:PeopleModel -and (Test-ReportHtml)) { $base += "`n" + (Get-PeopleScript) }
     # The Data policies page adds its own script to the same inline script, so the page keeps the two inline scripts the content security policy allows by hash.
-    if ($script:PolicyModel -and (Get-ReportFormat).Html) { return $base + "`n" + (Get-PolicyScript) }
+    if ($script:PolicyModel -and (Test-ReportHtml)) { return $base + "`n" + (Get-PolicyScript) }
     return $base
+}
+
+# True when the HTML pages are built: to be written (Html) or only to print the PDF files from them (-Format Pdf alone).
+function Test-ReportHtml {
+    $fmt = Get-ReportFormat
+    return [bool]($fmt.Html -or $fmt.Pdf)
 }
 
 function Get-ReportJsBase {
@@ -13172,6 +14248,7 @@ $WhyRules = @(
     @{ Id = '^1\.7$'; Title = 'agent catalog'; Why = 'Agents built by partners and colleagues can be made available or deployed to everyone, so the catalog shows which ones reach the whole tenant and who answers for them.' }
     @{ Id = '^1\.7$'; Title = 'pending requests'; Why = 'People ask administrators to approve agents, so the queue shows what they want to use and whether requests are being answered.' }
     @{ Id = '^1\.[67]$'; Why = 'You cannot govern what you cannot see, so a current inventory of apps, flows and agents is the baseline for every other control.' }
+    @{ Id = '^2\.1$'; Title = 'role-based access control'; Why = 'A Power Platform role assigned at the tenant scope is inherited by every environment group and environment, so Owner, Contributor or RBAC Administrator held there is as powerful as an admin role: keep it to a few named people.' }
     @{ Id = '^2\.1$'; Why = 'Standing admin accounts are the highest-value targets in the tenant, so fewer of them means less damage if one is compromised.' }
     @{ Id = '^2\.2$'; Why = 'Just-in-time activation through PIM limits how long admin rights exist and adds approval, MFA and an audit trail.' }
     @{ Id = '^2\.3$'; Title = 'enhanced personalization'; Why = 'Memory lets Copilot remember details about people and use them in later answers, so decide on purpose whether it is on for everyone, for a group or for no one.' }
@@ -13290,6 +14367,7 @@ $WhyRules = @(
     @{ Id = '^15\.2$'; Title = 'no monthly limit'; Why = 'Without a monthly limit, pay-as-you-go use can keep growing, so a limit is the control that keeps spending predictable.' }
     @{ Id = '^15\.2$'; Title = 'policy alerts'; Why = 'Alerts tell admins that spending is near the limit, so they hear about it before the limit is reached instead of after.' }
     @{ Id = '^15\.2$'; Title = 'Credits balance'; Why = 'The balance shows how much of the purchased credits has been used, so spending does not come as a surprise.' }
+    @{ Id = '^15\.2$'; Title = 'funding class'; Why = 'Which credits were prepaid, pay-as-you-go, overage or non-billable shows whether the purchased pool fits real use, so spending is understood before an invoice arrives.' }
     @{ Id = '^15\.2$'; Title = 'spending policies \(Microsoft 365\)'; Why = 'Spending policies decide who can use services that run on Copilot Credits and how much they can use, so they are the main access and cost control.' }
     @{ Id = '^15\.7$'; Why = 'When people can buy licenses themselves, subscriptions and costs appear outside IT, so decide per product whether that is allowed.' }
     @{ Id = '^15\.'; Why = 'Credit boundaries stop one agent or environment from draining the shared pool or causing unexpected cost.' }
@@ -13301,6 +14379,7 @@ $WhyRules = @(
     @{ Id = '^17\.7$'; Title = 'rule'; Why = 'Lifecycle rules keep environments and assets from lingering after they stop being used.' }
     @{ Id = '^17\.7$'; Why = 'Quarantine lets you isolate a risky app, flow or agent quickly while you investigate.' }
     @{ Id = '^18\.[67]$'; Why = 'Credit consumption shows which agents cost money and which are idle but still exposed.' }
+    @{ Id = '^18\.9$'; Title = 'seat activity'; Why = 'A seat that nobody uses costs the same as one that is used, so assigned seats with no activity are the cheapest cost to reclaim.' }
     @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Why = 'Licenses cost money whether or not they are used, so comparing what is bought and assigned with what is used finds seats to reclaim.' }
     @{ Id = '^18\.1$'; Title = 'Adoption in the last 30 days'; Why = 'The number of new and edited items and of accounts that build them shows whether adoption is growing, and so where governance has to keep up.' }
     @{ Id = '^18\.1$'; Title = 'Usage recency'; Why = 'Knowing which items are in use, cooling off or dormant tells you where to spend review effort and which items to retire.' }
@@ -13444,6 +14523,12 @@ $Learn = @{
     PackageApi     = @('Agent 365 Package Management API overview', 'microsoft-365/copilot/extensibility/api/admin-settings/package/overview')
     CopilotLicense = @('License options for Microsoft Copilot', 'copilot/plan/copilot-license-options')
     CopilotUsageReport = @('Microsoft Copilot usage report', 'microsoft-365/admin/activity-reports/microsoft-365-copilot-usage')
+    CopilotUsageApi = @('getMicrosoft365CopilotUsageUserDetail (Microsoft Graph)', 'microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail')
+    CostMgmtUsage  = @('Microsoft 365 Copilot usage reports overview (Cost Management API)', 'microsoft-365/copilot/extensibility/api/admin-settings/cost-management/usage-reports-overview')
+    CostMgmtFunding = @('costManagementFundingUsageRecord resource type', 'microsoft-365/copilot/extensibility/api/admin-settings/cost-management/resources/costmanagementfundingusagerecord')
+    PPRbac         = @('Role-based access control for the Power Platform admin center (preview)', 'power-platform/admin/security/role-based-access-control')
+    PPRbacApi      = @('Role Based Access Control - List Role Assignments (Power Platform API, preview)', 'rest/api/power-platform/authorization/role-based-access-control/list-role-assignments')
+    PPRbacTutorial = @('Tutorial: Assign roles to service principals (preview)', 'power-platform/admin/programmability-tutorial-rbac-role-assignment')
     ManageDlp      = @('Manage data policies', 'power-platform/admin/prevent-data-loss')
     LegacyAuthCA   = @('Block legacy authentication with Conditional Access', 'entra/identity/conditional-access/policy-block-legacy-authentication')
     Office365Auth  = @('Use of Office365 authentication with Microsoft Dataverse', 'power-apps/developer/data-platform/authenticate-office365-deprecation')
@@ -13470,6 +14555,7 @@ $LearnRules = @(
     @{ Id = '^1\.5$'; Links = 'GovernScale', 'AdminBP' }
     @{ Id = '^1\.7$'; Title = 'Microsoft 365 agent'; Links = 'AgentAdmin', 'PackageApi' }
     @{ Id = '^1\.[67]$'; Links = 'Inventory', 'InventoryApi', 'CSGuidance' }
+    @{ Id = '^2\.1$'; Title = 'role-based access control'; Links = 'PPRbac', 'PPRbacApi', 'PPRbacTutorial' }
     @{ Id = '^2\.[12]$'; Links = 'AdminRoles', 'PIM', 'EntraRoleBP' }
     @{ Id = '^2\.3$'; Title = 'enhanced personalization'; Links = 'CopilotMemory', 'EnhancedPersonal', 'CopilotAdminCenter' }
     @{ Id = '^2\.3$'; Title = 'limited mode'; Links = 'LimitedModeApi', 'TeamsCopilotMeet', 'CopilotAdminCenter' }
@@ -13575,6 +14661,7 @@ $LearnRules = @(
     @{ Id = '^15\.4$'; Title = 'Temporary licenses'; Links = 'ExtendCapacity', 'PPLicensing' }
     @{ Id = '^15\.4$'; Title = 'warning or suspended'; Links = 'SubscriptionEnds', 'LicenseRecs', 'PPLicensing' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Links = 'CoworkAccess', 'CoworkGovern', 'CoworkUsage' }
+    @{ Id = '^15\.2$'; Title = 'funding class'; Links = 'CostMgmtFunding', 'CostMgmtUsage', 'CostMgmtApi' }
     @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Links = 'CreditsManage', 'CreditsOverview', 'CostMgmtApi' }
     @{ Id = '^15\.7$'; Links = 'SelfServiceCmd', 'SelfServiceAdmin' }
     @{ Id = '^15\.'; Links = 'CSCredits', 'CSGovernCredit', 'CSBilling' }
@@ -13586,6 +14673,7 @@ $LearnRules = @(
     @{ Id = '^17\.7$'; Title = 'rule'; Links = 'EnvGroupRules', 'EnvGroups' }
     @{ Id = '^17\.7$'; Links = 'CSQuarantine', 'Inventory' }
     @{ Id = '^18\.[67]$'; Links = 'CSCredits', 'CSAnalytics', 'CSGovernCredit' }
+    @{ Id = '^18\.9$'; Title = 'seat activity'; Links = 'CopilotUsageApi', 'CopilotUsageReport', 'CopilotLicense' }
     @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Links = 'CopilotLicense', 'CopilotUsageReport' }
     @{ Id = '^18\.1$'; Title = 'Adoption in the last 30 days|Usage recency'; Links = 'Inventory', 'InventoryApi', 'UsageInsights' }
     @{ Id = '^18\.'; Links = 'Advisor', 'UsageInsights', 'Inventory' }
@@ -13629,6 +14717,7 @@ $OwnerRules = @(
     @{ Id = '^1\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^1\.7$'; Title = 'Microsoft 365 agent'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^1\.[67]$'; Role = 'Governance lead'; Effort = 'Policy or process change' }
+    @{ Id = '^2\.1$'; Title = 'role-based access control'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
     @{ Id = '^2\.[12]$'; Role = 'Entra / identity admin'; Effort = 'Policy or process change' }
     @{ Id = '^2\.3$'; Title = '^(Microsoft 365 Copilot|Microsoft Copilot|Admin Copilot)'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
     @{ Id = '^2\.3$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
@@ -13723,6 +14812,7 @@ $OwnerRules = @(
     @{ Id = '^15\.1$'; Title = 'Add-on capacity'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^15\.2$'; Title = 'Cowork'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.2$'; Title = 'no monthly limit|policy alerts'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
+    @{ Id = '^15\.2$'; Title = 'funding class'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.2$'; Title = 'spending polic|Credits balance'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.7$'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^15\.'; Role = 'Power Platform admin'; Effort = 'Policy or process change' }
@@ -13733,6 +14823,7 @@ $OwnerRules = @(
     @{ Id = '^18\.1$'; Title = 'Adoption in the last 30 days|Usage recency'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^18\.1$'; Role = 'Power Platform admin'; Effort = 'Quick win' }
     @{ Id = '^18\.7$'; Role = 'Maker or asset owner'; Effort = 'Quick win' }
+    @{ Id = '^18\.9$'; Title = 'seat activity'; Role = 'Microsoft 365 / AI admin'; Effort = 'Quick win' }
     @{ Id = '^18\.9$'; Title = 'Microsoft Copilot licenses'; Role = 'Microsoft 365 / AI admin'; Effort = 'Policy or process change' }
     @{ Id = '^18\.(6|9|10)$'; Role = 'Governance lead'; Effort = 'Policy or process change' }
     @{ Id = '^18\.'; Role = 'Maker or asset owner'; Effort = 'Policy or process change' }
@@ -14061,8 +15152,18 @@ function Format-FindingCard {
 }
 
 function Write-Report {
-    param([string]$Dir, $Started, [switch]$AfterRedactionCheck)
+    param([string]$Dir, $Started, [switch]$AfterRedactionCheck, [switch]$AfterPdfStep)
+    # The browser that prints the PDF files is checked once (at the start of a run, or here when the report is written on its own). -Format Pdf alone keeps only the PDF files, so when no PDF
+    # file can be made, the HTML pages are written instead and the appendix says so.
+    if ((Get-ReportFormat).Pdf -and -not $AfterPdfStep) { Initialize-PdfBrowser }
+    if ((Get-ReportFormat).Pdf -and -not (Get-ReportFormat).Html -and -not $script:Pdf.HtmlKept -and ((-not $script:Pdf.Ready) -or ($AfterPdfStep -and @($script:Pdf.Files.Keys).Count -eq 0))) {
+        $script:Pdf.HtmlKept = $true
+        Add-Limitation 'PDF files' 'No PDF file could be written, so report.html (with executive-overview.html and drift-report.html when they apply) was written instead: -Format Pdf was the only document asked for.'
+    }
     $fmt = Get-ReportFormat
+    # The HTML pages are built to be written (Html) or, with -Format Pdf alone, only to print the PDF files from (in a temporary folder that is deleted after printing). The second pass that
+    # follows a problem with a PDF file (-AfterPdfStep) prints nothing, so it builds the pages only to write them.
+    $buildHtml = [bool]($fmt.Html -or ($fmt.Pdf -and -not $AfterPdfStep))
     $evDir = Join-Path $Dir 'evidence'
     New-Item -ItemType Directory -Force -Path $evDir | Out-Null
     Add-EvidenceOwner
@@ -14163,7 +15264,7 @@ function Write-Report {
         try {
             $skipFlags = @{ SkipLegacyApis = [bool]$SkipLegacyApis; SkipEntra = [bool]$SkipEntra; SkipM365Copilot = [bool]$SkipM365Copilot; SkipDataverse = [bool]$SkipDataverse; SkipDeepScan = [bool]$SkipDeepScan; SkipUsage = [bool]$SkipUsage }
             $curSnap = ConvertTo-RunSnapshot -Name ([System.IO.Path]::GetFileName(([string]$Dir).TrimEnd('\', '/'))) -When $Started.ToUniversalTime() -Version $ScriptVersion -Tenant ([string]$tenantLabel) -Customer ([string]$CustomerName) -Redacted ([bool]$script:Redaction.Active) `
-                -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod) `
+                -Findings @($script:Findings | ForEach-Object { ConvertTo-SlimFinding $_ }) -Kpis $script:Kpi -ApiTotal $health.Total -ApiOk $health.Ok -Scope (Get-ScopeText $skipFlags $AuthMethod ([bool]$script:Auth.AppOnly)) `
                 -Envs $(if ($envProfile.Count -gt 0) { @(ConvertTo-CsvRowSet ($envProfile | Select-Object -Property $EnvProfileColumns)) } else { $null }) `
                 -Agents $(if ($agentRisk.Count -gt 0) { @(ConvertTo-CsvRowSet ($agentRisk | Select-Object -Property $AgentRiskColumns)) } else { $null }) `
                 -Tables (Get-RunTableSet -Findings $script:Findings -Memory) -IsCurrent $true -Coverage (ConvertTo-CoverageSet @($script:CoverageRecords))
@@ -14182,7 +15283,7 @@ function Write-Report {
     }
     # The model every report format is written from. The extra HTML pages belong to the HTML format, so they are listed only when it is written.
     $pages = New-Object System.Collections.ArrayList
-    if ($fmt.Html) {
+    if ($buildHtml) {
         if ($exec) { [void]$pages.Add([pscustomobject]@{ File = 'executive-overview.html'; Label = 'Executive overview' }) }
         if ($drift -and $drift.Used -gt 0) { [void]$pages.Add([pscustomobject]@{ File = 'drift-report.html'; Label = 'Tenant drift' }) }
     }
@@ -14236,7 +15337,7 @@ function Write-Report {
         }
     }
     $summary = [ordered]@{
-        SchemaVersion = 1; ScriptVersion = $ScriptVersion; GeneratedAt = ($Started.ToUniversalTime().ToString('s') + 'Z'); Customer = $CustomerName; Tenant = $tenantLabel; RunBy = $script:Auth.User
+        SchemaVersion = 1; ScriptVersion = $ScriptVersion; GeneratedAt = ($Started.ToUniversalTime().ToString('s') + 'Z'); Customer = $CustomerName; Tenant = $tenantLabel; RunBy = (Get-RunIdentity)
         Redacted = [bool]$script:Redaction.Active
         PowerShell = $PSVersionTable.PSVersion.ToString()
         Scores = [ordered]@{ Overall = $overall.Score; Band = $overall.Band.Name; Capped = $overall.Band.Capped; Provisional = $overall.Provisional; ScoredChecks = $overall.Scored; CriticalGaps = $overall.CriticalFail }
@@ -14256,9 +15357,9 @@ function Write-Report {
         Api = [ordered]@{ Total = $health.Total; Ok = $health.Ok; Failed = $health.Failed; Expected = $health.Expected }
         CoverageGaps = @($gaps | ForEach-Object { [ordered]@{ Rank = $_.Rank; Service = $_.Service; Cause = $_.Cause; Findings = $_.Findings; CheckIds = @($_.CheckIds); WhatToDo = $_.WhatToDo } })
         Coverage = @($script:CoverageRecords | ForEach-Object { [ordered]@{ Key = $_.Key; Step = $_.Step; Unit = $_.Unit; Scanned = $_.Scanned; Total = $_.Total; Cap = $_.Cap; Parameter = $_.Parameter; Truncated = $_.Truncated; WhatToDo = $_.WhatToDo } })
-        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }) + @($lensFiles))
+        ReportFiles = @(@(if ($fmt.Html) { 'report.html' }) + @($pages | Where-Object { $fmt.Html } | ForEach-Object { $_.File }) + @($script:OfficeFiles.Values | ForEach-Object { [System.IO.Path]::GetFileName($_) }) + @(Get-PdfReportFile -Pages @($pages) -AfterPdfStep:$AfterPdfStep) + @($lensFiles))
         Parameters = [ordered]@{
-            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
+            AuthMethod = $AuthMethod; Format = @(@('Html', 'Docx', 'Pptx', 'Pdf') | Where-Object { $fmt[$_] }); ApiTimeoutSec = $script:ApiTimeoutSeconds; FailOn = $FailOn; UsageLookbackDays = $UsageLookbackDays; TopN = $TopN; StaleDays = $StaleDays; EvidenceRowLimit = $EvidenceRowLimit
             MaxDataverseEnvironments = $MaxDataverseEnvironments; MaxEnvironmentSettingsCalls = $MaxEnvironmentSettingsCalls; MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
             MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment; MaxTeamsPerEnvironment = $MaxTeamsPerEnvironment; MaxEntitlementEnvironments = $MaxEntitlementEnvironments; FlowRunSampleLimit = $FlowRunSampleLimit
             MaxAppSharingEnvironments = $MaxAppSharingEnvironments; DefaultEnvironmentAssetWarnThreshold = $DefaultEnvironmentAssetWarnThreshold
@@ -14266,6 +15367,7 @@ function Write-Report {
             SkipDataverse = [bool]$SkipDataverse; SkipUsage = [bool]$SkipUsage; SkipDeepScan = [bool]$SkipDeepScan; SkipHandoff = [bool]$SkipHandoff; ChecklistSource = $script:ChecklistSource
             PowerPlatformApiHost = $PowerPlatformApiHost; BapApiHost = $BapApiHost; GraphHost = $GraphHost; ExceptionsFile = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { '' })
             Profile = $Profile
+            ClientId = $ClientId; AppOnly = [bool]$script:Auth.AppOnly
         }
         Outcome = [ordered]@{ Class = $script:RunOutcome.Class; Reasons = @($script:RunOutcome.Reasons) }
     }
@@ -14278,10 +15380,13 @@ function Write-Report {
     }
     ConvertTo-Json -InputObject $summaryOut -Depth 6 | Out-File -FilePath (Join-Path $Dir 'run-summary.json') -Encoding UTF8
 
-    # ---- HTML (report.html, executive-overview.html and drift-report.html: written when -Format is All or Html)
+    # ---- HTML (report.html, executive-overview.html and drift-report.html: written when -Format is All or Html; built in a temporary folder when -Format Pdf alone asks for the PDF files)
     $html = $null
     $script:ExtraReports = [ordered]@{}
-    if ($fmt.Html) {
+    $stage = ''
+    $htmlDir = $Dir
+    if ($buildHtml -and -not $fmt.Html) { $stage = Initialize-PdfWorkFolder; $htmlDir = $stage }
+    if ($buildHtml) {
         # The extra pages are built before the report so a problem building one is listed under Limitations.
         $pageHtml = Get-InsightPage $m
         $sb = New-Object System.Text.StringBuilder
@@ -14314,7 +15419,7 @@ function Write-Report {
         [void]$sb.Append((Get-HtmlPagedBody $sections (Get-HtmlPrintId $m)))
         [void]$sb.Append("</main><footer class='page'><div class='aboutcard'>$(Get-HtmlAbout)</div>Generated by GOVerview (Invoke-PPCSReview) v$ScriptVersion. Results are point-in-time and read-only.$(if ($script:Redaction.Active) { '<!--ppcs-redaction-footer-->' })</footer><script>$(Get-ReportJs)</script></body></html>")
 
-        $html = Join-Path $Dir 'report.html'
+        $html = Join-Path $htmlDir 'report.html'
         $htmlText = $sb.ToString()
         if ($script:Redaction.Active) {
             # The banners are added after redaction so their wording can never be changed by it.
@@ -14323,10 +15428,31 @@ function Write-Report {
         $htmlText = $htmlText.Replace('<!--ppcs-csp-->', (Get-CspMeta))
         [System.IO.File]::WriteAllText($html, $htmlText, (New-Object System.Text.UTF8Encoding($true)))
         foreach ($file in @($pageHtml.Keys)) {
-            Write-HtmlPage -Path (Join-Path $Dir $file) -Html $pageHtml[$file]
-            $script:ExtraReports[$file] = Join-Path $Dir $file
+            Write-HtmlPage -Path (Join-Path $htmlDir $file) -Html $pageHtml[$file]
+            $script:ExtraReports[$file] = Join-Path $htmlDir $file
         }
     }
+
+    # ---- PDF (report.pdf, executive-overview.pdf and drift-report.pdf: the HTML pages as written, printed by an installed browser, when -Format has Pdf)
+    # The pages are printed after they are written, so a problem with a PDF file is recorded after the appendix was built: the files are written once more, with the limitation in them
+    # (the second pass prints nothing). The check below then reads the PDF files too.
+    $pdfDone = [bool]$AfterPdfStep
+    if ($fmt.Pdf -and -not $AfterPdfStep) {
+        $pdfDone = $true
+        $limitsBefore = @($script:Limitations).Count
+        $made = [ordered]@{}
+        try { $made = Write-PdfReport -Dir $Dir -SourceDir $htmlDir -Pages @($pages) }
+        catch {
+            Write-Verbose $_.ScriptStackTrace
+            Add-Limitation 'PDF files' "The PDF files could not be written, so they were left out. The other report files are not affected: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 200)"
+            Write-UiWarn "The PDF files could not be written and were left out: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 200). The other report files were still written."
+        }
+        finally { if ($stage) { [void](Clear-PdfFolder $stage -Warn) } }
+        $script:Pdf.Files = $made
+        if ($stage) { $html = $null }
+        if (@($script:Limitations).Count -gt $limitsBefore) { return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck:$AfterRedactionCheck -AfterPdfStep) }
+    }
+    elseif ($stage) { [void](Clear-PdfFolder $stage -Warn); $html = $null }
 
     if ($script:Redaction.Active) {
         $check = Test-RedactionOutput -Dir $Dir
@@ -14334,7 +15460,7 @@ function Write-Report {
             $where = Get-RedactionSurvivorText -Check $check -Dir $Dir -Started $Started
             Add-Limitation 'Redaction' "The post-write redaction check found $($check.Count) value(s) that were not replaced, in: $where. Review those files before you share this folder."
             Write-Warning "Redaction check FAILED: $(Format-Count $check.Count 'registered or unregistered value') survived in $where. Writing the files again with this noted as a limitation; review them before you share the folder."
-            return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck)
+            return (Write-Report -Dir $Dir -Started $Started -AfterRedactionCheck -AfterPdfStep:$pdfDone)
         }
         Write-RedactionCheckResult -Check $check -Dir $Dir -Started $Started
         Export-RedactionMap -Dir $Dir
@@ -14395,7 +15521,7 @@ function Get-HtmlTenantId {
 # where the notice itself is read by a screen reader but not drawn). -Lead is extra markup a page adds after the tenant.
 function Get-HtmlHeroMeta {
     param($M, [string]$Lead = '')
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $by = if ($PreparedBy) { $PreparedBy } else { Get-RunIdentity }
     $badge = if ($script:Redaction.Active) { "<span class='pill red'>Redacted</span>" } else { "<span class='pill cf' aria-hidden='true'>Confidential</span>" }
     return "<div class='meta'><span><b>Run</b>$($M.Started.ToString('yyyy-MM-dd HH:mm'))</span><span><b>Prepared by</b>$(Format-Html $by)</span><span><b>Script</b>v$ScriptVersion</span><span><b>Tenant</b>$(Get-HtmlTenantId ([string]$M.TenantLabel))</span>$Lead$badge</div>"
 }
@@ -15194,6 +16320,16 @@ function Get-HtmlSpendCredit {
         [void]$sb.Append((Get-HtmlSpendBlock 'Credit balance by billing method' "<p class='small'>A snapshot from the Microsoft 365 Copilot Cost Management API. Pay-as-you-go has no purchased pool, so it shows no purchased or remaining credits.</p>$(Format-HtmlTable -Rows $rows -Columns @('BillingMethod', 'Purchased', 'Consumed', 'Remaining', 'Unit', 'AsOf') -Labels @{ BillingMethod = 'Billing method'; AsOf = 'As of' } -NotRead @{ Purchased = 'Not returned.'; Consumed = 'Not returned.'; Remaining = 'Not returned.' })"))
     }
     elseif ($bal.State -ne 'Read') { [void]$sb.Append("<p class='small'>Credit balance: not read. $(Format-Html ((@($bal.Reason, $bal.Next) | Where-Object { $_ }) -join ' '))</p>") }
+    $fund = $M.Funding
+    if ($fund.State -eq 'Read') {
+        if (@($fund.Row).Count -eq 0) { [void]$sb.Append((Get-HtmlSpendBlock "Credits used in $($fund.Month) by funding class" (Get-HtmlEmpty -Reason "The service returned no funding rows for $($fund.Month)." -Next 'An empty answer is not shown as zero credits: the month may have no use, or the data may not be ready yet.'))) }
+        else {
+            $frows = @($fund.Row | ForEach-Object { [pscustomobject]@{ FundingClass = $_.Label; Credits = (Format-SpendNumber $_.Credits 0); Share = $(if ($null -ne $_.Share) { "$(Format-SpendNumber $_.Share 1) %" } else { '' }); Unit = $fund.Unit } })
+            $fnote = Get-SpendFundingNote $fund
+            [void]$sb.Append((Get-HtmlSpendBlock "Credits used in $($fund.Month) by funding class" "<p class='small'>$(Format-Html $fnote)</p>$(Format-HtmlTable -Rows $frows -Columns @('FundingClass', 'Credits', 'Share', 'Unit') -Labels @{ FundingClass = 'Funding class' })"))
+        }
+    }
+    else { [void]$sb.Append("<p class='small'>Credits by funding class: not read. $(Format-Html ((@($fund.Reason, $fund.Next) | Where-Object { $_ }) -join ' '))</p>") }
     $pol = $M.Policies
     $polHtml = ''
     if ($pol.State -ne 'Read') { $polHtml = Get-HtmlSpendEmpty 'the spending policies.' $pol }
@@ -15208,7 +16344,7 @@ function Get-HtmlSpendCredit {
                     Cowork = $cowork; Groups = $groups; Alerts = $_.Alerts
                 }
             })
-        $polHtml = "<p class='small'>A spending policy decides who can use a Copilot Credits service, how many credits a person and the policy can use in a UTC calendar month, and how they are billed. Only enabled policies are read for services, groups and alerts. Alerts notify; they do not stop use. $(Format-Html $pol.Note)</p>"
+        $polHtml = "<p class='small'>A spending policy decides who can use a Copilot Credits service, how many credits a person and the policy can use in a UTC calendar month, and how they are billed. Only enabled policies are read for services, groups and alerts. Alerts notify; they do not stop use. How much of each limit was used is not read: the Cost Management usage reports are never split by spending policy, and the one read that names a policy (the balance of a single named user) cannot be listed for the tenant, so a used-against-limit figure would be an estimate and none is shown. $(Format-Html $pol.Note)</p>"
         $polHtml += Get-HtmlRegister -Id 'spend-policy-register' -Rows $rows -Columns @('Policy', 'Status', 'Audience', 'Billing', 'MonthlyLimit', 'PerUserLimit', 'Cowork', 'Groups', 'Alerts') -Labels @{ MonthlyLimit = 'Monthly limit'; PerUserLimit = 'Per-user limit'; Cowork = 'Selects Cowork' } `
             -NotRead @{ MonthlyLimit = 'The limit was not returned.'; PerUserLimit = 'The limit was not returned.'; Cowork = 'The services of this policy were not read.'; Groups = 'The groups of this policy were not read.' } -Noun (Get-PluralText @($rows).Count 'policy' 'policies' -NoCount) -SearchLabel 'Search spending policies' -WideColumns @('Alerts')
         $polHtml += Get-SpendLimitNote $rows.Count @($pol.Row).Count '' 'policies'
@@ -15246,13 +16382,28 @@ function Get-HtmlSpendEnvironment {
     return $sb.ToString()
 }
 
+function Get-HtmlSpendActivity {
+    param($M)
+    $act = $M.Activity
+    if ($act.State -ne 'Read') { return (Get-HtmlSpendBlock 'Seats assigned vs active' (Get-HtmlSpendEmpty 'Microsoft 365 Copilot seat activity.' $act)) }
+    $rows = @(Get-SpendActivityRow $act)
+    $key = ''
+    $f = @($script:Findings | Where-Object { [string]$_.Id -eq '18.9' -and [string]$_.Title -eq 'Microsoft 365 Copilot seat activity' } | Select-Object -First 1)
+    if ($f.Count -gt 0 -and [string]$f[0].Key -match '^F\d+$') { $key = [string]$f[0].Key }
+    $where = if ($key) { " The people with no activity are listed in the evidence of <a href='#f-$key'>finding 18.9</a>." } else { '' }
+    $html = "<p class='small'>From the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, Reports.Read.All). A person is active when the last Copilot activity is fewer than $($act.Days) days before the report date. Idle seats are a cost to reclaim, not a security gap.$where</p>"
+    if ($act.Concealed) { $html += "<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind info -Title 'User names are concealed.' -Html (Format-Html "The tenant's report privacy setting conceals user, group and site names in usage reports (Microsoft 365 admin center > Settings > Org settings > Services > Reports), so this page and the finding give counts only."))</div>" }
+    $html += Format-HtmlTable -Rows $rows -Columns @('Measure', 'Count', 'Basis') -WideColumns @('Basis')
+    return (Get-HtmlSpendBlock 'Seats assigned vs active' $html)
+}
+
 function Get-HtmlSpendLicense {
     param($M)
     $lic = $M.Licenses
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<h3 id='spend-licenses'>Licenses</h3>")
     if ($lic.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'the license SKUs.' $lic)); return $sb.ToString() }
-    [void]$sb.Append("<p class='lead'>Every license SKU of the tenant: seats bought, seats assigned to people and seats not assigned. A seat that is bought but not assigned is idle. Whether an assigned seat is used is not read here (that is the Microsoft 365 Copilot usage report, which needs a permission this review does not ask for).</p>")
+    [void]$sb.Append("<p class='lead'>Every license SKU of the tenant: seats bought, seats assigned to people and seats not assigned. A seat that is bought but not assigned is idle. Whether an assigned Microsoft 365 Copilot seat is used comes from the Microsoft 365 Copilot usage report, in the block below the table when the review could read it.</p>")
     $rows = @($lic.Row | Select-Object -First 100 | ForEach-Object {
             [pscustomobject]@{
                 Sku = $_.Sku; Area = $_.Area; Status = $_.Status; Purchased = $_.Purchased; Assigned = $_.Assigned; NotAssigned = $_.NotAssigned; PercentAssigned = $_.PercentAssigned
@@ -15269,6 +16420,7 @@ function Get-HtmlSpendLicense {
     $why = 'Area is a best guess from the SKU name, and only Microsoft 365 Copilot is certain (it comes from the service plans, the same rule as finding 18.9). Free and trial SKUs can report very large purchased counts, so read Trial and Next change before treating the not assigned count as idle seats. Next change is when the subscription ends or moves to its next state if it is not renewed.'
     [void]$sb.Append("<p class='small'>$(Format-Html $why)</p>")
     if ($lic.SubscriptionState -ne 'Read') { [void]$sb.Append("<div style='margin:var(--s-3) 0'>$(Get-HtmlCallout -Kind info -Title 'Renewal and trial dates were not read.' -Html (Format-Html ((@($lic.SubscriptionReason, $lic.SubscriptionNext) | Where-Object { $_ }) -join ' ')))</div>") }
+    [void]$sb.Append((Get-HtmlSpendActivity $M))
     return $sb.ToString()
 }
 
@@ -15278,7 +16430,7 @@ function Get-HtmlSpendBilling {
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append("<h3 id='spend-billing'>Billing policies</h3>")
     if ($bill.State -ne 'Read') { [void]$sb.Append((Get-HtmlSpendEmpty 'the pay-as-you-go billing policies.' $bill)); return $sb.ToString() }
-    [void]$sb.Append("<p class='lead'>A pay-as-you-go billing policy links environments to an Azure subscription that is billed for use beyond prepaid capacity. This page shows the policies and the environments linked to them, in credits and units: the cost is in Azure Cost Management, which this review does not read.</p>")
+    [void]$sb.Append("<p class='lead'>A pay-as-you-go billing policy links environments to an Azure subscription that is billed for use beyond prepaid capacity. This page shows the policies and the environments linked to them, in credits and units: what the use costs is in Azure Cost Management (billed in Azure, not in Power Platform), which this review does not read, and no tenant API this review reads returns a price.</p>")
     if (@($bill.Row).Count -eq 0) { [void]$sb.Append((Get-HtmlEmpty -Reason 'The service returned no billing policies.' -Next 'No environment is on pay-as-you-go through a billing policy.')); return $sb.ToString() }
     $rows = @($bill.Row | Select-Object -First 100 | ForEach-Object {
             [pscustomobject]@{ Policy = $_.Name; Status = $_.Status; Region = $_.Location; AzureSubscription = $_.Subscription; LastModified = (Format-SpendDate $_.LastModified); Environments = $_.Environments }
@@ -15301,11 +16453,12 @@ function Get-HtmlSpendBilling {
 # The plain-language help of the page: a bold lead-in and its text, shared by the collapsed "How to read this page" and the Word section.
 function Get-SpendHelpItem {
     return @(
-        @{ Title = 'Credits and units only.'; Text = 'Consumption is shown in Copilot Credits and capacity in gigabytes or in the unit the service reports. No source this review reads returns a price, so money is in Azure Cost Management (pay-as-you-go) and in billing in the Microsoft 365 admin center.' }
+        @{ Title = 'Credits and units only.'; Text = 'Consumption is shown in Copilot Credits and capacity in gigabytes or in the unit the service reports. No source this review reads returns a price (the Copilot Cost Management API says so itself), so money is in Azure Cost Management (pay-as-you-go), in the Microsoft 365 admin center billing pages (invoices) and in your agreement.' }
         @{ Title = 'Billed and not billed.'; Text = 'Microsoft Learn: billed credits are activity that deducted credits, not billed credits are activity that did not. The agent Monitor page in Copilot Studio shows billed credits only, so it can show less than this page.' }
         @{ Title = 'The window.'; Text = 'The usage report covers complete UTC days and keeps 30 days, so the window ends yesterday. Credit use is counted per calendar month, and unused capacity does not carry over.' }
         @{ Title = 'Over capacity.'; Text = 'The service decides whether a type is covered by unused capacity of another type; this page shows its status next to the raw numbers, and calls a type "needs action" only when it is above its entitlement and not reported as covered.' }
-        @{ Title = 'Seats.'; Text = 'Purchased is what was bought, assigned is what is held by people. Seats in use is not read here.' }
+        @{ Title = 'Seats.'; Text = 'Purchased is what was bought, assigned is what is held by people. Whether an assigned Microsoft 365 Copilot seat is used comes from the Microsoft 365 Copilot usage report (last activity of each person who held a seat in the past 180 days, up to 48 hours behind). The idle seat count is a lower bound, and it is counts only when the tenant conceals user names in reports.' }
+        @{ Title = 'Funding class and policies.'; Text = 'Last month''s credits are split by how they were funded. How much of each spending policy''s limit was used is not read: no usage report is by policy, so no figure is shown rather than an estimate.' }
         @{ Title = 'Not read'; Text = 'means the answer could not be read or was not in the documented shape: the reason and the next step are shown, and the number is never replaced by zero.' }
     )
 }
@@ -15317,6 +16470,8 @@ function Get-SpendLearnLink {
         , @('Dataverse capacity-based storage', 'https://learn.microsoft.com/en-us/power-platform/admin/capacity-storage')
         , @('Copilot Credit usage reports (preview)', 'https://learn.microsoft.com/en-us/power-platform/admin/programmability-tutorial-download-copilot-credit-usage-reports')
         , @('List subscriptions (Microsoft Graph)', 'https://learn.microsoft.com/en-us/graph/api/directory-list-subscriptions?view=graph-rest-1.0')
+        , @('Copilot usage report API (Microsoft Graph)', 'https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/admin-settings/reports/copilotreportroot-getmicrosoft365copilotusageuserdetail')
+        , @('Copilot Cost Management API overview (preview)', 'https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/admin-settings/cost-management/overview')
     )
 }
 
@@ -15401,7 +16556,7 @@ function Get-HtmlPeople {
     if (-not $M.People) { return '' }
     $p = $M.People
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("<section class='panel' id='people'><h2>People and access</h2><p class='lead'>Who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application, with each person counted once however many places they appear in.</p>")
+    [void]$sb.Append("<section class='panel' id='people'><h2>People and access</h2><p class='lead'>Who can administer or change production: directly, through a team, as a standing or eligible Entra role, as an application, or through a tenant-wide Power Platform role, with each person counted once however many places they appear in.</p>")
     $gaps = @($p.Sources | Where-Object { $_.State -ne 'Read' })
     if ($gaps.Count -gt 0) {
         $items = (@($gaps | Select-Object -First 4 | ForEach-Object { "<li>$(Format-Html $_.Label): $(Format-Html (($_.State + '. ' + $_.Why).Trim()))</li>" })) -join ''
@@ -15463,12 +16618,12 @@ function Get-HtmlPeople {
     }
 
     $how = @(
-        'Privileged means a role that lets someone administer (Global, Power Platform and Dynamics 365 Administrator in Microsoft Entra; System Administrator and System Customizer in Dataverse) or build (Environment Maker; Bot Contributor and Bot Author are listed for teams and applications, because the check that counts their people does not name them). The register also lists who can read conversation transcripts (Bot Transcript Viewer); they are not counted as privileged people.'
+        'Privileged means a role that lets someone administer (Global, Power Platform and Dynamics 365 Administrator in Microsoft Entra; Owner, Contributor and RBAC Administrator of Power Platform role-based access control, preview, when held for the whole tenant; System Administrator and System Customizer in Dataverse) or build (Environment Maker; Bot Contributor and Bot Author are listed for teams and applications, because the check that counts their people does not name them). The register also lists who can read conversation transcripts (Bot Transcript Viewer); they are not counted as privileged people.'
         'Kind: User, Guest (an external account), Application (a service principal or a Dataverse application user), Team (a Dataverse team) or Group (a Microsoft Entra group, or a Dataverse team backed by one). A team or group reaches every member.'
         'How: Direct means the role is assigned to the account; Via team means the person is a member of a team that holds the role (shown once, with the first team); PIM eligible means the person can activate the role in Microsoft Entra Privileged Identity Management but does not hold it now.'
         'People are counted once however many roles and places they appear in. Scopes counts places: the tenant is one and each environment is another.'
         'Environments: a number is shown only when the step that fills that column read the environment. An environment that refused the read, or that the Dataverse scan limit left out, says Not read, not 0. Guests comes from two steps (the System Administrators and the maker roles), so when only one of them read the environment it is a floor, written with a plus sign.'
-        'Not covered: custom Dataverse roles, Entra roles other than the three above, Azure roles, Power Platform role-based access control, who owns a site or a Teams team, and who an individual app, flow or agent is shared with.'
+        'Not covered: Power Platform role-based access control assignments at an environment group or environment scope (Microsoft documents a preview search that returns them, and this review reads the tenant scope only); custom Dataverse roles (Microsoft publishes no list of the privileges that make a role administer or build, and each role has to be read in each environment); Entra roles other than the three above; Azure roles (Azure, not Power Platform); who owns a site or a Teams team; and who an individual app, flow or agent is shared with (the answer has only the numbers of users and groups, and Microsoft documents the names only as one read for each app or flow in its administration PowerShell module).'
     )
     [void]$sb.Append("<details class='callout k-info'><summary class='ct'>How to read this page</summary><ul>$((@($how | ForEach-Object { "<li>$(Format-Html $_)</li>" })) -join '')</ul></details>")
     $readItems = @(foreach ($s in @($p.Sources)) {
@@ -16326,11 +17481,11 @@ function Get-HtmlAppendix {
         $causeRows = @($h.Causes | Select-Object Host, Cause, Calls, @{ n = 'Example call'; e = { $_.Example } }, @{ n = 'Server message'; e = { Get-ShortText $_.Error 140 } }, @{ n = 'What to do'; e = { $_.WhatToDo } })
         [void]$sb.Append("<h3>Why some data is missing</h3>" + (Format-HtmlTable -Rows $causeRows -Columns @('Host', 'Cause', 'Calls', 'Example call', 'Server message', 'What to do') -Limit 15 -MoreLabel 'causes'))
     }
-    $pr = @(@{ N = 'Authentication method'; V = $AuthMethod }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = (Format-CapSetting $MaxDataverseEnvironments) }, @{ N = 'Environment settings calls (max)'; V = (Format-CapSetting $MaxEnvironmentSettingsCalls) }, @{ N = 'Credit entitlement environments (max)'; V = (Format-CapSetting $MaxEntitlementEnvironments) }, @{ N = 'App sharing environments (max)'; V = (Format-CapSetting $MaxAppSharingEnvironments) }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
+    $pr = @(@{ N = 'Authentication method'; V = (Get-AuthMethodText) }, @{ N = 'Look-back (days)'; V = $UsageLookbackDays }, @{ N = 'Stale after (days)'; V = $StaleDays }, @{ N = 'Dataverse environments scanned (max)'; V = (Format-CapSetting $MaxDataverseEnvironments) }, @{ N = 'Environment settings calls (max)'; V = (Format-CapSetting $MaxEnvironmentSettingsCalls) }, @{ N = 'Credit entitlement environments (max)'; V = (Format-CapSetting $MaxEntitlementEnvironments) }, @{ N = 'App sharing environments (max)'; V = (Format-CapSetting $MaxAppSharingEnvironments) }, @{ N = 'Flow run sample (max flows)'; V = $FlowRunSampleLimit }, @{ N = 'Agent components per environment (max)'; V = $MaxAgentComponentsPerEnvironment }, @{ N = 'Flow definitions per environment (max)'; V = $MaxFlowDefinitionsPerEnvironment }, @{ N = 'Teams per environment (max)'; V = $MaxTeamsPerEnvironment }, @{ N = 'Evidence rows per CSV (max)'; V = $EvidenceRowLimit }, @{ N = 'Checklist source'; V = $script:ChecklistSource }, @{ N = 'Exceptions file'; V = $(if ($ExceptionsPath) { [System.IO.Path]::GetFileName($ExceptionsPath) } else { 'none' }) }, @{ N = 'Developer environment deadline'; V = $DeveloperEnvironmentDeadline.ToString('yyyy-MM-dd') })
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $pr += @{ N = 'API request timeout (seconds)'; V = $script:ApiTimeoutSeconds }
     $pr += @{ N = 'Exit code gate (-FailOn)'; V = $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }) }
-    $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
+    $pr += @{ N = 'Report formats'; V = (@(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint'), @('Pdf', 'PDF') | Where-Object { (Get-ReportFormat)[$_[0]] } | ForEach-Object { $_[1] }) -join ', ') }
     $pr += @{ N = 'Skipped steps'; V = $(if ($skips.Count -gt 0) { $skips -join ', ' } else { 'none' }) }
     $pr += @{ N = 'Admin modules (opt-in)'; V = $(if ($UseAdminModules) { 'on (MSCommerce, MicrosoftTeams and Power Apps admin)' } else { 'off' }) }
     $pr += @{ N = 'Profile'; V = $Profile }
@@ -16666,7 +17821,7 @@ function Get-HtmlDocHead {
     param($M, [string]$Title, [string]$Current)
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $who = if ($CustomerName) { " for $(Format-Html $CustomerName)" } else { '' }
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $by = if ($PreparedBy) { $PreparedBy } else { Get-RunIdentity }
     $print = "<span class='pr-only'> &middot; Tenant $(Format-Html $M.TenantLabel) &middot; Prepared by $(Format-Html $by) &middot; GOVerview v$ScriptVersion &middot; An independent project, not an official Microsoft product</span>"
     return "<header class='dochead'><div class='dh-id'><p class='dh-title'>$(Format-Html $Title)$who</p><p class='dh-meta'>Run on $($M.Started.ToString('d MMMM yyyy', $inv)) at $($M.Started.ToString('HH:mm', $inv)) &middot; read-only snapshot$print</p></div>$(Get-HtmlDocMap $M $Current)</header>"
 }
@@ -17077,11 +18232,12 @@ function Get-InsightPage {
 # no macros, embedded objects, images, external templates or fields other than TOC, PAGE and NUMPAGES, and every part is checked to be
 # well-formed XML before the file is written.
 
-# Which report documents this run writes (-Format). An empty list means All.
+# Which report documents this run writes (-Format). An empty list means All. Pdf is opt-in: All does not include it (the PDF files are printed from the HTML pages, which are built for them when Html
+# is not asked for). When -Format Pdf alone could not print anything, the HTML pages are written instead so that the run still has a report (the PDF state says so), and Html is true then.
 function Get-ReportFormat {
     $f = @($Format | Where-Object { $_ })
     $all = ($f.Count -eq 0) -or ($f -contains 'All')
-    return [ordered]@{ Html = ($all -or ($f -contains 'Html')); Docx = ($all -or ($f -contains 'Docx')); Pptx = ($all -or ($f -contains 'Pptx')) }
+    return [ordered]@{ Html = ($all -or ($f -contains 'Html') -or [bool]$script:Pdf.HtmlKept); Docx = ($all -or ($f -contains 'Docx')); Pptx = ($all -or ($f -contains 'Pptx')); Pdf = ($f -contains 'Pdf') }
 }
 
 $script:OfficeColor = @{ Ink = '14202E'; Muted = '52606F'; Line = 'DBE3EC'; Soft = 'EAF1F9'; Band = 'F6F8FB'; Brand = '0F5FA8'; Accent = '0F6CBD'; White = 'FFFFFF' }
@@ -17226,7 +18382,7 @@ function Get-OfficeAppXml {
 # The facts both documents show on the cover and in the properties.
 function Get-OfficeInfo {
     param($M)
-    $by = if ($PreparedBy) { $PreparedBy } else { $script:Auth.User }
+    $by = if ($PreparedBy) { $PreparedBy } else { Get-RunIdentity }
     $customer = [string]$CustomerName
     $title = 'Power Platform and Copilot Studio review'
     $subject = if ($customer) { "Security, best-practice and risk review for $customer" } else { 'Security, best-practice and risk review' }
@@ -18267,12 +19423,24 @@ function Get-DocxSpendCredit {
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Billing method'; Width = 2300 }, @{ Title = 'Purchased'; Width = 1600; Align = 'right' }, @{ Title = 'Consumed'; Width = 1600; Align = 'right' }, @{ Title = 'Remaining'; Width = 1600; Align = 'right' }, @{ Title = 'Unit'; Width = 1000 }, @{ Title = 'As of'; Width = 1980 }) -Rows $rows -Caption 'Credit balance by billing method' -Description 'Purchased, consumed and remaining Copilot credits for each billing method.'))
     }
     elseif ($bal.State -ne 'Read') { [void]$sb.Append((Get-DocxText "Credit balance: not read. $((@($bal.Reason, $bal.Next) | Where-Object { $_ }) -join ' ')" -Style 'Small')) }
+    $fund = $M.Funding
+    if ($fund.State -eq 'Read') {
+        [void]$sb.Append((Get-DocxHeading "Credits used in $($fund.Month) by funding class" 3))
+        if (@($fund.Row).Count -eq 0) { [void]$sb.Append((Get-DocxText "The service returned no funding rows for $($fund.Month). An empty answer is not shown as zero credits: the month may have no use, or the data may not be ready yet." -Style 'Small')) }
+        else {
+            $fnote = Get-SpendFundingNote $fund
+            [void]$sb.Append((Get-DocxText $fnote -Style 'Small' -KeepNext))
+            $frows = @(foreach ($x in @($fund.Row)) { , @(@{ Text = $x.Label; Bold = $true; Max = 50 }, @{ Text = (Format-SpendNumber $x.Credits 0); Align = 'right' }, @{ Text = $(if ($null -ne $x.Share) { "$(Format-SpendNumber $x.Share 1) %" } else { '' }); Align = 'right' }, $fund.Unit) })
+            [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Funding class'; Width = 4000 }, @{ Title = 'Credits'; Width = 2200; Align = 'right' }, @{ Title = 'Share of the month'; Width = 2000; Align = 'right' }, @{ Title = 'Unit'; Width = 1880 }) -Rows $frows -Caption 'Credits by funding class' -Description 'The Copilot credits used in the last complete month for each funding class the service returned.'))
+        }
+    }
+    else { [void]$sb.Append((Get-DocxText "Credits by funding class: not read. $((@($fund.Reason, $fund.Next) | Where-Object { $_ }) -join ' ')" -Style 'Small')) }
     $pol = $M.Policies
     [void]$sb.Append((Get-DocxHeading 'Spending policies' 3))
     if ($pol.State -ne 'Read') { [void]$sb.Append((Get-DocxSpendNotRead $pol 'The spending policies were not read.')) }
     elseif (@($pol.Row).Count -eq 0) { [void]$sb.Append((Get-DocxText 'The service returned no spending policies. An empty answer is not proof that none exist: confirm that the sign-in can read them.' -Style 'Small')) }
     else {
-        [void]$sb.Append((Get-DocxText "A spending policy decides who can use a Copilot Credits service, how many credits a person and the policy can use in a UTC calendar month, and how they are billed. Only enabled policies are read for services, groups and alerts. Alerts notify; they do not stop use. $($pol.Note)" -Style 'Small' -KeepNext))
+        [void]$sb.Append((Get-DocxText "A spending policy decides who can use a Copilot Credits service, how many credits a person and the policy can use in a UTC calendar month, and how they are billed. Only enabled policies are read for services, groups and alerts. Alerts notify; they do not stop use. How much of each limit was used is not read: the Cost Management usage reports are never split by spending policy, and the one read that names a policy (the balance of a single named user) cannot be listed for the tenant, so a used-against-limit figure would be an estimate and none is shown. $($pol.Note)" -Style 'Small' -KeepNext))
         $limit = { param($kind, $value) if ($kind -eq 'Unlimited') { 'Unlimited' } elseif ($kind -eq 'Limited' -and $null -ne $value) { "$(Format-SpendNumber $value 0) credits" } else { 'Not read' } }
         $rows = @($pol.Row | Select-Object -First 40 | ForEach-Object {
                 $cowork = if ($null -ne $_.Cowork) { Format-SpendYesNo $_.Cowork } else { 'Not read' }
@@ -18325,13 +19493,26 @@ function Get-DocxSpendEnvironment {
     return $sb.ToString()
 }
 
+function Get-DocxSpendActivity {
+    param($M)
+    $act = $M.Activity
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Seats assigned vs active' 3))
+    if ($act.State -ne 'Read') { [void]$sb.Append((Get-DocxSpendNotRead $act 'Microsoft 365 Copilot seat activity was not read.')); return $sb.ToString() }
+    [void]$sb.Append((Get-DocxText "From the Microsoft 365 Copilot usage report (Microsoft Graph v1.0, Reports.Read.All). A person is active when the last Copilot activity is fewer than $($act.Days) days before the report date. Idle seats are a cost to reclaim, not a security gap. The people with no activity are listed in the evidence of finding 18.9 in the HTML report and in the evidence files." -Style 'Small' -KeepNext))
+    $rows = @(foreach ($r in @(Get-SpendActivityRow $act)) { , @(@{ Text = $r.Measure; Bold = $true; Max = 70 }, @{ Text = $r.Count; Align = 'right'; Bold = $true }, @{ Text = $r.Basis; Max = 260 }) })
+    [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Measure'; Width = 3300 }, @{ Title = 'Count'; Width = 1100; Align = 'right' }, @{ Title = 'Basis'; Width = 5680 }) -Rows $rows -Caption 'Seats assigned vs active' -Description 'The Microsoft 365 Copilot seats assigned, the people in the usage report, how many were active and how many had no activity in the period, and the assigned seats with no activity (at least).'))
+    if ($act.Concealed) { [void]$sb.Append((Get-DocxNote -Text "The tenant's report privacy setting conceals user, group and site names in usage reports (Microsoft 365 admin center > Settings > Org settings > Services > Reports), so this section and the finding give counts only." -Tone 'Info' -Label 'User names are concealed.')) }
+    return $sb.ToString()
+}
+
 function Get-DocxSpendLicense {
     param($M)
     $lic = $M.Licenses
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append((Get-DocxHeading 'Licenses' 2))
     if ($lic.State -ne 'Read') { [void]$sb.Append((Get-DocxSpendNotRead $lic 'The license SKUs were not read.')); return $sb.ToString() }
-    [void]$sb.Append((Get-DocxText 'Every license SKU of the tenant: seats bought, seats assigned to people and seats not assigned. A seat that is bought but not assigned is idle. Whether an assigned seat is used is not read here (that is the Microsoft 365 Copilot usage report, which needs a permission this review does not ask for).' -Style 'Small'))
+    [void]$sb.Append((Get-DocxText 'Every license SKU of the tenant: seats bought, seats assigned to people and seats not assigned. A seat that is bought but not assigned is idle. Whether an assigned Microsoft 365 Copilot seat is used comes from the Microsoft 365 Copilot usage report, in the section below the table when the review could read it.' -Style 'Small'))
     $subOk = ($lic.SubscriptionState -eq 'Read')
     $rows = @(foreach ($r in @($lic.Row | Select-Object -First 40)) {
             $pct = if ($null -ne $r.PercentAssigned) { Format-SpendNumber $r.PercentAssigned 0 } else { 'Not read' }
@@ -18343,6 +19524,7 @@ function Get-DocxSpendLicense {
     $why = 'Area is a best guess from the SKU name, and only Microsoft 365 Copilot is certain (it comes from the service plans, the same rule as finding 18.9). Free and trial SKUs can report very large purchased counts, so read Trial and Next change before treating the not assigned count as idle seats. Next change is when the subscription ends or moves to its next state if it is not renewed.'
     if (-not $subOk) { $why += " Trial and Next change are Not read: the subscriptions were not read. $((@($lic.SubscriptionReason, $lic.SubscriptionNext) | Where-Object { $_ }) -join ' ')" }
     [void]$sb.Append((Get-DocxText $why -Style 'Small'))
+    [void]$sb.Append((Get-DocxSpendActivity $M))
     return $sb.ToString()
 }
 
@@ -18352,7 +19534,7 @@ function Get-DocxSpendBilling {
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append((Get-DocxHeading 'Billing policies' 2))
     if ($bill.State -ne 'Read') { [void]$sb.Append((Get-DocxSpendNotRead $bill 'The pay-as-you-go billing policies were not read.')); return $sb.ToString() }
-    [void]$sb.Append((Get-DocxText 'A pay-as-you-go billing policy links environments to an Azure subscription that is billed for use beyond prepaid capacity. This section shows the policies and the environments linked to them, in credits and units: the cost is in Azure Cost Management, which this review does not read.' -Style 'Small'))
+    [void]$sb.Append((Get-DocxText 'A pay-as-you-go billing policy links environments to an Azure subscription that is billed for use beyond prepaid capacity. This section shows the policies and the environments linked to them, in credits and units: what the use costs is in Azure Cost Management (billed in Azure, not in Power Platform), which this review does not read, and no tenant API this review reads returns a price.' -Style 'Small'))
     if (@($bill.Row).Count -eq 0) { [void]$sb.Append((Get-DocxText 'The service returned no billing policies. No environment is on pay-as-you-go through a billing policy.' -Style 'Small')); return $sb.ToString() }
     $rows = @(foreach ($p in @($bill.Row | Select-Object -First 40)) {
             , @(@{ Text = $p.Name; Bold = $true; Max = 60 }, @{ Text = $p.Status; Max = 16 }, @{ Text = $(if ($p.Location) { $p.Location } else { 'Not read' }); Max = 24 }, @{ Text = $(if ($p.Subscription) { $p.Subscription } else { 'Not read' }); Max = 40 }, (Format-DocxSpendDate $p.LastModified), @{ Text = $(if ($null -ne $p.Environments) { [string]$p.Environments } else { 'Not read' }); Align = 'right' })
@@ -18448,7 +19630,7 @@ function Get-DocxPeople {
     $p = $M.People
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.Append((Get-DocxHeading 'People and access' 1))
-    [void]$sb.Append((Get-DocxText 'Who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application, with each person counted once however many places they appear in. The HTML report has the same data as a searchable page; privileged-access.csv holds every row.' -Style 'Lead'))
+    [void]$sb.Append((Get-DocxText 'Who can administer or change production: directly, through a team, as a standing or eligible Entra role, as an application, or through a tenant-wide Power Platform role, with each person counted once however many places they appear in. The HTML report has the same data as a searchable page; privileged-access.csv holds every row.' -Style 'Lead'))
     foreach ($s in @($p.Sources | Where-Object { $_.State -ne 'Read' } | Select-Object -First 5)) {
         [void]$sb.Append((Get-DocxNote -Tone 'Warning' -Label "$($s.State)." -Text ("$($s.Label): " + $s.Why)))
     }
@@ -18843,6 +20025,7 @@ function Get-ReportFileRow {
     }
     if ($fmt.Docx) { [void]$rows.Add(@('report.docx', 'The same report as a Word document: contents, executive summary, roadmap, scorecard, every finding with its evidence, manual checks and the appendix. Built from the same results, so the numbers match this report.')) }
     if ($fmt.Pptx) { [void]$rows.Add(@('report.pptx', 'The same results as a PowerPoint deck with speaker notes, for a readout with leadership.')) }
+    if ($fmt.Pdf) { [void]$rows.Add(@('report.pdf, executive-overview.pdf, drift-report.pdf', 'The report, the executive overview and the drift report as PDF files, printed from the HTML pages by a Chromium-based browser on this computer (Microsoft Edge, Google Chrome or Chromium), to share or archive. Written only with -Format Pdf; the drift report only when an earlier run is found.')) }
     [void]$rows.Add(@('findings.csv, findings.json', 'Every finding with status, severity, confidence and recommendation. Use findings.json as the baseline for the next run (-BaselinePath).'))
     [void]$rows.Add(@('findings-register.csv', 'Open gaps in the framework findings-register layout, with Owner / date left blank for the remediation backlog.'))
     [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
@@ -18924,9 +20107,9 @@ function Get-DocxAppendix {
     [void]$sb.Append((Get-DocxHeading 'Run parameters' 2))
     $skips = @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipHandoff', $SkipHandoff) | Where-Object { [bool]$_[1] } | ForEach-Object { $_[0] })
     $fmt = Get-ReportFormat
-    $formats = @(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint') | Where-Object { $fmt[$_[0]] } | ForEach-Object { $_[1] }) -join ', '
+    $formats = @(@('Html', 'HTML'), @('Docx', 'Word'), @('Pptx', 'PowerPoint'), @('Pdf', 'PDF') | Where-Object { $fmt[$_[0]] } | ForEach-Object { $_[1] }) -join ', '
     $pr = @(
-        , @('Authentication method', $AuthMethod)
+        , @('Authentication method', (Get-AuthMethodText))
         , @('Report formats', $formats)
         , @('API request timeout (seconds)', "$script:ApiTimeoutSeconds")
         , @('Exit code gate (-FailOn)', $(if ($script:RunGate -and $script:RunGate.Enabled) { "$($script:RunGate.FailOn): $($script:RunGate.Reason) Exit code $($script:RunGate.ExitCode)." } else { 'off' }))
@@ -19907,10 +21090,16 @@ function Add-PptxSpendSlide {
     }
     $lines = New-Object System.Collections.ArrayList
     $lic = $m.Licenses
+    $act = $m.Activity
     $seat = if ($lic.State -ne 'Read') { "Not read. $($lic.Reason)" }
     elseif (-not $lic.Copilot.Known) { 'Not read. Finding 18.9 did not finish, so the SKUs that include Microsoft 365 Copilot are not known.' }
     elseif ($lic.Copilot.Skus -eq 0) { if (@($lic.Row).Count -eq 1) { 'The license SKU does not include it.' } else { "None of the $(@($lic.Row).Count) license SKUs include it." } }
-    else { "$(Format-SpendNumber $lic.Copilot.Assigned 0) assigned of $(Format-SpendNumber $lic.Copilot.Purchased 0) purchased, $(Format-SpendNumber $lic.Copilot.NotAssigned 0) not assigned. Seats in use: not read." }
+    else {
+        $base = "$(Format-SpendNumber $lic.Copilot.Assigned 0) assigned of $(Format-SpendNumber $lic.Copilot.Purchased 0) purchased, $(Format-SpendNumber $lic.Copilot.NotAssigned 0) not assigned."
+        if ($act.State -ne 'Read' -or $null -eq $act.IdleAtLeast) { "$base Seats in use: Not read." }
+        elseif ($act.IdleAtLeast -gt 0) { "$base At least $(Format-SpendNumber $act.IdleAtLeast 0) had no activity in the last $($act.Days) days." }
+        else { "$base No idle seat can be shown from the usage report ($($act.Days) days)." }
+    }
     [void]$lines.Add("Microsoft 365 Copilot seats: $seat")
     $bill = $m.Billing
     if ($bill.State -ne 'Read') { $payg = "Not read. $($bill.Reason)" }
@@ -19933,6 +21122,10 @@ function Add-PptxSpendSlide {
     else { [void]$lines.Add('Credit balance: Not read.') }
     $pol = $m.Policies
     if ($pol.State -eq 'Read') { [void]$lines.Add("Spending policies: $(@($pol.Row).Count), of which $(@($pol.Row | Where-Object { $_.Status -eq 'enabled' }).Count) enabled.") } else { [void]$lines.Add('Spending policies: Not read.') }
+    $fund = $m.Funding
+    if ($fund.State -ne 'Read') { [void]$lines.Add('Credits by funding class: Not read.') }
+    elseif (@($fund.Row).Count -eq 0) { [void]$lines.Add("Credits by funding class: the service returned no rows for $($fund.Month).") }
+    else { [void]$lines.Add("Credits used in $($fund.Month) by funding class: $((@($fund.Row | ForEach-Object { "$($_.Label) $(Format-SpendNumber $_.Credits 0)" })) -join ', ').") }
     $paras = ''
     foreach ($l in @($lines | Select-Object -First 6)) { $paras += Get-PptxText $l -Size 12 -Color $oc.Ink -Max 200 -Bullet -After 3 }
     $headY = if ($cred.State -eq 'Read') { 4.85 } else { 3.2 }
@@ -19941,8 +21134,9 @@ function Add-PptxSpendSlide {
     Add-PptxSlide -Title 'Credits, seats and billing' -Shapes $shapes -Notes @(
         'Credits first. This is what the usage report says was consumed in the window, with the billed credits (the ones that were deducted) apart from the credits that were not billed.',
         $(if ($cred.State -eq 'Read') { 'The two tables show which environments and which features used the most. The full breakdown, including channel, model and resource type, is in the Word report and the credit consumption CSV.' } else { 'Credit consumption was not read in this run, so there is no table. The slide says why and what to change.' }),
-        'Seats and billing: how many Microsoft 365 Copilot seats are assigned against what was bought, how many pay-as-you-go billing policies exist, and how many environments are linked to them.',
-        'Seats in use is not read here, because that needs a usage report permission this review does not ask for.'
+        'Seats and billing: how many Microsoft 365 Copilot seats are assigned against what was bought, how many of them had no activity, how many pay-as-you-go billing policies exist, and how many environments are linked to them.',
+        $(if ($act.State -eq 'Read') { 'Seats with no activity come from the Microsoft 365 Copilot usage report. The figure is a lower bound, because the report also lists people who no longer hold a seat, and the report is up to 48 hours behind. An idle seat is a cost to reclaim, not a security gap.' } else { 'Seats in use is Not read in this run: it needs the Microsoft Graph permission Reports.Read.All with admin consent. The slide and the Spend and capacity page say why.' }),
+        'How much of each spending policy limit was used is not read, because no usage report is split by policy, so the review shows no estimate. Credits by funding class say how last month was funded; none of these sources returns a price.'
     )
 }
 
@@ -20009,7 +21203,7 @@ function Add-PptxPeopleSlide {
     $shapes += Get-PptxShape -X 0.55 -Y 6.3 -W 12.23 -H 0.55 -Name 'What was read' -Paras (Get-PptxText $foot -Size 11 -Color $oc.Muted -Max 300) -TextBox -Inset 0
     $peopleValue = @($p.Ledger | Where-Object { $_.Key -eq 'People' })[0].Value
     Add-PptxSlide -Title 'People and access' -Shapes $shapes -Notes @(
-        "This slide answers who can administer or change production: directly, through a team, as a standing or eligible Entra role, or as an application. People with privileged access: $peopleValue. Each person is counted once however many places they appear in.",
+        "This slide answers who can administer or change production: directly, through a team, as a standing or eligible Entra role, as an application, or through a tenant-wide Power Platform role. People with privileged access: $peopleValue. Each person is counted once however many places they appear in.",
         'The table ranks the people and applications that hold access in the most places. The tenant counts as one place and each environment as another, so one person who is an administrator in five environments and in Entra shows six places.',
         $(if ($gaps.Count -gt 0) { 'Some sources were not read in full, so the numbers marked with a plus sign are a floor and a Not read is unknown, never zero.' } else { 'Every source was read, so the numbers are complete for the roles this review follows.' }),
         'The full register, one row for each person, place and role, is privileged-access.csv, and the HTML report has it as a searchable page.'
@@ -20313,8 +21507,8 @@ function Add-PptxAppendixSlide {
 function Add-PptxAboutSlide {
     $oc = $script:OfficeColor
     $body = Get-PptxText 'Method and scope' -Size 14 -Bold -Color $oc.Ink -After 4
-    $body += Get-PptxText 'One read-only run signed in as a person: it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse, and changes nothing.' -Size 12 -Color $oc.Ink -After 3 -Bullet
-    $body += Get-PptxText 'Anything the signed-in user could not read is reported as Not verified instead of being guessed.' -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $body += Get-PptxText $(if ($script:Auth.AppOnly) { 'One read-only run signed in as an application (app-only): it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse as far as that application was given access, and changes nothing.' } else { 'One read-only run signed in as a person: it reads the Power Platform API, Microsoft Graph, the BAP API and Dataverse, and changes nothing.' }) -Size 12 -Color $oc.Ink -After 3 -Bullet
+    $body += Get-PptxText $(if ($script:Auth.AppOnly) { 'Anything the application could not read is reported as Not verified instead of being guessed.' } else { 'Anything the signed-in user could not read is reported as Not verified instead of being guessed.' }) -Size 12 -Color $oc.Ink -After 3 -Bullet
     $body += Get-PptxText 'Results are point-in-time. Findings are guidance: validate them against current Microsoft documentation before you act.' -Size 12 -Color $oc.Ink -After 8 -Bullet
     $body += Get-PptxText 'This is a personal project, not an official Microsoft product, provided as is without warranty. It is not supported or endorsed by Microsoft.' -Size 12 -Color $oc.Muted -After 8
     $lk = $LearnRoot + $Learn['AdminBP'][1]
@@ -20433,6 +21627,568 @@ function Write-PptxReport {
     return [pscustomobject]@{ Path = $Path; Pages = $slides.Count; Tables = ([regex]::Matches((($slides | ForEach-Object { $_.Xml }) -join ''), '<a:tbl>')).Count; Bytes = (Get-Item -LiteralPath $Path).Length }
 }
 
+# ------------------------------------------------------------------ PDF documents (-Format Pdf)
+# report.pdf, executive-overview.pdf and drift-report.pdf are the HTML pages as they were written (so already redacted with -Redact), printed by a Chromium-based browser that is installed on this
+# computer (Microsoft Edge, Google Chrome or Chromium). Nothing is downloaded and no library is added. The browser is started with an argument list (never a shell string, and nothing from the
+# tenant in it): headless and private, with a throwaway profile in a temporary folder that is deleted afterwards, the file:// address of a copy of the page in that folder, and flags that make a
+# network request impossible (the pages load nothing anyway: their Content-Security-Policy allows no remote address). The copy is the page with the links to other files of the folder turned into
+# plain text, which keeps the paths of this computer out of the PDF, and with the paper size set. The page keeps its own script: it opens the details that hold evidence while it prints and gives each
+# topic its own sheet, exactly as Print everything does. A browser that cannot print (none installed, a policy that blocks it, a hang) is a warning and a limitation, never an error: the other files
+# are written and neither the exit code nor the RESULT changes.
+# After the browser exits, a PDF that is already complete is accepted if the browser has not exited this many seconds later (the browser is stopped).
+$script:PdfLingerSeconds = 10
+
+# Where a Chromium-based browser can be, best first: Microsoft Edge, then Google Chrome, then Chromium, each in its usual places. Nothing is read from disk here, so the lookup can be tested with made-up
+# folders: $Platform is Windows, MacOS or Linux, $EnvironmentValue holds ProgramFiles, ProgramFiles(x86), LOCALAPPDATA and HOME, $AppPath the paths that the App Paths registry keys of Windows name, and
+# $PathFolder the folders of the PATH. The caller keeps the candidates that exist.
+function Get-PdfBrowserCandidate {
+    param([ValidateSet('Windows', 'MacOS', 'Linux')][string]$Platform, [hashtable]$EnvironmentValue = @{}, [string[]]$AppPath = @(), [string[]]$PathFolder = @())
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $list = New-Object System.Collections.ArrayList
+    $add = { param([string]$Path) if ($Path -and $seen.Add($Path)) { [void]$list.Add($Path) } }
+    if ($Platform -eq 'Windows') {
+        $roots = @($EnvironmentValue['ProgramFiles(x86)'], $EnvironmentValue['ProgramFiles'], $EnvironmentValue['LOCALAPPDATA']) | Where-Object { $_ }
+        foreach ($b in @(@('Microsoft\Edge\Application\msedge.exe', 'msedge.exe'), @('Google\Chrome\Application\chrome.exe', 'chrome.exe'), @('Chromium\Application\chrome.exe', ''))) {
+            foreach ($root in $roots) { & $add (([string]$root).TrimEnd('\') + '\' + $b[0]) }
+            if (-not $b[1]) { continue }
+            foreach ($p in @($AppPath | Where-Object { $_ -match ('(?i)\\' + [regex]::Escape($b[1]) + '$') })) { & $add $p }
+            foreach ($folder in $PathFolder) { & $add (([string]$folder).TrimEnd('\') + '\' + $b[1]) }
+        }
+    }
+    elseif ($Platform -eq 'MacOS') {
+        $bases = @('/Applications') + @(if ($EnvironmentValue['HOME']) { ([string]$EnvironmentValue['HOME']).TrimEnd('/') + '/Applications' })
+        foreach ($b in @('Microsoft Edge.app/Contents/MacOS/Microsoft Edge', 'Google Chrome.app/Contents/MacOS/Google Chrome', 'Chromium.app/Contents/MacOS/Chromium')) {
+            foreach ($base in $bases) { & $add "$base/$b" }
+        }
+    }
+    else {
+        foreach ($group in @(@('microsoft-edge-stable', 'microsoft-edge'), @('google-chrome-stable', 'google-chrome', 'chrome'), @('chromium-browser', 'chromium'))) {
+            foreach ($name in $group) { foreach ($folder in $PathFolder) { & $add (([string]$folder).TrimEnd('/') + '/' + $name) } }
+        }
+        foreach ($p in @('/opt/microsoft/msedge/msedge', '/opt/google/chrome/chrome', '/snap/bin/chromium')) { & $add $p }
+    }
+    return @($list)
+}
+
+# The paths that the App Paths registry keys of Windows name for Edge and Chrome (the way the Run box finds them), wherever the browser is installed. Nothing on another system.
+function Get-PdfBrowserAppPath {
+    if (-not $IsWindows) { return @() }
+    $paths = New-Object System.Collections.ArrayList
+    foreach ($hive in 'HKLM:', 'HKCU:') {
+        foreach ($sub in 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths', 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths') {
+            foreach ($exe in 'msedge.exe', 'chrome.exe') {
+                try {
+                    $value = [string](Get-Item -LiteralPath "$hive\$sub\$exe" -ErrorAction Stop).GetValue('')
+                    if ($value) { [void]$paths.Add($value.Trim('"')) }
+                }
+                catch { Write-Verbose "No App Paths entry for $exe under $hive." }
+            }
+        }
+    }
+    return @($paths)
+}
+
+# The browsers that exist on this computer, best first. The arguments let a test give made-up folders; without them the real system is read.
+function Find-PdfBrowser {
+    param([string]$Platform = '', [hashtable]$EnvironmentValue = $null, [string[]]$AppPath = $null, [string[]]$PathFolder = $null)
+    if (-not $Platform) { $Platform = if ($IsWindows) { 'Windows' } elseif ($IsMacOS) { 'MacOS' } else { 'Linux' } }
+    if ($null -eq $EnvironmentValue) {
+        $EnvironmentValue = @{}
+        foreach ($name in 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA', 'HOME') { $EnvironmentValue[$name] = [Environment]::GetEnvironmentVariable($name) }
+    }
+    if ($null -eq $AppPath) { $AppPath = @(Get-PdfBrowserAppPath) }
+    if ($null -eq $PathFolder) { $PathFolder = @(([string][Environment]::GetEnvironmentVariable('PATH')).Split([System.IO.Path]::PathSeparator) | Where-Object { $_ }) }
+    foreach ($candidate in @(Get-PdfBrowserCandidate -Platform $Platform -EnvironmentValue $EnvironmentValue -AppPath $AppPath -PathFolder $PathFolder)) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+    }
+}
+
+# What the console calls a browser: its product name and major version when the file has them (Microsoft Edge 159), otherwise the file name.
+function Get-PdfBrowserLabel {
+    param([string]$Path)
+    $label = [System.IO.Path]::GetFileName($Path)
+    try {
+        $info = (Get-Item -LiteralPath $Path -ErrorAction Stop).VersionInfo
+        $product = ([string]$info.ProductName).Trim()
+        $major = [regex]::Match([string]$info.ProductVersion, '^\d+').Value
+        if ($product) { $label = if ($major) { "$product $major" } else { $product } }
+    }
+    catch { Write-Verbose "The version of the browser could not be read: $($_.Exception.Message)" }
+    return (ConvertTo-ConsoleText $label 60)
+}
+
+# The command line of the browser, one argument per element (it is never joined into a string). Headless and private with a throwaway profile (a regular profile does not finish printing in a headless
+# Chromium; a private one does), no first-run page, no extensions, sync or update checks, a proxy that refuses every connection and a resolver that finds no host (the pages load nothing anyway), no header
+# and footer from the browser (the report prints its own), and the file to write and the page to print. Only the paths and the address that the caller gives are in it, never tenant text.
+function Get-PdfBrowserArgument {
+    param([string]$ProfileDir, [string]$OutputFile, [string]$Url, [string]$Proxy = '127.0.0.1:1', [switch]$Linux)
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($a in @('--headless=new', '--incognito', '--inprivate', "--user-data-dir=$ProfileDir", '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--disable-extensions', '--disable-sync',
+            '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-domain-reliability', '--disable-client-side-phishing-detection', '--no-pings', '--metrics-recording-only',
+            '--disable-features=OptimizationHints,Translate,MediaRouter,AutofillServerCommunication', "--proxy-server=$Proxy", '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost', '--no-pdf-header-footer', "--print-to-pdf=$OutputFile")) { [void]$list.Add($a) }
+    if ($Linux) { [void]$list.Add('--disable-dev-shm-usage') }
+    [void]$list.Add($Url)
+    return $list.ToArray()
+}
+
+# The page as the browser prints it: the links to other files of the folder become plain text (a PDF link to a file holds the path of this computer, and the file is not next to the PDF), and the paper size
+# is set. A link to a topic of the page (#...), to an https address or to a mail address stays. A related-document link (class pg) keeps its file name, as a PDF name, in the print rules, so the printed page
+# still says which file to open. The text of a script, a style or a comment is never touched, so the Content-Security-Policy hashes still cover the scripts, and no text of the page is changed.
+function ConvertTo-PdfSource {
+    param([string]$Html, [ValidateSet('Letter', 'A4')][string]$Paper = 'Letter')
+    $sb = New-Object System.Text.StringBuilder
+    $inLink = $false
+    $hrefRx = New-Object System.Text.RegularExpressions.Regex('\shref\s*=\s*(?:''([^'']*)''|"([^"]*)")', 'IgnoreCase')
+    foreach ($part in [regex]::Split($Html, '(?is)(<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->|<[^>]*>)')) {
+        if ($part.Length -eq 0) { continue }
+        if ($part[0] -ne '<' -or $part -match '(?i)^<(script|style|!--)') { [void]$sb.Append($part); continue }
+        if ($part -match '(?i)^</a\s*>$') {
+            if ($inLink) { [void]$sb.Append('</span>'); $inLink = $false } else { [void]$sb.Append($part) }
+            continue
+        }
+        if ($part -match '(?i)^<a\s') {
+            $m = $hrefRx.Match($part)
+            if ($m.Success) {
+                $target = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+                if ($target -notmatch '(?i)^(#|https://|mailto:)') {
+                    $attrs = $part.Remove($m.Index, $m.Length)
+                    $hint = ''
+                    if ($attrs -match '(?i)\sclass\s*=\s*[''"]pg[''"]' -and $target -match '(?i)^([A-Za-z0-9._-]+)\.html(#.*)?$') { $hint = " data-file='$($Matches[1]).pdf'" }
+                    [void]$sb.Append('<span').Append($attrs.Substring(2, $attrs.Length - 3)).Append($hint).Append('>')
+                    $inLink = $true
+                    continue
+                }
+            }
+        }
+        [void]$sb.Append($part)
+    }
+    $css = '@page{size:' + $Paper + '}@media print{nav.top span.pg{display:inline;margin-right:var(--s-3);padding:0;border:0;font-weight:600;color:#000}nav.top span.pg:after{content:" (" attr(data-file) ")";font-weight:400}nav.top span.pg svg{display:none}}'
+    $text = $sb.ToString()
+    $at = $text.IndexOf('</head>', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($at -ge 0) { return $text.Insert($at, "<style>$css</style>") }
+    return "<style>$css</style>" + $text
+}
+
+# A new folder for what the browser works on (its profile, the copy of the page and the file it prints), in the temporary folder of the user and named with a random ID. On Linux and macOS only the user
+# can enter it, because it holds a copy of the report.
+function Initialize-PdfWorkFolder {
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-pdf-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $path | Out-Null
+    if (-not $IsWindows) {
+        try { & chmod 700 $path }
+        catch { Write-Verbose "The permissions of the temporary folder could not be set: $($_.Exception.Message)" }
+    }
+    return $path
+}
+
+# Deletes a folder the browser worked in. The helper processes of a browser can hold a file for a moment after it exits, and for longer on a busy computer, so it tries again for a while and, after a few seconds,
+# stops any process that still has the folder on its command line. The waits are real (the tests that replace Start-Sleep must not shorten them). True when the folder is gone; with -Warn a folder that stays is
+# said once, because it holds a copy of the report pages.
+function Clear-PdfFolder {
+    param([string]$Path, [switch]$Warn, [int]$Attempts = 40)
+    if (-not $Path) { return $true }
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        if (-not (Test-Path -LiteralPath $Path)) { return $true }
+        try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
+        catch {
+            if ($i -eq 6) { Close-PdfStraggler -Folder $Path }
+            [System.Threading.Thread]::Sleep(500)
+        }
+    }
+    $gone = -not (Test-Path -LiteralPath $Path)
+    if (-not $gone -and $Warn) { Write-UiWarn "The temporary folder $Path could not be deleted, so a copy of the report pages is left in it. Delete it yourself." }
+    return $gone
+}
+
+# True when a file already ends like a finished PDF (%%EOF). The browser writes the file in one go, so a file like that is complete even when the browser has not exited yet.
+function Test-PdfComplete {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            if ($stream.Length -lt 1024) { return $false }
+            $tail = New-Object byte[] 64
+            [void]$stream.Seek(-64, [System.IO.SeekOrigin]::End)
+            [void]$stream.Read($tail, 0, 64)
+            return ([System.Text.Encoding]::ASCII.GetString($tail) -match '%%EOF\s*$')
+        }
+        finally { $stream.Dispose() }
+    }
+    catch { return $false }
+}
+
+# The number of pages of a PDF that a browser wrote: the page objects (/Type /Page) or, when they cannot be seen, the /Count of the page tree. Chromium writes plain objects, so no stream is opened.
+function Get-PdfPageCount {
+    param([byte[]]$Bytes)
+    $text = [System.Text.Encoding]::Latin1.GetString($Bytes)
+    $pages = [regex]::Matches($text, '/Type\s*/Page(?![A-Za-z])').Count
+    if ($pages -gt 0) { return $pages }
+    $count = 0
+    foreach ($m in [regex]::Matches($text, '/Type\s*/Pages\b[^>]*?/Count\s+(\d+)|/Count\s+(\d+)[^>]*?/Type\s*/Pages\b')) {
+        $n = if ($m.Groups[1].Success) { [int]$m.Groups[1].Value } else { [int]$m.Groups[2].Value }
+        $count = [Math]::Max($count, $n)
+    }
+    return $count
+}
+
+# Checks the file a browser wrote: it exists, is not trivially small, starts with %PDF-, ends with %%EOF and has at least one page. Reason says what is wrong in plain words.
+function Test-PdfFile {
+    param([string]$Path)
+    $r = [pscustomobject]@{ Ok = $false; Pages = 0; Bytes = 0; Reason = '' }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { $r.Reason = 'no file'; return $r }
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $r.Bytes = $bytes.Length
+    if ($bytes.Length -eq 0) { $r.Reason = 'the file is empty'; return $r }
+    if ($bytes.Length -lt 1024) { $r.Reason = 'the file is too small to be a report'; return $r }
+    if ([System.Text.Encoding]::ASCII.GetString($bytes, 0, 5) -ne '%PDF-') { $r.Reason = 'it does not start with %PDF-'; return $r }
+    $tailLength = [Math]::Min(1024, $bytes.Length)
+    if ([System.Text.Encoding]::ASCII.GetString($bytes, $bytes.Length - $tailLength, $tailLength) -notmatch '%%EOF\s*$') { $r.Reason = 'it does not end with %%EOF'; return $r }
+    $r.Pages = Get-PdfPageCount -Bytes $bytes
+    if ($r.Pages -lt 1) { $r.Reason = 'it has no pages'; return $r }
+    $r.Ok = $true
+    return $r
+}
+
+# Stops every process that has the throwaway folder of a browser on its command line: the helper processes (renderers, GPU, crash handler) that a browser leaves behind when it is stopped, or for a moment
+# after it exits. Only a folder this script made (ppcs-pdf- and a random ID) is looked for, so no other process can be matched.
+function Close-PdfStraggler {
+    param([string]$Folder)
+    $leaf = [regex]::Match([string]$Folder, 'ppcs-pdf-[0-9a-fA-F]{32}').Value
+    if (-not $leaf) { return }
+    try {
+        if ($IsWindows) {
+            foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "CommandLine LIKE '%$leaf%'" -ErrorAction Stop)) {
+                if ([int]$p.ProcessId -ne $PID) { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        else {
+            $psTool = Get-Command -Name ps -CommandType Application -ErrorAction Stop
+            foreach ($line in @(& $psTool.Source -eo 'pid=,args=' 2>$null)) {
+                if ([string]$line -like "*$leaf*") {
+                    $id = [int](([string]$line).Trim() -split '\s+')[0]
+                    if ($id -ne $PID) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+                }
+            }
+        }
+    }
+    catch { Write-Verbose "Processes of the browser could not be looked for: $($_.Exception.Message)" }
+}
+
+# Stops a browser and everything it started (the renderers, the GPU and the crash handler): the process tree first, then any process that was re-parented and is found by the throwaway folder.
+function Close-PdfBrowser {
+    param($Process, [string]$ProfileDir)
+    try { if (-not $Process.HasExited) { $Process.Kill($true) } }
+    catch { Write-Verbose "The browser could not be stopped: $($_.Exception.Message)" }
+    try { [void]$Process.WaitForExit(5000) }
+    catch { Write-Verbose "The browser did not report that it stopped: $($_.Exception.Message)" }
+    if ($ProfileDir) { Close-PdfStraggler -Folder $ProfileDir }
+}
+
+# Prints one HTML file to a PDF with the browser and checks the result. Everything the browser writes (its profile, the file) stays in $Work, and the profile is deleted again. Returns Ok, in plain words
+# why when it is not Ok (never text from the browser or the page), and the pages and bytes of the file. A browser that has not finished after $TimeoutSec seconds is stopped with everything it started; one that
+# wrote a complete file and does not exit within PdfLingerSeconds is stopped and its file is used.
+function Invoke-PdfPrint {
+    param([string]$Browser, [string]$Work, [string]$Html, [string]$Name, [int]$TimeoutSec = 300)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $out = Join-Path $Work "$Name.pdf"
+    $profileDir = Join-Path $Work "profile-$Name"
+    $result = [pscustomobject]@{ Ok = $false; Reason = ''; Path = $out; Pages = 0; Bytes = 0; Seconds = 0.0 }
+    $proc = $null
+    try {
+        New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+        if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Browser
+        foreach ($a in @(Get-PdfBrowserArgument -ProfileDir $profileDir -OutputFile $out -Url ([System.Uri]$Html).AbsoluteUri -Linux:([bool]$IsLinux))) { [void]$psi.ArgumentList.Add($a) }
+        $psi.WorkingDirectory = $Work
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        try { $proc = [System.Diagnostics.Process]::Start($psi) }
+        catch {
+            Write-Verbose "The browser could not be started: $($_.Exception.Message)"
+            $result.Reason = 'the browser could not be started'
+            return $result
+        }
+        # The output is read as it comes (a full pipe would stop the browser) and shown only with -Verbose: it names temporary paths.
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $limit = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+        $finishedAt = $null
+        $stopped = ''
+        while (-not $proc.WaitForExit(250)) {
+            if ([DateTime]::UtcNow -ge $limit) { $stopped = 'timeout'; break }
+            if (Test-PdfComplete -Path $out) {
+                if ($null -eq $finishedAt) { $finishedAt = [DateTime]::UtcNow }
+                elseif (([DateTime]::UtcNow - $finishedAt).TotalSeconds -ge $script:PdfLingerSeconds) { $stopped = 'lingered'; break }
+            }
+        }
+        if ($stopped) { Close-PdfBrowser -Process $proc -ProfileDir $profileDir }
+        $exitCode = if ($stopped) { $null } else { $proc.ExitCode }
+        foreach ($task in @($stdout, $stderr)) {
+            if ($task.Wait(2000)) { foreach ($line in @(([string]$task.Result -split "`r?`n") | Where-Object { $_ } | Select-Object -Last 3)) { Write-Verbose "browser: $line" } }
+        }
+        if ($stopped -eq 'timeout') { $result.Reason = "the browser did not finish within $TimeoutSec seconds and was stopped"; return $result }
+        $check = Test-PdfFile -Path $out
+        if ($check.Ok) { $result.Ok = $true; $result.Pages = $check.Pages; $result.Bytes = $check.Bytes; return $result }
+        if ($check.Reason -eq 'no file') {
+            $result.Reason = if ($null -ne $exitCode -and $exitCode -ne 0) { "the browser ended with exit code $exitCode and wrote no file" } else { 'the browser ended without writing a file' }
+        }
+        else { $result.Reason = "the browser wrote a file that is not a usable PDF ($($check.Reason))" }
+        return $result
+    }
+    finally {
+        if ($proc) {
+            if (-not $proc.HasExited) { Close-PdfBrowser -Process $proc -ProfileDir $profileDir }
+            $proc.Dispose()
+        }
+        [void](Clear-PdfFolder $profileDir)
+        $result.Seconds = $timer.Elapsed.TotalSeconds
+    }
+}
+
+# Finds the browser and prints a test page with it, before the run (and once only), so a missing or blocked browser is known in seconds and not after a long review. -BrowserPath names the browser; without it
+# every browser found is tried, best first, until one prints. The answer is kept in $script:Pdf (Ready, Browser, Label, Reason). A browser that cannot print is one warning and one limitation; the run goes on.
+function Initialize-PdfBrowser {
+    $state = $script:Pdf
+    if ($null -ne $state.Ready) { return }
+    $state.Ready = $false
+    $state.Files = [ordered]@{}
+    $candidates = @()
+    if ($BrowserPath) { $candidates = @($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BrowserPath)) }
+    else { $candidates = @(Find-PdfBrowser) }
+    if ($candidates.Count -eq 0) {
+        $state.Reason = 'No Microsoft Edge, Google Chrome or Chromium was found on this computer'
+        Add-Limitation 'PDF files' "$($state.Reason), so no PDF files were written. The other report files are not affected."
+        Write-UiWarn "$($state.Reason), so the PDF files (-Format Pdf) will not be written." -Detail @('Install Microsoft Edge or Google Chrome, or give the full path of a Chromium-based browser with -BrowserPath. Everything else is written as usual.')
+        return
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $work = Initialize-PdfWorkFolder
+    $reasons = New-Object System.Collections.ArrayList
+    $number = 0
+    try {
+        $probe = Join-Path $work 'check.html'
+        [System.IO.File]::WriteAllText($probe, '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>GOVerview PDF check</title></head><body><p>A test page that checks that this browser can print a PDF.</p></body></html>', (New-Object System.Text.UTF8Encoding($false)))
+        foreach ($b in $candidates) {
+            $number++
+            $label = Get-PdfBrowserLabel $b
+            $r = Invoke-PdfPrint -Browser $b -Work $work -Html $probe -Name "check$number" -TimeoutSec ([Math]::Min(60, $PdfTimeoutSec))
+            if ($r.Ok) { $state.Ready = $true; $state.Browser = $b; $state.Label = $label; break }
+            [void]$reasons.Add("${label}: $($r.Reason)")
+        }
+    }
+    finally { [void](Clear-PdfFolder $work -Warn) }
+    if ($state.Ready) {
+        Write-StepNote "PDF files: $($state.Label) will print them (a test page printed in $(Format-StepTime $timer.Elapsed))."
+        return
+    }
+    $why = ($reasons -join '; ')
+    $state.Reason = "No browser could print a test page ($why)"
+    Add-Limitation 'PDF files' "$($state.Reason), so no PDF files were written. The other report files are not affected."
+    Write-UiWarn "$($state.Reason), so the PDF files (-Format Pdf) will not be written." -Detail @(
+        'Give the path of another Chromium-based browser (Microsoft Edge, Google Chrome or Chromium) with -BrowserPath, or open report.html in a browser and choose Save as PDF in the print dialog. Everything else is written as usual.',
+        'A browser that your organization manages can wait for a sign-in or be blocked by a policy (in Microsoft Edge, for example BrowserSignin or HeadlessModeEnabled), and a headless run cannot answer it.')
+}
+
+# The PDF files for ReportFiles in run-summary.json: the files that were written once the PDF step has run, otherwise the ones it is about to write (report.pdf and one for each extra page).
+function Get-PdfReportFile {
+    param($Pages, [switch]$AfterPdfStep)
+    if (-not (Get-ReportFormat).Pdf) { return @() }
+    if ($AfterPdfStep) { return @($script:Pdf.Files.Keys) }
+    if (-not $script:Pdf.Ready) { return @() }
+    return @('report.pdf') + @($Pages | Where-Object { $_ } | ForEach-Object { ([string]$_.File) -replace '\.html$', '.pdf' })
+}
+
+# Prints the HTML pages (report.html and the extra pages) to PDF files in $Dir, one browser run for each, and returns the files that were written (path by file name). A page that cannot be printed is a
+# warning and a limitation and the others still are: it never stops the run.
+function Write-PdfReport {
+    param([string]$Dir, [string]$SourceDir, $Pages)
+    $made = [ordered]@{}
+    $state = $script:Pdf
+    if (-not $state.Ready) { Write-StepNote 'No PDF files were written: the browser could not print (see the warning).'; return $made }
+    $jobs = New-Object System.Collections.ArrayList
+    [void]$jobs.Add(@{ Source = 'report.html'; File = 'report.pdf'; Name = 'report' })
+    foreach ($p in @($Pages | Where-Object { $_ })) {
+        $source = [string]$p.File
+        [void]$jobs.Add(@{ Source = $source; File = ($source -replace '\.html$', '.pdf'); Name = ($source -replace '\.html$', '') })
+    }
+    $work = Initialize-PdfWorkFolder
+    $failed = New-Object System.Collections.ArrayList
+    try {
+        Write-StepNote "Writing the PDF files with $($state.Label)..."
+        foreach ($job in $jobs) {
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $reason = ''
+            try {
+                $copy = Join-Path $work ($job.Name + '.html')
+                $text = ConvertTo-PdfSource -Html ([System.IO.File]::ReadAllText((Join-Path $SourceDir $job.Source))) -Paper $PdfPageSize
+                [System.IO.File]::WriteAllText($copy, $text, (New-Object System.Text.UTF8Encoding($true)))
+                $r = Invoke-PdfPrint -Browser $state.Browser -Work $work -Html $copy -Name $job.Name -TimeoutSec $PdfTimeoutSec
+                if ($r.Ok) {
+                    $target = Join-Path $Dir $job.File
+                    Move-Item -LiteralPath $r.Path -Destination $target -Force
+                    $made[$job.File] = $target
+                    $size = if ($r.Bytes -ge 1MB) { ($r.Bytes / 1MB).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture) + ' MB' } else { "$([int][Math]::Max(1, [Math]::Round($r.Bytes / 1KB))) KB" }
+                    Write-StepNote "$($job.File) written: $(Format-Count $r.Pages 'page'), $size, in $(Format-StepTime $timer.Elapsed)."
+                }
+                else { $reason = $r.Reason }
+            }
+            catch {
+                Write-Verbose $_.ScriptStackTrace
+                $reason = "the file could not be saved ($(ConvertTo-ConsoleText ([string]$_.Exception.Message) 120))"
+            }
+            if ($reason) { [void]$failed.Add([pscustomobject]@{ File = $job.File; Reason = $reason }) }
+        }
+    }
+    finally { [void](Clear-PdfFolder $work -Warn) }
+    # One warning and one limitation for each cause, naming every file it left out.
+    foreach ($group in @($failed | Group-Object Reason)) {
+        $names = @($group.Group | ForEach-Object { $_.File })
+        $list = if ($names.Count -eq 1) { $names[0] } else { ($names[0..($names.Count - 2)] -join ', ') + ' and ' + $names[$names.Count - 1] }
+        $verb = if ($names.Count -eq 1) { 'was' } else { 'were' }
+        Add-Limitation 'PDF files' "$list could not be written, so $(if ($names.Count -eq 1) { 'it was' } else { 'they were' }) left out: $($group.Name). The other report files are not affected."
+        Write-UiWarn "$list could not be written and $verb left out: $($group.Name). The other report files were still written." -Detail @('-PdfTimeoutSec sets how long the browser may take and -BrowserPath chooses another browser. You can also open the HTML page in a browser and choose Save as PDF in the print dialog.')
+    }
+    return $made
+}
+
+# The hexadecimal string of a PDF (a code in a font map, a title) as text: UTF-16 big-endian, the way PDF writes it.
+function ConvertFrom-PdfHex {
+    param([string]$Hex)
+    $h = $Hex -replace '\s', ''
+    if ($h.Length % 2 -eq 1) { $h += '0' }
+    $bytes = New-Object byte[] ([int]($h.Length / 2))
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($h.Substring(2 * $i, 2), 16) }
+    return [System.Text.Encoding]::BigEndianUnicode.GetString($bytes)
+}
+
+# The data of a stream object as text (one character for each byte): decompressed when it is a Flate stream, empty when it is not a stream or cannot be read.
+function Get-PdfStreamText {
+    param([string]$Body)
+    $m = [regex]::Match($Body, '(?s)^(.*?)\bstream\r?\n(.*)\bendstream')
+    if (-not $m.Success) { return '' }
+    $data = [System.Text.Encoding]::Latin1.GetBytes($m.Groups[2].Value)
+    if ($m.Groups[1].Value -notmatch '/FlateDecode') { return [System.Text.Encoding]::Latin1.GetString($data) }
+    try {
+        if ($data.Length -lt 3) { return '' }
+        $in = New-Object System.IO.MemoryStream($data, 2, ($data.Length - 2))
+        $deflate = New-Object System.IO.Compression.DeflateStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+        $out = New-Object System.IO.MemoryStream
+        try { $deflate.CopyTo($out) } finally { $deflate.Dispose() }
+        return [System.Text.Encoding]::Latin1.GetString($out.ToArray())
+    }
+    catch { return '' }
+}
+
+# A font map (ToUnicode) as the width of its codes in hexadecimal digits (2 for the single-byte codes of a Type 3 font, 4 for the glyph codes of a Type 0 font) and a table of code to text. A browser writes
+# the glyph codes of its text as hexadecimal strings and this maps them back to the characters.
+function Get-PdfCMap {
+    param([string]$Text, [int]$DefaultWidth = 4)
+    $map = @{}
+    $width = $DefaultWidth
+    $space = [regex]::Match($Text, '(?s)begincodespacerange\s*<([0-9A-Fa-f]+)>')
+    if ($space.Success) { $width = $space.Groups[1].Value.Length }
+    foreach ($block in [regex]::Matches($Text, '(?s)beginbfchar(.*?)endbfchar')) {
+        foreach ($p in [regex]::Matches($block.Groups[1].Value, '<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>')) { $map[[Convert]::ToInt32($p.Groups[1].Value, 16)] = ConvertFrom-PdfHex $p.Groups[2].Value }
+    }
+    foreach ($block in [regex]::Matches($Text, '(?s)beginbfrange(.*?)endbfrange')) {
+        foreach ($p in [regex]::Matches($block.Groups[1].Value, '<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]*)\])')) {
+            $low = [Convert]::ToInt32($p.Groups[1].Value, 16)
+            $high = [Convert]::ToInt32($p.Groups[2].Value, 16)
+            if ($p.Groups[3].Success) {
+                $start = ConvertFrom-PdfHex $p.Groups[3].Value
+                if ($start.Length -eq 0) { continue }
+                for ($c = $low; $c -le $high; $c++) { $map[$c] = $start.Substring(0, $start.Length - 1) + [string][char]([int]$start[$start.Length - 1] + ($c - $low)) }
+            }
+            else {
+                $items = [regex]::Matches($p.Groups[4].Value, '<([0-9A-Fa-f]+)>')
+                for ($i = 0; $i -lt $items.Count -and ($low + $i) -le $high; $i++) { $map[$low + $i] = ConvertFrom-PdfHex $items[$i].Groups[1].Value }
+            }
+        }
+    }
+    return [pscustomobject]@{ Width = $width; Map = $map }
+}
+
+# The text of a PDF for the redaction check (-Redact): the text the pages show (read through the font maps the browser writes) and everything outside the page streams (the title, the link addresses). A
+# browser writes plain objects and Flate streams, which is all this reads; a stream it cannot read adds nothing. What is not found here is still in the HTML page the PDF was printed from, which the same check reads.
+function Get-PdfScanText {
+    param([string]$Path)
+    $latin = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($Path))
+    $objects = @{}
+    foreach ($m in [regex]::Matches($latin, '(?s)(\d+)\s+0\s+obj\b(.*?)endobj')) { $objects[[int]$m.Groups[1].Value] = $m.Groups[2].Value }
+    $sb = New-Object System.Text.StringBuilder
+    $fontMap = @{}
+    foreach ($num in @($objects.Keys | Sort-Object)) {
+        $body = $objects[$num]
+        # The dictionary of the object, without its stream: a page (its content is the streams it lists) or a form (the content is its own stream; a browser puts the layers of a page in forms).
+        $at = $body.IndexOf('stream')
+        $dictText = if ($at -ge 0) { $body.Substring(0, $at) } else { $body }
+        $isPage = $dictText -match '/Type\s*/Page(?![A-Za-z])'
+        $isForm = $dictText -match '/Subtype\s*/Form\b'
+        if (-not ($isPage -or $isForm)) { continue }
+        $resources = $dictText
+        $ref = [regex]::Match($dictText, '/Resources\s+(\d+)\s+0\s+R')
+        if ($ref.Success -and $objects.ContainsKey([int]$ref.Groups[1].Value)) { $resources = $objects[[int]$ref.Groups[1].Value] }
+        $dict = [regex]::Match($resources, '(?s)/Font\s*<<(.*?)>>')
+        if (-not $dict.Success) {
+            $indirect = [regex]::Match($resources, '/Font\s+(\d+)\s+0\s+R')
+            if ($indirect.Success -and $objects.ContainsKey([int]$indirect.Groups[1].Value)) { $dict = [regex]::Match($objects[[int]$indirect.Groups[1].Value], '(?s)<<(.*?)>>') }
+        }
+        # The fonts by the name the content uses (/F4): each font's map is read once.
+        $fonts = @{}
+        if ($dict.Success) {
+            foreach ($f in [regex]::Matches($dict.Groups[1].Value, '/(\w+)\s+(\d+)\s+0\s+R')) {
+                $fontNumber = [int]$f.Groups[2].Value
+                if (-not $fontMap.ContainsKey($fontNumber)) {
+                    $map = $null
+                    $fontBody = if ($objects.ContainsKey($fontNumber)) { $objects[$fontNumber] } else { '' }
+                    $toUnicode = [regex]::Match($fontBody, '/ToUnicode\s+(\d+)\s+0\s+R')
+                    if ($toUnicode.Success -and $objects.ContainsKey([int]$toUnicode.Groups[1].Value)) { $map = Get-PdfCMap (Get-PdfStreamText $objects[[int]$toUnicode.Groups[1].Value]) -DefaultWidth $(if ($fontBody -match '/Subtype\s*/Type3') { 2 } else { 4 }) }
+                    $fontMap[$fontNumber] = $map
+                }
+                $fonts[$f.Groups[1].Value] = $fontMap[$fontNumber]
+            }
+        }
+        $streams = New-Object System.Collections.ArrayList
+        if ($isPage) {
+            $contents = [regex]::Match($dictText, '/Contents\s*(\[[^\]]*\]|\d+\s+0\s+R)')
+            if ($contents.Success) {
+                foreach ($c in [regex]::Matches($contents.Groups[1].Value, '(\d+)\s+0\s+R')) {
+                    if ($objects.ContainsKey([int]$c.Groups[1].Value)) { [void]$streams.Add((Get-PdfStreamText $objects[[int]$c.Groups[1].Value])) }
+                }
+            }
+        }
+        else { [void]$streams.Add((Get-PdfStreamText $body)) }
+        foreach ($stream in $streams) {
+            $current = $null
+            foreach ($t in [regex]::Matches($stream, '/(\w+)\s+[-\d.]+\s+Tf|<([0-9A-Fa-f\s]*)>\s*Tj|\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^()\\]|\\.)*)\)\s*Tj|\bET\b')) {
+                if ($t.Groups[1].Success) { $current = $fonts[$t.Groups[1].Value]; continue }
+                if ($t.Groups[4].Success) { [void]$sb.Append($t.Groups[4].Value); continue }
+                if (-not ($t.Groups[2].Success -or $t.Groups[3].Success)) { [void]$sb.Append(' '); continue }
+                if ($null -eq $current) { continue }
+                $hexes = if ($t.Groups[2].Success) { , $t.Groups[2].Value } else { @([regex]::Matches($t.Groups[3].Value, '<([0-9A-Fa-f\s]*)>') | ForEach-Object { $_.Groups[1].Value }) }
+                foreach ($hex in $hexes) {
+                    $h = if ($hex -match '\s') { $hex -replace '\s', '' } else { $hex }
+                    $width = $current.Width
+                    for ($i = 0; $i + $width -le $h.Length; $i += $width) {
+                        $s = $current.Map[[Convert]::ToInt32($h.Substring($i, $width), 16)]
+                        if ($null -ne $s) { [void]$sb.Append($s) }
+                    }
+                }
+            }
+            [void]$sb.Append("`n")
+        }
+    }
+    # The strings that are not in a stream: the title and the other properties, the link addresses and the names of the destinations.
+    $outside = [regex]::Replace($latin, '(?s)stream\r?\n.*?endstream', ' ')
+    [void]$sb.Append($outside).Append("`n")
+    foreach ($h in [regex]::Matches($outside, '<(FEFF[0-9A-Fa-f]*)>')) { [void]$sb.Append((ConvertFrom-PdfHex $h.Groups[1].Value.Substring(4))).Append("`n") }
+    return $sb.ToString()
+}
+
 # ---- redaction (-Redact share-safe mode)
 # Names, accounts, GUIDs and URLs from the tenant are replaced with consistent pseudonyms at the OUTPUT boundary only. The checks,
 # scores and rankings run on the real values; every string written to a file then passes through Protect-Text (CSV cells, JSON
@@ -20506,7 +22262,7 @@ $script:RedactionColumns = @(
     @{ Name = 'HttpHosts'; Kind = 'Host'; Split = $true }
     @{ Name = 'ExternalHosts'; Kind = 'Host'; Split = $true }
 )
-$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator', 'Maker', 'LastModifiedBy', 'Creator')
+$script:RedactionUserColumns = @('Owner', 'OwnerUpn', 'Upn', 'User', 'DisplayName', 'Guest', 'ApplicationUser', 'CreatedBy', 'Account', 'Administrator', 'Maker', 'LastModifiedBy', 'Creator', 'Principal')
 
 # Catch-all patterns, tried on every string: SharePoint sites (host and path), Dataverse and Dynamics hosts, tenant domains,
 # Power Pages portals, environment- and tenant-specific Power Platform API hosts, email addresses and GUIDs.
@@ -20717,6 +22473,8 @@ function Register-RedactionSource {
         if ($label.Length -ge 4 -and -not $r.Vocabulary.Contains($label)) { [void]$tenantLabels.Add($label) }
     }
     foreach ($u in @($script:Auth.User, $PreparedBy)) { if ($u) { [void](Add-RedactionUser $u) } }
+    # The application of an app-only run is the identity on the cover pages and in run-summary.json, where a person's account would be.
+    if ($script:Auth.AppId) { [void](Add-RedactionValue ([string]$script:Auth.AppId) 'Guid') }
     # ---- owners found through Microsoft Graph
     $ownerKeys = @($script:OwnerNames.Keys | Sort-Object -Property @{ Expression = { [string]$script:OwnerNames[$_] } }, @{ Expression = { [string]$_ } })
     foreach ($k in $ownerKeys) {
@@ -20990,11 +22748,21 @@ function Get-OfficeScanText {
 function Test-RedactionOutput {
     param([string]$Dir)
     $root = (Resolve-Path -LiteralPath $Dir).Path
-    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.html', '.htm', '.csv', '.json', '.txt', '.md', '.xml', '.tsv', '.yml', '.yaml', '.log', '.docx', '.pptx') })
+    $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.html', '.htm', '.csv', '.json', '.txt', '.md', '.xml', '.tsv', '.yml', '.yaml', '.log', '.docx', '.pptx', '.pdf') })
     $found = New-Object System.Collections.ArrayList
+    $unreadable = New-Object System.Collections.ArrayList
     foreach ($f in $files) {
         $ext = $f.Extension.ToLowerInvariant()
         if ($ext -eq '.docx' -or $ext -eq '.pptx') { $text = Get-OfficeScanText -Path $f.FullName }
+        elseif ($ext -eq '.pdf') {
+            # A PDF is binary: its text is read through the font maps and its other strings are read as they are, never the bytes as UTF-8 text. One that cannot be read is said, not passed.
+            try { $text = Get-PdfScanText -Path $f.FullName }
+            catch {
+                Write-Verbose "Could not read $($f.Name): $($_.Exception.Message)"
+                [void]$unreadable.Add($f.FullName.Substring($root.Length).TrimStart('\', '/'))
+                continue
+            }
+        }
         else { $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8) }
         if ($ext -eq '.html' -or $ext -eq '.htm') { $text = Convert-HtmlText -Html $text -Scan }
         elseif ($ext -eq '.json') { try { $text = [regex]::Unescape($text) } catch { Write-Verbose "Could not unescape $($f.Name): $($_.Exception.Message)" } }
@@ -21005,7 +22773,7 @@ function Test-RedactionOutput {
             [void]$found.Add([pscustomobject]@{ File = $f.FullName.Substring($root.Length).TrimStart('\', '/'); Count = $hits.Count; Kinds = $kinds })
         }
     }
-    return [pscustomobject]@{ Files = $files.Count; Survivors = $found.ToArray(); Count = [int](($found | Measure-Object -Property Count -Sum).Sum) }
+    return [pscustomobject]@{ Files = $files.Count; Survivors = $found.ToArray(); Count = [int](($found | Measure-Object -Property Count -Sum).Sum); Unreadable = $unreadable.ToArray() }
 }
 
 # How many of the files that still hold a value were not written by this run (older than the start of the run).
@@ -21033,7 +22801,9 @@ function Get-RedactionSurvivorText {
 # What the check after writing found, for the warnings (capped at five files) and for the result block, which says whether it passed.
 function Write-RedactionCheckResult {
     param($Check, [string]$Dir, $Started)
-    $script:RedactionCheck = [pscustomobject]@{ Files = $Check.Files; Values = @($script:Redaction.Entries).Count; Survivors = @($Check.Survivors).Count; Passed = ($Check.Count -eq 0) }
+    $unreadable = @($Check.Unreadable)
+    $script:RedactionCheck = [pscustomobject]@{ Files = $Check.Files; Values = @($script:Redaction.Entries).Count; Survivors = @($Check.Survivors).Count; Unreadable = $unreadable.Count; Passed = ($Check.Count -eq 0 -and $unreadable.Count -eq 0) }
+    foreach ($u in @($unreadable | Select-Object -First 5)) { Write-Warning "Redaction check: $u could not be read, so it was not checked. It was printed from the redacted HTML page; review it before you share the folder." }
     if ($Check.Count -eq 0) { return }
     foreach ($s in @($Check.Survivors | Select-Object -First 5)) { Write-Warning "Redaction check: $(Format-Count $s.Count 'value') survived in $($s.File) ($($s.Kinds)). Review this file before you share the folder." }
     $more = @($Check.Survivors).Count - 5
@@ -21340,10 +23110,13 @@ function Get-BuiltInChecklist {
 # What can be checked before the run signs in, so a mistyped path costs seconds and not a whole run. The messages follow the one for -ExceptionsPath ("The exceptions
 # file was not found: <path>").
 function Test-ReviewSetting {
+    # The sign-in settings come first: an application sign-in with a mistake in it stops here, before a folder is made or a call is sent.
+    Test-AuthSetting
     if ($script:Bound -contains 'ChecklistPath' -and -not (Test-Path -LiteralPath $ChecklistPath -PathType Leaf)) { throw (ConvertTo-UserError "The checklist file was not found: $ChecklistPath" 'Check the path of -ChecklistPath, or leave it out to use the checklist built into the script.') }
     if ($BaselinePath -and -not (Test-Path -LiteralPath $BaselinePath)) { throw (ConvertTo-UserError "The baseline was not found: $BaselinePath" 'Give the folder of an earlier run (or its findings.json) as -BaselinePath, or leave it out.') }
     if ($HistoryPath -and -not (Test-Path -LiteralPath $HistoryPath -PathType Container)) { throw (ConvertTo-UserError "The history folder was not found: $HistoryPath" 'Give the folder that holds the earlier PPCS-Review-* folders as -HistoryPath, or leave it out.') }
     if ($ExceptionsPath -and -not (Test-Path -LiteralPath $ExceptionsPath -PathType Leaf)) { throw (ConvertTo-UserError "The exceptions file was not found: $ExceptionsPath" 'Check the path of -ExceptionsPath (docs\exceptions-template.csv is a template), or leave it out.') }
+    if ($BrowserPath -and -not (Test-Path -LiteralPath $BrowserPath -PathType Leaf)) { throw (ConvertTo-UserError "The browser was not found: $BrowserPath" 'Give the full path of msedge.exe, chrome.exe or another Chromium-based browser as -BrowserPath (it is used only for -Format Pdf), or leave it out to look for Microsoft Edge, Google Chrome and Chromium.') }
     $full = ''
     try { $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) }
     catch { throw (ConvertTo-UserError "The parent folder of -OutputPath was not found: $OutputPath" 'Check the drive and the path of -OutputPath.') }
@@ -21416,7 +23189,18 @@ function Test-InventoryAccess {
     if ($refused -gt 0) {
         $script:InventoryRefused = $refused
         Add-Limitation 'Inventory' "The Power Platform inventory was refused (HTTP $refused), so the checks that read environments, agents, apps and flows had little or nothing to look at. The result is not reliable."
-        if ($refused -eq 401) {
+        if ($script:Auth.AppOnly -and $refused -eq 401) {
+            Write-UiWarn 'The Power Platform API rejected the application token (HTTP 401), so the inventory could not be read.' -Detail @(
+                '1. Check that -TenantId is the tenant that owns the app registration and that -ClientId is its application (client) ID.',
+                "2. Check that this is the tenant you meant: $tenant.")
+        }
+        elseif ($script:Auth.AppOnly) {
+            Write-UiWarn 'Cannot read the Power Platform inventory (HTTP 403).' -Detail @(
+                '1. Assign the Power Platform reader role to the service principal of the application at the tenant scope (preview; docs\service-principal.md has the command). Use the object ID of the enterprise application, not the application ID.',
+                '2. Do not add application permissions for the Power Platform API: it gives an application access through that role.',
+                "3. Check that this is the tenant you meant: $tenant.")
+        }
+        elseif ($refused -eq 401) {
             Write-UiWarn 'The Power Platform API rejected the sign-in token (HTTP 401), so the inventory could not be read.' -Detail @(
                 '1. Run the script again and sign in with an account of the tenant you want to review (-TenantId).',
                 "2. Check that this is the tenant you meant: $tenant.")
@@ -21439,10 +23223,18 @@ function Test-InventoryAccess {
         }
         else {
             $why = if ($envs -and $envs.Ok) { 'is empty (0 environments)' } else { 'returned no environments' }
-            Add-Limitation 'Inventory' "The Power Platform inventory $why, so the checks that read environments, agents, apps and flows had nothing to look at. The result is not reliable: check the role of the signed-in account and the tenant (-TenantId)."
-            Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
-                '1. The account lacks the Power Platform Administrator role, or the role is eligible through PIM and not activated yet (activate it, then run again).',
-                "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+            $whoText = if ($script:Auth.AppOnly) { 'the Power Platform role of the application (the Power Platform reader role)' } else { 'the role of the signed-in account' }
+            Add-Limitation 'Inventory' "The Power Platform inventory $why, so the checks that read environments, agents, apps and flows had nothing to look at. The result is not reliable: check $whoText and the tenant (-TenantId)."
+            if ($script:Auth.AppOnly) {
+                Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
+                    '1. The application has no Power Platform role yet: assign the Power Platform reader role to its service principal at the tenant scope (docs\service-principal.md), then run again.',
+                    "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+            }
+            else {
+                Write-UiWarn "The inventory $why, so most checks have nothing to look at. Usual causes:" -Detail @(
+                    '1. The account lacks the Power Platform Administrator role, or the role is eligible through PIM and not activated yet (activate it, then run again).',
+                    "2. This is not the tenant you meant (you signed in to $tenant): run again with -TenantId <domain>.")
+            }
         }
     }
     else { return }
@@ -21477,7 +23269,7 @@ function Write-UiStep {
 # The switches that were given, by name, for the plan line.
 function Get-SkippedScope {
     $names = New-Object System.Collections.ArrayList
-    foreach ($s in @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipCreditReport', $SkipCreditReport), @('SkipHandoff', $SkipHandoff), @('SkipDrift', $SkipDrift))) {
+    foreach ($s in @(@('SkipLegacyApis', $SkipLegacyApis), @('SkipEntra', $SkipEntra), @('SkipM365Copilot', $SkipM365Copilot), @('SkipDataverse', $SkipDataverse), @('SkipDeepScan', $SkipDeepScan), @('SkipUsage', $SkipUsage), @('SkipCreditReport', $SkipCreditReport), @('SkipSeatActivity', $SkipSeatActivity), @('SkipHandoff', $SkipHandoff), @('SkipDrift', $SkipDrift))) {
         if ([bool]$s[1]) { [void]$names.Add("-$($s[0])") }
     }
     return $names.ToArray()
@@ -21496,7 +23288,7 @@ function Get-RunOutcome {
         $noAnswer = @($failed | Where-Object { [int]$_.Status -eq 0 }).Count
         $refused = @($failed | Where-Object { [int]$_.Status -eq 401 -or [int]$_.Status -eq 403 }).Count
         if (($noAnswer * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') got no answer: check your internet connection, proxy or VPN, then run again") }
-        elseif (($refused * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') were refused (HTTP 401 or 403): check the account, its role (Power Platform Administrator, activated if it is eligible through PIM) and the tenant") }
+        elseif (($refused * 2) -gt $failed.Count) { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') were refused (HTTP 401 or 403): $(if ($script:Auth.AppOnly) { 'check the application, its Power Platform role (the Power Platform reader role) and the tenant' } else { 'check the account, its role (Power Platform Administrator, activated if it is eligible through PIM) and the tenant' })") }
         else { [void]$reasons.Add("$($failed.Count) of $(Format-Count $log.Count 'call') failed") }
     }
     elseif ($script:EmptyInventory -or $script:InventoryRefused -gt 0) {
@@ -21552,6 +23344,7 @@ function Write-ResultBlock {
     if (@($script:CoverageGaps).Count -gt 0) { Write-UiLine '' -Always; Write-CoverageGapSummary $script:CoverageGaps }
     if ($script:RedactionCheck) {
         if ($script:RedactionCheck.Passed) { Write-UiLine "  Redaction: passed. $(Format-Count $script:RedactionCheck.Files 'file') scanned for $(Format-Count $script:RedactionCheck.Values 'registered value') and the e-mail, GUID and tenant host patterns." -Always }
+        elseif ($script:RedactionCheck.Survivors -eq 0) { Write-UiLine "  Redaction: $(Format-Count $script:RedactionCheck.Unreadable 'file') could not be read, so it was not checked. Do not share this folder before you have read the warnings above." -Kind Warn -Always }
         else { Write-UiLine "  Redaction: values survived in $(Format-Count $script:RedactionCheck.Survivors 'file'). Do not share this folder before you have read the warnings above." -Kind Warn -Always }
     }
 }
@@ -21593,7 +23386,7 @@ function Write-FilesBlock {
         foreach ($l in @(Format-UiWrap -Text "$($present -join ', ') - $Text" -Width $script:Ui.Width -FirstIndent '  ' -NextIndent '    ')) { Write-UiLine $l }
     }
     $first = ''
-    if ($Html) { $first = 'report.html' } elseif ($script:OfficeFiles.Contains('Docx')) { $first = 'report.docx' } elseif ($script:OfficeFiles.Contains('Pptx')) { $first = 'report.pptx' }
+    if ($Html) { $first = 'report.html' } elseif ($script:OfficeFiles.Contains('Docx')) { $first = 'report.docx' } elseif ($script:OfficeFiles.Contains('Pptx')) { $first = 'report.pptx' } elseif ($script:Pdf.Files.Contains('report.pdf')) { $first = 'report.pdf' }
     if ($first -eq 'report.html') { & $line @('report.html') 'open this first (it opens on the Summary)' }
     elseif ($first) { & $line @($first) 'open this first' }
     $exec = if ($script:Executive) { " (overall risk: $($script:Executive.Fix.Level))" } else { '' }
@@ -21602,6 +23395,7 @@ function Write-FilesBlock {
     $office = @('report.docx', 'report.pptx' | Where-Object { $_ -ne $first -and (& $exists $_) })
     $officeText = if ($office.Count -eq 2) { 'the Word report and the PowerPoint deck, to edit and present' } elseif ($office -contains 'report.docx') { 'the Word report, to edit' } else { 'the PowerPoint deck, to present' }
     & $line $office $officeText
+    & $line @('report.pdf', 'executive-overview.pdf', 'drift-report.pdf' | Where-Object { $_ -ne $first }) 'the same pages as PDF files, to share or archive'
     $handoff = if (& $exists 'owner-outreach.csv') { 'hand-off to a tracker and to the owners' } else { 'hand-off to a tracker' }
     & $line @('workitems-azure-devops.csv', 'workitems-jira.csv', 'owner-outreach.csv') $handoff
     & $line @('findings.csv', 'findings.json', 'run-summary.json', 'api-log.csv') 'the data behind the report (run-summary.json has the gate and the coverage)'
@@ -21628,14 +23422,23 @@ function Get-FriendlyError {
     if ($cm.Success) { $code = $cm.Groups[1].Value }
     $cause = ''
     $try = $action
+    $appOnly = [bool]$script:Auth.AppOnly
     switch ($code) {
-        '90002' { $cause = 'Microsoft sign-in could not find the tenant.'; $try = '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling, or leave -TenantId out to use your home tenant.' }
+        '90002' { $cause = 'Microsoft sign-in could not find the tenant.'; $try = $(if ($appOnly) { '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling: an application signs in to the tenant that owns its app registration.' } else { '-TenantId must be a domain such as contoso.onmicrosoft.com or a tenant ID (a GUID), not an e-mail address or a URL. Check the spelling, or leave -TenantId out to use your home tenant.' }) }
         '50020' { $cause = 'This account does not belong to the tenant you asked for.'; $try = 'Sign in with an account of that tenant (a guest account works only if it was invited), or check -TenantId.' }
         '53003' { $cause = 'A Conditional Access policy blocked the sign-in.'; $try = 'Ask your identity administrator, or run from a device and a location that the policy allows. -AuthMethod Az uses a different sign-in client.' }
         '65001' { $cause = 'The sign-in client has not been approved for this tenant.'; $try = 'Ask a Global Administrator to grant admin consent, or use your own app registration (-ClientId) that already has consent.' }
         '70000' { $cause = 'The sign-in was declined or not completed.'; $try = 'Run the script again and choose Continue when Microsoft asks you to approve the sign-in.' }
-        '700016' { $cause = 'The application (-ClientId) was not found in the tenant.'; $try = 'Check -ClientId, or leave it out to use the default sign-in client.' }
+        '700016' { $cause = 'The application (-ClientId) was not found in the tenant.'; $try = $(if ($appOnly) { 'Check -ClientId (the application (client) ID of the app registration) and -TenantId (the tenant that owns it).' } else { 'Check -ClientId, or leave it out to use the default sign-in client.' }) }
         '70008' { $cause = 'The sign-in code expired before the sign-in was finished.'; $try = 'Run the script again and finish the sign-in within the time it shows.' }
+        '7000215' { $cause = 'Microsoft Entra ID refused the client secret: it is not valid.'; $try = 'Put the secret value (shown only once, when the secret was created), not the secret ID, in PPCS_CLIENT_SECRET, or create a new secret in the app registration (Certificates & secrets).' }
+        '7000222' { $cause = 'The client secret has expired.'; $try = 'Create a new client secret in the app registration (Certificates & secrets), put it in PPCS_CLIENT_SECRET and run again. A certificate avoids this: see docs\service-principal.md.' }
+        '700027' { $cause = 'Microsoft Entra ID could not validate the signature of the certificate sign-in request.'; $try = 'Upload this certificate to the app registration (Certificates & secrets > Certificates), and check that -CertificateThumbprint or -CertificatePath and -ClientId belong together.' }
+        '50012' { $cause = 'Microsoft Entra ID could not authenticate the application with this certificate.'; $try = 'Upload this certificate to the app registration (Certificates & secrets > Certificates) and check that -CertificateThumbprint or -CertificatePath and -ClientId belong together.' }
+        '700024' { $cause = 'The signed sign-in request is not within its valid time range.'; $try = $(if ($script:Auth.Method -eq 'Az') { 'A pipeline''s federated token can be exchanged for a new token only for a short time (about 10 minutes in Azure DevOps, Microsoft Learn). Use -AuthMethod Certificate, or a managed identity, for a long run (docs\service-principal.md).' } else { 'Check that the certificate has not expired and that the date, time and time zone of this computer are right (synchronize its clock), then run again.' }) }
+        '700025' { $cause = 'The app registration is a public client, so it cannot sign in with a secret or a certificate.'; $try = 'In the app registration, set Allow public client flows to No (Authentication > Advanced settings), or use an app registration that is a confidential client.' }
+        '7000112' { $cause = 'The application is disabled in the tenant.'; $try = 'Ask your identity administrator to enable the application (its enterprise application must be enabled for sign-in).' }
+        '500011' { $cause = 'The service the sign-in asked for has no service principal in this tenant.'; $try = 'If it is the Power Platform API, create its service principal once with az ad sp create --id 8578e004-a5c6-46e7-913e-12f58912df43 (docs\service-principal.md). Otherwise check -TenantId.' }
     }
     if (-not $cause) {
         if ($m -match 'authorization_declined|The user denied') { $cause = 'The sign-in was declined.'; $try = 'Run the script again and choose Continue when Microsoft asks you to approve the sign-in.' }
@@ -21734,6 +23537,7 @@ function Invoke-ReviewGuarded {
             }
         }
         Restore-UiStyle
+        Clear-AuthSecret
     }
     if ($failed) { exit 1 }
 }
@@ -21753,7 +23557,7 @@ $script:CheckpointAppend = @('Findings', 'ApiLog', 'Limitations')
 $script:CheckpointState = @('Kpi', 'EnvFacts', 'EnvMap', 'AgentView', 'DeepAgentRows', 'AgentAccess', 'OrphanedAssets', 'AgentCredits', 'OwnerNames', 'OwnerUpns', 'OwnerState', 'OwnerCandidates', 'OwnerLookupFailed', 'AdvisorData', 'Usage', 'UsageLastUsed', 'AdminPrincipalIds', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DvLimitNoted', 'DvNoUrlNoted', 'CoverageRecords', 'DataPolicyResult', 'PolicyModel', 'EmptyInventory', 'InventoryRefused', 'InventoryFailed', 'AccessRows', 'AccessSource', 'AccessEnvRead', 'OwnerInfo', 'AppReach', 'Spend')
 # Results that start as nothing and become an object once a step has run (the data policy answer and the page built from it, and the app reach of the usage step).
 $script:CheckpointOptional = @('DataPolicyResult', 'PolicyModel', 'AppReach')
-$script:CheckpointParameters = @('AuthMethod', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
+$script:CheckpointParameters = @('AuthMethod', 'ClientId', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost', 'SkipLegacyApis', 'SkipEntra', 'SkipM365Copilot', 'UseAdminModules', 'SkipDataverse', 'SkipUsage', 'SkipCreditReport', 'SkipSeatActivity', 'SeatActivityDays', 'SkipDeepScan', 'MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'MaxTeamsPerEnvironment', 'MaxEntitlementEnvironments', 'UsageLookbackDays', 'FlowRunSampleLimit', 'MaxAppSharingEnvironments', 'TopN', 'MaxDataverseEnvironments', 'MaxEnvironmentSettingsCalls', 'StaleDays', 'DefaultEnvironmentAssetWarnThreshold', 'EvidenceRowLimit', 'DeveloperEnvironmentDeadline')
 $script:CheckpointLimits = @{ Manifest = 1MB; Part = 256MB; Nodes = 30000000; Depth = 40; String = 16MB; Steps = 200 }
 $script:CheckpointEscape = [char[]](@(0..31) + @(34, 92))
 $script:CheckpointNameJson = New-Object 'System.Collections.Generic.Dictionary[string,string]'
@@ -22022,7 +23826,7 @@ function Initialize-CheckpointRun {
         $m = Read-CheckpointManifest $dir
         if ($m.ScriptVersion -cne $ScriptVersion) { throw "The checkpoint was made by script version $($m.ScriptVersion) and this is version $ScriptVersion. A checkpoint can only be resumed by the version that made it; start a new run." }
         if ($m.Redact -ne [bool]$script:Redaction.Active) { throw "The checkpoint was made $(if ($m.Redact) { 'with' } else { 'without' }) -Redact, and this run is $(if ($script:Redaction.Active) { 'with' } else { 'without' }) it. Resume it with the same setting (the checkpoint holds the real names either way)." }
-        if ($m.Fingerprint -cne $cp.Fingerprint) { throw 'The checkpoint was made with other scope or limit parameters (for example -SkipDataverse, -MaxDataverseEnvironments or -StaleDays) or another checklist. Resume it with the same ones, or start a new run.' }
+        if ($m.Fingerprint -cne $cp.Fingerprint) { throw 'The checkpoint was made with other scope or limit parameters (for example -AuthMethod, -ClientId, -SkipDataverse, -MaxDataverseEnvironments or -StaleDays) or another checklist. Resume it with the same ones, or start a new run.' }
         $cp.Manifest = $m
         foreach ($s in @($m.Steps)) { [void]$cp.Done.Add([string]$s.Label) }
     }
@@ -22174,6 +23978,7 @@ function Invoke-Review {
     $script:RunTimer = [Diagnostics.Stopwatch]::StartNew()
     # What the console learned in an earlier run in this process (the tests run the review more than once) must not carry over.
     $script:EmptyInventory = $false; $script:InventoryRefused = 0; $script:InventoryFailed = $false; $script:RunOutcome = $null; $script:RedactionCheck = $null; $script:CurrentStep = ''
+    $script:Pdf = @{ Ready = $null; Browser = ''; Label = ''; Reason = ''; HtmlKept = $false; Files = [ordered]@{} }
     $started = Get-Date
     Test-ReviewSetting
     if ($ExceptionsPath) {
@@ -22209,6 +24014,8 @@ function Invoke-Review {
     # A checkpoint parameter that cannot be used is a mistake in an input: it is refused before the sign-in with the reason and what to do.
     try { Initialize-CheckpointRun }
     catch { throw (ConvertTo-UserError ([string]$_.Exception.Message) 'Check -CheckpointPath and -ResumeFrom (see "Continuing an interrupted run" in the README), or run without them.') }
+    # -Format Pdf: find the browser and print a test page before the run, so a missing or blocked browser is known in seconds and not after a long review (the run goes on either way).
+    if ((Get-ReportFormat).Pdf) { Initialize-PdfBrowser }
 
     Write-UiSection 'Sign in'
     Initialize-Auth
@@ -22243,9 +24050,11 @@ function Invoke-Review {
 
     if (-not $resumed) {
         if ($AuthMethod -eq 'Token') { Add-Limitation 'Authentication' 'AuthMethod Token covers api.powerplatform.com only, so Microsoft Graph (including the Microsoft 365 Copilot checks), BAP and Dataverse checks could not run.' }
+        if ($script:Auth.AppOnly) { Add-Limitation 'Authentication' (Get-AppOnlyLimitation) }
         if ($SkipLegacyApis) { Add-Limitation 'Scope' 'Tenant settings, tenant isolation, data policies and Managed Environment settings were skipped (-SkipLegacyApis).' }
         if ($SkipEntra) { Add-Limitation 'Scope' 'Admin roles, PIM, Conditional Access, owner lookups and the Microsoft 365 Copilot checks were skipped (-SkipEntra).' }
-        elseif ($SkipM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot checks (Copilot admin settings, Copilot Credits spending policies and Cowork access, agent catalog and Copilot licenses) were skipped (-SkipM365Copilot).' }
+        elseif ($SkipM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot checks (Copilot admin settings, Copilot Credits spending policies and Cowork access, Copilot credits used by funding class, agent catalog, Copilot licenses and seat activity) were skipped (-SkipM365Copilot).' }
+        if ($SkipSeatActivity -and $script:RunM365Copilot) { Add-Limitation 'Scope' 'The Microsoft 365 Copilot seat activity (the usage report that says which assigned seats had no activity) was skipped (-SkipSeatActivity).' }
         if ($SkipDataverse) { Add-Limitation 'Scope' 'All Dataverse checks were skipped (-SkipDataverse): auditing, admin counts, teams and team membership, business units, column security, transcripts, solutions, service endpoints, environment variables, environment security settings, production roles, agent author roles, agent access settings, agent topics and flow definitions.' }
         elseif ($SkipDeepScan) { Add-Limitation 'Scope' 'Agent topic, knowledge and trigger scans and flow definition scans were skipped (-SkipDeepScan).' }
         if ($SkipUsage) { Add-Limitation 'Scope' 'The usage and adoption analysis was skipped (-SkipUsage).' }
@@ -22311,10 +24120,14 @@ function Invoke-Review {
         Add-ReviewStep 'Owners (Microsoft Graph)' '5.8' { Test-Owners -Inv $inv -EnvMap $envMap -AgentView $script:AgentView }
         Add-ReviewStep 'Entra roles and Conditional Access (Graph)' '2.1' { Test-Entra }
     }
+    # Power Platform role-based access control is read from the Power Platform API (names come from Graph when that is allowed), so it runs also with -SkipEntra and -AuthMethod Token.
+    Add-ReviewStep 'Power Platform role assignments (RBAC)' '2.1' { Test-PowerPlatformRbac }
     if ($script:RunM365Copilot) {
         Add-ReviewStep 'Copilot licenses (Graph)' '18.9' { Test-CopilotLicense }
+        if ($script:RunSeatActivity) { Add-ReviewStep 'Copilot seat activity (Graph)' '18.9' { Test-CopilotSeatActivity } }
         Add-ReviewStep 'Microsoft 365 Copilot settings (Graph)' '2.3' { Test-M365CopilotSetting }
         Add-ReviewStep 'Copilot Credits policies and Cowork (Graph)' '15.2' { Test-CopilotSpendingPolicy }
+        Add-ReviewStep 'Copilot credit use by funding class (Graph)' '15.2' { Test-CopilotFundingUsage }
         Add-ReviewStep 'Microsoft 365 agent catalog (Graph)' '1.7' { Test-M365AgentCatalog }
     }
     # Opt-in: each module signs in on its own, so it runs early, while the person who started the review is still at the keyboard.
@@ -22354,12 +24167,15 @@ function Invoke-Review {
     $script:StepIndex = 0
     $skipped = @(Get-SkippedScope)
     Write-StepNote "Plan: $(Format-Count $script:StepTotal 'step')$(if ($Profile -ne 'Standard') { " (profile $Profile)" }). Skipped by switch: $(if ($skipped.Count -gt 0) { $skipped -join ', ' } else { 'none' })."
+    $dataverseTargets = @()
     if (-not $SkipDataverse) {
         # Finding the Dataverse targets also records the scan limit and says, once, how many environments the Dataverse checks cover and what that costs.
-        [void](Get-DataverseTargets $envMap)
+        $dataverseTargets = @(Get-DataverseTargets $envMap)
         Clear-StepCoverage
         $script:StepConfidence = 'Configuration'
     }
+    # An app-only -AuthMethod Az run (a federated session) asks for the tokens it will need now, before the checks, while a new token can still be had.
+    Request-EarlyToken -Target $dataverseTargets
 
     Write-UiSection 'Run the checks'
     $checksTimer = [Diagnostics.Stopwatch]::StartNew()
@@ -22392,9 +24208,9 @@ function Invoke-Review {
     Write-FilesBlock -Dir $OutputPath -Html $html -Elapsed $script:RunTimer.Elapsed
     try {
         if ($OpenReport) {
-            # Only the first report document opens: HTML when it was written, otherwise Word, otherwise PowerPoint. The other pages are listed above. A report that
+            # Only the first report document opens: HTML when it was written, otherwise Word, otherwise PowerPoint, otherwise PDF. The other pages are listed above. A report that
             # cannot be opened (no browser, no desktop) is said and never changes the exit code.
-            $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } else { $null }
+            $first = if ($html) { $html } elseif ($script:OfficeFiles.Contains('Docx')) { $script:OfficeFiles['Docx'] } elseif ($script:OfficeFiles.Contains('Pptx')) { $script:OfficeFiles['Pptx'] } elseif ($script:Pdf.Files.Contains('report.pdf')) { $script:Pdf.Files['report.pdf'] } else { $null }
             if ($first) {
                 try { Start-Process $first }
                 catch { Write-UiWarn "The report could not be opened: $(ConvertTo-ConsoleText ([string]$_.Exception.Message) 160) Open it yourself: $(Get-UiPath $first)" }

@@ -14,7 +14,7 @@ If you'd rather look before you run anything, the [screenshot walkthrough](https
 
 ## Run it
 
-You need a user account (not a service principal) with the Power Platform Administrator role. Activate it first if your organization uses Privileged Identity Management. Whatever the account can't read is reported as Not verified, never as a pass.
+You need a user account with the Power Platform Administrator role. Activate it first if your organization uses Privileged Identity Management. (For a scheduled run, an application can sign in instead; see [Scheduled runs and pipelines](#scheduled-runs-and-pipelines).) Whatever the account can't read is reported as Not verified, never as a pass.
 
 First, install PowerShell 7 once. It installs next to Windows PowerShell and replaces nothing. On Windows Server 2022 or earlier winget isn't available, so use the MSI package from [Microsoft's install page](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-windows) instead.
 
@@ -80,7 +80,7 @@ Pick an environment and you see every policy that applies to it and the combined
 
 Evidence tables under a finding now show the owner's display name instead of an account ID. The names come from the Microsoft Graph lookup the script already makes for orphaned assets, so there's no new permission. In the evidence CSV files the account ID is in a new `OwnerId` column.
 
-Every run also writes a Word report and a PowerPoint deck with speaker notes (`report.docx` and `report.pptx`). The script builds them itself, so you don't need Office installed. `-Format` picks which documents to write, for example `-Format Html,Docx`, and the CSV and JSON files are always written. For leaders there's `executive-overview.html`: the verdict, how many fixes are urgent or high risk, who has to act and the decisions that are still open, on one or two printed pages. The hand-off files are still there too: `owner-outreach.csv` for who to notify, and `workitems-azure-devops.csv` and `workitems-jira.csv` for the open gaps. If a customer accepts a gap on purpose, `-ExceptionsPath` records it with a reason, an owner and an expiry date, and it leaves the score but stays visible until it expires.
+Every run also writes a Word report and a PowerPoint deck with speaker notes (`report.docx` and `report.pptx`). The script builds them itself, so you don't need Office installed. `-Format` picks which documents to write, for example `-Format Html,Docx`, and the CSV and JSON files are always written. PDF files of the report, the executive overview and the drift report are opt-in (`-Format All,Pdf`): an installed Edge or Chrome prints them, which also works in a scheduled run. For leaders there's `executive-overview.html`: the verdict, how many fixes are urgent or high risk, who has to act and the decisions that are still open, on one or two printed pages. The hand-off files are still there too: `owner-outreach.csv` for who to notify, and `workitems-azure-devops.csv` and `workitems-jira.csv` for the open gaps. If a customer accepts a gap on purpose, `-ExceptionsPath` records it with a reason, an owner and an expiry date, and it leaves the score but stays visible until it expires.
 
 ## What changed since the last run
 
@@ -109,7 +109,7 @@ Exit code 0 means the review finished and, with `-FailOn`, no open gap reached t
 
 ![The last lines of a run started with -FailOn High: the FILES block, then a red Gate line that says FAILED with the number of open gaps and Exit code 2, and the first five gaps](assets/screens/console-4-files-and-gate.png)
 
-The sign-in doesn't change in a pipeline: the script reads as a signed-in user and doesn't support service principals, so an unattended run needs an `Az.Accounts` session that's already signed in as a user (`-AuthMethod Az`). For a very large tenant there's also an opt-in checkpoint. `-CheckpointPath` saves the results after every step, and `-ResumeFrom` skips the finished steps and carries on after an interruption. The checkpoint holds real tenant names even with `-Redact`, so keep it private.
+The sign-in changes only in who signs in. A pipeline can't enter a device code, so it can sign in as an application, with a certificate or a client secret that it takes from an environment variable (`-AuthMethod Certificate` or `-AuthMethod ClientSecret`, with `-TenantId` and `-ClientId`), or it can use an `Az.Accounts` session that's already signed in (`-AuthMethod Az`). An application reads only what it was given: a Power Platform role, Microsoft Graph application permissions and a Dataverse application user. Whatever it can't read is Not verified with the cause, and a few settings that only the legacy API offers stay Not verified because reading them would need a registration that isn't read-only. I've only tested this against a mocked tenant so far, so run it once by hand before you schedule it. [Unattended sign-in as an application](service-principal.md) has the setup and the limits. For a very large tenant there's also an opt-in checkpoint. `-CheckpointPath` saves the results after every step, and `-ResumeFrom` skips the finished steps and carries on after an interruption. The checkpoint holds real tenant names even with `-Redact`, so keep it private.
 
 ## Microsoft 365 Copilot and Dataverse checks
 

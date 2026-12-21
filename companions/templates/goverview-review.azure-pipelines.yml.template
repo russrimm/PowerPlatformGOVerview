@@ -1,0 +1,158 @@
+# GOVerview scheduled review: Azure DevOps pipeline template
+# ======================================================================================================================================================================
+# What this does: runs the read-only GOVerview review (Invoke-PPCSReview.ps1) on a schedule, publishes the run folder as a pipeline artifact, sends a short alert when something
+# needs attention (companions/Send-PPCSAlert.ps1) and fails the run when the -FailOn gate failed.
+#
+# READ THIS FIRST
+#   * The run folder holds TENANT DATA (names of users, environments, agents, apps and flows). A pipeline artifact can be read by everyone who can view the pipeline run, so give the
+#     project and the pipeline to the governance team only. Pipeline retention is a PROJECT setting (Project settings > Pipelines > Settings: days to keep artifacts and runs); a
+#     pipeline cannot set its own. Set it as short as you can, and publish to an access-controlled location (see the commented step below) when the data must be kept longer.
+#   * This file is a TEMPLATE. Copy it into your own repository (for example as azure-pipelines-goverview.yml) and create a pipeline from it (Pipelines > New pipeline > Existing Azure
+#     Pipelines YAML file). It lives under companions/templates in the GOVerview repository, where nothing runs it.
+#   * The review reads a tenant as an application (a service principal) or as a signed-in session. How to create and consent the app registration, and what it can and cannot read, is
+#     explained in docs/service-principal.md of the GOVerview repository. Use a certificate (recommended); a client secret is the second choice.
+#
+# HOW TO USE IT
+#   1. Create the app registration (see docs/service-principal.md) and a certificate for it. Export the certificate with its private key as a .pfx file with a strong password.
+#   2. Pipelines > Library > Secure files: upload the .pfx file with the name goverview-signin.pfx.
+#   3. Pipelines > Library > Variable groups: create a group named goverview-review (or change the name below) with
+#        PPCS_TENANT_ID              the tenant, for example contoso.onmicrosoft.com or a tenant ID
+#        PPCS_CLIENT_ID              the application (client) ID of the app registration
+#        PPCS_TENANT_SLUG            a short folder name for this tenant: lower-case letters, digits and hyphens, for example contoso
+#        PPCS_CERTIFICATE_PASSWORD   the password of the .pfx file       (mark it secret, or link the group to Azure Key Vault and take it from there)
+#        PPCS_ALERT_WEBHOOK          the webhook address of the alert    (mark it secret; leave it out to skip alerts)
+#      Secret variables are not passed to a script automatically: the steps below map each one into the environment of the step that needs it. Never put a secret on a command line.
+#   4. Set GOVERVIEW_COMMIT below to the FULL commit SHA of a commit of russrimm/PowerPlatformGOVerview that you have read and that contains the companions folder. A branch or a tag
+#      can move; a commit cannot. Do not run code from a place you have not reviewed in a tenant. (Or copy the reviewed files into your own repository and use `checkout: self`.)
+#   5. Check the schedule below, and the alert line (-Target Teams, Slack or Generic). Run the pipeline once by hand and read the log.
+#
+# THINGS TO KNOW
+#   * Azure Pipelines schedules use UTC and only apply to the branches listed. A schedule set in the pipeline's settings page (the UI) replaces the one in this file.
+#   * Other ways to sign in: -AuthMethod ClientSecret (map a secret variable PPCS_CLIENT_SECRET into the environment of the review step, as the commented lines show) or
+#     -AuthMethod Az (an AzurePowerShell@5 task with a service connection gives an Az session; see docs/service-principal.md for what that identity can read).
+#   * windows-latest is the platform the review is tested on; Linux is tested against a mock tenant only.
+#   * History: the drift report, the "new findings" rule and the "score dropped" rule of the alert compare a run with the earlier runs of the same tenant, which they find in the same
+#     folder. A hosted agent starts empty, so without the optional restore and publish steps below there is nothing to compare with, and the alert says so (not evaluated).
+# ======================================================================================================================================================================
+trigger: none
+pr: none
+
+schedules:
+  # 05:23 UTC on day 1 of every month. Use '23 5 * * 1' for every Monday. `always: true` runs the pipeline although no code changed.
+  - cron: '23 5 1 * *'
+    displayName: Monthly GOVerview review
+    branches:
+      include:
+        - main
+    always: true
+
+variables:
+  - group: goverview-review
+  - name: GOVERVIEW_COMMIT
+    value: REPLACE_WITH_THE_FULL_COMMIT_SHA_YOU_HAVE_REVIEWED
+
+pool:
+  vmImage: windows-latest
+
+jobs:
+  - job: review
+    displayName: GOVerview review
+    timeoutInMinutes: 240
+    steps:
+      - checkout: none
+
+      - task: DownloadSecureFile@1
+        name: signin
+        displayName: Download the sign-in certificate
+        inputs:
+          secureFile: goverview-signin.pfx
+
+      - pwsh: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:AGENT_TEMPDIRECTORY 'goverview'
+          git clone --quiet https://github.com/russrimm/PowerPlatformGOVerview.git $dir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C $dir checkout --quiet $env:GOVERVIEW_COMMIT
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        displayName: Get the review script at a commit you have reviewed
+        env:
+          GOVERVIEW_COMMIT: $(GOVERVIEW_COMMIT)
+
+      # ---- OPTIONAL: restore the earlier run folders of this tenant from an access-controlled location, BEFORE the review runs, into $(Agent.TempDirectory)\goverview-runs\<slug>.
+      # With them the review writes the drift report and the alert can tell new findings from old ones. Example for a file share that a self-hosted Windows agent can reach:
+      #
+      # - pwsh: Copy-Item -Path "\\fileserver\goverview\$env:PPCS_TENANT_SLUG" -Destination (Join-Path $env:AGENT_TEMPDIRECTORY 'goverview-runs') -Recurse
+      #   displayName: Restore the earlier runs
+      #   env:
+      #     PPCS_TENANT_SLUG: $(PPCS_TENANT_SLUG)
+
+      - pwsh: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:PPCS_TENANT_ID -or -not $env:PPCS_CLIENT_ID -or -not $env:PPCS_TENANT_SLUG) { throw 'Set the variables PPCS_TENANT_ID, PPCS_CLIENT_ID and PPCS_TENANT_SLUG in the variable group.' }
+          # The layout <root>/<tenant slug>/PPCS-Review-<timestamp> lets the drift report find the earlier runs of the same tenant.
+          $tenantDir = Join-Path $env:AGENT_TEMPDIRECTORY "goverview-runs\$env:PPCS_TENANT_SLUG"
+          New-Item -ItemType Directory -Path $tenantDir -Force | Out-Null
+          $runDir = Join-Path $tenantDir ('PPCS-Review-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+          Write-Host "##vso[task.setvariable variable=TENANT_DIR]$tenantDir"
+          Write-Host "##vso[task.setvariable variable=RUN_DIR]$runDir"
+          & pwsh -NoProfile -File (Join-Path $env:AGENT_TEMPDIRECTORY 'goverview\Invoke-PPCSReview.ps1') `
+              -TenantId $env:PPCS_TENANT_ID -AuthMethod Certificate -ClientId $env:PPCS_CLIENT_ID -CertificatePath $env:PPCS_CERTIFICATE_PATH -OutputPath $runDir -FailOn High -Quiet
+          $code = $LASTEXITCODE
+          Write-Host "##vso[task.setvariable variable=REVIEW_EXIT]$code"
+          # 0 = finished, no gap at the -FailOn level; 2 = open gaps at that level; 3 = the tenant could not be rated; 1 = the review stopped with an error.
+          # Only 1 stops here: the gate step at the end turns 2 and 3 into a failed run after the artifact and the alert are done. The explicit exit 0 matters: the pwsh task appends
+          # "exit $LASTEXITCODE" to the script (unless ignoreLASTEXITCODE is true), so without it the step would end with the exit code of the review.
+          if ($code -eq 1) { exit 1 }
+          exit 0
+        displayName: Run the review
+        name: review
+        env:
+          PPCS_TENANT_ID: $(PPCS_TENANT_ID)
+          PPCS_CLIENT_ID: $(PPCS_CLIENT_ID)
+          PPCS_TENANT_SLUG: $(PPCS_TENANT_SLUG)
+          PPCS_CERTIFICATE_PATH: $(signin.secureFilePath)
+          PPCS_CERTIFICATE_PASSWORD: $(PPCS_CERTIFICATE_PASSWORD)
+          # Option B, a client secret instead of a certificate (second choice): uncomment the next line, delete the three certificate lines above and the DownloadSecureFile step,
+          # and use  -AuthMethod ClientSecret  without -CertificatePath.
+          # PPCS_CLIENT_SECRET: $(PPCS_CLIENT_SECRET)
+
+      # WARNING: the artifact holds tenant data. Who can read it, and for how long it is kept, is decided by the project (see the top of this file).
+      - task: PublishPipelineArtifact@1
+        displayName: Publish the new run folder as a pipeline artifact
+        condition: succeededOrFailed()
+        inputs:
+          targetPath: $(RUN_DIR)
+          artifact: goverview-run-$(Build.BuildId)
+          publishLocation: pipeline
+
+      # ---- OPTIONAL: publish the run folder to an access-controlled location (a file share or a storage account that only the governance team can read), so that it outlives the
+      # project's retention and the next run can restore it. A file share needs a self-hosted Windows agent that can reach it (Linux and macOS agents cannot publish to a file share).
+      #
+      # - task: PublishPipelineArtifact@1
+      #   displayName: Publish the new run folder to an access-controlled location
+      #   condition: succeededOrFailed()
+      #   inputs:
+      #     targetPath: $(RUN_DIR)
+      #     publishLocation: filepath
+      #     fileSharePath: \\fileserver\goverview\$(PPCS_TENANT_SLUG)\$(Build.BuildId)
+
+      # Exit codes of the alert: 0 nothing to alert, 10 an alert was raised (and sent), 1 an error (a bad input, no webhook, or a webhook that did not accept the message).
+      # The step also runs when the review failed: with -MaxRunAgeDays 1 a missing new run is itself an alert (the newest run is older than a day).
+      - pwsh: |
+          & pwsh -NoProfile -File (Join-Path $env:AGENT_TEMPDIRECTORY 'goverview\companions\Send-PPCSAlert.ps1') -RunPath $env:TENANT_DIR -Target Teams -Send -MaxRunAgeDays 1
+          $code = $LASTEXITCODE
+          if ($code -eq 10) { Write-Host '##vso[task.logissue type=warning;]GOVerview alert: an alert was raised and sent. alert.md in the run artifact says why.'; $global:LASTEXITCODE = 0; exit 0 }
+          exit $code
+        displayName: Alert when something needs attention
+        condition: succeededOrFailed()
+        env:
+          TENANT_DIR: $(TENANT_DIR)
+          PPCS_ALERT_WEBHOOK: $(PPCS_ALERT_WEBHOOK)
+
+      - pwsh: |
+          Write-Host "##vso[task.logissue type=error;]GOVerview gate: the review ended with exit code $env:REVIEW_EXIT (2 = open gaps at or above the -FailOn level, 3 = the tenant could not be rated)."
+          exit ([int]$env:REVIEW_EXIT)
+        displayName: Fail the run when the -FailOn gate failed
+        condition: and(succeededOrFailed(), ne(variables['REVIEW_EXIT'], ''), ne(variables['REVIEW_EXIT'], '0'))
+        env:
+          REVIEW_EXIT: $(REVIEW_EXIT)

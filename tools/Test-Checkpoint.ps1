@@ -501,6 +501,7 @@ $notResults = @{
     Auth = 'the sign-in and its tokens are never saved'; Checklist = 'loaded again by every run'; ChecklistSource = 'set while the checklist loads'; Checkpoint = 'the checkpoint itself'; CheckpointBudget = 'the reader''s counter'
     ExceptionRows = 'read again from the exceptions file'; ExceptionsLoaded = 'read again from the exceptions file'; StepConfidence = 'reset by every step'; Redaction = 'built when the files are written'
     CoverageGaps = 'built by Write-Report'; DriftModel = 'built by Write-Report'; Executive = 'built by Write-Report'; ExtraReports = 'built by Write-Report'; OfficeFiles = 'built by Write-Report'; RunGate = 'built by Write-Report'
+    Pdf = 'the browser that prints the PDF files, looked for again by every run, and the files it printed (built by Write-Report)'
     DocxLinks = 'kept while the Word report is written'; DocxState = 'kept while the Word report is written'; PptxDeck = 'kept while the deck is written'; PptxSlide = 'kept while the deck is written'
     StepCoverageNotes = 'per-step scratch, cleared by Invoke-Step before and after every step (the notes it held are in the findings)'; StepCoverage = 'per-step scratch, cleared by Invoke-Step before and after every step (the note it held is in the findings)'
     StepCoverageKeys = 'per-step scratch, cleared by Invoke-Step before and after every step'
