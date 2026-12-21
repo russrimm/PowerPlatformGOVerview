@@ -13314,15 +13314,23 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .tablewrap{position:relative;margin-top:var(--s-3);overflow-x:auto}
 @media (min-width:1101px){.tablewrap{overflow:visible}}
 @media screen{.tablewrap.xs{overflow-x:auto}}
+.tablewrap{scrollbar-color:var(--c-na) var(--soft);color-scheme:light dark}
+@media screen{.tablewrap.xs::before{content:"Scroll sideways to see every column \2192";content:"Scroll sideways to see every column \2192" / "";display:block;padding:0 var(--s-1) var(--s-1);color:var(--muted);font-size:var(--t-xs)}}
 table.data{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--t-xs);line-height:1.45}
 table.data thead th{position:sticky;top:var(--navh);z-index:2;padding:var(--s-2) var(--s-3);border-bottom:2px solid var(--ink);background:var(--soft);color:var(--ink);font-weight:650;text-align:left;vertical-align:bottom}
+/* A wrapper that scrolls sideways is also the scroll container of its sticky header, so top:var(--navh) would push the header down over the rows: scrolling wrappers keep a plain header */
+@media (max-width:1100px){table.data thead th{position:static}}
+.tablewrap.xs table.data thead th{position:static}
 table.data td{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
 table.data td:first-child,table.data th:first-child{min-width:8.5rem}
+table.data td.num:first-child,table.data th.num:first-child{min-width:0}
 table.data th.num,table.data td.num{text-align:right}
 html.js table.sortable thead th{cursor:pointer}
 html.js table.sortable thead th:after{content:"\2195";margin-left:var(--s-1);opacity:.45}
 html.js table.sortable thead th[aria-sort=ascending]:after{content:"\2191";opacity:1}html.js table.sortable thead th[aria-sort=descending]:after{content:"\2193";opacity:1}
 table.data td.wide{min-width:16rem;max-width:38rem;overflow-wrap:anywhere}
+table.data td.nw,table.data th.nw{white-space:nowrap}
+table.data.exreg td.wide{min-width:11rem}
 table.data.narrow{max-width:760px}
 table.data.st td:first-child{white-space:nowrap}
 td.nr{color:var(--muted);font-style:italic;white-space:nowrap}
@@ -14136,7 +14144,7 @@ function Get-ColumnLabel {
 # or more rows is left out and named under the table (-KeepEmptyColumns keeps it). A blank cell in a NotRead column (column name = why) says Not read instead of nothing.
 # SortedBy marks a column the rows already come in, highest first, so the sort glyph shows the starting order.
 function Format-HtmlTable {
-    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @(), [hashtable]$Labels = @{}, [hashtable]$NotRead = @{}, [string]$SortedBy = '', [switch]$KeepEmptyColumns)
+    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string[]]$NoWrapColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @(), [hashtable]$Labels = @{}, [hashtable]$NotRead = @{}, [string]$SortedBy = '', [switch]$KeepEmptyColumns)
     $items = @($Rows | Where-Object { $null -ne $_ })
     if ($items.Count -eq 0) { return '' }
     if (-not $Columns -or $Columns.Count -eq 0) { $Columns = @($items[0].PSObject.Properties.Name) }
@@ -14153,6 +14161,7 @@ function Format-HtmlTable {
     $isBar = @($Columns | ForEach-Object { [bool]($BarColumn -and $_ -eq $BarColumn -and $max -gt 0) })
     $isChip = @($Columns | ForEach-Object { [bool]($ChipColumns -contains $_) })
     $isWide = @($Columns | ForEach-Object { [bool]($WideColumns -contains $_) })
+    $isNoWrap = @($Columns | ForEach-Object { [bool]($NoWrapColumns -contains $_) })
     $reason = @($Columns | ForEach-Object { if ($NotRead.ContainsKey($_)) { [string]$NotRead[$_] } else { '' } })
     # The text of every cell is worked out once. The same pass counts the blank cells of each column and finds the columns that hold only numbers.
     $cells = New-Object 'string[]' ($count * $width)
@@ -14192,7 +14201,7 @@ function Format-HtmlTable {
     [void]$sb.Append("<div class='tablewrap'><table class='data sortable $Class'$lim><thead><tr>")
     for ($k = 0; $k -lt $width; $k++) {
         if ($hide[$k]) { continue }
-        $c = if ($right[$k]) { " class='num'" } else { '' }
+        $c = if ($right[$k]) { " class='num'" } elseif ($isNoWrap[$k]) { " class='nw'" } else { '' }
         $sort = if ($SortedBy -and $Columns[$k] -eq $SortedBy) { " aria-sort='descending'" } else { '' }
         [void]$sb.Append("<th scope='col'$c$sort>$([System.Net.WebUtility]::HtmlEncode($labelText[$k]))</th>")
     }
@@ -14215,6 +14224,7 @@ function Format-HtmlTable {
             elseif ($isChip[$k] -and $txt) { [void]$sb.Append("<td><span class='chip r-$enc'>$enc</span></td>") }
             elseif ($reason[$k] -and [string]::IsNullOrWhiteSpace($txt)) { [void]$sb.Append("<td class='nr' title='$([System.Net.WebUtility]::HtmlEncode($reason[$k]))'>Not read</td>") }
             elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
+            elseif ($isNoWrap[$k] -and -not $right[$k]) { [void]$sb.Append("<td class='nw'>$enc</td>") }
             elseif ($right[$k]) { [void]$sb.Append("<td class='num'>$enc</td>") }
             elseif ($txt.Length -ge 14 -and $txt -match '\S{14}') { [void]$sb.Append("<td class='brk'>$enc</td>") }
             else { [void]$sb.Append("<td>$enc</td>") }
@@ -16058,7 +16068,7 @@ function Get-HtmlAcceptedRisk {
         foreach ($f in $acc) {
             $ac = $f.Acceptance
             $exp = if ($ac -and $ac.Expires) { Format-Html $ac.Expires } else { 'No expiry' }
-            [void]$sb.Append("<tr><td><a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></td><td>$(Format-SeverityChip $f.Severity)</td><td>$(Format-Html $f.AcceptedFrom)</td><td class='wide'>$(Format-Html $(if ($ac) { $ac.Reason }))</td><td>$(Format-Html $(if ($ac) { $ac.Owner }))</td><td>$exp</td></tr>")
+            [void]$sb.Append("<tr><td><a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></td><td>$(Format-SeverityChip $f.Severity)</td><td>$(Format-Html $f.AcceptedFrom)</td><td class='wide'>$(Format-Html $(if ($ac) { $ac.Reason }))</td><td>$(Format-Html $(if ($ac) { $ac.Owner }))</td><td class='nw'>$exp</td></tr>")
         }
         [void]$sb.Append('</tbody></table></div>')
     }
@@ -16069,7 +16079,7 @@ function Get-HtmlAcceptedRisk {
                 'Approved by' = $_.ApprovedBy; Expires = (Format-ExceptionDate $_.Expires); Notes = (@($_.Notes) -join '; ')
             }
         })
-    if ($display.Count -gt 0) { [void]$sb.Append("<details style='margin-top:var(--s-3)'><summary>Exception register: every row in the file ($($display.Count))</summary>$(Format-HtmlTable -Rows $display -Columns @('Row', 'Finding', 'State', 'Reason', 'Owner', 'Approved by', 'Expires', 'Notes') -WideColumns @('Finding', 'Reason', 'Notes') -Limit 15 -MoreLabel 'rows')</details>") }
+    if ($display.Count -gt 0) { [void]$sb.Append("<details style='margin-top:var(--s-3)'><summary>Exception register: every row in the file ($($display.Count))</summary>$(Format-HtmlTable -Rows $display -Columns @('Row', 'Finding', 'State', 'Reason', 'Owner', 'Approved by', 'Expires', 'Notes') -WideColumns @('Finding', 'Reason', 'Notes') -NoWrapColumns @('State', 'Owner', 'Approved by', 'Expires') -Class 'exreg' -Limit 15 -MoreLabel 'rows')</details>") }
     [void]$sb.Append('</section>')
     return $sb.ToString()
 }

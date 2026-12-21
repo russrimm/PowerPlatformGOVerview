@@ -196,6 +196,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 45. The findings added to match what the Power Platform 360 sample evaluates (licenses, temporary licenses, capacity availability status and the checks listed in docs\power-platform-360-parity.md) behave as expected, against made-up answers (runs without a tenant)
 .\tools\Test-PowerPlatform360Parity.ps1
+
+# 46. A table header never covers a row: a header is sticky only where its wrapper does not scroll (the rules that win at 390 to 1920 px are worked out from the stylesheet), and the exception register has a narrow Row column, dates and states that do not break, wide cells that let eight columns fit a laptop, and no gap above its header (no tenant, no browser)
+.\tools\Test-TableLayout.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow. A script under `companions\` is linted the same way (`Invoke-ScriptAnalyzer -Path .\companions\Publish-PPCSWorkItems.ps1 -Severity Error, Warning`: 0 errors and 0 warnings today) and is not part of the read-only review: it is opt-in, a dry run by default and tested against mock servers only. The work item publisher accepts http for a loopback address only through a variable that its test sets in its own session; see [docs/trackers.md](docs/trackers.md#for-contributors-how-the-test-reaches-a-mock-server).

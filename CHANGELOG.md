@@ -459,6 +459,16 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Fixed
 
+- **A table header no longer covers the rows under it, and the exception register on the Accepted risks page is laid out cleanly: no empty gap above it, a narrow Row column, dates and states that stay on one line, a scrollbar that follows the dark theme and a hint when it scrolls sideways.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Sticky table headers.** A table header sticks under the navigation bar (`position:sticky;top:var(--navh)`). A table wrapper that scrolls sideways is also the scroll container of its header, so the header stuck to the wrapper instead of the page, was pushed down by the height of the navigation bar and was drawn over the first rows, leaving an empty gap where it should have been. It happened in every wrapper below 1101 px (every table of a report on a tablet or a small window) and in any wider table that the page marks as scrolling, such as the exception register. The header is now plain (`position:static`) in a wrapper that scrolls and stays sticky everywhere else. `tools/Test-TableLayout.ps1` works out which rule wins at widths from 390 to 1920 px, with and without the scroll mark, and fails when a header is sticky inside a wrapper that scrolls or when a new rule makes a wrapper scroll without a plain header.
+
+  **Exception register.** The three wide columns (Finding, Reason and Notes) had a floor of 16 rem each, so the eight columns needed 1347 px and the table scrolled even on a wide screen. The register now uses a floor of 11 rem, keeps State, Owner, Approved by and Expires on one line (`Format-HtmlTable -NoWrapColumns`, which marks the cells `nw`), and fits a 1366 px window without a sideways scroll. The Expires column of the table of accepted findings above it keeps its dates on one line too. A first column that holds only numbers (Row, #) no longer gets the 8.5 rem floor meant for a name column, which left a wide empty gap before the text in the register and in evidence tables. A table that does scroll says so above itself (`Scroll sideways to see every column`, on screen only), and its scrollbar follows the color scheme (`color-scheme` and `scrollbar-color`) instead of staying white on the dark page.
+
+  </details>
 - **`-Redact` now also replaces a guest sign-in name such as `alex_fabrikam.com#EXT#@contoso.onmicrosoft.com` that no check registered (for example an administrator who left between two runs in the drift report), and a long unbroken path or name in a page lead no longer makes the report scroll sideways on a phone.**
 
   <details>
