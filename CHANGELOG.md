@@ -2,6 +2,19 @@
 
 All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
+## 2.3.1 - unreleased
+
+### Fixed
+
+- **The Appendix's severity and confidence labels no longer split mid-word on narrow screens.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Whole-word scoring labels.** The shared legend style allowed breaks anywhere, so the browser could squeeze Severity and Confidence into a very narrow first column. The scoring legend now keeps each label word intact while allowing Risk ratings to wrap between words. Descriptions still wrap freely, and other legend tables are unchanged. The synthetic sample carries the same scoped rule, and `tools\Test-InsightPages.ps1` checks the generated markup and published styles.
+
+  </details>
+
 ## 2.3.0 - unreleased
 
 The headlines of this release. The sections below list every change; select **Details** under an entry for its full text.
