@@ -294,7 +294,7 @@ function New-PolicyFixture {
 function Reset-ResultState {
     $script:Findings.Clear(); $script:ApiLog.Clear(); $script:Limitations.Clear()
     $script:Kpi = [ordered]@{}; $script:EnvFacts = @{}; $script:EnvMap = @{}; $script:AgentView = @(); $script:DeepAgentRows = @(); $script:AgentAccess = @{}; $script:OrphanedAssets = @(); $script:AgentCredits = @{}
-    $script:OwnerNames = @{}; $script:OwnerUpns = @{}; $script:OwnerState = @{}; $script:OwnerCandidates = @(); $script:OwnerLookupFailed = $false; $script:AdvisorData = @{}; $script:Usage = [ordered]@{}
+    $script:OwnerNames = @{}; $script:OwnerUpns = @{}; $script:OwnerState = @{}; $script:OwnerCandidates = @(); $script:OwnerLookupFailed = $false; $script:AdvisorData = @{}; $script:Usage = [ordered]@{}; $script:UsageLastUsed = @{}
     $script:AdminPrincipalIds = @{}; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}; $script:DvLimitNoted = $false; $script:DvNoUrlNoted = $false; $script:Inventory = $null
     $script:CoverageRecords.Clear(); $script:DataPolicyResult = $null; $script:PolicyModel = $null
     $script:EmptyInventory = $false; $script:InventoryRefused = 0; $script:InventoryFailed = $false
@@ -470,6 +470,7 @@ Add-AccessEnvironment '6.1' $prodEnv
 $script:OwnerInfo = @{ Ran = $true; Checked = @{ 'a1' = $true }; Apps = @{ 'sp1' = $true } }
 $script:AppReach = [pscustomobject]@{ Rows = @([pscustomobject]@{ App = 'Contoso App'; Environment = 'Contoso Production'; Owner = 'Alice Admin'; SharedUsers = 12; SharedGroups = 1; PremiumConnectors = 2; CustomConnectors = 0; LastModified = '2026-11-01' }); Environments = 1 }
 $script:EmptyInventory = $true; $script:InventoryRefused = 403
+$script:UsageLastUsed = @{ 'a1' = '2026-12-01T00:00:00.0000000Z'; 'f2' = '2026-06-15T08:30:00.0000000Z' }
 Test-Capacity 6>$null 3>$null
 $peopleBefore = Get-PeopleModel
 $capacityBefore = Get-SpendCapacityModel $script:Spend.Capacity
@@ -490,6 +491,7 @@ $pageProblem = (Compare-Value $peopleBefore $peopleAfter 'People model'), (Compa
 Assert-That (-not $pageProblem) "The People and access model and the Spend and capacity model built from a restored checkpoint should equal those built from the original state: $($pageProblem -join '; ')"
 Assert-That ($script:OwnerInfo.Ran -and $script:OwnerInfo.Apps.ContainsKey('sp1') -and $script:OwnerInfo.Checked.ContainsKey('a1') -and $script:AppReach.Rows.Count -eq 1 -and $script:AppReach.Rows[0].SharedUsers -eq 12 -and $script:EmptyInventory -and $script:InventoryRefused -eq 403 -and $script:AccessEnvRead.ContainsKey('6.1|e0000000-0000-4000-8000-000000000001') -and $script:AccessSource['3.3'].Total -eq 2) 'The owner lookup, the app reach, the inventory flags and the access sources should be restored.'
 Assert-That ($script:Spend.Billing.Ok -and @($script:Spend.Billing.Data).Count -eq 1 -and $script:Spend -is [System.Collections.Specialized.OrderedDictionary]) 'The spend data should be restored as the dictionary the steps keep, with the billing policies that were read.'
+Assert-That ($script:UsageLastUsed -is [hashtable] -and $script:UsageLastUsed.Count -eq 2 -and $script:UsageLastUsed['a1'] -eq '2026-12-01T00:00:00.0000000Z' -and $script:UsageLastUsed['f2'] -like '2026-06-15*') 'The last use of each item (the usage records the orphan risk reads) should be restored as the dictionary the steps keep.'
 $script:Checkpoint = $null
 Remove-Item -LiteralPath 'Function:\Invoke-WebRequest', 'Function:\Get-AccessTokenFor', 'Function:\Start-Sleep' -ErrorAction SilentlyContinue
 Reset-ResultState
