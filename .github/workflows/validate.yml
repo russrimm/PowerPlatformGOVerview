@@ -194,6 +194,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-InsightPages.ps1
 
+      - name: A table header never covers a row, and the exception register is laid out without a gap, a break in a date or a needless sideways scroll
+        shell: pwsh
+        run: .\tools\Test-TableLayout.ps1
+
       - name: The alert decision, its files and the webhook delivery, the Task Scheduler registration and the pipeline templates behave as expected
         shell: pwsh
         timeout-minutes: 15
