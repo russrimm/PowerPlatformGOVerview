@@ -2061,3 +2061,4 @@ if ($failures.Count -gt 0) {
     throw "$($failures.Count) of $checks work item publisher checks failed."
 }
 Write-Output "PASS: $checks work item publisher checks ($mutantCount deliberate breakages of the script were noticed)."
+exit 0
