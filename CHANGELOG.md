@@ -23,6 +23,14 @@ Read **Behavior changes** under Changed before you upgrade a scheduled run.
 
 ### Added
 
+- **Links to the independent Agent Governance Navigator where the reader decides who fixes what: the Manual checks governance group, the Roadmap, the README, After the run and the reading guide (a link only: nothing is copied or contacted).**
+
+  <details>
+  <summary>Details</summary>
+
+  **Contextual links to a third-party tool.** The report already linked to the [Agent Governance Navigator](https://akadrno.github.io/agent-governance-navigator-site/) by GitHub user akadrno in About, the Agents page and the Appendix. It now also appears where a reader has to decide who is Responsible and Accountable and in which tool or admin center the work is done: under the governance group of **Manual checks** (next to the governance charter and RACI item, linking to its RACI builder), on the **Roadmap** (its "Who governs what?" page), in the README under Owner routing and hand-off, in `docs/after-the-run.md` and in `docs/reading-guide.md`. One helper in the script (`Get-NavigatorNote`) writes the sentence that says what the site is (an independent third-party web tool, not part of this script and not a Microsoft product, nothing fetched from it), and the three addresses it may link to (its home page, `#/who` and `#/governance`) are defined once in `$script:NavigatorPage`. No address holds a query string or anything from the run, and `-Redact` leaves them alone. The Word report and the PowerPoint deck are unchanged. The site has no license published, so nothing of its content is copied, embedded or fetched. `tools\Test-Security.ps1` now checks that every link in the report to the site is one of those addresses with `rel="noopener noreferrer"` and the third-party wording, and that the README and the documents use the same addresses.
+
+  </details>
 - **Three findings read licenses and capacity status from the tenant capacity answer the script already requests: licenses in a warning or suspended state, temporary licenses that end within 90 days, and the capacity availability status the service reports (15.3 and 15.4).**
 
   <details>

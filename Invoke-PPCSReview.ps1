@@ -15535,11 +15535,19 @@ function Get-HtmlPrintId {
 }
 
 $script:NavigatorUrl = 'https://akadrno.github.io/agent-governance-navigator-site/'
+# The only addresses the report may link to on the navigator, as its own menu names them. Nothing from a run is ever added to them, and an address the site does not know opens its home page.
+$script:NavigatorPage = @{ Home = ''; Who = '#/who'; Raci = '#/governance' }
 
 # Link only: the report never fetches from the navigator, so it stays offline-safe.
 function Get-NavigatorLink {
-    param([string]$Text = 'Agent Governance Navigator')
-    return "<a href='$(Format-Html $script:NavigatorUrl)' target='_blank' rel='noopener noreferrer'>$(Format-Html $Text)<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a>"
+    param([string]$Text = 'Agent Governance Navigator', [ValidateSet('Home', 'Who', 'Raci')][string]$Page = 'Home')
+    return "<a href='$(Format-Html ($script:NavigatorUrl + $script:NavigatorPage[$Page]))' target='_blank' rel='noopener noreferrer'>$(Format-Html $Text)<span aria-hidden='true'> &#8599;</span><span class='sr'> (opens in a new tab)</span></a>"
+}
+
+# A one-sentence pointer to the navigator from the page where it helps. The wording that says what the navigator is lives here, so every mention carries the same disclosure.
+function Get-NavigatorNote {
+    param([Parameter(Mandatory)][string]$Before, [Parameter(Mandatory)][string]$Text, [string]$After = '.', [ValidateSet('Home', 'Who', 'Raci')][string]$Page = 'Home')
+    return "<p class='small'>$(Format-Html $Before) $(Get-NavigatorLink -Text $Text -Page $Page)$(Format-Html $After) It is an independent third-party web tool by GitHub user akadrno, not part of this script and not a Microsoft product; nothing in this report is fetched from it.</p>"
 }
 
 function Get-HtmlRelatedTool {
@@ -16028,7 +16036,7 @@ function Get-HtmlRoadmap {
     $critManual = @($M.Manual | Where-Object { $_.Priority -eq 'Critical' }).Count
     $manualNote = if (@($M.Manual).Count -gt 0) { " Plan time for the <a href='#manual'>$(Get-PluralText (@($M.Manual).Count) 'manual checklist item')</a> too, $critManual of them Critical." } else { '' }
     $handoffNote = if ($script:HandoffEnabled) { ' To hand the work over, use owner-outreach.csv (who to notify) and workitems-azure-devops.csv or workitems-jira.csv (tracker import) in the report folder.' } else { '' }
-    return "<section class='panel' id='roadmap'><h2>Suggested 30/60/90-day roadmap</h2><p class='lead'>Open findings placed by severity and status: Critical goes to Contain, High and medium gaps to Standardize, the rest to later windows. Each item names the role best placed to fix it and how much work it is. Adjust each item for the customer's likelihood and impact.$manualNote$handoffNote</p><div class='road'>$cols</div><p class='small'>Planning agent governance fixes? The independent $(Get-NavigatorLink) can help you pick the Microsoft tools and admin centers for each area.</p></section>"
+    return "<section class='panel' id='roadmap'><h2>Suggested 30/60/90-day roadmap</h2><p class='lead'>Open findings placed by severity and status: Critical goes to Contain, High and medium gaps to Standardize, the rest to later windows. Each item names the role best placed to fix it and how much work it is. Adjust each item for the customer's likelihood and impact.$manualNote$handoffNote</p><div class='road'>$cols</div>$(Get-NavigatorNote -Before 'Planning agent governance fixes? The' -Text 'Agent Governance Navigator' -After ' can help you decide which team and which Microsoft tool or admin center governs each area.' -Page Who)</section>"
 }
 
 function Get-HtmlAcceptedRisk {
@@ -16530,7 +16538,7 @@ function Get-HtmlAgents {
     $tbl = Get-HtmlRegister -Id 'agents-register' -Rows $view -Columns @('Agent', 'Environment', 'Owner', 'Authentication', 'Channels', 'Published', 'Rating', 'RiskScore', 'Signals', 'Credits30d') -Limit 15 -BarColumn 'RiskScore' -ChipColumns @('Rating') -WideColumns @('Signals') -Noun 'agents' -SearchLabel 'Search agents' -SortedBy 'RiskScore' -NotRead @{ Credits30d = 'The 30-day Copilot credit use was not read for this agent (the credit report was not requested or returned nothing).' }
     $more = if ($rows.Count -gt 100) { " Showing the 100 highest of $($rows.Count); the full register is in agent-risk-register.csv." } else { " The full register is in agent-risk-register.csv." }
     $build = Get-HtmlAgentBuild $rows
-    return "<section class='panel' id='agents'><h2>Agent risk register</h2><p class='lead'>Every agent scored from the signals the script collected: authentication, channels, sharing, tool credentials, autonomy, knowledge and ownership. Compounding signals add up, so the top of the list is where exposure, reach and action risk meet. Credits show 30-day Copilot credit use, a proxy for how much the agent is used.</p>$tiles$tbl<p class='small'>Points per signal are listed in the Signals column (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium.$more</p>$build<p class='small'>To decide which Microsoft tools and admin centers govern these agents, see the independent $(Get-NavigatorLink).</p></section>"
+    return "<section class='panel' id='agents'><h2>Agent risk register</h2><p class='lead'>Every agent scored from the signals the script collected: authentication, channels, sharing, tool credentials, autonomy, knowledge and ownership. Compounding signals add up, so the top of the list is where exposure, reach and action risk meet. Credits show 30-day Copilot credit use, a proxy for how much the agent is used.</p>$tiles$tbl<p class='small'>Points per signal are listed in the Signals column (for example, no authentication on a published agent adds 35, maker credentials on write-like actions adds 14). Rating: 60+ Critical, 35+ High, 15+ Medium.$more</p>$build$(Get-NavigatorNote -Before 'To decide which Microsoft tools and admin centers govern these agents, see the' -Text 'Agent Governance Navigator')</section>"
 }
 
 # How the agents are built and shared: the fields of the agent register that were added after the risk score (the score does not use them). The model counts come from the same rows.
@@ -17418,7 +17426,8 @@ function Get-HtmlManual {
         $nm = $TopicNames[$t]
         $crit = @($grp | Where-Object { $_.Priority -eq 'Critical' }).Count
         $critChip = if ($crit -gt 0) { "<span class='chip r-Critical'>$crit Critical</span>" } else { '' }
-        [void]$sb.Append("<details class='marea'><summary><span class='anum'>$t</span><span class='aname'>$(Format-Html $nm)</span><span class='asum'>$critChip<span class='chip s-Manual'>$(Get-PluralText $grp.Count 'item')</span></span></summary><div class='areabody'>$(Format-HtmlTable -Rows $rows -Columns @('ID', 'Priority', 'Feature', 'What to check', 'How to verify', 'Target state', 'Status') -ChipColumns @('Priority'))</div></details>")
+        $raciNote = if (@($grp | Where-Object { $_.Feature -match 'RACI' }).Count -gt 0) { Get-NavigatorNote -Before 'Drafting the RACI? Try the' -Text 'RACI builder in the Agent Governance Navigator' -Page Raci } else { '' }
+        [void]$sb.Append("<details class='marea'><summary><span class='anum'>$t</span><span class='aname'>$(Format-Html $nm)</span><span class='asum'>$critChip<span class='chip s-Manual'>$(Get-PluralText $grp.Count 'item')</span></span></summary><div class='areabody'>$(Format-HtmlTable -Rows $rows -Columns @('ID', 'Priority', 'Feature', 'What to check', 'How to verify', 'Target state', 'Status') -ChipColumns @('Priority'))$raciNote</div></details>")
     }
     [void]$sb.Append('</section>')
     return $sb.ToString()
