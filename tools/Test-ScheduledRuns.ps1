@@ -1413,4 +1413,6 @@ if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Output "FAIL: $_" }
     throw "$($failures.Count) of $checks scheduled run checks failed."
 }
+# The alert script runs in this session and leaves its exit code in $LASTEXITCODE. A CI step runs this file inside a wrapper that exits with that variable when it is set, which would fail a passing test.
+$global:LASTEXITCODE = 0
 Write-Output "PASS: $checks scheduled run checks (alert decision, alert files, webhook delivery, task registration, templates, companions and docs)."
