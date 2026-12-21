@@ -6,9 +6,9 @@
 .DESCRIPTION
     Runs the list in CONTRIBUTING.md ("Checks to run before a pull request") in one go:
 
-      1. the parse of Invoke-PPCSReview.ps1 and of every script in tools\ on PowerShell 7 (tools\Test-PowerShell7Required.ps1 checks that Windows PowerShell 5.1 can parse
-         the script, so that it can refuse to run),
-      2. the lint (PSScriptAnalyzer, when the module is installed; errors fail, warnings are counted),
+      1. the parse of Invoke-PPCSReview.ps1, of every script in tools\ and of every script in companions\ on PowerShell 7 (tools\Test-PowerShell7Required.ps1 checks that
+         Windows PowerShell 5.1 can parse the script, so that it can refuse to run),
+      2. the lint (PSScriptAnalyzer, when the module is installed; errors fail, warnings are counted) of Invoke-PPCSReview.ps1 and of each script in companions\,
       3. the check tables and the counts the docs quote (tools\Export-CheckTable.ps1 -Check),
       4. every tools\Test-*.ps1, each in its own PowerShell 7 process (only tools\Test-PowerShell7Required.ps1 starts Windows PowerShell 5.1, to prove the refusal).
 
@@ -56,6 +56,7 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() 
 $repo = Split-Path -Parent $PSScriptRoot
 $scriptPath = Join-Path $repo 'Invoke-PPCSReview.ps1'
 $toolsDir = Join-Path $repo 'tools'
+$companionsDir = Join-Path $repo 'companions'
 $pwshExe = (Get-Process -Id $PID).Path
 if ($LogPath) { New-Item -ItemType Directory -Force -Path $LogPath | Out-Null }
 
@@ -119,6 +120,10 @@ if ($Only.Count -eq 0) {
         foreach ($t in @(Get-ChildItem -LiteralPath $toolsDir -Filter '*.ps1' -File | Sort-Object Name)) {
             Invoke-ParseStep "parse tools\$($t.Name)" $pwshExe 'pwsh' $t.FullName
         }
+        # The companion scripts (companions\) work on a finished run folder and are not part of the read-only review.
+        foreach ($c in @(Get-ChildItem -LiteralPath $companionsDir -Filter '*.ps1' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            Invoke-ParseStep "parse companions\$($c.Name)" $pwshExe 'pwsh' $c.FullName
+        }
     }
 
     # ---- 2. lint
@@ -132,6 +137,15 @@ if ($Only.Count -eq 0) {
             $ok = ($errorCount -eq 0) -and ($MaxLintWarnings -lt 0 -or $warnCount -le $MaxLintWarnings)
             $text = ($found | Where-Object { $_.Severity -eq 'Error' } | ForEach-Object { "$($_.RuleName) line $($_.Line): $($_.Message)" }) -join "`n"
             Add-Result 'lint (errors, warnings)' 'pwsh' $(if ($ok) { 'PASS' } else { 'FAIL' }) $sw.Elapsed.TotalSeconds "errors=$errorCount warnings=$warnCount" $text
+            # Each companion script is linted on its own: errors fail, warnings are counted.
+            foreach ($c in @(Get-ChildItem -LiteralPath $companionsDir -Filter '*.ps1' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $companionFound = @(Invoke-ScriptAnalyzer -Path $c.FullName -Severity Error, Warning)
+                $companionErrors = @($companionFound | Where-Object { $_.Severity -eq 'Error' }).Count
+                $companionWarnings = @($companionFound | Where-Object { $_.Severity -eq 'Warning' }).Count
+                $companionText = ($companionFound | Where-Object { $_.Severity -eq 'Error' } | ForEach-Object { "$($_.RuleName) line $($_.Line): $($_.Message)" }) -join "`n"
+                Add-Result "lint companions\$($c.Name)" 'pwsh' $(if ($companionErrors -eq 0) { 'PASS' } else { 'FAIL' }) $sw.Elapsed.TotalSeconds "errors=$companionErrors warnings=$companionWarnings" $companionText
+            }
         }
         else { Add-Result 'lint (errors, warnings)' 'pwsh' 'SKIP' 0 'PSScriptAnalyzer is not installed (Install-Module PSScriptAnalyzer -Scope CurrentUser)' }
     }

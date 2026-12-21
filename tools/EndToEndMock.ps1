@@ -47,6 +47,11 @@ $global:E2E = [ordered]@{
     Scenario = $(if ($env:PPCS_E2E_SCENARIO) { $env:PPCS_E2E_SCENARIO } else { 'standard' })
     TenantGuid = (New-E2EGuid ('tenant' + $env:PPCS_E2E_TENANT))
     Calls = 0
+    # A group and a service principal that Microsoft Graph names for the Power Platform role assignments (getByIds answers users and these two).
+    Directory = @(
+        [ordered]@{ Id = (New-E2EGuid 'fabrikam-platform-admins'); Type = '#microsoft.graph.group'; Name = 'Fabrikam Platform Admins' }
+        [ordered]@{ Id = (New-E2EGuid 'fabrikam-deploy-pipeline'); Type = '#microsoft.graph.servicePrincipal'; Name = 'Fabrikam Deploy Pipeline' }
+    )
 }
 $global:E2EUsers = @(
     [ordered]@{ Id = (New-E2EGuid 'avery'); Name = 'Avery Nguyen'; Upn = 'avery.nguyen@fabrikam.example'; Enabled = $true }
@@ -61,7 +66,7 @@ $global:E2EEnvs = @(
 )
 # Every GUID the mock hands out, so a test can check that -Redact removed them.
 function global:Get-E2EIdentifierJson {
-    $ids = @($global:E2EEnvs | ForEach-Object { $_.Id }) + @($global:E2EUsers | ForEach-Object { $_.Id }) + $global:E2E.TenantGuid + @('def', 'prod', 'sbx', 'dev' | ForEach-Object { New-E2EGuid ('dv-' + $_) })
+    $ids = @($global:E2EEnvs | ForEach-Object { $_.Id }) + @($global:E2EUsers | ForEach-Object { $_.Id }) + @($E2E.Directory | ForEach-Object { $_.Id }) + $global:E2E.TenantGuid + @('def', 'prod', 'sbx', 'dev' | ForEach-Object { New-E2EGuid ('dv-' + $_) })
     $ids | ConvertTo-Json -Compress
 }
 function global:Get-E2EEnv { param([string]$Key) $global:E2EEnvs | Where-Object { $_.Key -eq $Key } | Select-Object -First 1 }
@@ -168,6 +173,34 @@ function global:Get-E2EResponse {
                     [ordered]@{ scenario = 'UnusedApps'; details = [ordered]@{ resourceCount = 1; lastRefreshedTimestamp = (Get-E2EAgo 1) } }
                     [ordered]@{ scenario = 'TenantRoutingRule'; details = [ordered]@{ resourceCount = 1; lastRefreshedTimestamp = (Get-E2EAgo 1) } }) }
         }
+        # Power Platform role-based access control (preview): the four built-in roles, one granular role that is not counted, and assignments at the tenant scope (a user, a group, a
+        # service principal and a read-only user), at an environment, expired, and as a virtual grant from an Entra role.
+        if ($dec -match '/authorization/roleDefinitions') {
+            return [ordered]@{ value = @(
+                    [ordered]@{ roleDefinitionId = '95e94555-018c-447b-8691-bdac8e12211e'; roleDefinitionName = 'Power Platform Role Based Access Control Administrator' }
+                    [ordered]@{ roleDefinitionId = 'c886ad2e-27f7-4874-8381-5849b8d8a090'; roleDefinitionName = 'Power Platform Reader' }
+                    [ordered]@{ roleDefinitionId = 'ff954d61-a89a-4fbe-ace9-01c367b89f87'; roleDefinitionName = 'Power Platform Contributor' }
+                    [ordered]@{ roleDefinitionId = '0cb07c69-1631-4725-ab35-e59e001c51ea'; roleDefinitionName = 'Power Platform Owner' }
+                    [ordered]@{ roleDefinitionId = (New-E2EGuid 'role-backup-reader'); roleDefinitionName = 'Power Platform Environment Backup Reader' }) }
+        }
+        if ($dec -match '/authorization/roleAssignments') {
+            $tid = $E2E.TenantGuid
+            $tenantScope = "/tenants/$tid"
+            $one = { param($n, $scope, $role, $type, $who, $extra) $a = [ordered]@{ roleAssignmentId = (New-E2EGuid "ra-$n"); scope = $scope; principalType = $type; principalObjectId = $who; roleDefinitionId = $role
+                    createdByPrincipalType = 'User'; createdByPrincipalObjectId = (New-E2EGuid 'avery'); createdOn = (Get-E2EAgo 90); expiresOn = $null; source = 'Direct'; entraRoleName = $null; dataverseRoleName = $null }
+                foreach ($k in $extra.Keys) { $a[$k] = $extra[$k] }
+                $a }
+            $owner = '0cb07c69-1631-4725-ab35-e59e001c51ea'; $contributor = 'ff954d61-a89a-4fbe-ace9-01c367b89f87'; $reader = 'c886ad2e-27f7-4874-8381-5849b8d8a090'
+            return [ordered]@{ '@odata.context' = "https://api.powerplatform.com/authorization/tenants/$tid/`$metadata#roleAssignments"; value = @(
+                    (& $one 1 $tenantScope $owner 'User' (New-E2EGuid 'avery') @{})
+                    (& $one 2 $tenantScope $contributor 'Group' $E2E.Directory[0].Id @{})
+                    (& $one 3 $tenantScope $contributor 'ApplicationUser' $E2E.Directory[1].Id @{})
+                    (& $one 4 $tenantScope $reader 'User' (New-E2EGuid 'blake') @{})
+                    (& $one 5 "$tenantScope/environments/$((Get-E2EEnv 'prod').Id)" $contributor 'User' (New-E2EGuid 'casey') @{})
+                    (& $one 6 $tenantScope $owner 'User' (New-E2EGuid 'casey') @{ expiresOn = (Get-E2EAgo 10) })
+                    (& $one 7 $tenantScope $owner 'User' (New-E2EGuid 'blake') @{ source = 'EntraRole'; entraRoleName = 'Global Administrator' })
+                    (& $one 8 $tenantScope (New-E2EGuid 'role-backup-reader') 'User' (New-E2EGuid 'casey') @{})) }
+        }
         return $empty
     }
     if ($hostName -eq 'api.bap.microsoft.com') {
@@ -178,7 +211,30 @@ function global:Get-E2EResponse {
     if ($hostName -eq 'graph.microsoft.com') {
         if ($dec -match 'directoryObjects/getByIds') {
             $ids = @($req.ids)
-            return [ordered]@{ value = @($global:E2EUsers | Where-Object { $ids -contains $_.Id } | ForEach-Object { [ordered]@{ '@odata.type' = '#microsoft.graph.user'; id = $_.Id; displayName = $_.Name; userPrincipalName = $_.Upn } }) }
+            $found = @($global:E2EUsers | Where-Object { $ids -contains $_.Id } | ForEach-Object { [ordered]@{ '@odata.type' = '#microsoft.graph.user'; id = $_.Id; displayName = $_.Name; userPrincipalName = $_.Upn } })
+            # A group and a service principal are answered only when the request asks for that type, as the real service does.
+            $found += @($E2E.Directory | Where-Object { $ids -contains $_.Id -and @($req.types) -contains ($_.Type -replace '^#microsoft\.graph\.', '') } | ForEach-Object { [ordered]@{ '@odata.type' = $_.Type; id = $_.Id; displayName = $_.Name } })
+            return [ordered]@{ value = $found }
+        }
+        # Microsoft 365 Copilot: one license SKU with the Copilot service plan (five seats bought, three assigned), the usage report that says who used it (CSV, as the v1.0 service
+        # answers), and last month's credits by funding class.
+        if ($dec -match '/v1\.0/subscribedSkus') {
+            return [ordered]@{ value = @([ordered]@{ skuId = (New-E2EGuid 'sku-copilot'); skuPartNumber = 'Microsoft_365_Copilot'; capabilityStatus = 'Enabled'; appliesTo = 'User'
+                        prepaidUnits = [ordered]@{ enabled = 5; suspended = 0; warning = 0 }; consumedUnits = 3; servicePlans = @([ordered]@{ servicePlanName = 'M365_COPILOT_APPS' }) }) }
+        }
+        if ($dec -match '/v1\.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail') {
+            $refresh = [datetime]::UtcNow.Date.AddDays(-1)
+            $day = { param($ago) if ($null -eq $ago) { '' } else { $refresh.AddDays(-$ago).ToString('yyyy-MM-dd') } }
+            $line = { param($u, $ago) '{0},{1},{2},{3},{4},{5}' -f $refresh.ToString('yyyy-MM-dd'), $u.Upn, $u.Name, (& $day $ago), (& $day $ago), 'D28' }
+            $lines = @('Report Refresh Date,User Principal Name,Display Name,Last Activity Date,Microsoft Teams Copilot Last Activity Date,Report Period')
+            $lines += (& $line (Get-E2EUser 'avery') 2)
+            $lines += (& $line (Get-E2EUser 'blake') 60)
+            $lines += (& $line (Get-E2EUser 'casey') $null)
+            return ($lines -join "`r`n")
+        }
+        if ($dec -match '/beta/copilot/costManagement/usageReports/fundingUsageRecords') {
+            $row = { param($class, $n) [ordered]@{ id = $class; fundingClass = $class; consumedQuantity = $n; unit = 'copilotCredit'; dataStatus = [ordered]@{ latestSourceDateTime = (Get-E2EAgo 1) } } }
+            return [ordered]@{ value = @((& $row 'prepaid' 41250.5), (& $row 'payAsYouGo' 1200), (& $row 'overage' 310)) }
         }
         if ($dec -match '/\$batch') {
             $responses = @()
@@ -204,10 +260,19 @@ function global:New-E2EError {
 
 function global:Invoke-RestMethod {
     [CmdletBinding()]
-    param([string]$Uri, [string]$Method = 'GET', $Body, $Headers, $ContentType, [Parameter(ValueFromRemainingArguments)]$Rest)
+    param([string]$Uri, [string]$Method = 'GET', $Body, $Headers, $ContentType, $TimeoutSec, [Parameter(ValueFromRemainingArguments)]$Rest)
     if ($Uri -match '/devicecode$') {
         return [pscustomobject]@{ device_code = 'e2e-device-code'; user_code = 'E2ETEST01'; verification_uri = 'https://microsoft.com/devicelogin'; expires_in = 900; interval = 5
             message = 'To sign in, use a web browser to open https://microsoft.com/devicelogin and enter the code E2ETEST01.' }
+    }
+    # The client credentials flow (-AuthMethod ClientSecret or Certificate): the answer is an app-only token, or the error Microsoft Entra ID gives for the credential.
+    if ($Uri -match '/token$' -and $null -ne $Body -and $Body -is [System.Collections.IDictionary] -and [string]$Body['grant_type'] -eq 'client_credentials') {
+        $answer = Get-E2EAppToken -Uri $Uri -Body $Body
+        if ($answer -is [System.Management.Automation.ErrorRecord]) { $PSCmdlet.ThrowTerminatingError($answer) }
+        return $answer
+    }
+    if ($Uri -match '/\.well-known/openid-configuration$') {
+        return [pscustomobject]@{ issuer = "https://login.microsoftonline.com/$($E2E.TenantGuid)/v2.0" }
     }
     if ($Uri -match '/token$') {
         $claims = [ordered]@{ tid = $global:E2E.TenantGuid; upn = 'avery.nguyen@fabrikam.example'; name = 'Avery Nguyen'; aud = 'https://api.powerplatform.com'; iss = 'e2e' } | ConvertTo-Json -Compress
@@ -217,26 +282,105 @@ function global:Invoke-RestMethod {
     throw "The end-to-end mock does not answer $Uri."
 }
 
+# The token endpoint for the client credentials flow. PPCS_E2E_CLIENT_ID is the application the mock knows, PPCS_E2E_EXPECT_SECRET the secret it accepts, and
+# PPCS_E2E_CERT_B64 the public certificate (base64 of its DER bytes) whose private key must have signed a client assertion. PPCS_E2E_TOKEN_LOG is a file that gets one
+# line for each request (the resource, the kind of credential and whether it was accepted, never the credential itself), PPCS_E2E_EXPIRES_IN sets expires_in and
+# PPCS_E2E_FAIL_RESOURCE makes the requests for one resource fail.
+function global:Get-E2EAppToken {
+    param([string]$Uri, $Body)
+    $resource = ([string]$Body['scope']) -replace '/\.default$', ''
+    $kind = 'none'
+    $fail = $null
+    if ([string]$Body['client_id'] -ne $env:PPCS_E2E_CLIENT_ID) { $fail = @(401, 'invalid_client', 'AADSTS700016: Application with identifier was not found in the directory.', 700016) }
+    elseif ($Body.Contains('client_secret')) {
+        $kind = 'secret'
+        if ([string]$Body['client_secret'] -cne [string]$env:PPCS_E2E_EXPECT_SECRET) { $fail = @(401, 'invalid_client', 'AADSTS7000215: Invalid client secret provided. Ensure the secret being sent in the request is the client secret value, not the client secret ID.', 7000215) }
+    }
+    elseif ($Body.Contains('client_assertion')) {
+        $kind = 'certificate'
+        $ok = $false
+        try {
+            $parts = ([string]$Body['client_assertion']).Split('.')
+            $fromB64 = { param($s) $s = $s.Replace('-', '+').Replace('_', '/'); switch ($s.Length % 4) { 2 { $s += '==' } 3 { $s += '=' } }; [Convert]::FromBase64String($s) }
+            $header = [Text.Encoding]::UTF8.GetString((& $fromB64 $parts[0])) | ConvertFrom-Json
+            $claims = [Text.Encoding]::UTF8.GetString((& $fromB64 $parts[1])) | ConvertFrom-Json
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(, [Convert]::FromBase64String($env:PPCS_E2E_CERT_B64))
+            $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+            $signed = [Text.Encoding]::ASCII.GetBytes("$($parts[0]).$($parts[1])")
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $thumb = [Convert]::ToBase64String($sha.ComputeHash($cert.RawData)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+            $ok = ($header.alg -eq 'PS256') -and ($header.'x5t#S256' -ceq $thumb) -and ($claims.aud -eq $Uri) -and ($claims.iss -eq $env:PPCS_E2E_CLIENT_ID) -and ($claims.sub -eq $claims.iss) -and
+            ([long]$claims.exp -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -and $rsa.VerifyData($signed, (& $fromB64 $parts[2]), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pss)
+        }
+        catch { $ok = $false }
+        if (-not $ok) { $fail = @(401, 'invalid_client', 'AADSTS700027: Client assertion failed signature validation.', 700027) }
+    }
+    else { $fail = @(400, 'invalid_request', 'AADSTS7000218: The request body must contain the following parameter: client_assertion or client_secret.', 7000218) }
+    # PPCS_E2E_FAIL_RESOURCE makes the request for one resource fail (a substring of its address), as an expired secret or a refused resource would.
+    if (-not $fail -and $env:PPCS_E2E_FAIL_RESOURCE -and $resource -like "*$($env:PPCS_E2E_FAIL_RESOURCE)*") { $fail = @(401, 'invalid_client', 'AADSTS7000222: The provided client secret keys are expired.', 7000222) }
+    if ($env:PPCS_E2E_TOKEN_LOG) { Add-Content -LiteralPath $env:PPCS_E2E_TOKEN_LOG -Value ('{0}|{1}|{2}' -f $resource, $kind, $(if ($fail) { 'rejected' } else { 'accepted' })) }
+    if ($fail) {
+        # The description holds the code and a trace, as the real service writes it. PPCS_E2E_ECHO_SECRET makes it repeat the secret, to prove it is removed from any text.
+        $echo = if ($env:PPCS_E2E_ECHO_SECRET -and $Body.Contains('client_secret')) { " Received: $([string]$Body['client_secret'])." } else { '' }
+        return (New-E2EError $fail[0] ('{"error":"' + $fail[1] + '","error_description":"' + $fail[2] + $echo + ' Trace ID: 0b5a7d1e-0000-0000-0000-000000000000 Correlation ID: 4f1c1f0e-0000-0000-0000-000000000000 Timestamp: 2026-12-20 12:00:00Z","error_codes":[' + $fail[3] + ']}'))
+    }
+    $expires = if ($env:PPCS_E2E_EXPIRES_IN) { [int]$env:PPCS_E2E_EXPIRES_IN } else { 3599 }
+    $claimsOut = [ordered]@{ tid = $E2E.TenantGuid; appid = $env:PPCS_E2E_CLIENT_ID; oid = (New-E2EGuid 'sp-object'); idtyp = 'app'; aud = $resource; iss = 'e2e'; ver = '1.0' } | ConvertTo-Json -Compress
+    $jwt = "$(ConvertTo-E2EBase64Url '{"alg":"none","typ":"JWT"}').$(ConvertTo-E2EBase64Url $claimsOut).e2e"
+    return [pscustomobject]@{ token_type = 'Bearer'; expires_in = $expires; ext_expires_in = $expires; access_token = $jwt }
+}
+
 function global:Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, $TimeoutSec, [Parameter(ValueFromRemainingArguments)]$Rest)
     $global:E2E.Calls++
+    if ($env:PPCS_E2E_AZ_LOG) { Add-Content -LiteralPath $env:PPCS_E2E_AZ_LOG -Value "call|$(([uri]$Uri).Host.ToLower())" }
     # PPCS_E2E_KILL_AT ends the process abruptly at that call, as a closed window or a lost session would.
     if ($env:PPCS_E2E_KILL_AT -and $global:E2E.Calls -ge [int]$env:PPCS_E2E_KILL_AT) { [Environment]::Exit(137) }
     if ($global:E2E.Scenario -eq 'denied') {
         $PSCmdlet.ThrowTerminatingError((New-E2EError 403 '{"error":{"code":"InsufficientDelegatedPermissions","message":"Application missing required delegated permissions: EnvironmentManagement.Environments.Read"}}'))
     }
+    # An application (PPCS_E2E_AUTH=app) that was not registered for the BAP API is refused there, and so are the Copilot Cloud Policy and limited mode reads, which accept a signed-in user only.
+    if ($env:PPCS_E2E_AUTH -eq 'app') {
+        $hostName = ([uri]$Uri).Host.ToLower()
+        if ($hostName -eq 'api.bap.microsoft.com') { $PSCmdlet.ThrowTerminatingError((New-E2EError 403 '{"error":{"code":"Forbidden","message":"The application is not registered as a Power Platform admin management application."}}')) }
+        if ($hostName -eq 'graph.microsoft.com' -and $Uri -match '/copilot/admin/(policySettings|settings/limitedMode)') { $PSCmdlet.ThrowTerminatingError((New-E2EError 403 '{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges to complete the operation."}}')) }
+    }
     $res = Get-E2EResponse -Method $Method -Uri $Uri -Body $Body
     if ($res -is [System.Management.Automation.ErrorRecord]) { $PSCmdlet.ThrowTerminatingError($res) }
-    [pscustomobject]@{ StatusCode = 200; Content = ($res | ConvertTo-Json -Depth 16 -Compress) }
+    # A string is a file (the usage report is CSV) and is sent as it is; anything else is JSON.
+    $content = if ($res -is [string]) { $res } else { $res | ConvertTo-Json -Depth 16 -Compress }
+    [pscustomobject]@{ StatusCode = 200; Content = $content }
 }
 
 # The tenant has no administration module installed whatever this computer has: the data policy check would otherwise try the Power Apps module, which asks for a sign-in.
+# PPCS_E2E_AZ=1 is the one exception: it gives the script an Az.Accounts session that belongs to the application of PPCS_E2E_CLIENT_ID (see Get-AzAccessToken below).
 function global:Get-Module {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string[]]$Name, [switch]$ListAvailable, [Parameter(ValueFromRemainingArguments)]$Rest)
+    if ($env:PPCS_E2E_AZ -and $ListAvailable -and (@($Name) -contains 'Az.Accounts')) { return [pscustomobject]@{ Name = 'Az.Accounts' } }
     if ($ListAvailable -and (@($Name) -match 'PowerApps|MSCommerce|MicrosoftTeams|^Az')) { return $null }
     Microsoft.PowerShell.Core\Get-Module @PSBoundParameters
+}
+
+# -AuthMethod Az against the mock (PPCS_E2E_AZ=1): a session of an application, whose tokens carry the claims of an app-only token. PPCS_E2E_AZ_LOG is a file that gets, in the order
+# they happen, "token|<resource>" for each token asked for and "call|<host>" for each call to a service, so a test can see whether the tokens were asked for before the calls.
+if ($env:PPCS_E2E_AZ) {
+    function global:Import-Module {
+        [CmdletBinding()]
+        param([Parameter(Position = 0)][string[]]$Name)
+        if (@($Name) -contains 'Az.Accounts') { return }
+        Microsoft.PowerShell.Core\Import-Module @PSBoundParameters
+    }
+    function global:Get-AzContext { [pscustomobject]@{ Account = 'e2e-az-session' } }
+    function global:Get-AzAccessToken {
+        [CmdletBinding()]
+        param([string]$ResourceUrl)
+        $resource = $ResourceUrl.TrimEnd('/')
+        if ($env:PPCS_E2E_AZ_LOG) { Add-Content -LiteralPath $env:PPCS_E2E_AZ_LOG -Value "token|$resource" }
+        $claims = [ordered]@{ tid = $E2E.TenantGuid; appid = $env:PPCS_E2E_CLIENT_ID; oid = (New-E2EGuid 'sp-object'); idtyp = 'app'; aud = $resource; iss = 'e2e'; ver = '1.0' } | ConvertTo-Json -Compress
+        [pscustomobject]@{ Token = "$(ConvertTo-E2EBase64Url '{"alg":"none","typ":"JWT"}').$(ConvertTo-E2EBase64Url $claims).e2e"; ExpiresOn = [DateTimeOffset]::UtcNow.AddMinutes(60) }
+    }
 }
 
 # No waits: the sign-in poll and every retry return at once.
