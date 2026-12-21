@@ -12,10 +12,12 @@
          certificate source, a secret in PPCS_CLIENT_SECRET, a certificate that opens, has an RSA private key and is inside its validity period (a warning when it ends within
          30 days), a certificate found by its thumbprint in the certificate store, and -UseAdminModules and -AccessToken refused, each with what is wrong and what to do;
       4. the identity: the claims of an application token (a v1 and a v2 token, with and without idtyp) and of a user token; Initialize-Auth for each method (the tenant from
-         the token or from the OpenID configuration document, a refused secret, an Az session and a token that belong to a service principal); the console line, the run
-         identity, the method text and the scope text;
+         the token or from the OpenID configuration document, a refused secret, an Az session and a token that belong to a service principal); the tokens that an app-only
+         Az run asks for at the start (Microsoft Graph and each Dataverse environment, once each, and nothing for a person or for a secret or certificate run); the console
+         line, the run identity, the method text and the scope text;
       5. the wording: the permission advice, the failure hints, the Copilot read advice, the Limitations text and the coverage groups say application permission, role or
-         application user, with the Copilot reads that accept a signed-in user only as a group of their own, and the wording for a person is unchanged;
+         application user, with the Copilot reads that accept a signed-in user only as a group of their own, and the wording for a person is unchanged; the sign-in errors, at
+         the start and during the run (AADSTS700024 and AADSTS50196 say what to do);
       6. the secret: Protect-ErrorText, Get-HttpErrorText, the API log, the error log, the partial results and the console never hold the client secret or the PFX password,
          also when the service echoes the secret back.
     Part 2 starts the real script in separate PowerShell processes against tools\EndToEndMock.ps1, whose token endpoint checks the secret or the signed client assertion:
@@ -26,7 +28,9 @@
          no file;
      10. a review that is stopped and resumed (the checkpoint holds no credential and is tied to -ClientId), a resource whose token cannot be had (named once, not asked for
          again at every call), an inventory that is refused, and a refused secret, certificate, application or missing secret (an ERROR with the cause and what to do, and no call);
-     11. -Profile Deep does not turn on the admin modules for an application sign-in.
+     11. -Profile Deep does not turn on the admin modules for an application sign-in;
+     12. a whole review through an Az session that belongs to an application (-AuthMethod Az, the Az.Accounts commands answered by the mock): it runs as an app-only run, and its
+         Microsoft Graph and Dataverse tokens are asked for before the first call to those services, once each.
     It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 
 .PARAMETER ScriptPath
@@ -68,6 +72,7 @@ $secret = 'zQ8~' + [guid]::NewGuid().ToString('N') + '_Xk'
 $pfxPassword = 'Pw-' + [guid]::NewGuid().ToString('N')
 $defaultClient = '1950a258-227b-4e31-a9cf-717495945fc2'
 $envNames = @('PPCS_CLIENT_SECRET', 'PPCS_CERTIFICATE_PASSWORD', 'PPCS_E2E_ARGS', 'PPCS_E2E_SCENARIO', 'PPCS_E2E_AUTH', 'PPCS_E2E_CLIENT_ID', 'PPCS_E2E_TOKEN_LOG', 'PPCS_E2E_EXPECT_SECRET',
+    'PPCS_E2E_AZ', 'PPCS_E2E_AZ_LOG',
     'PPCS_E2E_CERT_B64', 'PPCS_E2E_ECHO_SECRET', 'PPCS_E2E_EXPIRES_IN', 'PPCS_E2E_FAIL_RESOURCE', 'PPCS_E2E_KILL_AT', 'PPCS_E2E_TENANT', 'PPCS_ACCESS_TOKEN')
 
 $root = if ($KeepPath) { $KeepPath } else { Join-Path ([System.IO.Path]::GetTempPath()) ('ppcs-apponly-' + [guid]::NewGuid().ToString('N')) }
@@ -545,6 +550,7 @@ try {
             @{ Code = '7000222'; Cause = '*client secret has expired*'; Try = '*new client secret*' }
             @{ Code = '700027'; Cause = '*signature*certificate*'; Try = '*Upload this certificate*' }
             @{ Code = '50012'; Cause = '*could not authenticate the application with this certificate*'; Try = '*Upload this certificate*' }
+            @{ Code = '700024'; Cause = '*not within its valid time range*'; Try = '*certificate has not expired*clock*' }
             @{ Code = '700016'; Cause = '*was not found in the tenant*'; Try = '*-ClientId*-TenantId*' }
             @{ Code = '90002'; Cause = '*could not find the tenant*'; Try = '*owns its app registration*' }
             @{ Code = '700025'; Cause = '*public client*'; Try = '*Allow public client flows*' }
@@ -558,12 +564,32 @@ try {
     $script:Auth.AppOnly = $false
     $f = Get-FriendlyError (New-Object System.Management.Automation.ErrorRecord((New-Object System.InvalidOperationException('AADSTS90002: tenant')), 'x', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))
     Assert-That ($f.Try -like '*leave -TenantId out to use your home tenant*') 'The advice for a person should not change.'
+    $script:Auth.Method = 'Az'
+    $f = Get-FriendlyError (New-Object System.Management.Automation.ErrorRecord((New-Object System.InvalidOperationException('AADSTS700024: Client assertion is not within its valid time range.')), 'x', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null))
+    Assert-That ($f.Try -like '*federated token*about 10 minutes*-AuthMethod Certificate*managed identity*') "AADSTS700024 in an Az session should say that a pipeline's federated token is short-lived and what to use instead (got '$($f.Try)')."
+
+    # a token request that fails during the run with a code that has something to do about it: the note says so, once, and only for those codes
+    foreach ($case in @(
+            @{ Method = 'Az'; Code = 'AADSTS700024'; Pattern = 'federated token can be exchanged.*about 10 minutes.*-AuthMethod Certificate, or a managed identity' }
+            @{ Method = 'Certificate'; Code = 'AADSTS700024'; Pattern = 'certificate has not expired.*time zone' }
+            @{ Method = 'ClientSecret'; Code = 'AADSTS50196'; Pattern = 'throttling the token requests' }
+            @{ Method = 'ClientSecret'; Code = 'AADSTS7000222'; Pattern = '' }
+        )) {
+        Initialize-Case -Method $case.Method
+        $er = New-Object System.Management.Automation.ErrorRecord((New-Object System.InvalidOperationException("$($case.Code): something happened. Trace ID: 0b5a7d1e")), 'x', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
+        $flat = (Get-ConsoleText { Write-TokenFailure $graph $er }) -replace '\s+', ' '
+        Assert-That ($flat -match "Could not get a token for graph\.microsoft\.com \($($case.Code)\)\. The checks that need it will be Not verified\.") "A failed token request should be named with its code (got: $($flat.Trim()))."
+        if ($case.Pattern) { Assert-That ($flat -match $case.Pattern) "$($case.Code) in a $($case.Method) run should say what to do (got: $($flat.Trim()))." }
+        else { Assert-That ($flat -notmatch 'valid time range|federated|throttling') "$($case.Code) has nothing more to say than its code (got: $($flat.Trim()))." }
+        Assert-That ($flat -notmatch 'Trace ID|0b5a7d1e') 'The note should not repeat the response of the service.'
+    }
 
     # an Az session that belongs to a service principal, and one that belongs to a person
     function Get-Module { [CmdletBinding()] param([Parameter(Position = 0)][string]$Name, [switch]$ListAvailable, [Parameter(ValueFromRemainingArguments)]$Rest) if ($Name -eq 'Az.Accounts') { return [pscustomobject]@{ Name = 'Az.Accounts' } } Microsoft.PowerShell.Core\Get-Module @PSBoundParameters }
     function Import-Module { [CmdletBinding()] param([Parameter(Position = 0)][string]$Name, [Parameter(ValueFromRemainingArguments)]$Rest) }
     function Get-AzContext { [pscustomobject]@{ Account = 'session' } }
-    function Get-AzAccessToken { [CmdletBinding()] param([string]$ResourceUrl, [Parameter(ValueFromRemainingArguments)]$Rest) [pscustomobject]@{ Token = (Build-TestJwt $script:AzClaims); ExpiresOn = [DateTimeOffset]::UtcNow.AddMinutes(60) } }
+    function Get-AzAccessToken { [CmdletBinding()] param([string]$ResourceUrl, [Parameter(ValueFromRemainingArguments)]$Rest) [void]$script:AzRequests.Add($ResourceUrl); [pscustomobject]@{ Token = (Build-TestJwt $script:AzClaims); ExpiresOn = [DateTimeOffset]::UtcNow.AddMinutes(60) } }
+    $script:AzRequests = New-Object System.Collections.ArrayList
     try {
         Initialize-Case -Method Az -Bound @('AuthMethod')
         $script:AzClaims = [ordered]@{ tid = $tenantGuid; appid = $appId; idtyp = 'app'; aud = $pp }
@@ -576,6 +602,48 @@ try {
         Assert-That (-not $script:Auth.AppOnly -and $script:Auth.User -ceq 'avery@contoso.example' -and (Get-RunIdentity) -ceq 'avery@contoso.example' -and (Test-CreditReportAllowed) -and (Get-AuthMethodText) -ceq 'Az') 'An Az session that belongs to a person should be unchanged.'
         $script:RunCreditReport = $false
         Assert-That (-not (Test-CreditReportAllowed)) '-SkipCreditReport should still keep the usage report from being requested for a person.'
+
+        # an app-only Az run (a federated session) asks for the tokens it will need at the start, while a new token can still be had: Microsoft Graph and each Dataverse
+        # environment, once each, and only for an application that signed in through Az
+        $dvTargets = @([pscustomobject]@{ Url = 'https://alpha.crm.dynamics.com/' }, [pscustomobject]@{ Url = 'https://beta.crm.dynamics.com' }, [pscustomobject]@{ Url = 'https://alpha.crm.dynamics.com' })
+        Initialize-Case -Method Az -Bound @('AuthMethod')
+        $script:AzClaims = [ordered]@{ tid = $tenantGuid; appid = $appId; idtyp = 'app'; aud = $pp }
+        Initialize-Auth
+        $script:AzRequests.Clear()
+        $flat = (Get-ConsoleText { Request-EarlyToken -Target $dvTargets }) -replace '\s+', ' '
+        $asked = @($script:AzRequests | Sort-Object)
+        Assert-That (($asked -join ',') -ceq 'https://alpha.crm.dynamics.com,https://beta.crm.dynamics.com,https://graph.microsoft.com') "An app-only Az run should ask for Microsoft Graph and each Dataverse environment once, at the start (asked for: $($asked -join ', '))."
+        Assert-That ($flat -match 'Asking for the 3 tokens the run will need now') "The run should say that it asks for the tokens now (console: $($flat.Trim()))."
+        $null = Get-ConsoleText { Request-EarlyToken -Target $dvTargets }
+        Assert-That ($script:AzRequests.Count -eq 3) "A token that is in hand should not be asked for again (requests: $($script:AzRequests.Count))."
+        $saveProgress = $script:ProgressSeconds
+        $script:ProgressSeconds = 0
+        try {
+            $flatProgress = (Get-ConsoleText { Request-EarlyToken -Target $dvTargets }) -replace '\s+', ' '
+            Assert-That ($flatProgress -match 'Tokens: 1 of 3 done' -and $flatProgress -match 'Tokens: 2 of 3 done' -and $flatProgress -notmatch 'Tokens: 3 of 3') "A long wait for the tokens should be reported as the steps report theirs (console: $($flatProgress.Trim()))."
+        }
+        finally { $script:ProgressSeconds = $saveProgress }
+        Set-Variable -Name SkipEntra -Value ([switch]$true) -Scope Script
+        try {
+            Initialize-Case -Method Az -Bound @('AuthMethod')
+            $script:AzClaims = [ordered]@{ tid = $tenantGuid; appid = $appId; idtyp = 'app'; aud = $pp }
+            Initialize-Auth
+            $script:AzRequests.Clear()
+            $null = Get-ConsoleText { Request-EarlyToken -Target $dvTargets }
+            Assert-That (@($script:AzRequests | Where-Object { $_ -like '*graph.microsoft.com*' }).Count -eq 0 -and $script:AzRequests.Count -eq 2) '-SkipEntra should leave Microsoft Graph out of the tokens asked for at the start.'
+        }
+        finally { Set-Variable -Name SkipEntra -Value ([switch]$false) -Scope Script }
+        Initialize-Case -Method Az -Bound @('AuthMethod')
+        $script:AzClaims = [ordered]@{ tid = $tenantGuid; appid = $defaultClient; upn = 'avery@contoso.example'; scp = 'user_impersonation'; aud = $pp }
+        Initialize-Auth
+        $script:AzRequests.Clear()
+        $null = Get-ConsoleText { Request-EarlyToken -Target $dvTargets }
+        Assert-That ($script:AzRequests.Count -eq 0) 'A person who signed in through Az should get no early requests: the run is unchanged for a person.'
+        Initialize-Case -Method ClientSecret
+        $script:Auth.AppOnly = $true
+        $script:AzRequests.Clear()
+        $null = Get-ConsoleText { Request-EarlyToken -Target $dvTargets }
+        Assert-That ($script:AzRequests.Count -eq 0 -and $script:RestCalls.Count -eq 0) 'A client secret or certificate run renews its own tokens, so it asks for nothing early.'
     }
     finally { foreach ($n in 'Get-Module', 'Import-Module', 'Get-AzContext', 'Get-AzAccessToken') { Remove-Item "Function:\$n" -ErrorAction SilentlyContinue } }
     Initialize-Case -Method Token -Bound @('AuthMethod')
@@ -738,6 +806,7 @@ try {
         $psi.Environment['PPCS_E2E_AUTH'] = 'app'
         $psi.Environment['PPCS_E2E_CLIENT_ID'] = $appId
         $psi.Environment['PPCS_E2E_TOKEN_LOG'] = Join-Path $runRoot "$Name-tokens.log"
+        $psi.Environment['PPCS_E2E_AZ_LOG'] = Join-Path $runRoot "$Name-az.log"
         foreach ($k in $Environment.Keys) { $psi.Environment[$k] = [string]$Environment[$k] }
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $proc = [System.Diagnostics.Process]::Start($psi)
@@ -754,7 +823,15 @@ try {
         $calls = [regex]::Match($text, 'E2E CALLS: (\d+)').Groups[1].Value
         Assert-That (-not $timedOut) "The run $($Handle.Name) should finish (it was stopped after the timeout). Console: $($text.Substring(0, [Math]::Min(1500, $text.Length)))"
         Write-Host ('  run {0}: exit {1} in {2:N0} s' -f $Handle.Name, $code, $Handle.Timer.Elapsed.TotalSeconds)
-        return [pscustomobject]@{ Name = $Handle.Name; Dir = $Handle.Dir; Code = $code; Text = $text; Flat = ($text -replace '\s+', ' '); Calls = $(if ($calls) { [int]$calls } else { -1 }); Tokens = (Read-TokenLog $Handle.Name) }
+        return [pscustomobject]@{ Name = $Handle.Name; Dir = $Handle.Dir; Code = $code; Text = $text; Flat = ($text -replace '\s+', ' '); Calls = $(if ($calls) { [int]$calls } else { -1 }); Tokens = (Read-TokenLog $Handle.Name); AzLog = (Read-AzLog $Handle.Name) }
+    }
+    # What an Az session did, in order: one entry for each token asked for and each call to a service, with its position in the run.
+    function Read-AzLog {
+        param([string]$Name)
+        $p = Join-Path $runRoot "$Name-az.log"
+        if (-not (Test-Path -LiteralPath $p)) { return @() }
+        $i = 0
+        return @(Get-Content -LiteralPath $p | Where-Object { $_ } | ForEach-Object { $f = $_.Split('|'); [pscustomobject]@{ Index = $i++; Kind = $f[0]; Value = $f[1] } })
     }
     function Read-TokenLog {
         param([string]$Name)
@@ -838,6 +915,7 @@ try {
     $handles.noSecret = Submit-Run 'no-secret' (Merge-Argument $baseSecret @{ Format = @('Html') }) @{ PPCS_E2E_EXPECT_SECRET = $secret }
     $handles.noClient = Submit-Run 'no-client' @{ TenantId = 'fabrikam.example'; AuthMethod = 'ClientSecret'; Format = @('Html') } $secretEnvironment
     $handles.adminModules = Submit-Run 'admin-modules' (Merge-Argument $baseSecret @{ Format = @('Html'); UseAdminModules = $true }) $secretEnvironment
+    $handles.azApp = Submit-Run 'az-application' @{ TenantId = 'fabrikam.example'; AuthMethod = 'Az'; Format = @('Html'); FailOn = 'High'; SkipDrift = $true } @{ PPCS_E2E_AZ = '1' }
     foreach ($key in @($handles.Keys)) { if (-not $r.ContainsKey($key)) { $r[$key] = Receive-Run $handles[$key] } }
 
     # ---- 7. a whole review with a client secret
@@ -957,6 +1035,18 @@ try {
         }
     }
     finally { Remove-Item Env:\PPCS_DOTSOURCE -ErrorAction SilentlyContinue }
+
+    # ---- 12. a whole review through an Az session that belongs to an application: the tokens it will need are asked for at the start
+    $z = $r.azApp
+    $zSummary = Get-RunSummary $z.Dir
+    Assert-That ($z.Code -eq 2 -and $z.Text -match "Signed in as application $appId" -and $z.Text -notmatch 'E2E RUN FAILED|Check failed') "An Az session of an application should run as an app-only run (exit $($z.Code)). Console: $($z.Text.Substring(0, [Math]::Min(1500, $z.Text.Length)))"
+    Assert-That ($null -ne $zSummary -and $zSummary.Parameters.AuthMethod -ceq 'Az' -and $zSummary.Parameters.AppOnly -eq $true -and [string]$zSummary.RunBy -ceq "application $appId") 'The summary of an Az run of an application should name the method, say it is app-only and name the application.'
+    Assert-That ($z.Flat -match 'Asking for the \d+ tokens the run will need now') "An app-only Az run should say that it asks for its tokens at the start (console: $($z.Flat.Substring(0, [Math]::Min(1500, $z.Flat.Length))))."
+    $zEarly = @($z.AzLog | Where-Object { $_.Kind -eq 'token' -and ($_.Value -like '*graph.microsoft.com' -or $_.Value -like '*.dynamics.com') })
+    $zFirstCall = @($z.AzLog | Where-Object { $_.Kind -eq 'call' -and ($_.Value -eq 'graph.microsoft.com' -or $_.Value -like '*.dynamics.com') } | Select-Object -First 1)
+    Assert-That ($zEarly.Count -ge 2 -and $zFirstCall.Count -eq 1 -and @($zEarly | Where-Object { $_.Index -gt $zFirstCall[0].Index }).Count -eq 0) "Every Graph and Dataverse token should be asked for before the first call to Graph or Dataverse (tokens: $($zEarly.Count), first call at $(@($zFirstCall | ForEach-Object { $_.Index }) -join ''))."
+    $zTwice = @($z.AzLog | Where-Object { $_.Kind -eq 'token' } | Group-Object Value | Where-Object { $_.Count -gt 1 })
+    Assert-That ($zTwice.Count -eq 0) "A token that is in hand should not be asked for again (asked twice: $(($zTwice | ForEach-Object { $_.Name }) -join ', '))."
 }
 finally {
     if ($imported -and $store) {

@@ -108,9 +108,11 @@
 
 .PARAMETER AuthMethod
     How the script signs in. DeviceCode (the default) needs no module: it shows a code to enter on microsoft.com/devicelogin, and you sign in as an administrator of the
-    tenant you want to review. Az uses an existing Az.Accounts session (a user, or a service principal that signed in with Connect-AzAccount -ServicePrincipal or azure/login),
-    or asks Connect-AzAccount to sign in. Token uses the token in -AccessToken (or the PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft
-    Graph, BAP and Dataverse checks are skipped. ClientSecret and Certificate sign in as an application (a service principal) with no person, for a scheduled run or a
+    tenant you want to review. Az uses an existing Az.Accounts session (a user, a service principal that signed in with Connect-AzAccount -ServicePrincipal or azure/login, or a
+    managed identity that signed in with Connect-AzAccount -Identity), or asks Connect-AzAccount to sign in. A federated token (azure/login, an Azure Pipelines service connection)
+    can be exchanged for new tokens only for a short time (Microsoft Learn), so a long run in a pipeline should use Certificate or a managed identity. Token uses the token in
+    -AccessToken (or the PPCS_ACCESS_TOKEN environment variable) for the Power Platform API only, so the Microsoft Graph, BAP and Dataverse checks are skipped. ClientSecret and
+    Certificate sign in as an application (a service principal) with no person, for a scheduled run or a
     pipeline: both need -TenantId and -ClientId (the application (client) ID of your own app registration). The secret comes only from the environment variable
     PPCS_CLIENT_SECRET, never from a parameter; the certificate comes from -CertificateThumbprint or -CertificatePath. The token is asked for again when it is about to
     expire (this flow has no refresh token), so a long run keeps its access. What an app-only run can read depends on what the application was given: the Power Platform API
@@ -1795,14 +1797,30 @@ function Initialize-Auth {
 # A token that cannot be refreshed (a Conditional Access policy, a sign-in frequency limit, a revoked session) would otherwise show up only as many "No access token"
 # rows. It is said once for each resource, with the sign-in error code when there is one, and never the response itself.
 $script:TokenFailureNoted = @{}
+
+# What to say after the code when a sign-in error during the run has a cause that can be acted on. Microsoft Learn: AADSTS700024 is a signed request or a federated token that is
+# not within its valid time range (the certificate expired, the clock is wrong, or a pipeline's federated token was used for a new token after it expired); AADSTS50196 is the
+# throttling of token requests.
+function Get-TokenFailureHint {
+    param([string]$Code)
+    if ($Code -eq 'AADSTS700024') {
+        if ($script:Auth.Method -eq 'Az') { return ' A pipeline''s federated token can be exchanged for a new token only for a short time (about 10 minutes in Azure DevOps, Microsoft Learn): use -AuthMethod Certificate, or a managed identity, for a long run (docs\service-principal.md).' }
+        if ($script:Auth.Method -eq 'Certificate') { return ' Check that the certificate has not expired and that the date, time and time zone of this computer are right.' }
+        return ''
+    }
+    if ($Code -eq 'AADSTS50196') { return ' Microsoft Entra ID is throttling the token requests of this application: run again later.' }
+    return ''
+}
+
 function Write-TokenFailure {
     param([string]$Resource, $ErrorRecord)
     $key = $Resource.TrimEnd('/').ToLower()
     if ($script:TokenFailureNoted.ContainsKey($key)) { return }
     $script:TokenFailureNoted[$key] = $true
     $why = ''
-    try { $m = [regex]::Match((Get-HttpErrorText $ErrorRecord), 'AADSTS\d+'); if ($m.Success) { $why = " ($($m.Value))" } } catch { Write-Verbose 'The sign-in error could not be read.' }
-    Write-UiNote "Could not get a token for $($key -replace '^https?://', '')$why. The checks that need it will be Not verified." -Kind Warn -Always
+    $hint = ''
+    try { $m = [regex]::Match((Get-HttpErrorText $ErrorRecord), 'AADSTS\d+'); if ($m.Success) { $why = " ($($m.Value))"; $hint = Get-TokenFailureHint $m.Value } } catch { Write-Verbose 'The sign-in error could not be read.' }
+    Write-UiNote "Could not get a token for $($key -replace '^https?://', '')$why. The checks that need it will be Not verified.$hint" -Kind Warn -Always -Wrap:([bool]$hint)
 }
 
 function Get-AccessTokenFor {
@@ -1854,6 +1872,33 @@ function Get-AccessTokenFor {
         }
     }
     return $token
+}
+
+# A session that was signed in with a federated token (azure/login, an Azure Pipelines service connection) can get a new token only while the token of the pipeline is valid (about
+# 10 minutes in Azure DevOps), and a token it already holds is cached for about an hour; Microsoft Learn advises asking for the tokens at the start. So an app-only -AuthMethod Az run
+# asks now for the tokens it is going to need that are not yet in hand: Microsoft Graph (unless -SkipEntra) and each Dataverse environment that will be scanned. The Power Platform
+# API token was asked for at sign-in, and the steps that use the BAP API come first in the run, so its token is not a late one. A token that cannot be had is named once, as at any other time.
+function Request-EarlyToken {
+    param($Target = @())
+    if ($script:Auth.Method -ne 'Az' -or -not $script:Auth.AppOnly) { return }
+    $resources = New-Object System.Collections.ArrayList
+    if (-not $SkipEntra) { [void]$resources.Add("https://$GraphHost") }
+    foreach ($t in @($Target)) { if ($t -and $t.Url) { [void]$resources.Add(([string]$t.Url).TrimEnd('/')) } }
+    $unique = @($resources | Select-Object -Unique)
+    if ($unique.Count -eq 0) { return }
+    Write-StepNote "Asking for the $(Format-Count $unique.Count 'token') the run will need now (Microsoft Graph and each Dataverse environment), while the sign-in can still give them."
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $next = [TimeSpan]::FromSeconds($script:ProgressSeconds)
+    $done = 0
+    foreach ($r in $unique) {
+        [void](Get-AccessTokenFor $r)
+        $done++
+        # A tenant with hundreds of environments takes minutes here, so the run says it is still working, as the steps do.
+        if ($done -lt $unique.Count -and $timer.Elapsed -ge $next) {
+            $next = $timer.Elapsed + [TimeSpan]::FromSeconds($script:ProgressSeconds)
+            Write-StepNote "Tokens: $done of $($unique.Count) done, $(Format-Elapsed $timer.Elapsed) elapsed..."
+        }
+    }
 }
 
 # ------------------------------------------------------------------ HTTP
@@ -23126,6 +23171,7 @@ function Get-FriendlyError {
         '7000222' { $cause = 'The client secret has expired.'; $try = 'Create a new client secret in the app registration (Certificates & secrets), put it in PPCS_CLIENT_SECRET and run again. A certificate avoids this: see docs\service-principal.md.' }
         '700027' { $cause = 'Microsoft Entra ID could not validate the signature of the certificate sign-in request.'; $try = 'Upload this certificate to the app registration (Certificates & secrets > Certificates), and check that -CertificateThumbprint or -CertificatePath and -ClientId belong together.' }
         '50012' { $cause = 'Microsoft Entra ID could not authenticate the application with this certificate.'; $try = 'Upload this certificate to the app registration (Certificates & secrets > Certificates) and check that -CertificateThumbprint or -CertificatePath and -ClientId belong together.' }
+        '700024' { $cause = 'The signed sign-in request is not within its valid time range.'; $try = $(if ($script:Auth.Method -eq 'Az') { 'A pipeline''s federated token can be exchanged for a new token only for a short time (about 10 minutes in Azure DevOps, Microsoft Learn). Use -AuthMethod Certificate, or a managed identity, for a long run (docs\service-principal.md).' } else { 'Check that the certificate has not expired and that the date, time and time zone of this computer are right (synchronize its clock), then run again.' }) }
         '700025' { $cause = 'The app registration is a public client, so it cannot sign in with a secret or a certificate.'; $try = 'In the app registration, set Allow public client flows to No (Authentication > Advanced settings), or use an app registration that is a confidential client.' }
         '7000112' { $cause = 'The application is disabled in the tenant.'; $try = 'Ask your identity administrator to enable the application (its enterprise application must be enabled for sign-in).' }
         '500011' { $cause = 'The service the sign-in asked for has no service principal in this tenant.'; $try = 'If it is the Power Platform API, create its service principal once with az ad sp create --id 8578e004-a5c6-46e7-913e-12f58912df43 (docs\service-principal.md). Otherwise check -TenantId.' }
@@ -23857,12 +23903,15 @@ function Invoke-Review {
     $script:StepIndex = 0
     $skipped = @(Get-SkippedScope)
     Write-StepNote "Plan: $(Format-Count $script:StepTotal 'step')$(if ($Profile -ne 'Standard') { " (profile $Profile)" }). Skipped by switch: $(if ($skipped.Count -gt 0) { $skipped -join ', ' } else { 'none' })."
+    $dataverseTargets = @()
     if (-not $SkipDataverse) {
         # Finding the Dataverse targets also records the scan limit and says, once, how many environments the Dataverse checks cover and what that costs.
-        [void](Get-DataverseTargets $envMap)
+        $dataverseTargets = @(Get-DataverseTargets $envMap)
         Clear-StepCoverage
         $script:StepConfidence = 'Configuration'
     }
+    # An app-only -AuthMethod Az run (a federated session) asks for the tokens it will need now, before the checks, while a new token can still be had.
+    Request-EarlyToken -Target $dataverseTargets
 
     Write-UiSection 'Run the checks'
     $checksTimer = [Diagnostics.Stopwatch]::StartNew()
