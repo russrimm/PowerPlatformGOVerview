@@ -61,9 +61,9 @@ jobs:
       PPCS_CLIENT_ID: ${{ vars.PPCS_CLIENT_ID }}
       PPCS_TENANT_SLUG: ${{ vars.PPCS_TENANT_SLUG }}
     steps:
-      # Pinned to a commit so that a moved tag cannot change what runs (v4.4.0). Dependabot can propose newer pins once this file is in .github/workflows.
+      # Pinned to a commit so that a moved tag cannot change what runs (v7.0.1). Dependabot can propose newer pins once this file is in .github/workflows.
       - name: Check out the review script at a commit you have reviewed
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: russrimm/PowerPlatformGOVerview
           ref: REPLACE_WITH_THE_FULL_COMMIT_SHA_YOU_HAVE_REVIEWED

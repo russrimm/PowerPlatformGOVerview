@@ -2545,7 +2545,19 @@ function Test-Environments {
             if (-not $d.IsManaged) { $rec += ' Managed Environments on the default environment is also recommended; each customer decides.' }
         }
         elseif (-not $d.IsManaged) { $rec = 'Recommended: consider Managed Environments on the default environment, then apply sharing limits, a restrictive data policy and maker welcome content. How far to roll it out is each customer''s decision.' }
-        Add-Finding -Id '3.1' -Title 'Default environment hardening' -Status $st -Severity 'Critical' -Source $src -Recommendation $rec `
+        # The assets that make the count a Warning are listed (from the inventory this step already read), so the finding does not name them only as a number.
+        $defaultAssets = @()
+        if ($st -eq 'Warning') {
+            $defaultAssets = @(foreach ($spec in @(@('App', $Inv.Apps), @('Flow', $Inv.Flows), @('Agent', $Inv.Agents), @('Site', $Inv.Sites))) {
+                    foreach ($a in (Get-OkRows $spec[1])) {
+                        if (([string](Get-Prop $a 'properties.environmentId' '')).ToLower() -ne $d.Id) { continue }
+                        [pscustomobject]@{ Kind = $spec[0]; Name = (Get-Prop $a 'properties.displayName' $a.name); Owner = (Get-Prop $a 'properties.ownerId' ''); LastModified = (Get-Prop $a 'properties.lastModifiedAt' '') }
+                    }
+                })
+        }
+        $defaultCut = if ($defaultAssets.Count -gt $EvidenceRowLimit) { "The evidence lists the first $EvidenceRowLimit of $($defaultAssets.Count) assets in the default environment; -EvidenceRowLimit raises that." } else { '' }
+        Add-Finding -Id '3.1' -Title 'Default environment hardening' -Status $st -Severity 'Critical' -Source $src -Recommendation $rec -Detail $defaultCut `
+            -Evidence @($defaultAssets | Select-Object -First $EvidenceRowLimit) `
             -Value "Managed=$($d.IsManaged); name='$($d.Name)'; apps=$($d.Apps), flows=$($d.Flows), agents=$($d.Agents), sites=$($d.Sites) (warn above $DefaultEnvironmentAssetWarnThreshold)"
         if ($d.Name -match '\(default\)$') {
             Add-Finding -Id '3.1' -Title 'Default environment renamed to state its purpose' -Status Warning -Severity 'Medium' -Source $src `
@@ -4098,7 +4110,9 @@ function Test-AppsFlowsSites {
     # flows
     $inDefault = @($flows | Where-Object { $e = ([string](Get-Prop $_ 'properties.environmentId' '')).ToLower(); $EnvMap.ContainsKey($e) -and $EnvMap[$e].Type -eq 'Default' })
     if ($flows.Count -gt 0) {
-        Add-Finding -Id '8.1' -Title 'Flows living in the default environment' -Status $(if ($inDefault.Count -gt $DefaultEnvironmentAssetWarnThreshold) { 'Warning' } else { 'Info' }) -Source $src `
+        $inDefaultCut = if ($inDefault.Count -gt $EvidenceRowLimit) { "The evidence lists the first $EvidenceRowLimit of $($inDefault.Count) flows in the default environment; -EvidenceRowLimit raises that." } else { '' }
+        Add-Finding -Id '8.1' -Title 'Flows living in the default environment' -Status $(if ($inDefault.Count -gt $DefaultEnvironmentAssetWarnThreshold) { 'Warning' } else { 'Info' }) -Source $src -Detail $inDefaultCut `
+            -Evidence @($inDefault | Select-Object -First $EvidenceRowLimit | ForEach-Object { [pscustomobject]@{ Flow = (Get-Prop $_ 'properties.displayName' $_.name); Environment = (Get-EnvLabel $EnvMap (Get-Prop $_ 'properties.environmentId' '')); Owner = (Get-Prop $_ 'properties.ownerId' ''); LastModified = (Get-Prop $_ 'properties.lastModifiedAt' ''); Type = $_.type } }) `
             -Value "$($inDefault.Count) of $($flows.Count) flows are in the default environment" -Recommendation 'Move business-critical flows to solution-aware production environments with service identities.'
         $trig = ($flows | Group-Object { Get-TriggerText (Get-Prop $_ 'properties.trigger') } | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
         Add-Finding -Id '8.2' -Title 'Flow trigger distribution (connector-based triggers only)' -Status Info -Source $src -Value $trig `
@@ -10470,9 +10484,9 @@ $KpiInfo = @{
         Definition = 'Agents that were never published (drafts).' }
     'Agents with an Entra Agent ID' = @{ Group = 'Estate'; Label = 'Agents with their own Microsoft Entra identity'; Basis = 'of {Agents} agents report one; an agent that does not report it is not counted as without one'; Page = 'agents'
         Definition = 'Agents that report a Microsoft Entra Agent ID, an identity of their own that Conditional Access and access reviews can see. A preview field: an agent that does not report it may still have one.' }
-    'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'
+    'Apps' = @{ Group = 'Estate'; Label = 'Apps'; Basis = 'in every environment'; Page = 'estate'
         Definition = 'Canvas, model-driven and code apps in the inventory, in every environment. Apps in managed environments are the part Advisor can judge.' }
-    'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'
+    'Flows' = @{ Group = 'Estate'; Label = 'Flows'; Basis = 'in every environment'; Page = 'estate'
         Definition = 'Cloud flows and agent flows in the inventory, in every environment.' }
     'Makers' = @{ Group = 'Estate'; Label = 'Makers'; Basis = 'people who own at least one app, flow or agent'; Page = 'estate'
         Definition = 'The distinct owners of the apps, flows and agents in the inventory. It is a count of people, not of assets, and the Estate page lists each one with what they own.' }
@@ -10638,7 +10652,7 @@ function Get-KpiRow {
     $state = switch (Get-KpiClass $Name $v) { 'bad' { 'Needs action' } 'warn' { 'Watch' } 'good' { 'OK' } default { 'No rule' } }
     $href = ''
     if ($info -and $info.Page -and $Pages.ContainsKey([string]$info.Page) -and $Pages[[string]$info.Page]) { $href = '#' + [string]$info.Page }
-    return @{ Label = $label; Value = ("$(Format-KpiNumber $v)$pct"); Basis = (Get-KpiBasisText $Name); State = $state; Definition = $(if ($info) { [string]$info.Definition } else { '' }); Href = $href }
+    return @{ Key = $Name; Label = $label; Value = ("$(Format-KpiNumber $v)$pct"); Basis = (Get-KpiBasisText $Name); State = $state; Definition = $(if ($info) { [string]$info.Definition } else { '' }); Href = $href }
 }
 
 # Every KPI of the run in its group, in the order the checks added them, for the All numbers disclosure. A number that only completes another one is left out.
@@ -10654,6 +10668,506 @@ function Get-KpiLedgerGroup {
         if ($rows.Count -gt 0) { @{ Title = $g; Rows = $rows } }
     }
     return @($groups)
+}
+
+# ------------------------------------------------------------------ the objects behind the key numbers
+# A key number that counts objects (agents, apps, flows, sites, environments) is only a count until you can see which ones. Each of those numbers lists its objects, from what the checks
+# already kept (the agent view, the orphaned assets, the usage lists, the environment map, the Spend model and the evidence of finding 3.7), so a list makes no call and costs one pass over
+# rows that exist anyway. The Summary shows the first $KpiObjectHtmlRows rows of a list under its number, the Word report shows the first rows of each list in a section of its own, and
+# key-number-objects.csv holds every row of every list. A number that counts a whole inventory (every agent, every app) is not listed a second time: it names the page and the file that
+# list it. A list says what its source did not cover, and a number of zero says that nothing was found. -Redact covers the lists in every format like any other name.
+$KpiObjectHtmlRows = 100
+$KpiObjectFile = 'key-number-objects.csv'
+$KpiAgentColumns = @('Name', 'Environment', 'Owner', 'Detail')
+$KpiThingColumns = @('Name', 'Detail')
+$KpiWhereAgents = @{ Page = 'agents'; Text = 'the Agents page'; Section = 'Agent risk register'; File = 'agent-risk-register.csv' }
+$KpiWhereEstate = @{ Page = 'estate'; Text = 'the Estate page'; Section = 'Estate'; File = 'asset-register.csv' }
+$KpiWhereEnvironments = @{ Page = 'environments'; Text = 'the Environments page'; Section = 'Environment profile'; File = 'environment-profile.csv' }
+$KpiWhereSpend = @{ Page = 'spend'; Text = 'the Spend and capacity page'; Section = 'Spend and capacity'; File = 'capacity.csv' }
+$KpiWhereUsage = @{ Page = 'usage'; Text = 'the Usage page'; Section = 'Usage and adoption'; File = '' }
+# One entry for each number that has objects behind it. Where marks a number that counts a whole inventory (the page and the file that list it, and an optional Hint that says which column
+# tells the objects of the number from the rest); every other entry lists its objects (Singular and Plural finish the sentence "Show the N ...", Columns are the columns the page and the
+# Word report show, More is the page with more about each object).
+$KpiObjectInfo = @{
+    'Environments' = @{ Where = $KpiWhereEnvironments }
+    'Data policies' = @{ Where = @{ Page = 'policies'; Text = 'the Data policies page'; Section = 'Data policies'; File = 'data-policies.csv' } }
+    'Agents' = @{ Where = $KpiWhereAgents }
+    'Agents (published)' = @{ Where = $KpiWhereAgents; Hint = 'The Published column says which agents were published.' }
+    'Agents (not published)' = @{ Where = $KpiWhereAgents; Hint = 'The Published column says which agents were never published.' }
+    'Agents with an Entra Agent ID' = @{ Where = $KpiWhereAgents; Hint = 'The Entra Agent ID column says which agents report one.' }
+    'Apps' = @{ Where = $KpiWhereEstate }
+    'Flows' = @{ Where = $KpiWhereEstate }
+    'Apps in managed environments' = @{ Singular = 'app in a managed environment'; Plural = 'apps in managed environments'; Columns = $KpiAgentColumns; More = $KpiWhereEstate }
+    'Makers' = @{ Where = @{ Page = 'estate'; Text = 'the Estate page'; Section = 'Estate'; File = 'makers.csv' } }
+    'Accepted risks' = @{ Where = @{ Page = 'accepted'; Text = 'the Accepted risks page'; Section = 'Accepted risks'; File = 'accepted-risks.csv' } }
+    'Unauthenticated agents' = @{ Singular = 'agent that needs no sign-in'; Plural = 'agents that need no sign-in'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Unauthenticated agents (published)' = @{ Singular = 'published agent that needs no sign-in'; Plural = 'published agents that need no sign-in'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Agents shared with entire tenant' = @{ Singular = 'agent shared with everyone in the tenant'; Plural = 'agents shared with everyone in the tenant'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Agents shared with entire tenant (published)' = @{ Singular = 'published agent shared with everyone in the tenant'; Plural = 'published agents shared with everyone in the tenant'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Agents using maker credentials' = @{ Singular = 'agent name whose tools use the builder''s access'; Plural = 'agent names whose tools use the builder''s access'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Agents using maker credentials (by agent ID)' = @{ Singular = 'agent whose tools use the builder''s access'; Plural = 'agents whose tools use the builder''s access'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Autonomous agents' = @{ Singular = 'agent that starts from an external trigger'; Plural = 'agents that start from an external trigger'; Columns = $KpiAgentColumns; More = $KpiWhereAgents }
+    'Orphaned assets' = @{ Singular = 'app, flow or agent with no active owner'; Plural = 'apps, flows and agents with no active owner'; Columns = @('Type', 'Name', 'Environment', 'Owner', 'Detail'); More = $KpiWhereEstate }
+    'Managed environments %' = @{ Singular = 'environment that is not managed'; Plural = 'environments that are not managed'; Columns = $KpiThingColumns; More = $KpiWhereEnvironments }
+    'Environments in a group %' = @{ Singular = 'environment that is not in a group'; Plural = 'environments that are not in a group'; Columns = $KpiThingColumns; More = $KpiWhereEnvironments }
+    'Rule-set types configured' = @{ Singular = 'kind of group rule in use'; Plural = 'kinds of group rules in use'; Columns = $KpiThingColumns }
+    'Capacity over entitlement (types)' = @{ Singular = 'capacity type over its entitlement'; Plural = 'capacity types over their entitlement'; Columns = $KpiThingColumns; More = $KpiWhereSpend }
+    'Environments drawing on the credit tenant pool' = @{ Singular = 'environment that can spend from the shared credit pool'; Plural = 'environments that can spend from the shared credit pool'; Columns = $KpiThingColumns; More = $KpiWhereSpend }
+    'Unused apps (Advisor, 60d)' = @{ Singular = 'Advisor row about an app not used in 60 days'; Plural = 'Advisor rows about apps not used in 60 days'; Columns = $KpiAgentColumns; More = $KpiWhereUsage }
+    'Unused apps (distinct, Advisor 60d)' = @{ Singular = 'app not used in 60 days'; Plural = 'apps not used in 60 days'; Columns = $KpiAgentColumns; More = $KpiWhereUsage }
+    'Sites without traffic (30d)' = @{ Singular = 'Advisor row about a Power Pages site with no traffic in 30 days'; Plural = 'Advisor rows about Power Pages sites with no traffic in 30 days'; Columns = $KpiAgentColumns; More = $KpiWhereUsage }
+    'Sites without traffic (distinct, 30d)' = @{ Singular = 'Power Pages site with no traffic in 30 days'; Plural = 'Power Pages sites with no traffic in 30 days'; Columns = $KpiAgentColumns; More = $KpiWhereUsage }
+    'Published agents with no credit use' = @{ Singular = 'published agent with no metered credit use'; Plural = 'published agents with no metered credit use'; Columns = $KpiAgentColumns; More = $KpiWhereUsage }
+    'Flows with no runs (sample)' = @{ Singular = 'sampled flow with no runs'; Plural = 'sampled flows with no runs'; Columns = $KpiAgentColumns; More = $KpiWhereUsage }
+}
+
+# One object of a list. Type is a fixed word (Agent, App, Flow, Power Pages site, Environment, Capacity type or Rule type), Owner is a name or the reason there is none, and Detail says why
+# the object is listed. OwnerId and ObjectId are for the CSV file only.
+function ConvertTo-KpiObjectRow {
+    param([string]$Type, [string]$Name, [string]$Environment = '', [string]$Owner = '', [string]$Detail = '', [string]$OwnerId = '', [string]$ObjectId = '')
+    $account = if ($OwnerId -match $script:GuidRegex) { $OwnerId } else { '' }
+    return [pscustomobject]@{ Name = $Name; Type = $Type; Environment = $Environment; Owner = $Owner; Detail = $Detail; OwnerId = $account; ObjectId = $ObjectId }
+}
+
+# The owner of an object for a list: the name the owner lookup has for the account ID, the text the source gave when it is not an ID, or that the source reported none.
+function Get-KpiObjectOwner {
+    param($Owner)
+    $s = ([string]$Owner).Trim()
+    if (-not $s) { return 'No owner reported' }
+    return (Resolve-OwnerLabel $s)
+}
+
+# What the list says about one agent: whether it was published, the facts that put it on this list and its channels.
+function Get-KpiAgentDetail {
+    param($Agent, [string[]]$Facts = @())
+    $bits = New-Object System.Collections.ArrayList
+    if ($Agent.LastPublished) { [void]$bits.Add("Published $(ConvertTo-CellText $Agent.LastPublished)") } else { [void]$bits.Add('Never published') }
+    foreach ($f in @($Facts)) { if ($f) { [void]$bits.Add($f) } }
+    $channels = ([string]$Agent.Channels).Trim()
+    [void]$bits.Add($(if ($channels) { "channels: $channels" } else { 'no channel reported' }))
+    return ($bits -join '; ')
+}
+
+function ConvertTo-KpiAgentRow {
+    param($Agent, [string[]]$Facts = @())
+    return (ConvertTo-KpiObjectRow -Type 'Agent' -Name ([string]$Agent.Agent) -Environment ([string]$Agent.Environment) -Owner (Get-KpiObjectOwner $Agent.Owner) -Detail (Get-KpiAgentDetail $Agent $Facts) -OwnerId ([string]$Agent.Owner) -ObjectId ([string]$Agent.Id))
+}
+
+# A note when an inventory read reached its row cap, because a list built from it can then miss objects.
+function Get-KpiInventoryNote {
+    param([string]$Key, [string]$Noun)
+    $inv = $script:Inventory
+    if ($null -eq $inv) { return '' }
+    $r = if ($inv -is [System.Collections.IDictionary]) { $inv[$Key] } else { $inv.$Key }
+    if ($r -and $r.Ok -and $r.Truncated) { return "The $Noun inventory reached its row cap, so this list may be missing some." }
+    return ''
+}
+
+# The agents behind one of the agent numbers. The tests are the ones the checks use, so a list and its number cannot disagree.
+function Get-KpiAgentRowSet {
+    param([ValidateSet('NoAuth', 'Tenant', 'MakerId', 'MakerName', 'Autonomous')][string]$Filter, [switch]$PublishedOnly)
+    $rows = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    $view = @($script:AgentView)
+    $capNote = Get-KpiInventoryNote 'Agents' 'agent'
+    if ($capNote) { [void]$notes.Add($capNote) }
+    $makerOps = { param($a) @($a.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }) }
+    switch ($Filter) {
+        'NoAuth' {
+            foreach ($a in $view) {
+                if ($a.Auth -notmatch '^None$|No authentication') { continue }
+                if ($PublishedOnly -and -not $a.LastPublished) { continue }
+                [void]$rows.Add((ConvertTo-KpiAgentRow $a))
+            }
+        }
+        'Tenant' {
+            foreach ($a in $view) {
+                if (-not $a.EntireTenant) { continue }
+                if ($PublishedOnly -and -not $a.LastPublished) { continue }
+                [void]$rows.Add((ConvertTo-KpiAgentRow $a @('shared with the entire tenant')))
+            }
+        }
+        'MakerId' {
+            foreach ($a in $view) {
+                $ops = @(& $makerOps $a)
+                if ($ops.Count -eq 0) { continue }
+                $write = @($ops | Where-Object { $_.Operation -match $WriteLikeOperation }).Count
+                [void]$rows.Add((ConvertTo-KpiAgentRow $a @("$(Get-PluralText $ops.Count 'tool operation') run as the builder$(if ($write -gt 0) { " ($write write-like)" })")))
+            }
+        }
+        'MakerName' {
+            $byName = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+            foreach ($a in $view) {
+                $ops = @(& $makerOps $a)
+                if ($ops.Count -eq 0) { continue }
+                $k = [string]$a.Agent
+                if (-not $byName.ContainsKey($k)) { $byName[$k] = [pscustomobject]@{ Name = $k; Agents = (New-Object System.Collections.ArrayList); Ops = 0 } }
+                [void]$byName[$k].Agents.Add($a)
+                $byName[$k].Ops += $ops.Count
+            }
+            foreach ($g in $byName.Values) {
+                $environments = @($g.Agents | ForEach-Object { [string]$_.Environment } | Where-Object { $_ } | Select-Object -Unique)
+                $owners = @($g.Agents | ForEach-Object { Get-KpiObjectOwner $_.Owner } | Select-Object -Unique)
+                $detail = "$(Get-PluralText $g.Ops 'tool operation') run as the builder"
+                if ($g.Agents.Count -gt 1) { $detail += "; $($g.Agents.Count) agents share this name" }
+                $ownerId = if ($g.Agents.Count -eq 1) { [string]$g.Agents[0].Owner } else { '' }
+                [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Agent' -Name $g.Name -Environment ($environments -join '; ') -Owner ($owners -join '; ') -Detail $detail -OwnerId $ownerId -ObjectId ((@($g.Agents | ForEach-Object { [string]$_.Id }) -join '; '))))
+            }
+            [void]$notes.Add('This number counts agents by name, so agents that share a name are one row.')
+        }
+        'Autonomous' {
+            $byId = @{}
+            foreach ($a in $view) { $byId[([string]$a.Id).ToLower()] = $a }
+            foreach ($d in @($script:DeepAgentRows | Where-Object { $_.Autonomous })) {
+                $a = $byId[([string]$d.AgentId).ToLower()]
+                $fact = if ($d.Triggers) { "trigger: $($d.Triggers)" } else { 'starts from an external trigger' }
+                $detail = if ($a) { Get-KpiAgentDetail $a @($fact) } else { $fact }
+                $owner = if ($a) { Get-KpiObjectOwner $a.Owner } else { 'Not read' }
+                [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Agent' -Name ([string]$d.Agent) -Environment ([string]$d.Environment) -Owner $owner -Detail $detail -OwnerId $(if ($a) { [string]$a.Owner } else { '' }) -ObjectId ([string]$d.AgentId)))
+            }
+            $cut = Get-CoverageNote 'dataverse'
+            if ($cut) { [void]$notes.Add("Only part of the Dataverse environments was scanned for triggers. $cut") }
+            $refused = Get-DataverseRefusal
+            if ($refused.Count -gt 0) { [void]$notes.Add("$(Get-PluralText $refused.Count 'Dataverse environment') refused the read$(if ($refused.Causes) { " ($($refused.Causes))" }), so the triggers of the agents there were not scanned.") }
+            foreach ($l in @($script:Limitations | Where-Object { $_.Area -eq 'Agent deep scan' })) { [void]$notes.Add([string]$l.Text) }
+        }
+    }
+    return [pscustomobject]@{ Rows = @($rows | Sort-Object Environment, Name); Notes = @($notes | Select-Object -Unique) }
+}
+
+# The apps, flows and agents whose owner account was deleted or disabled, from the list the owner lookup kept. Why says which of the two it was.
+function Get-KpiOrphanRowSet {
+    $rows = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    foreach ($key in @(@('Agents', 'agent'), @('Apps', 'app'), @('Flows', 'flow'))) {
+        $capNote = Get-KpiInventoryNote $key[0] $key[1]
+        if ($capNote) { [void]$notes.Add($capNote) }
+    }
+    foreach ($l in @($script:Limitations | Where-Object { $_.Area -eq 'Ownership' -and [string]$_.Text -match 'Disabled-account checks covered' })) { [void]$notes.Add([string]$l.Text) }
+    # An owner owns many assets and many assets share an environment, so what the lookup says about an owner and the name of an environment are worked out once each, not once for every asset.
+    $ownerFacts = @{}
+    $envNames = @{}
+    foreach ($o in @($script:OrphanedAssets)) {
+        $ownerId = [string]$o.Owner
+        $facts = $ownerFacts[$ownerId]
+        if ($null -eq $facts) {
+            $ownerKey = $ownerId.ToLower()
+            $state = if ($script:OwnerState.ContainsKey($ownerKey)) { [string]$script:OwnerState[$ownerKey] } else { '' }
+            $label = Resolve-OwnerLabel $ownerId
+            $why = if ($state -eq 'Disabled' -or $label -match '\(disabled') { 'Owner account disabled' } elseif ($state -eq 'Deleted' -or $label -match 'deleted account') { 'Owner not found (deleted)' } else { 'Owner deleted or disabled' }
+            $facts = [pscustomobject]@{ Label = $label; Why = $why }
+            $ownerFacts[$ownerId] = $facts
+        }
+        $envId = [string]$o.Env
+        if (-not $envNames.ContainsKey($envId)) { $envNames[$envId] = [string](Get-EnvLabel $script:EnvMap $envId) }
+        [void]$rows.Add((ConvertTo-KpiObjectRow -Type ([string]$o.Kind) -Name ([string]$o.Name) -Environment $envNames[$envId] -Owner $facts.Label -Detail $facts.Why -OwnerId $ownerId -ObjectId ([string]$o.Id)))
+    }
+    return [pscustomobject]@{ Rows = @($rows | Sort-Object Type, Environment, Name); Notes = @($notes | Select-Object -Unique) }
+}
+
+# The environments behind the two coverage numbers: the ones that are not managed (out of the environments that can be managed) and the ones that are not in an environment group.
+function Get-KpiEnvironmentRowSet {
+    param([ValidateSet('Unmanaged', 'Ungrouped')][string]$Filter)
+    $rows = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    $capNote = Get-KpiInventoryNote 'Envs' 'environment'
+    if ($capNote) { [void]$notes.Add($capNote) }
+    $all = @($script:EnvMap.Values)
+    $gap = if ($Filter -eq 'Unmanaged') { @($all | Where-Object { $_.Type -ne 'Teams' -and -not $_.IsManaged }) } else { @($all | Where-Object { -not $_.GroupId }) }
+    if ($Filter -eq 'Unmanaged' -and @($all | Where-Object { $_.Type -eq 'Teams' }).Count -gt 0) { [void]$notes.Add('Dataverse for Teams environments are not counted: they cannot be managed.') }
+    foreach ($e in @(Get-EnvironmentScanOrder $gap)) {
+        $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
+        $creator = Get-EnvCreatorText $e $facts
+        $bits = New-Object System.Collections.ArrayList
+        [void]$bits.Add("$(if ($e.Type) { $e.Type } else { 'Unknown type' }) environment")
+        [void]$bits.Add($(if ($Filter -eq 'Unmanaged') { 'Managed Environments is off' } else { 'not in an environment group' }))
+        if ($creator -and $creator -ne 'Not read') { [void]$bits.Add("created by $creator") }
+        [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Environment' -Name ([string]$e.Name) -Detail ($bits -join '; ') -ObjectId ([string]$e.Id)))
+    }
+    return [pscustomobject]@{ Rows = @($rows.ToArray()); Notes = @($notes | Select-Object -Unique) }
+}
+
+# The kinds of rule the environment groups use, from the evidence of finding 3.7 (one row there for each rule of each rule set).
+function Get-KpiRuleSetRowSet {
+    $rows = New-Object System.Collections.ArrayList
+    $f = @($script:Findings | Where-Object { $_.Id -eq '3.7' -and $_.Title -eq 'Environment group rule sets configured' })[0]
+    if ($f) {
+        $byType = @{}
+        foreach ($ev in @($f.Evidence)) {
+            $t = [string]$ev.Type
+            if (-not $byType.ContainsKey($t)) { $byType[$t] = [pscustomobject]@{ Rules = 0; Sets = @{} } }
+            $byType[$t].Rules++
+            $byType[$t].Sets[[string]$ev.RuleSetId] = $true
+        }
+        foreach ($t in @($byType.Keys | Sort-Object)) {
+            [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Rule type' -Name $t -Detail "$(Get-PluralText $byType[$t].Rules 'rule') in $(Get-PluralText $byType[$t].Sets.Count 'rule set')"))
+        }
+    }
+    return [pscustomobject]@{ Rows = @($rows.ToArray()); Notes = @() }
+}
+
+# The capacity types that use more than the tenant is entitled to, from the capacity answer the Spend model reads.
+function Get-KpiCapacityRowSet {
+    param($Spend)
+    $rows = New-Object System.Collections.ArrayList
+    if ($null -ne $Spend -and $null -ne $Spend.Capacity -and $Spend.Capacity.State -eq 'Read') {
+        foreach ($r in @($Spend.Capacity.Row | Where-Object { $null -ne $_.Over -and $_.Over -gt 0 } | Sort-Object @{ Expression = 'Over'; Descending = $true })) {
+            $status = if ($r.ServiceStatus) { "service status: $($r.ServiceStatus)" } else { 'no service status returned' }
+            [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Capacity type' -Name ([string]$r.Label) -Detail "$(Format-SpendQuantity $r.Used $r.Units) used of $(Format-SpendQuantity $r.Total $r.Units); $(Format-SpendQuantity $r.Over $r.Units) over; $status"))
+        }
+    }
+    return [pscustomobject]@{ Rows = @($rows.ToArray()); Notes = @() }
+}
+
+# The environments that can spend from the shared Copilot Credit pool: the entitlement rows of the Spend model, or the facts the credit step kept when that model was not built.
+function Get-KpiPoolRowSet {
+    param($Spend)
+    $rows = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    $ent = if ($null -ne $Spend) { $Spend.Entitlement } else { $null }
+    if ($null -ne $ent -and $ent.State -eq 'Read') {
+        foreach ($r in @($ent.Pool)) {
+            $allocated = if ($null -ne $r.Allocated) { "$(Format-SpendNumber $r.Allocated 0) credits allocated" } else { 'allocation not read' }
+            $used = if ($null -ne $r.Consumed) { "$(Format-SpendNumber $r.Consumed 0) used" } else { 'use not read' }
+            [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Environment' -Name ([string]$r.Environment) -Detail "$(if ($r.EnvironmentType) { $r.EnvironmentType } else { 'Unknown type' }) environment; $allocated; $used" -ObjectId ([string]$r.EnvironmentId)))
+        }
+        if ($ent.Failed -gt 0) { [void]$notes.Add("$(Get-PluralText $ent.Failed 'environment') did not return $(if ($ent.Failed -eq 1) { 'its' } else { 'their' }) entitlements, so $(if ($ent.Failed -eq 1) { 'it is' } else { 'they are' }) not in this list.") }
+    }
+    else {
+        foreach ($k in @($script:EnvFacts.Keys)) {
+            if ($script:EnvFacts[$k]['CreditPool'] -ne $true) { continue }
+            $e = $script:EnvMap[[string]$k]
+            if (-not $e) { continue }
+            $allocated = if ($null -ne $script:EnvFacts[$k]['CreditAllocated']) { "$(Format-SpendNumber $script:EnvFacts[$k]['CreditAllocated'] 0) credits allocated" } else { 'allocation not read' }
+            [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Environment' -Name ([string]$e.Name) -Detail "$(if ($e.Type) { $e.Type } else { 'Unknown type' }) environment; $allocated" -ObjectId ([string]$e.Id)))
+        }
+    }
+    $cut = Get-CoverageNote 'credit-entitlements'
+    if ($cut) { [void]$notes.Add("Copilot credit entitlements were not read for every Dataverse environment. $cut") }
+    return [pscustomobject]@{ Rows = @($rows | Sort-Object Name); Notes = @($notes | Select-Object -Unique) }
+}
+
+# The apps in environments that have Managed Environments turned on, from the app inventory and the environment map the check of the unused apps counted them in. These are the apps Advisor can
+# judge (it reports managed environments only), and what the unused-app number is out of.
+function Get-KpiManagedAppRowSet {
+    $rows = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    $capNote = Get-KpiInventoryNote 'Apps' 'app'
+    if ($capNote) { [void]$notes.Add($capNote) }
+    $inv = $script:Inventory
+    if ($null -ne $inv -and $null -ne $script:EnvMap) {
+        $result = if ($inv -is [System.Collections.IDictionary]) { $inv['Apps'] } else { $inv.Apps }
+        # The same owner, day and environment repeat on thousands of apps, so each is worked out once.
+        $ownerLabels = @{}
+        $days = @{}
+        foreach ($app in @(Get-OkRows $result)) {
+            $props = $app.properties
+            $envRow = $script:EnvMap[([string]$props.environmentId).ToLower()]
+            if ($null -eq $envRow -or -not $envRow.IsManaged) { continue }
+            $ownerId = [string]$props.ownerId
+            if (-not $ownerLabels.ContainsKey($ownerId)) { $ownerLabels[$ownerId] = Get-KpiObjectOwner $ownerId }
+            $modified = [string]$props.lastModifiedAt
+            if (-not $days.ContainsKey($modified)) { $text = ConvertTo-CellText $modified; $days[$modified] = $(if ($text) { $text } else { 'not reported' }) }
+            $name = if ($props.displayName) { [string]$props.displayName } else { [string]$app.name }
+            $detail = "$(if ($envRow.Type) { $envRow.Type } else { 'Unknown type' }) environment; last modified $($days[$modified])"
+            [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'App' -Name $name -Environment ([string]$envRow.Name) -Owner $ownerLabels[$ownerId] -Detail $detail -OwnerId $ownerId -ObjectId ([string]$app.name)))
+        }
+    }
+    return [pscustomobject]@{ Rows = @($rows | Sort-Object Environment, Name); Notes = @($notes | Select-Object -Unique) }
+}
+
+# The objects behind the usage numbers, from the usage lists (Advisor rows for apps and sites, the published agents with no credits and the sampled flows with no runs). The Advisor
+# numbers come in two forms, rows and distinct objects (an object that two recommendations list is two rows); the distinct form groups the rows by name and environment.
+function Get-KpiUsageRowSet {
+    param([ValidateSet('Apps', 'AppsDistinct', 'Sites', 'SitesDistinct', 'Agents', 'Flows')][string]$Kind)
+    $rows = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    $key = @{ Apps = 'UnusedApps'; AppsDistinct = 'UnusedApps'; Sites = 'UnusedSites'; SitesDistinct = 'UnusedSites'; Agents = 'UnusedAgents'; Flows = 'UnusedFlows' }[$Kind]
+    $list = if ($script:Usage.Contains($key)) { $script:Usage[$key] } else { $null }
+    if ($list) {
+        $day = { param($v) $t = ConvertTo-CellText $v; if ($t) { $t } else { 'not reported' } }
+        switch ($Kind) {
+            { $_ -in @('Apps', 'AppsDistinct', 'Sites', 'SitesDistinct') } {
+                $type = if ($Kind -like 'Apps*') { 'App' } else { 'Power Pages site' }
+                $distinct = ($Kind -like '*Distinct')
+                $groups = @{}
+                foreach ($r in @($list.Rows)) {
+                    $k = if ($distinct) { ("$($r.Name)|$($r.Environment)").ToLower() } else { [string]$rows.Count }
+                    if ($groups.ContainsKey($k)) { $groups[$k].Rows++; continue }
+                    $detail = "last accessed $(& $day $r.LastAccessed); last modified $(& $day $r.LastModified)"
+                    if (-not $distinct -and $r.Recommendation) { $detail += "; $($r.Recommendation)" }
+                    $row = ConvertTo-KpiObjectRow -Type $type -Name ([string]$r.Name) -Environment ([string]$r.Environment) -Owner (Get-KpiObjectOwner $r.Owner) -Detail $detail -OwnerId ([string]$r.Owner)
+                    $groups[$k] = [pscustomobject]@{ Row = $row; Rows = 1 }
+                    [void]$rows.Add($row)
+                }
+                if ($distinct) { foreach ($g in $groups.Values) { if ($g.Rows -gt 1) { $g.Row.Detail += "; $($g.Rows) Advisor rows" } } }
+                [void]$notes.Add('Advisor covers managed environments only.')
+            }
+            'Agents' {
+                foreach ($r in @($list.Rows)) {
+                    $channels = ([string]$r.Channels).Trim()
+                    $detail = "Published $(& $day $r.LastPublished); $(if ($channels) { "channels: $channels" } else { 'no channel reported' }); sign-in: $(if ($r.Auth) { $r.Auth } else { 'not reported' })"
+                    [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Agent' -Name ([string]$r.Agent) -Environment ([string]$r.Environment) -Owner (Get-KpiObjectOwner $r.Owner) -Detail $detail -OwnerId ([string]$r.Owner)))
+                }
+                [void]$notes.Add('Compared with the Copilot credit consumption of the window: no credits can also mean the use is covered by a license that is not metered here.')
+            }
+            'Flows' {
+                foreach ($r in @($list.Rows)) {
+                    $detail = "no run in the period; trigger: $(if ($r.Trigger) { $r.Trigger } else { 'not reported' }); last modified $(& $day $r.LastModified)"
+                    [void]$rows.Add((ConvertTo-KpiObjectRow -Type 'Flow' -Name ([string]$r.Flow) -Environment ([string]$r.Environment) -Owner (Get-KpiObjectOwner $r.Owner) -Detail $detail -OwnerId ([string]$r.Owner)))
+                }
+                $sample = Get-CoverageNote 'flow-runs'
+                [void]$notes.Add($(if ($sample) { "Only a sample of the flows was checked for runs. $sample" } else { 'Run history was read for every cloud flow.' }))
+            }
+        }
+    }
+    return [pscustomobject]@{ Rows = @($rows | Sort-Object Environment, Name); Notes = @($notes | Select-Object -Unique) }
+}
+
+# The objects of one number: the rows (every one, never cut) and what the source did not cover. A number that has no list (or whose list was not kept) returns no rows.
+function Get-KpiObjectRow {
+    param([string]$Name, $Spend = $null)
+    switch ($Name) {
+        'Unauthenticated agents' { return (Get-KpiAgentRowSet -Filter NoAuth) }
+        'Unauthenticated agents (published)' { return (Get-KpiAgentRowSet -Filter NoAuth -PublishedOnly) }
+        'Agents shared with entire tenant' { return (Get-KpiAgentRowSet -Filter Tenant) }
+        'Agents shared with entire tenant (published)' { return (Get-KpiAgentRowSet -Filter Tenant -PublishedOnly) }
+        'Agents using maker credentials' { return (Get-KpiAgentRowSet -Filter MakerName) }
+        'Agents using maker credentials (by agent ID)' { return (Get-KpiAgentRowSet -Filter MakerId) }
+        'Autonomous agents' { return (Get-KpiAgentRowSet -Filter Autonomous) }
+        'Orphaned assets' { return (Get-KpiOrphanRowSet) }
+        'Managed environments %' { return (Get-KpiEnvironmentRowSet -Filter Unmanaged) }
+        'Environments in a group %' { return (Get-KpiEnvironmentRowSet -Filter Ungrouped) }
+        'Rule-set types configured' { return (Get-KpiRuleSetRowSet) }
+        'Capacity over entitlement (types)' { return (Get-KpiCapacityRowSet -Spend $Spend) }
+        'Environments drawing on the credit tenant pool' { return (Get-KpiPoolRowSet -Spend $Spend) }
+        'Unused apps (Advisor, 60d)' { return (Get-KpiUsageRowSet -Kind Apps) }
+        'Apps in managed environments' { return (Get-KpiManagedAppRowSet) }
+        'Unused apps (distinct, Advisor 60d)' { return (Get-KpiUsageRowSet -Kind AppsDistinct) }
+        'Sites without traffic (30d)' { return (Get-KpiUsageRowSet -Kind Sites) }
+        'Sites without traffic (distinct, 30d)' { return (Get-KpiUsageRowSet -Kind SitesDistinct) }
+        'Published agents with no credit use' { return (Get-KpiUsageRowSet -Kind Agents) }
+        'Flows with no runs (sample)' { return (Get-KpiUsageRowSet -Kind Flows) }
+    }
+    return [pscustomobject]@{ Rows = @(); Notes = @() }
+}
+
+# Every number of the run that has objects behind it, with the state of its list: Listed (the rows are in Rows), None (the number is zero: nothing was found), Page (the number counts a
+# whole inventory that Where names) or Missing (the number is above zero but the rows were not kept, so the row says that the objects were not kept rather than show a list that could be wrong). Dir is the output folder, so
+# a page-listed number names a file only when that file was written. The model is built once, before any file is written, and read by the Summary page, the Word report and the CSV file.
+function Get-KpiObjectModel {
+    param([string]$Dir = '', $Spend = $null)
+    $items = [ordered]@{}
+    $total = 0
+    foreach ($key in @($script:Kpi.Keys)) {
+        $name = [string]$key
+        if (-not $KpiObjectInfo.ContainsKey($name)) { continue }
+        $info = $KpiObjectInfo[$name]
+        $label = if ($KpiInfo.ContainsKey($name)) { [string]$KpiInfo[$name].Label } else { $name }
+        $value = 0.0
+        $numeric = [double]::TryParse([string]$script:Kpi[$name], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$value)
+        $entry = [pscustomobject]@{ Key = $name; Label = $label; State = 'Missing'; Singular = ''; Plural = ''; Columns = @(); More = $null; Where = $null; Hint = ''; File = ''; Rows = @(); Count = 0; Notes = @() }
+        if ($info.ContainsKey('Where')) {
+            $entry.State = 'Page'
+            $entry.Where = $info.Where
+            if ($info.ContainsKey('Hint')) { $entry.Hint = [string]$info.Hint }
+            if ($Dir -and $info.Where.File -and (Test-Path -LiteralPath (Join-Path $Dir $info.Where.File) -PathType Leaf)) { $entry.File = [string]$info.Where.File }
+            $items[$name] = $entry
+            continue
+        }
+        $entry.Singular = [string]$info.Singular
+        $entry.Plural = [string]$info.Plural
+        $entry.Columns = @($info.Columns)
+        $entry.More = $info.More
+        try {
+            $built = Get-KpiObjectRow -Name $name -Spend $Spend
+            $entry.Rows = @($built.Rows)
+            $entry.Notes = @($built.Notes)
+        }
+        catch {
+            Add-Limitation 'Key numbers' "The objects behind '$label' could not be listed: $($_.Exception.Message)"
+            $entry.Rows = @()
+        }
+        $entry.Count = $entry.Rows.Count
+        $none = if ($name -match '%$') { $numeric -and $value -ge 100 } else { $numeric -and $value -eq 0 }
+        if ($entry.Count -gt 0) {
+            $entry.State = 'Listed'
+            $total += $entry.Count
+            # A list that does not hold as many objects as its number counts says so: the two come from different reads and one of them is incomplete.
+            if ($name -notmatch '%$' -and $numeric -and [math]::Round($value) -ne $entry.Count) {
+                $entry.Notes = @($entry.Notes) + "The number above counts $(Format-KpiNumber $value); this list holds $(Format-KpiNumber $entry.Count), because the two were read separately."
+            }
+        }
+        elseif ($none) { $entry.State = 'None' }
+        $items[$name] = $entry
+    }
+    return [pscustomobject]@{ Items = $items; Rows = $total; File = $KpiObjectFile }
+}
+
+# The part of a ledger row that shows the objects behind its number: markup with every text encoded. Pages is the set of pages this run has, so a link goes only to a page that exists.
+function Get-KpiPageLink {
+    param($Where, $Pages)
+    if ($null -eq $Where -or -not $Where.Page) { return '' }
+    if (-not $Pages.ContainsKey([string]$Where.Page) -or -not $Pages[[string]$Where.Page]) { return '' }
+    return "<a href='#$($Where.Page)'>$(Format-Html $Where.Text)</a>"
+}
+
+function Format-KpiObjectHtml {
+    param($Entry, $Pages = @{})
+    if ($null -eq $Entry) { return '' }
+    switch ($Entry.State) {
+        'Page' {
+            $link = Get-KpiPageLink $Entry.Where $Pages
+            if (-not $link) { return '' }
+            $file = if ($Entry.File) { " and in $(Format-Html $Entry.File)" } else { '' }
+            $hint = if ($Entry.Hint) { " $(Format-Html $Entry.Hint)" } else { '' }
+            return "<p class='small objwhere'>Listed in full on $link$file.$hint</p>"
+        }
+        'None' { return "<p class='small objnone'>Nothing found: no $(Format-Html $Entry.Plural).</p>" }
+        'Missing' { return "<p class='small objmiss'>The objects behind this number were not kept in this run, so they are not listed.</p>" }
+        'Listed' {
+            $n = [int]$Entry.Count
+            $shown = @($Entry.Rows | Select-Object -First $KpiObjectHtmlRows)
+            $notes = ''
+            foreach ($t in @($Entry.Notes)) { if ($t) { $notes += "<p class='small covnote'><b>Coverage:</b> $(Format-Html $t)</p>" } }
+            $file = if (@($script:BriefFiles) -contains $KpiObjectFile) { $KpiObjectFile } else { '' }
+            $where = if ($file) { " in $(Format-Html $file)" } else { '' }
+            $tail = if ($n -gt $shown.Count) { "Showing the first $(Format-KpiNumber $shown.Count) of $(Format-KpiNumber $n)." + $(if ($file) { " The full list is$where." } else { ' The rest is not listed because the file could not be written.' }) }
+            elseif ($n -eq 1) { "It is listed here$(if ($file) { " and$where" })." }
+            else { "All $(Format-KpiNumber $n) are listed here$(if ($file) { " and$where" })." }
+            $more = Get-KpiPageLink $Entry.More $Pages
+            if ($more) { $tail += " More about each one on $more." }
+            $table = Format-HtmlTable -Rows $shown -Columns @($Entry.Columns) -Limit 12 -MoreLabel 'objects' -WideColumns @('Name', 'Detail') -KeepEmptyColumns
+            return "<details class='objl'><summary>Show the $(Format-Html (Get-PluralText $n $Entry.Singular $Entry.Plural))</summary>$notes$table<p class='small'>$tail</p></details>"
+        }
+    }
+    return ''
+}
+
+# Adds the objects behind each number to the rows of a ledger (ObjectsHtml is markup). A row that is not a number of the run, such as a Not read placeholder, has no Key and stays as it is.
+function Add-KpiObjectHtml {
+    param($Groups, $Model, $Pages = @{})
+    if ($null -eq $Model) { return }
+    foreach ($g in @($Groups)) {
+        foreach ($r in @($g.Rows)) {
+            if (-not $r -or -not $r.Key -or -not $Model.Items.Contains([string]$r.Key)) { continue }
+            $html = Format-KpiObjectHtml -Entry $Model.Items[[string]$r.Key] -Pages $Pages
+            if ($html) { $r.ObjectsHtml = $html }
+        }
+    }
+}
+
+# Writes key-number-objects.csv (every row of every list, one row for each object and number) and returns the names of the files it wrote: none when no number lists an object.
+function Export-KpiObjectFile {
+    param([string]$Dir, $Model)
+    if ($null -eq $Model) { return @() }
+    $rows = New-Object 'System.Collections.Generic.List[string[]]'
+    foreach ($e in @($Model.Items.Values | Where-Object { $_.State -eq 'Listed' })) {
+        foreach ($r in $e.Rows) { [void]$rows.Add([string[]]@($e.Label, $e.Plural, $r.Type, $r.Name, $r.Environment, $r.Owner, $r.Detail, $r.OwnerId, $r.ObjectId)) }
+    }
+    if ($rows.Count -eq 0) { return @() }
+    Write-EstateCsv -Path (Join-Path $Dir $KpiObjectFile) -Columns @('KeyNumber', 'Listed', 'Type', 'Name', 'Environment', 'Owner', 'Detail', 'OwnerId', 'ObjectId') -Rows $rows -FreeText @('Name', 'Environment', 'Owner', 'Detail', 'OwnerId', 'ObjectId') -Plain @('KeyNumber', 'Listed', 'Type')
+    return @($KpiObjectFile)
 }
 
 # The terms of the report in plain words, for the Terms and numbers section of the Appendix. One line each, no marketing; Learn pages are linked from the findings.
@@ -13314,15 +13828,23 @@ table.matrix td.h1{background:var(--fail-bg);color:var(--fail);font-weight:700}t
 .tablewrap{position:relative;margin-top:var(--s-3);overflow-x:auto}
 @media (min-width:1101px){.tablewrap{overflow:visible}}
 @media screen{.tablewrap.xs{overflow-x:auto}}
+.tablewrap{scrollbar-color:var(--c-na) var(--soft);color-scheme:light dark}
+@media screen{.tablewrap.xs::before{content:"Scroll sideways to see every column \2192";content:"Scroll sideways to see every column \2192" / "";display:block;padding:0 var(--s-1) var(--s-1);color:var(--muted);font-size:var(--t-xs)}}
 table.data{width:100%;border-collapse:separate;border-spacing:0;font-size:var(--t-xs);line-height:1.45}
 table.data thead th{position:sticky;top:var(--navh);z-index:2;padding:var(--s-2) var(--s-3);border-bottom:2px solid var(--ink);background:var(--soft);color:var(--ink);font-weight:650;text-align:left;vertical-align:bottom}
+/* A wrapper that scrolls sideways is also the scroll container of its sticky header, so top:var(--navh) would push the header down over the rows: scrolling wrappers keep a plain header */
+@media (max-width:1100px){table.data thead th{position:static}}
+.tablewrap.xs table.data thead th{position:static}
 table.data td{padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
 table.data td:first-child,table.data th:first-child{min-width:8.5rem}
+table.data td.num:first-child,table.data th.num:first-child{min-width:0}
 table.data th.num,table.data td.num{text-align:right}
 html.js table.sortable thead th{cursor:pointer}
 html.js table.sortable thead th:after{content:"\2195";margin-left:var(--s-1);opacity:.45}
 html.js table.sortable thead th[aria-sort=ascending]:after{content:"\2191";opacity:1}html.js table.sortable thead th[aria-sort=descending]:after{content:"\2193";opacity:1}
 table.data td.wide{min-width:16rem;max-width:38rem;overflow-wrap:anywhere}
+table.data td.nw,table.data th.nw{white-space:nowrap}
+table.data.exreg td.wide{min-width:11rem}
 table.data.narrow{max-width:760px}
 table.data.st td:first-child{white-space:nowrap}
 td.nr{color:var(--muted);font-style:italic;white-space:nowrap}
@@ -13425,6 +13947,8 @@ dl.lg{margin:0}
 .lgrow .v{font-size:var(--t-lg);font-weight:650;line-height:1.1;text-align:right}
 .lgrow .basis{font-size:var(--t-sm);color:var(--muted)}
 .lgrow .def{grid-column:1/-1;max-width:72ch;font-size:var(--t-xs);color:var(--muted)}.lgrow .def summary{cursor:pointer;color:var(--brand);font-weight:600}
+.lgrow .objs{grid-column:1/-1;font-size:var(--t-xs);color:var(--muted)}.lgrow .objs summary{cursor:pointer;color:var(--brand);font-weight:600}
+.lgrow .objs .tablewrap{margin:var(--s-2) 0 0;color:var(--ink)}.lgrow .objs p.small{max-width:72ch;margin:var(--s-2) 0 0}.lgrow .objs p.objnone,.lgrow .objs p.objwhere,.lgrow .objs p.objmiss{margin:0}
 @media (max-width:720px){.lgrow{grid-template-columns:1fr auto}.lgrow .basis,.lgrow .state{grid-column:1/-1}}
 .regbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4);margin-top:var(--s-3)}.regbar input{width:30rem;max-width:100%;text-overflow:ellipsis}
 .regcount,.hidcols{font-size:var(--t-xs);color:var(--muted)}.hidcols{margin:var(--s-2) 0 0}
@@ -13584,7 +14108,7 @@ a{color:#000;text-decoration:none}
 .tiles{grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:var(--s-3) var(--s-4);margin-top:var(--s-3)}
 .f-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--s-1) var(--s-4)}.f-body.one{grid-template-columns:minmax(0,1fr)}
 .lgrow,.fixlist li,.door,.rcol,.acard,.callout,.note,.accnote,.empty,.mini,.tile,.band,.f-top,.dates li,.vband,.stack,.mbar,.legend,.box>h3,.f-body{break-inside:avoid}
-.lgrow{padding:2pt 0}.lgrow .v{font-size:var(--t-md);line-height:1.2}.lgrow dd.def{display:none}.fixlist li{padding:var(--s-2) 0}
+.lgrow{padding:2pt 0}.lgrow .v{font-size:var(--t-md);line-height:1.2}.lgrow dd.def,.lgrow dd.objs{display:none}.fixlist li{padding:var(--s-2) 0}
 .finding{margin:0 0 3pt;padding:0;border:.5pt solid #888;border-radius:0}
 .finding:not(:has(details.ev)){break-inside:avoid}
 .finding.st-Fail>.f-top,.finding.st-Warning>.f-top{background:none}
@@ -14030,7 +14554,8 @@ function Get-HtmlStatusLine {
 # A KPI ledger: groups of rows with a label, a value, the basis the value is measured against, a state word and optionally a definition. It replaces a grid of identical tiles.
 # Groups is a list of @{ Title = ''; Rows = @(@{ Label = ''; Value = ''; Basis = ''; State = 'Needs action' (or Watch, OK, No rule); Definition = ''; Href = '#anchor' }) }.
 # Every text is encoded here; a link is written only for an in-page anchor made of letters, digits, dash and underscore. BasisHtml, when a row has it, is markup the caller has already
-# encoded (a change with an arrow, for example) and replaces Basis.
+# encoded (a change with an arrow, for example) and replaces Basis. ObjectsHtml, when a row has it, is markup the caller has already encoded as well: the objects behind the number
+# (Format-KpiObjectHtml), written under the row.
 function Get-HtmlLedger {
     param($Groups)
     $stateClass = @{ 'Needs action' = 'bad'; 'Watch' = 'warn'; 'OK' = 'good'; 'No rule' = 'none' }
@@ -14048,7 +14573,8 @@ function Get-HtmlLedger {
             $stateHtml = if ($stateClass.ContainsKey($st)) { "<i class='ts $($stateClass[$st])'>$(Format-Html $st)</i>" } else { '' }
             $basisHtml = if ($r.BasisHtml) { [string]$r.BasisHtml } else { Format-Html $r.Basis }
             $def = if ($r.Definition) { "<dd class='def'><details><summary>What this counts</summary>$(Format-Html $r.Definition)</details></dd>" } else { '' }
-            [void]$sb.Append("<div class='lgrow'><dt>$label</dt><dd class='v'>$(Format-Html $r.Value)</dd><dd class='basis'>$basisHtml</dd><dd class='state'>$stateHtml</dd>$def</div>")
+            $objs = if ($r.ObjectsHtml) { "<dd class='objs'>$([string]$r.ObjectsHtml)</dd>" } else { '' }
+            [void]$sb.Append("<div class='lgrow'><dt>$label</dt><dd class='v'>$(Format-Html $r.Value)</dd><dd class='basis'>$basisHtml</dd><dd class='state'>$stateHtml</dd>$def$objs</div>")
         }
         [void]$sb.Append('</dl>')
     }
@@ -14137,7 +14663,7 @@ function Get-ColumnLabel {
 # or more rows is left out and named under the table (-KeepEmptyColumns keeps it). A blank cell in a NotRead column (column name = why) says Not read instead of nothing.
 # SortedBy marks a column the rows already come in, highest first, so the sort glyph shows the starting order.
 function Format-HtmlTable {
-    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @(), [hashtable]$Labels = @{}, [hashtable]$NotRead = @{}, [string]$SortedBy = '', [switch]$KeepEmptyColumns)
+    param($Rows, [string[]]$Columns, [string]$Class = '', [int]$Limit = 0, [string]$BarColumn = '', [string[]]$ChipColumns = @(), [string[]]$WideColumns = @(), [string[]]$NoWrapColumns = @(), [string]$MoreLabel = 'rows', [string[]]$HtmlColumns = @(), [hashtable]$Labels = @{}, [hashtable]$NotRead = @{}, [string]$SortedBy = '', [switch]$KeepEmptyColumns)
     $items = @($Rows | Where-Object { $null -ne $_ })
     if ($items.Count -eq 0) { return '' }
     if (-not $Columns -or $Columns.Count -eq 0) { $Columns = @($items[0].PSObject.Properties.Name) }
@@ -14154,6 +14680,7 @@ function Format-HtmlTable {
     $isBar = @($Columns | ForEach-Object { [bool]($BarColumn -and $_ -eq $BarColumn -and $max -gt 0) })
     $isChip = @($Columns | ForEach-Object { [bool]($ChipColumns -contains $_) })
     $isWide = @($Columns | ForEach-Object { [bool]($WideColumns -contains $_) })
+    $isNoWrap = @($Columns | ForEach-Object { [bool]($NoWrapColumns -contains $_) })
     $reason = @($Columns | ForEach-Object { if ($NotRead.ContainsKey($_)) { [string]$NotRead[$_] } else { '' } })
     # The text of every cell is worked out once. The same pass counts the blank cells of each column and finds the columns that hold only numbers.
     $cells = New-Object 'string[]' ($count * $width)
@@ -14193,7 +14720,7 @@ function Format-HtmlTable {
     [void]$sb.Append("<div class='tablewrap'><table class='data sortable $Class'$lim><thead><tr>")
     for ($k = 0; $k -lt $width; $k++) {
         if ($hide[$k]) { continue }
-        $c = if ($right[$k]) { " class='num'" } else { '' }
+        $c = if ($right[$k]) { " class='num'" } elseif ($isNoWrap[$k]) { " class='nw'" } else { '' }
         $sort = if ($SortedBy -and $Columns[$k] -eq $SortedBy) { " aria-sort='descending'" } else { '' }
         [void]$sb.Append("<th scope='col'$c$sort>$([System.Net.WebUtility]::HtmlEncode($labelText[$k]))</th>")
     }
@@ -14216,6 +14743,7 @@ function Format-HtmlTable {
             elseif ($isChip[$k] -and $txt) { [void]$sb.Append("<td><span class='chip r-$enc'>$enc</span></td>") }
             elseif ($reason[$k] -and [string]::IsNullOrWhiteSpace($txt)) { [void]$sb.Append("<td class='nr' title='$([System.Net.WebUtility]::HtmlEncode($reason[$k]))'>Not read</td>") }
             elseif ($isWide[$k]) { [void]$sb.Append("<td class='wide'>$enc</td>") }
+            elseif ($isNoWrap[$k] -and -not $right[$k]) { [void]$sb.Append("<td class='nw'>$enc</td>") }
             elseif ($right[$k]) { [void]$sb.Append("<td class='num'>$enc</td>") }
             elseif ($txt.Length -ge 14 -and $txt -match '\S{14}') { [void]$sb.Append("<td class='brk'>$enc</td>") }
             else { [void]$sb.Append("<td>$enc</td>") }
@@ -15257,6 +15785,13 @@ function Write-Report {
     $dates = @(); $decisions = @()
     try { $dates = @(Get-ImportantDateRow -Started $Started); $decisions = @(Get-DecisionRow) } catch { Add-Limitation 'Summary' "The dates that matter and the decisions could not be worked out, so they were left out: $($_.Exception.Message)" }
     try { foreach ($lf in @(Export-BriefFile -Dir $Dir -Dates $dates -Decisions $decisions)) { [void]$lensFiles.Add($lf) } } catch { Add-Limitation 'Summary' "The dates and decisions files could not be written: $($_.Exception.Message)" }
+    # The objects behind the key numbers: one model for the Summary page, the Word report and the CSV file, built after the page models above (they add KPIs and hold the Spend rows).
+    $kpiObjects = $null
+    try {
+        $kpiObjects = Get-KpiObjectModel -Dir $Dir -Spend $spend
+        foreach ($lf in @(Export-KpiObjectFile -Dir $Dir -Model $kpiObjects)) { [void]$lensFiles.Add($lf); $script:BriefFiles = @($script:BriefFiles) + $lf }
+    }
+    catch { Add-Limitation 'Summary' "The objects behind the key numbers could not be listed, so the Summary shows the numbers only: $($_.Exception.Message)" }
 
     # ---- earlier runs of this tenant next to this folder: combine their statistics with this run's (the tenant configuration drift model)
     $script:DriftModel = $null
@@ -15293,7 +15828,7 @@ function Write-Report {
         AgentRisk = $agentRisk; EnvProfile = $envProfile; Diff = $diff; Health = $health; Coverage = $coverage; Manual = $manual; Register = @($register)
         Gaps = $gaps; Exec = $exec; Drift = $drift; Pages = $pages.ToArray(); Policies = $script:PolicyModel
         Estate = $estate; People = $people; Spend = $spend
-        Dates = $dates; Decisions = $decisions
+        Dates = $dates; Decisions = $decisions; KpiObjects = $kpiObjects
     }
     # The Word and PowerPoint files are written before the run summary and the HTML, so a problem writing one is listed under Limitations in both.
     $script:OfficeFiles = Write-OfficeReport -Dir $Dir -Model $m
@@ -15838,6 +16373,7 @@ function Get-HtmlBriefDecision {
 }
 
 # "Key numbers": at most six headline numbers in three groups, each with its basis and state word, and every number of the run under All numbers. A number that was not read says so.
+# A number that counts objects shows them under its row (Format-KpiObjectHtml), so a count is never all a reader gets.
 function Get-HtmlBriefNumber {
     param($M, $Pages)
     $head = "<h3 id='brief-numbers'>Key numbers</h3><p class='small bnote'>Each number says what it is out of. The <a href='#terms'>Appendix</a> defines every number and term.</p>"
@@ -15865,8 +16401,13 @@ function Get-HtmlBriefNumber {
         if ($capHead.Reason) { $capReason = $(if ($capHead.Answered) { $capHead.Reason } else { "Tenant capacity was not read: $($capHead.Reason)" }) }
     }
     $capacity = @((& $pick @('Highest Dataverse capacity use %') $capReason), (& $pick @('Unused apps (distinct, Advisor 60d)', 'Unused apps (Advisor, 60d)') 'Advisor returned no unused-app scenario, or usage was skipped. It covers managed environments with usage analytics only.'))
-    $headline = Get-HtmlLedger -Groups @(@{ Title = 'Estate'; Rows = $estate }, @{ Title = 'Exposure'; Rows = $exposure }, @{ Title = 'Capacity and usage'; Rows = $capacity })
-    $all = Get-HtmlLedger -Groups (Get-KpiLedgerGroup -Pages $Pages)
+    $headGroups = @(@{ Title = 'Estate'; Rows = $estate }, @{ Title = 'Exposure'; Rows = $exposure }, @{ Title = 'Capacity and usage'; Rows = $capacity })
+    $allGroups = @(Get-KpiLedgerGroup -Pages $Pages)
+    # The objects behind a number sit under its row, in the headline and in All numbers, so a count is never the only thing a reader gets.
+    Add-KpiObjectHtml -Groups $headGroups -Model $M.KpiObjects -Pages $Pages
+    Add-KpiObjectHtml -Groups $allGroups -Model $M.KpiObjects -Pages $Pages
+    $headline = Get-HtmlLedger -Groups $headGroups
+    $all = Get-HtmlLedger -Groups $allGroups
     return $head + $headline + "<details class='fold'><summary>All numbers</summary>$all</details>"
 }
 
@@ -16059,7 +16600,7 @@ function Get-HtmlAcceptedRisk {
         foreach ($f in $acc) {
             $ac = $f.Acceptance
             $exp = if ($ac -and $ac.Expires) { Format-Html $ac.Expires } else { 'No expiry' }
-            [void]$sb.Append("<tr><td><a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></td><td>$(Format-SeverityChip $f.Severity)</td><td>$(Format-Html $f.AcceptedFrom)</td><td class='wide'>$(Format-Html $(if ($ac) { $ac.Reason }))</td><td>$(Format-Html $(if ($ac) { $ac.Owner }))</td><td>$exp</td></tr>")
+            [void]$sb.Append("<tr><td><a href='#f-$($f.Key)'>$(Format-Html $f.Title)</a> <span class='fid'>$(Format-Html $f.Id)</span></td><td>$(Format-SeverityChip $f.Severity)</td><td>$(Format-Html $f.AcceptedFrom)</td><td class='wide'>$(Format-Html $(if ($ac) { $ac.Reason }))</td><td>$(Format-Html $(if ($ac) { $ac.Owner }))</td><td class='nw'>$exp</td></tr>")
         }
         [void]$sb.Append('</tbody></table></div>')
     }
@@ -16070,7 +16611,7 @@ function Get-HtmlAcceptedRisk {
                 'Approved by' = $_.ApprovedBy; Expires = (Format-ExceptionDate $_.Expires); Notes = (@($_.Notes) -join '; ')
             }
         })
-    if ($display.Count -gt 0) { [void]$sb.Append("<details style='margin-top:var(--s-3)'><summary>Exception register: every row in the file ($($display.Count))</summary>$(Format-HtmlTable -Rows $display -Columns @('Row', 'Finding', 'State', 'Reason', 'Owner', 'Approved by', 'Expires', 'Notes') -WideColumns @('Finding', 'Reason', 'Notes') -Limit 15 -MoreLabel 'rows')</details>") }
+    if ($display.Count -gt 0) { [void]$sb.Append("<details style='margin-top:var(--s-3)'><summary>Exception register: every row in the file ($($display.Count))</summary>$(Format-HtmlTable -Rows $display -Columns @('Row', 'Finding', 'State', 'Reason', 'Owner', 'Approved by', 'Expires', 'Notes') -WideColumns @('Finding', 'Reason', 'Notes') -NoWrapColumns @('State', 'Owner', 'Approved by', 'Expires') -Class 'exreg' -Limit 15 -MoreLabel 'rows')</details>") }
     [void]$sb.Append('</section>')
     return $sb.ToString()
 }
@@ -18882,6 +19423,9 @@ function Get-DocxSummary {
             }
         }
         [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Number'; Width = 3500 }, @{ Title = 'Value'; Width = 1300; Align = 'right' }, @{ Title = 'Out of'; Width = 3480 }, @{ Title = 'State'; Width = 1800 }) -Rows $kpiRows -NoBand -Caption 'Key numbers' -Description 'Governance numbers from this run in three groups, each with what it is out of and a state word.'))
+        if ($M.KpiObjects -and @($M.KpiObjects.Items.Values | Where-Object { $_.State -in @('Listed', 'None') }).Count -gt 0) {
+            [void]$sb.Append((Get-DocxText "The objects behind these numbers are listed in the section Objects behind the key numbers$(if (@($script:BriefFiles) -contains $KpiObjectFile) { " and in $KpiObjectFile" })." -Style 'Small'))
+        }
     }
 
     [void]$sb.Append((Get-DocxHeading 'Fix these first' 2))
@@ -18989,6 +19533,52 @@ function Get-DocxDecision {
             , @(@{ Text = $r.Decision; Max = 170 }, (Get-DocxToneCell $tone[[string]$r.State] ([string]$r.State)), @{ Text = $r.Found; Color = $oc.Muted; Max = 170 }, @{ Xml = (Get-DocxCellLine -Width 1700 -Lines @(@{ Text = $r.Owner }, @{ Text = $r.Effort; Color = $oc.Muted })) }, @{ Text = $r.CheckId; Align = 'center' })
         })
     [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Decision'; Width = 3300 }, @{ Title = 'Where we stand'; Width = 1300 }, @{ Title = 'What we read'; Width = 3000 }, @{ Title = 'Suggested owner'; Width = 1700 }, @{ Title = 'Check'; Width = 780; Align = 'center' }) -Rows $tableRows -Caption 'Decisions for you' -Description 'Optional decisions with where the tenant stands, the suggested owner and effort, and the check that reads each one.'))
+    return $sb.ToString()
+}
+
+# The objects behind the key numbers, for the Word report: the same lists as the Summary page. Each list shows its first rows (key-number-objects.csv holds every row) and says what its source did
+# not cover, a number of zero says that nothing was found, and a number that counts a whole inventory names the section and the file that list it.
+function Get-DocxKpiObject {
+    param($M)
+    $model = $M.KpiObjects
+    if ($null -eq $model) { return '' }
+    $items = @($model.Items.Values)
+    if (@($items | Where-Object { $_.State -in @('Listed', 'None', 'Page') }).Count -eq 0) { return '' }
+    $pages = Get-BriefPageSet $M
+    $file = if (@($script:BriefFiles) -contains $KpiObjectFile) { $KpiObjectFile } else { '' }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append((Get-DocxHeading 'Objects behind the key numbers' 1))
+    [void]$sb.Append((Get-DocxText "Each key number that counts agents, apps, flows, sites or environments, with the objects it counts. A list shows its first $($script:DocxEvidenceRows) rows$(if ($file) { "; $file holds every row of every list" })." -Style 'Lead'))
+    # In the order of the key numbers table: by group, then as the checks added them.
+    $ordered = @(foreach ($g in $KpiGroups) {
+            foreach ($e in $items) {
+                $info = if ($KpiInfo.ContainsKey($e.Key)) { $KpiInfo[$e.Key] } else { $null }
+                $group = if ($info) { [string]$info.Group } else { 'Other' }
+                if ($group -eq $g) { $e }
+            }
+        })
+    foreach ($e in @($ordered | Where-Object { $_.State -eq 'Listed' })) {
+        $shown = @($e.Rows | Select-Object -First $script:DocxEvidenceRows)
+        $heading = if ($e.Key -match '%$') { "$($e.Label): $(Get-PluralText $e.Count $e.Singular $e.Plural)" } else { "$($e.Label) ($(Format-KpiNumber $e.Count) listed)" }
+        [void]$sb.Append((Get-DocxText $heading -Bold -KeepNext -After 40))
+        foreach ($t in @($e.Notes)) { if ($t) { [void]$sb.Append((Get-DocxText "Coverage: $t" -Style 'Small' -KeepNext)) } }
+        [void]$sb.Append((Get-DocxDataTable -Rows $shown -Columns @($e.Columns) -MaxChars 110 -WideColumns @('Name', 'Environment', 'Owner', 'Detail') -Size 16 -Caption "Objects behind: $($e.Label)" -Description "The first rows of the $($e.Plural) that this number counts."))
+        $tail = if ($e.Count -gt $shown.Count) { "Showing the first $(Format-KpiNumber $shown.Count) of $(Format-KpiNumber $e.Count).$(if ($file) { " The full list is in $file." })" } else { "All $(Format-KpiNumber $e.Count) $(if ($e.Count -eq 1) { 'is' } else { 'are' }) listed here." }
+        [void]$sb.Append((Get-DocxText $tail -Style 'Small'))
+    }
+    $none = @($ordered | Where-Object { $_.State -eq 'None' })
+    if ($none.Count -gt 0) { [void]$sb.Append((Get-DocxText "Nothing was found: $((@($none | ForEach-Object { "no $($_.Plural)" })) -join '; ')." -Before 120)) }
+    $missing = @($ordered | Where-Object { $_.State -eq 'Missing' })
+    if ($missing.Count -gt 0) { [void]$sb.Append((Get-DocxText "Not listed, because the objects behind these numbers were not kept in this run: $((@($missing | ForEach-Object { $_.Label })) -join '; ')." -Before 120)) }
+    $whole = @($ordered | Where-Object { $_.State -eq 'Page' -and $_.Where -and $pages.ContainsKey([string]$_.Where.Page) -and $pages[[string]$_.Where.Page] })
+    if ($whole.Count -gt 0) {
+        [void]$sb.Append((Get-DocxText 'Numbers that count a whole inventory are not listed twice. Each one is listed in full in the section and the file named here.' -Style 'Small' -Before 120 -KeepNext))
+        $rows = @(foreach ($e in $whole) {
+                $numberCell = if ($e.Hint) { @{ Xml = (Get-DocxCellLine -Width 4200 -Lines @(@{ Text = $e.Label; Max = 120 }, @{ Text = [string]$e.Hint; Color = $script:OfficeColor.Muted; Size = 15; Max = 140 })) } } else { @{ Text = $e.Label; Max = 120 } }
+                , @($numberCell, @{ Text = [string]$e.Where.Section; Max = 80 }, @{ Text = [string]$e.File; Max = 80 })
+            })
+        [void]$sb.Append((Get-DocxTable -Columns @(@{ Title = 'Number'; Width = 4200 }, @{ Title = 'Listed in the section'; Width = 3000 }, @{ Title = 'File'; Width = 2880 }) -Rows $rows -Caption 'Numbers that count a whole inventory' -Description 'Where the objects behind each inventory number are listed in full.'))
+    }
     return $sb.ToString()
 }
 
@@ -20041,6 +20631,7 @@ function Get-ReportFileRow {
     [void]$rows.Add(@('agent-risk-register.csv, environment-profile.csv', 'Full risk views behind the Agents and Environments sections.'))
     if (@($script:BriefFiles) -contains 'important-dates.csv') { [void]$rows.Add(@('important-dates.csv', 'The dated Microsoft changes that hit environments this review reads, with the count in this tenant, the Microsoft Learn page and the day each date was checked, and the expiry of each accepted risk.')) }
     if (@($script:BriefFiles) -contains 'decisions.csv') { [void]$rows.Add(@('decisions.csv', 'The optional decisions the review evaluates (Managed Environments, sharing limits, the IP firewall, Copilot policies and more): where the tenant stands, the suggested owner and effort, and the finding behind each. Information only; it never changes the score.')) }
+    if (@($script:BriefFiles) -contains 'key-number-objects.csv') { [void]$rows.Add(@('key-number-objects.csv', 'The objects behind the key numbers on the Summary: for each number that counts agents, apps, flows, sites or environments, one row for every object it counts, with its type, environment, owner and why it is listed. The Summary and the Word report show the first rows of each list; this file holds every row.')) }
     if ($script:PolicyModel) { [void]$rows.Add(@('data-policies.csv, data-policy-connectors.csv, data-policy-rules.csv, data-policy-assignments.csv, environment-effective-policies.csv, data-policy-effective-connectors.csv', 'The data behind the Data policies page: every data policy and advanced connector policy, the connectors and rules in them, where each is assigned, the policies that apply to each environment and the combined result for each policy set.')) }
     foreach ($r in @(Get-EstateFileRow)) { [void]$rows.Add($r) }
     if ($script:HandoffEnabled) {
@@ -20177,6 +20768,7 @@ function Write-DocxReport {
     [void]$plan.Add(@('Executive summary', { Get-DocxSummary $Model }))
     [void]$plan.Add(@('Dates that matter', { Get-DocxDate $Model }))
     [void]$plan.Add(@('Decisions for you', { Get-DocxDecision $Model }))
+    [void]$plan.Add(@('Objects behind the key numbers', { Get-DocxKpiObject $Model }))
     if ($Model.Diff) { [void]$plan.Add(@('Since the last run', { Get-DocxChange $Model })) }
     if ($Model.Drift -and $Model.Drift.Used -gt 0) { [void]$plan.Add(@('Tenant configuration drift', { Get-DocxDrift $Model })) }
     [void]$plan.Add(@('Start here', { Get-DocxStartHere $Model }))

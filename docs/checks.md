@@ -156,7 +156,7 @@ Every automated finding is listed below, grouped like the report: six sections a
 *Why this area matters:* Environments are the security, data and lifecycle boundary for Power Platform and Copilot Studio. Weak separation means weak controls everywhere else.
 
 - **3.1** **Default environment hardening**
-  - **Rated:** Critical. Warning when the default environment holds more than 25 apps, flows, agents and sites (`-DefaultEnvironmentAssetWarnThreshold`); Info (recommended, never a gap) when it holds fewer but is not a managed environment; otherwise Pass.
+  - **Rated:** Critical. Warning when the default environment holds more than 25 apps, flows, agents and sites (`-DefaultEnvironmentAssetWarnThreshold`); Info (recommended, never a gap) when it holds fewer but is not a managed environment; otherwise Pass. A Warning lists the apps, flows, agents and sites in the default environment as evidence (up to `-EvidenceRowLimit`).
   - **Do:** Move business-critical apps, flows and agents out of the default environment into governed environments. If it is not managed, also consider Managed Environments on it: add sharing limits, a restrictive data policy and maker welcome content. Each customer decides how far to roll Managed Environments out.
   - **Why:** Every licensed user can build in the default environment, so unless it is hardened it becomes where shadow apps and data pile up.
   - **Learn:** [Secure the default environment](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/secure-default-environment); [Develop a tenant environment strategy](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy); [Environment routing](https://learn.microsoft.com/en-us/power-platform/admin/default-environment-routing)
@@ -518,7 +518,7 @@ Every automated finding is listed below, grouped like the report: six sections a
 *Why this area matters:* Flows move data between systems with the identity that created the connection. Poorly scoped triggers, secrets in actions and orphaned owners create silent, high-impact risk.
 
 - **8.1** **Flows living in the default environment**
-  - **Rated:** Warning when more than 25 flows are in the default environment (`-DefaultEnvironmentAssetWarnThreshold`); otherwise Info.
+  - **Rated:** Warning when more than 25 flows are in the default environment (`-DefaultEnvironmentAssetWarnThreshold`); otherwise Info. The evidence lists those flows (up to `-EvidenceRowLimit`).
   - **Do:** Move business-critical flows to solution-aware production environments with service identities.
   - **Why:** Business-critical flows in the default environment lack ownership, isolation and lifecycle control.
   - **Learn:** [Secure the default environment](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/secure-default-environment); [Develop a tenant environment strategy](https://learn.microsoft.com/en-us/power-platform/guidance/adoption/environment-strategy)

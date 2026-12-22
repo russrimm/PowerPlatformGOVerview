@@ -14,8 +14,8 @@ jobs:
   validate:
     runs-on: windows-latest
     steps:
-      # Pinned to a commit (v4.4.0) so a moved tag cannot change what runs; Dependabot proposes updates (.github/dependabot.yml).
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      # Pinned to a commit (v7.0.1) so a moved tag cannot change what runs; Dependabot proposes updates (.github/dependabot.yml).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -190,9 +190,17 @@ jobs:
         shell: pwsh
         run: .\tools\Test-SummaryBrief.ps1
 
+      - name: The key numbers that count objects list them on the Summary, in key-number-objects.csv and in the Word report, and say what was not read
+        shell: pwsh
+        run: .\tools\Test-KpiObjects.ps1
+
       - name: The Scorecard is one ranked list, and the executive overview and the drift report are documents that print and reflow
         shell: pwsh
         run: .\tools\Test-InsightPages.ps1
+
+      - name: A table header never covers a row, and the exception register is laid out without a gap, a break in a date or a needless sideways scroll
+        shell: pwsh
+        run: .\tools\Test-TableLayout.ps1
 
       - name: The alert decision, its files and the webhook delivery, the Task Scheduler registration and the pipeline templates behave as expected
         shell: pwsh

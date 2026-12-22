@@ -738,12 +738,13 @@ function Get-LedgerRowText {
     $pat = "<dt>(?:<a [^>]*>)?$([regex]::Escape($Label))(?:</a>)?</dt><dd class='v'>([^<]*)</dd><dd class='basis'>([^<]*)</dd><dd class='state'>(?:<i class='ts [a-z]+'>([^<]*)</i>)?"
     return @([regex]::Matches($Html, $pat) | ForEach-Object { [pscustomobject]@{ Value = [System.Net.WebUtility]::HtmlDecode($_.Groups[1].Value); Basis = [System.Net.WebUtility]::HtmlDecode($_.Groups[2].Value); State = $_.Groups[3].Value } })
 }
-# The texts of the first row of a Word or PowerPoint table whose first cell is Marker.
+# The texts of the first row of a Word or PowerPoint table whose first cell is Marker (and that has at least MinCells texts: the Summary lists the capacity types that are over their
+# entitlement in a two-column table of its own, and the row of the capacity table is the one this test reads).
 function Get-OfficeRowText {
-    param([string]$Xml, [string]$Marker)
+    param([string]$Xml, [string]$Marker, [int]$MinCells = 0)
     foreach ($m in [regex]::Matches($Xml, '(?s)<(?:w:tr|a:tr)[ >].*?</(?:w:tr|a:tr)>')) {
         $t = @([regex]::Matches($m.Value, '<(?:w:t|a:t)(?: [^>]*)?>([^<]*)</(?:w:t|a:t)>') | ForEach-Object { [System.Net.WebUtility]::HtmlDecode($_.Groups[1].Value) })
-        if ($t.Count -gt 0 -and $t[0] -eq $Marker) { return , $t }
+        if ($t.Count -gt 0 -and $t.Count -ge $MinCells -and $t[0] -eq $Marker) { return , $t }
     }
     return $null
 }
@@ -822,10 +823,10 @@ Assert-That ($null -ne $wordH -and $wordH[-1] -eq 'Needs action' -and ($wordH -j
 
 # ---- 10: one number reads the same in the page, the CSV file, the Word report and the deck
 function Get-HtmlRowText {
-    param([string]$Html, [string]$Marker)
+    param([string]$Html, [string]$Marker, [int]$MinCells = 0)
     foreach ($m in [regex]::Matches($Html, '(?s)<tr>(.*?)</tr>')) {
         $cells = @([regex]::Matches($m.Groups[1].Value, '(?s)<t[dh][^>]*>(.*?)</t[dh]>') | ForEach-Object { [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($_.Groups[1].Value, '<[^>]*>', '')).Trim()) })
-        if ($cells.Count -gt 0 -and $cells[0] -eq $Marker) { return , $cells }
+        if ($cells.Count -gt 0 -and $cells.Count -ge $MinCells -and $cells[0] -eq $Marker) { return , $cells }
     }
     return $null
 }
@@ -840,9 +841,9 @@ $csvQ = @((Read-CsvCells (Join-Path $dirQ 'capacity.csv')).Rows | Where-Object {
 $logCsv = @($csvQ | Where-Object CapacityType -eq 'Log')[0]
 $fileCsv = @($csvQ | Where-Object CapacityType -eq 'File')[0]
 $dbCsv = @($csvQ | Where-Object CapacityType -eq 'Database')[0]
-$logHtml = Get-HtmlRowText $htmlQ 'Dataverse log'
-$logDocx = Get-OfficeRowText $docxQ 'Dataverse log'
-$logPptx = Get-OfficeRowText $pptxQ 'Dataverse log'
+$logHtml = Get-HtmlRowText $htmlQ 'Dataverse log' -MinCells 5
+$logDocx = Get-OfficeRowText $docxQ 'Dataverse log' -MinCells 5
+$logPptx = Get-OfficeRowText $pptxQ 'Dataverse log' -MinCells 5
 Assert-That ($null -ne $logHtml -and $null -ne $logDocx -and $null -ne $logPptx -and $null -ne $logCsv) 'The Log row should be in the page, the Word report, the deck and capacity.csv.'
 # 30 MB used, 22 MB total, 8 MB over: 0.03, 0.02 and 0.01 GB everywhere, never 0.0
 Assert-That ($logHtml[2] -eq '0.03' -and [double]$logCsv.UsedGB -eq 0.03 -and $logDocx[2] -eq '0.03' -and $logPptx[1] -eq '0.03 GB') "30 MB used should read 0.03 GB in the page, the CSV, Word and the deck (found $($logHtml[2]), $($logCsv.UsedGB), $($logDocx[2]), $($logPptx[1]))."
@@ -852,15 +853,15 @@ $ledgerWord = Get-OfficeRowText $docxQ 'Highest Dataverse storage use (log)'
 $ledgerHtml = @(Get-LedgerRowText $htmlQ 'Highest Dataverse storage use (log)')
 Assert-That ($ledgerHtml.Count -eq 1 -and $ledgerHtml[0].Basis -like '0.03 GB of 0.02 GB used; 0.01 GB over.*' -and $null -ne $ledgerWord -and $ledgerWord[2] -like '0.03 GB of 0.02 GB used; 0.01 GB over.*') "The headline should give the same sizes in the page and in Word (found '$($ledgerHtml[0].Basis)' and '$($ledgerWord[2])')."
 # 3 MB over is less than 0.01 GB: it is never printed as zero
-$fileHtml = Get-HtmlRowText $htmlQ 'Dataverse file'
-$fileDocx = Get-OfficeRowText $docxQ 'Dataverse file'
-$filePptx = Get-OfficeRowText $pptxQ 'Dataverse file'
+$fileHtml = Get-HtmlRowText $htmlQ 'Dataverse file' -MinCells 5
+$fileDocx = Get-OfficeRowText $docxQ 'Dataverse file' -MinCells 5
+$filePptx = Get-OfficeRowText $pptxQ 'Dataverse file' -MinCells 5
 Assert-That ($fileHtml[5] -eq '<0.01' -and $fileDocx[5] -eq '<0.01' -and $filePptx[4] -eq '<0.01 GB') "A 3 MB overage should read less than 0.01 GB in the page, Word and the deck, never 0 (found $($fileHtml[5]), $($fileDocx[5]), $($filePptx[4]))."
 Assert-That ([double]$fileCsv.Over -eq 3 -and [double]$fileCsv.OverGB -gt 0 -and [double]$fileCsv.OverGB -lt 0.01) "capacity.csv should keep a 3 MB overage above zero in the GB column (found '$($fileCsv.OverGB)')."
 # a size of 10 GB or more has one decimal in Word and the deck, the same as the headline; the page and the CSV keep two
-$dbHtml = Get-HtmlRowText $htmlQ 'Dataverse database'
-$dbDocx = Get-OfficeRowText $docxQ 'Dataverse database'
-$dbPptx = Get-OfficeRowText $pptxQ 'Dataverse database'
+$dbHtml = Get-HtmlRowText $htmlQ 'Dataverse database' -MinCells 5
+$dbDocx = Get-OfficeRowText $docxQ 'Dataverse database' -MinCells 5
+$dbPptx = Get-OfficeRowText $pptxQ 'Dataverse database' -MinCells 5
 Assert-That ($dbDocx[2] -eq '1,232.4' -and $dbPptx[1] -eq '1,232.4 GB' -and [math]::Round([double]$dbHtml[2], 1) -eq 1232.4 -and [math]::Round([double]$dbCsv.UsedGB, 1) -eq 1232.4) "1,262,000 MB should be 1,232.4 GB in every file (found $($dbHtml[2]), $($dbCsv.UsedGB), $($dbDocx[2]), $($dbPptx[1]))."
 Assert-That ($dbDocx[5] -eq '132.4' -and $dbPptx[4] -eq '132.4 GB') "135,600 MB over should be 132.4 GB in Word and the deck (found $($dbDocx[5]), $($dbPptx[4]))."
 
