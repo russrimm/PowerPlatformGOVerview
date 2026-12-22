@@ -403,7 +403,9 @@ $null = Add-Run $schema @{ Slug = 'empty'; Leaf = 'r'; Raw = '' }
 $null = Add-Run $schema @{ Slug = 'array'; Leaf = 'r'; Raw = '[1,2,3]' }
 $null = Add-Run $schema @{ Slug = 'noscores'; Leaf = 'r'; Raw = '{"Customer":"Not A Run","Tenant":"x"}' }
 $null = Add-Run $schema @{ Slug = 'deep'; Leaf = 'r'; Raw = ('{"Scores":' + ('[' * 100) + (']' * 100) + '}') }
-$null = Add-Run $schema @{ Slug = 'badwhen'; Leaf = 'r'; Raw = ('{"Customer":"Bad When Co","Tenant":"' + (Get-TenantGuid 10) + '","GeneratedAt":"not a date","Scores":{"Overall":65},"Counts":{}}') }
+$badWhen = Add-Run $schema @{ Slug = 'badwhen'; Leaf = 'r'; Raw = ('{"Customer":"Bad When Co","Tenant":"' + (Get-TenantGuid 10) + '","GeneratedAt":"not a date","Scores":{"Overall":65},"Counts":{}}') }
+# Pinned like nodate: an unpinned file carries the real clock, which is more than 2 days after -AsOf once the real date passes 2026-12-22, and the folder would then be listed as unreadable.
+[System.IO.File]::SetLastWriteTimeUtc((Join-Path $badWhen 'run-summary.json'), [datetime]::SpecifyKind([datetime]'2026-12-10T09:00:00', [System.DateTimeKind]::Utc))
 $r = Invoke-Companion @('-Path', $schema, '-AsOf', $asOf)
 Assert-That ($r.Code -eq 0) "Odd, old and unreadable files must never stop the run (exit $($r.Code)): $($r.Err) $($r.Out)"
 $x = @{}
@@ -414,7 +416,7 @@ $c = $x['Counts Only']
 Assert-That ($c.Score -eq '' -and $c.Band -eq 'Not rated' -and $c.NotVerified -eq '3' -and $c.Outcome -eq 'NOT RECORDED') 'A partial summary (counts only) is a tenant that is not rated, with the counts it has.'
 Assert-That ($x['Bom Co'].Score -eq '45' -and $x['Bom Co'].Kind -eq 'Tenant') 'A run summary written with a byte order mark (Windows PowerShell 5.1) should be read.'
 Assert-That ($x['No Date Co'].RunDate -eq '2026-12-10T08:00:00Z' -and $x['No Date Co'].Notes -match 'file time') "A missing run date falls back to the file time and says so (got '$($x['No Date Co'].RunDate)', notes '$($x['No Date Co'].Notes)')."
-Assert-That ($x['Bad When Co'].Notes -match 'file time') 'A run date that is not a date falls back to the file time and says so.'
+Assert-That ($x['Bad When Co'].RunDate -eq '2026-12-10T09:00:00Z' -and $x['Bad When Co'].Notes -match 'file time') "A run date that is not a date falls back to the file time and says so (got '$($x['Bad When Co'].RunDate)', notes '$($x['Bad When Co'].Notes)')."
 Assert-That ($x['Newer Schema Co'].Notes -match 'newer schema \(version 2\)' -and $x['Newer Schema Co'].Score -eq '55') 'A newer schema is read for the fields it knows, with a note.'
 $ty = @($x.Values | Where-Object { $_.Kind -eq 'Tenant' -and $_.Customer -eq '' })
 Assert-That ($ty.Count -eq 1 -and $ty[0].Score -eq '' -and $ty[0].RiskLevel -eq 'Unrated' -and $ty[0].UrgentFixes -eq '' -and $ty[0].HighRiskFixes -eq '' -and $ty[0].NotVerified -eq '' -and $ty[0].TenantId -eq '') "Values of the wrong type or out of range are not recorded: no score, no counts, no tenant: $($ty | ConvertTo-Json -Compress)"

@@ -600,7 +600,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$ScriptVersion = '2.3.0'
+$ScriptVersion = '2.3.1'
 # The parameters that were given on the command line, for the functions that need to tell a default from a choice (a function has its own $PSBoundParameters).
 $script:Bound = @($PSBoundParameters.Keys)
 
@@ -13900,6 +13900,7 @@ details.area>.why{margin:0 0 var(--s-3)}
 .mbar.nr{border:1px dashed var(--na-line);background:var(--na-bg)}
 .two{columns:2;column-gap:var(--s-6)}@media (max-width:900px){.two{columns:1}}
 .legendtbl{width:100%;border-collapse:collapse;font-size:var(--t-sm)}.legendtbl td,.legendtbl th{padding:var(--s-2) var(--s-3);border-top:1px solid var(--line);vertical-align:top;text-align:left;overflow-wrap:anywhere}.legendtbl .chip{white-space:normal}
+.legendtbl.scoring-legend th{overflow-wrap:normal;word-break:normal}
 .diffgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:var(--s-5);margin-bottom:var(--s-4)}
 .mini{padding-top:var(--s-3);border-top:1px solid var(--line)}.mini b{display:block;font-size:var(--t-lg);line-height:1.15;font-weight:650}.mini span{font-size:var(--t-xs);color:var(--muted)}
 footer.page{width:calc(100% - 2*var(--s-6));max-width:1296px;margin:var(--s-6) auto 0;padding:var(--s-6) 0 var(--s-7);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-xs)}
@@ -18002,7 +18003,7 @@ function Get-HtmlAppendix {
 <tr><td><span class="chip s-Accepted">Accepted risk</span></td><td>Not scored</td><td>A Fail or Warning the customer accepted in the exceptions file (-ExceptionsPath). It is left out of the score, Fix these first and the roadmap, and stays listed under Accepted risks until it expires.</td></tr>
 </tbody></table></div>
 <h3>Severity, confidence and scoring</h3>
-<div class="tablewrap"><table class="legendtbl"><tbody>
+<div class="tablewrap"><table class="legendtbl scoring-legend"><tbody>
 <tr><th>Severity</th><td>The checklist's default priority: the severity if the check is a gap. Adjust it with likelihood and impact for the customer (an unauthenticated agent that only reads public content ranks below one that reaches HR data). Severity is shown only on items that need action or verification.</td></tr>
 <tr><th>Confidence</th><td><b>Configuration</b>: read directly from the service. <b>Sample</b>: covers only part of the tenant because of a scan cap or sampling (see Scope and confidence). <b>Pattern match</b> (Heuristic in the CSV and JSON files): pattern-based detection such as secret scanning or write-like tool names, so verify before reporting. <b>Not verified</b>: could not be read.</td></tr>
 <tr><th>Score</th><td>Points divided by twice the number of scored checks (Pass 2, Warning 1, Fail 0). Bands: below 40 At risk, 40-69 Developing, 70-89 Established, 90 and above Leading. An area or the overall result is held at Developing while it has a Critical gap. Accepted risks are not scored and do not count as open gaps.</td></tr>

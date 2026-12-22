@@ -518,10 +518,22 @@ console.log(JSON.stringify(out));
     Assert-That ($css.Contains('.filters>div{min-width:0;max-width:100%}') -and $css.Contains('.filters select{max-width:100%;text-overflow:ellipsis}') -and $css -match '@media \(max-width:480px\)\{\.filters>div\{flex:1 1 100%\}') 'The findings filters should be able to shrink and, below 480 px, stack one to a row.'
     Assert-That ($css -match '\.tablewrap\{position:relative;[^}]*overflow-x:auto\}') 'A scrolling table wrapper should be a positioned box, or its sticky header makes the page scroll sideways.'
     $appendix = $report.Substring($report.IndexOf("<section class='panel' id='appendix'>"))
-    $legendTables = @([regex]::Matches($appendix, '<table class=.legendtbl.'))
-    $wrapped = @([regex]::Matches($appendix, "<div class=.tablewrap.><table class=.legendtbl."))
+    $legendTables = @([regex]::Matches($appendix, '<table class=.legendtbl(?: scoring-legend)?.'))
+    $wrapped = @([regex]::Matches($appendix, "<div class=.tablewrap.><table class=.legendtbl(?: scoring-legend)?."))
     Assert-That ($legendTables.Count -ge 3 -and $wrapped.Count -eq $legendTables.Count) "Every legend table of the Appendix should sit in a scroll wrapper (found $($wrapped.Count) of $($legendTables.Count))."
     Assert-That ($css -match '\.legendtbl td,\.legendtbl th\{[^}]*overflow-wrap:anywhere' -and $css.Contains('.band .bnames{display:flex;justify-content:space-between;gap:var(--s-2)}')) 'The legend cells should wrap long words and the band names should fit a narrow screen.'
+    $scoringLegend = [regex]::Match($appendix, '(?s)<h3>Severity, confidence and scoring</h3>\s*<div class="tablewrap"><table class="legendtbl scoring-legend"><tbody>(.*?)</tbody></table>').Groups[1].Value
+    $scoringLabels = @([regex]::Matches($scoringLegend, '<th>(.*?)</th>') | ForEach-Object { $_.Groups[1].Value })
+    Assert-That (($scoringLabels -join '|') -eq 'Severity|Confidence|Score|Risk ratings') 'Only the scoring legend should opt into whole-word label wrapping, including Risk ratings.'
+    Assert-That ($css.Contains('.legendtbl.scoring-legend th{overflow-wrap:normal;word-break:normal}')) 'Scoring labels should retain their whole-word minimum width and wrap between words; descriptions retain anywhere wrapping.'
+    foreach ($name in @('report.html', 'executive-overview.html', 'drift-report.html')) {
+        $samplePath = Join-Path (Split-Path -Parent $toolsDir) "docs\sample-report\$name"
+        $sampleHtml = [IO.File]::ReadAllText($samplePath)
+        Assert-That ($sampleHtml.Contains('.legendtbl.scoring-legend th{overflow-wrap:normal;word-break:normal}')) "The published synthetic $name should carry the same scoring-label rule as the generator."
+        if ($name -eq 'report.html') {
+            Assert-That ($sampleHtml.Contains('<table class="legendtbl scoring-legend"><tbody>')) 'The published sample should apply the scoring-label rule to its scoring legend.'
+        }
+    }
     Assert-That ($css -match '\.sc-gap,\.sc-owner\{[^}]*overflow-wrap:anywhere' -and $insightCss -match '\.dh-title\{[^}]*overflow-wrap:anywhere') 'A long unbroken name should wrap in the Biggest gap column and in the title block.'
     $manualTable = [regex]::Match($report, "(?s)<section class='panel' id='manual'>.*?</section>").Value
     Assert-That ($manualTable.Contains("<div class='tablewrap'") -or $manualTable -notmatch '<table') 'A table on the Manual checks page should scroll inside its own wrapper.'
