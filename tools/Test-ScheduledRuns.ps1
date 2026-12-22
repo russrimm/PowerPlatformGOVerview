@@ -1207,7 +1207,9 @@ Assert-That (@(Get-ChildItem -LiteralPath $workflowFolder -File -ErrorAction Sil
 Assert-That ((Test-TemplatePath (Join-Path $RepoPath '.github\workflows\goverview-review.yml')) -ne '' -and (Test-TemplatePath (Join-Path $RepoPath 'companions\templates\x.yml')) -ne '' -and (Test-TemplatePath (Join-Path $RepoPath 'azure-pipelines.yml')) -ne '') 'A workflow in .github\workflows, a file without .template and an azure-pipelines.yml should be refused.'
 # the workflow of this repository follows the same rules the template does for permissions and pinning, so the template is no looser than what runs here
 $validate = [IO.File]::ReadAllText((Join-Path $workflowFolder 'validate.yml'))
-Assert-That ($validate -match '(?m)^permissions:\s*\r?\n\s+contents: read' -and $ghText -match 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262' -and $validate -match 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262') 'The template should pin actions/checkout to the same commit as validate.yml and read only, like validate.yml.'
+$ghCheckout = [regex]::Match($ghText, '(?m)^.*uses: actions/checkout@([0-9a-f]{40})\r?$')
+$validateCheckout = [regex]::Match($validate, '(?m)^.*uses: actions/checkout@([0-9a-f]{40})\r?$')
+Assert-That ($validate -match '(?m)^permissions:\s*\r?\n\s+contents: read' -and $ghCheckout.Success -and $validateCheckout.Success -and $ghCheckout.Groups[1].Value -eq $validateCheckout.Groups[1].Value) 'The template should pin actions/checkout to the same commit as validate.yml and read only, like validate.yml.'
 
 # ---- the command lines of the templates against the real parameters, and every -AuthMethod value they name (their comments included)
 # The words that a PowerShell script puts after the script that pwsh starts with -File <script> (the parser reads quoting, variables and line continuations).

@@ -14,7 +14,7 @@ jobs:
   validate:
     runs-on: windows-latest
     steps:
-      # Pinned to a commit (v4.4.0) so a moved tag cannot change what runs; Dependabot proposes updates (.github/dependabot.yml).
+      # Pinned to a commit (v7.0.1) so a moved tag cannot change what runs; Dependabot proposes updates (.github/dependabot.yml).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false

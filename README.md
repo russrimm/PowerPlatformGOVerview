@@ -2,9 +2,9 @@
 
 `Invoke-PPCSReview.ps1` is one read-only PowerShell 7 script that reviews how well a Power Platform tenant is governed, Copilot Studio agents and Microsoft 365 Copilot settings included. It signs in as you, reads the tenant and writes a report that shows what to fix first, why, and who should do it: an HTML report, a Word report, a PowerPoint deck, PDF files when you ask for them, and CSV and JSON files. Run it before a customer review, a Center of Excellence cycle or an audit to see where you stand, and again later to see what changed. The repository is named PowerPlatformGOVerview.
 
-[![The Summary of the sample report: Critical risk with 15 urgent fixes, the maturity band at 62 percent (Developing, up 4 points), a note that the run is Incomplete, and the columns how are we doing, what do I do (the first fix) and who does it](docs/sample-report/report-summary.png)](https://russrimm.github.io/PowerPlatformGOVerview/)
+[![The current report layout: navigation, risk verdict, maturity, and what to fix first, shown with redacted synthetic data](docs/assets/screens/readme-redacted-summary.png)](#what-the-report-looks-like)
 
-**See it before you run it.** The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/) shows the whole output, page by page, with a note on what to look at first. The [interactive sample report](https://russrimm.github.io/PowerPlatformGOVerview/sample-report/report.html) opens the real report of a made-up tenant in your browser, and the [sample report folder](docs/sample-report/README.md) holds every file of that run. Every picture, name and number is made up.
+**See it before you run it.** The [current layout preview](#what-the-report-looks-like) uses redacted synthetic data. The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/) shows the whole output, page by page, and the [interactive sample report](https://russrimm.github.io/PowerPlatformGOVerview/sample-report/report.html) lets you explore a complete fictional run. No live tenant data is shown.
 
 **For** Power Platform admins and Center of Excellence leads, security and compliance reviewers, and Microsoft cloud solution architects. Leaders get a short executive overview that prints on one or two pages. [Which page answers which question, by role](docs/reading-guide.md).
 
@@ -362,7 +362,17 @@ The table under [What you get](#what-you-get) lists the files. This is what each
 
 ## What the report looks like
 
-The screenshots come from the [sample report](docs/sample-report/README.md), made from a made-up tenant ("Contoso Energy") by `tools\New-SampleReport.ps1`, so they show the real pages with invented data. You can click through that report yourself: the [interactive sample report](https://russrimm.github.io/PowerPlatformGOVerview/sample-report/report.html) is published with GitHub Pages and is one self-contained file that works offline (on github.com the same file shows as source, so download `docs/sample-report/report.html` if you prefer a local copy). The first screenshot is at the top of this page. **The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/) shows the whole output, page by page, with a note on what to look at first.** Its source is [docs/index.html](docs/index.html) and the pictures are in `docs/assets/screens` (see [Repository contents](#repository-contents)).
+The Summary above and the two views below were rendered by the current report generator using a synthetic `-Redact` run. The screenshots also explicitly hide the fixture's tenant and subscription identifiers. No live tenant names or IDs, subscription names or IDs, client IDs, user accounts, or sign-in codes were used. For your own reports, see [Sharing a report safely](#sharing-a-report-safely) before publishing screenshots or exports.
+
+**Exception register:** under **Plan > Accepted risks**, expand the register to review the reason, owner, approver, expiration, and notes for each exception.
+
+![The expanded exception register, with the column headers above the rows and owner and approver names replaced by pseudonyms](docs/assets/screens/readme-redacted-exceptions.png)
+
+**Billing policies:** see which policies link environments to Azure billing and which subscriptions were reported.
+
+![Billing policies in Spend and capacity, with subscription identifiers and other fixture details redacted](docs/assets/screens/readme-redacted-billing.png)
+
+The walkthrough below uses the [complete fictional sample](docs/sample-report/README.md). Open the [interactive report](https://russrimm.github.io/PowerPlatformGOVerview/sample-report/report.html) in GitHub Pages or download `docs/sample-report/report.html` to use it offline. The [screenshot walkthrough](https://russrimm.github.io/PowerPlatformGOVerview/) covers every report page, with a note on what to look at first.
 
 <details>
 <summary>The console, and a screenshot of every page</summary>
