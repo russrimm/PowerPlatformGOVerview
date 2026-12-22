@@ -190,6 +190,10 @@ jobs:
         shell: pwsh
         run: .\tools\Test-SummaryBrief.ps1
 
+      - name: The key numbers that count objects list them on the Summary, in key-number-objects.csv and in the Word report, and say what was not read
+        shell: pwsh
+        run: .\tools\Test-KpiObjects.ps1
+
       - name: The Scorecard is one ranked list, and the executive overview and the drift report are documents that print and reflow
         shell: pwsh
         run: .\tools\Test-InsightPages.ps1

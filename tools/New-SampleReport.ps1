@@ -974,7 +974,7 @@ function Get-SampleStory {
 2.5|Cross-tenant connections observed||W||2 cross-tenant connections in the latest report (3 outbound, 1 inbound)|||crosstenant|||api.bap.microsoft.com tenant isolation
 2.6|Advisor recommendation: `<scenario>`|Advisor recommendation: Unused apps in managed environments|W||{unusedapps} resource(s); last refreshed {advisor.day} 04:12 UTC||||||api.advisor.powerplatform.com recommendations
 2.6|Advisor recommendation: `<scenario>`|Advisor recommendation: Power Pages sites with no traffic|W||1 resource(s); last refreshed {advisor.day} 04:12 UTC||||||api.advisor.powerplatform.com recommendations
-3.1|Default environment hardening||W|Critical|{default.assets} assets live in the default environment (threshold 25)|The default environment is shared by every licensed user, so what lives there is visible to all makers.||||api.powerplatform.com resourcequery
+3.1|Default environment hardening||W|Critical|{default.assets} assets live in the default environment (threshold 25)|The default environment is shared by every licensed user, so what lives there is visible to all makers.|defaultassets|||api.powerplatform.com resourcequery
 3.1|Default environment renamed to state its purpose||W||Still named Contoso Energy (default)|||||api.powerplatform.com environmentmanagement
 3.2|Environment inventory||I||{envs} environments: {envs.prod} production, {envs.sandbox} sandbox, {envs.dev} developer, {envs.trial} trial, 1 default{envs.teams.text}|||envs|||api.powerplatform.com environmentmanagement
 3.3|Makers and customizers holding build roles in production||W||{makers} people hold Environment Maker or System Customizer in {envs.prod} production environments|||||Dataverse (per environment) systemusers
@@ -982,7 +982,7 @@ function Get-SampleStory {
 3.5|Unmanaged developer environments (deprecation)||F|Critical|{devenvs} unmanaged developer environment(s); Microsoft documents a 15 Dec 2026 deadline ({devdeadline})||devenvs|||api.powerplatform.com environmentmanagement
 3.6|Default environment routing enabled||I||Routing is off: makers build in the default environment|||||api.bap.microsoft.com listtenantsettings|Recommended: enable environment routing so new makers build in a personal developer environment rather than the shared default environment. It is a premium governance feature that needs Managed Environments, so each customer decides.
 3.7|Environment groups||I||2 environment groups; {envs.grouped} of {envs} environments are in a group|||envgroups|||api.powerplatform.com governance
-3.7|Environment group rule sets configured||I||6 rule sets: AdminDigest, CopilotAuth, FlowAutomationRestrictions, Lifecycle, Sharing, SolutionChecker|||||api.powerplatform.com governance
+3.7|Environment group rule sets configured||I||6 rule sets: AdminDigest, CopilotAuth, FlowAutomationRestrictions, Lifecycle, Sharing, SolutionChecker|rulesets||||api.powerplatform.com governance
 3.8|Dataverse environments restricted to a security group||F||{nosg} of {envs.dv} Dataverse environments have no security group (including a sandbox)|||nosg|||api.powerplatform.com environmentmanagement
 3.9|Environment lifecycle (empty, trial, unhealthy)||W||1 environment with no assets older than 90 days; 1 trial environment||||||api.powerplatform.com environmentmanagement
 3.9|Teams environments and environments in admin mode||I||{teams.hub}|||||api.powerplatform.com environmentmanagement
@@ -1043,7 +1043,7 @@ function Get-SampleStory {
 7.9|Power Pages site creation limited to admins||P||Restricted to admins|||||api.bap.microsoft.com listtenantsettings
 7.9|Public non-production Power Pages sites allowed||P||Public sites are not allowed in non-production environments|||||api.powerplatform.com environmentmanagement
 7.9|Power Pages sites allowing anonymous access||W||2 of 3 production sites allow anonymous access (Customer Outage Portal, Vendor Portal)|||||api.powerplatform.com powerpages
-8.1|Flows living in the default environment||W||{default.flows} of {flows} flows live in the default environment||||||api.powerplatform.com resourcequery
+8.1|Flows living in the default environment||W||{default.flows} of {flows} flows live in the default environment|defaultflows|||||api.powerplatform.com resourcequery
 8.1|Environment group rule: FlowAutomationRestrictions||P||Rule set configured||||||api.powerplatform.com governance
 8.2|Flow trigger distribution (connector-based triggers only)||I||Recurrence=118; SharePoint item created or modified=96; Manual button=71; Email received=44; Dataverse row changed=31||||||api.powerplatform.com resourcequery
 8.2|Flows started by an HTTP request trigger||F||19 HTTP-triggered flows: 7 set to Anyone, 12 restricted|||httpflows|||Dataverse (per environment) workflows
@@ -1127,7 +1127,7 @@ function Get-SampleStory {
 '@
     # The first six fields are by position. What follows is told apart by what it looks like (an evidence key, check IDs, a confidence word, a source, or else the detail), so a
     # row needs no empty fields to keep its place.
-    $evidenceKeys = '^(agents|noauth|openauth|tenant|makerops|unmanaged|devenvs|sysadmins|gadmins|ppadmins|d365admins|orphans(\.(apps|flows|agents))?|dvaudit|convaudit|nopolicy|stalepub|guests|deprecated|httpflows|envs|web|nosg|topagents|idleagents|topflows|settings|policies|capolicies|crosstenant|envgroups|connected|defaultshare|solchecker|sec\.(firewall|cookie|csp|session|sasip|saslog))$'
+    $evidenceKeys = '^(agents|noauth|openauth|tenant|makerops|unmanaged|devenvs|sysadmins|gadmins|ppadmins|d365admins|orphans(\.(apps|flows|agents))?|dvaudit|convaudit|nopolicy|stalepub|guests|deprecated|httpflows|envs|web|nosg|topagents|idleagents|topflows|settings|policies|capolicies|crosstenant|envgroups|connected|defaultshare|defaultassets|defaultflows|rulesets|solchecker|sec\.(firewall|cookie|csp|session|sasip|saslog))$'
     foreach ($line in ($rows -split "`r?`n" | Where-Object { $_.Trim() })) {
         $f = $line.Split('|')
         $r = [ordered]@{ Id = $f[0]; Check = $f[1]; Title = $f[2]; S = $f[3]; Sev = $f[4]; Value = $f[5]; Detail = ''; Ev = ''; Also = ''; Conf = ''; Src = ''; Rec = '' }
@@ -1321,6 +1321,28 @@ function Get-SampleEvidence {
         }
         '^connected$' { $i = 0; return @($envs | Where-Object { $_.DataverseId } | ForEach-Object { $i++; [pscustomobject]@{ Id = $_.Id; Environment = $_.Name; ConnectedAgents = $(if ($i % 2 -eq 1) { 'Allowed' } else { 'Blocked' }); CodeInterpreter = $(if ($i -in 1, 4) { 'Allowed' } else { 'Blocked' }) } }) }
         '^defaultshare$' { return @($envs | Where-Object { $_.Type -eq 'Default' } | ForEach-Object { [pscustomobject]@{ Environment = $_.Name; Managed = 'No'; SharingLimit = 'Not assessed' } }) }
+        '^(defaultassets|defaultflows)$' {
+            # What finding 3.1 and finding 8.1 list: the apps, flows, agents and sites (or only the flows) of the default environment, from the inventory the Estate page reads.
+            $default = @($envs | Where-Object { $_.Type -eq 'Default' })[0]
+            if (-not $default -or -not $S.Inventory) { return @() }
+            $kinds = if ($Key -eq 'defaultflows') { @('Flow') } else { @('App', 'Flow', 'Agent', 'Site') }
+            $rows = New-Object System.Collections.ArrayList
+            foreach ($kind in $kinds) {
+                foreach ($a in @($S.Inventory."${kind}s")) {
+                    if (([string]$a.properties.environmentId).ToLower() -ne $default.Id.ToLower()) { continue }
+                    if ($Key -eq 'defaultflows') { [void]$rows.Add([pscustomobject]@{ Flow = $a.properties.displayName; Environment = $default.Name; Owner = $a.properties.ownerId; LastModified = $a.properties.lastModifiedAt; Type = $a.type }) }
+                    else { [void]$rows.Add([pscustomobject]@{ Kind = $kind; Name = $a.properties.displayName; Owner = $a.properties.ownerId; LastModified = $a.properties.lastModifiedAt }) }
+                }
+            }
+            return @($rows)
+        }
+        '^rulesets$' {
+            # One rule set for each kind of group rule in use (finding 3.7); the Rule-set types configured number lists the kinds.
+            $grouped = @($envs | Where-Object { $_.GroupId }).Count
+            $types = @('AdminDigest', 'CopilotAuth', 'FlowAutomationRestrictions', 'Lifecycle', 'Sharing', 'SolutionChecker')
+            $i = 0
+            return @($types | ForEach-Object { $i++; [pscustomobject]@{ RuleSetId = ('e2f3a4b5-0007-4000-8000-{0:D12}' -f $i); Type = $_; Environments = $grouped; LastModified = ($script:SampleNow.Date.AddDays(-30 * $i).ToString('yyyy-MM-dd') + 'T00:00:00Z') } })
+        }
         '^solchecker$' { return @($envs | Where-Object { $_.IsManaged -and -not $_.GroupId } | ForEach-Object { [pscustomobject]@{ Environment = $_.Name; Enforcement = 'None' } }) }
         '^sec\.' {
             $col = switch ($Key) { 'sec.firewall' { 'IpFirewall' } 'sec.cookie' { 'CookieBinding' } 'sec.csp' { 'ContentSecurityPolicy' } 'sec.session' { 'SessionTimeout' } 'sec.sasip' { 'SasIpRule' } 'sec.saslog' { 'SasCallLogging' } }
