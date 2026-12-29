@@ -919,12 +919,20 @@ $StartHere = @(
 $SeverityOrder = @('Critical', 'High', 'Medium', 'Low')
 
 # ------------------------------------------------------------------ helpers
+# The split segments of each path, kept because the inventory loops call Get-Prop several times for each asset and almost every path is a literal in this script.
+$script:GetPropPaths = [System.Collections.Generic.Dictionary[string, string[]]]::new([System.StringComparer]::Ordinal)
 function Get-Prop {
     param($Obj, [string]$Path, $Default = $null)
     $cur = $Obj
-    $Path = $Path.Replace('@odata.', '@odata~')
-    foreach ($seg0 in $Path.Split('.')) {
-        $seg = $seg0.Replace('@odata~', '@odata.')
+    if ($null -eq $Path) { $Path = '' }
+    $segs = $null
+    if (-not $script:GetPropPaths.TryGetValue($Path, [ref]$segs)) {
+        $parts = $Path.Replace('@odata.', '@odata~').Split('.')
+        for ($i = 0; $i -lt $parts.Length; $i++) { $parts[$i] = $parts[$i].Replace('@odata~', '@odata.') }
+        $segs = $parts
+        $script:GetPropPaths[$Path] = $segs
+    }
+    foreach ($seg in $segs) {
         if ($null -eq $cur) { return $Default }
         if ($cur -is [System.Collections.IDictionary]) {
             if ($cur.Contains($seg)) { $cur = $cur[$seg] } else { return $Default }

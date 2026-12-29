@@ -6,6 +6,15 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
 ### Fixed
 
+- **Reading a property by path in the inventory loops is faster: the script splits each path once instead of on every call.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Cached property paths.** `Get-Prop`, which reads a value such as `Nested.Value` or `@odata.nextLink` from an answer, split the path string and replaced `@odata.` placeholders on every call. Almost every path is a literal in the script, and the inventory loops read several paths for each app, flow, agent and environment, so the same strings were split again and again. The split segments are now kept in a dictionary keyed by the path, one entry per distinct path (a few hundred for a full run). The result is unchanged, including `@odata.` names, empty segments, missing keys, null values and every kind of default. `tools\Test-OutputFastPaths.ps1` compares the new function with the previous code for every shape of object and path (1,160 cases) and fails on any difference.
+
+  </details>
+
 - **A Not verified finding whose API call answered HTTP 200 in an unexpected shape no longer tells you to check permissions.**
 
   <details>
