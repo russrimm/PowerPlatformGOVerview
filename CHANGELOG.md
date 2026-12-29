@@ -6,6 +6,15 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
 ### Fixed
 
+- **A Not verified finding whose API call answered HTTP 200 in an unexpected shape no longer tells you to check permissions.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Advice that fits the answer.** When a service answered but the script could not read the answer in the shape it expects, the finding correctly showed Not verified, but its recommendation was the generic "Check permissions or endpoint availability". `Get-ApiFailureAdvice` now has its own advice for an HTTP 200 failure: the service answered, so this is not a permission or availability problem; check `api-log.csv` for the call, run the script again later because preview APIs can change, report the answer if it keeps happening, and verify the item manually. Refused calls, server errors and other statuses keep their existing advice. `docs\checks.md` and `tools\Test-ApiFailures.ps1` cover the new case.
+
+  </details>
+
 - **The Appendix's severity and confidence labels no longer split mid-word on narrow screens.**
 
   <details>
