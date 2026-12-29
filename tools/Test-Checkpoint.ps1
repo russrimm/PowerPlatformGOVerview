@@ -510,6 +510,7 @@ $notResults = @{
     OutputCreated = 'set from the output folder before the run starts'; RunCompleted = 'set when the run ends'; RedactionCheck = 'built when the files are written'
     RunTimer = 'the stopwatch of this run'; CurrentStep = 'the name of the running step, for the console'; StepIndex = 'console step numbering, set again from the plan by every run'
     StepTotal = 'console step numbering, set again from the plan by every run'; TokenFailureNoted = 'console: says once for each service that a token could not be got'; Ui = 'console style, set up when the script starts'
+    GetPropPaths = 'a cache of the split path segments Get-Prop reads, filled again on demand'
 }
 $errorsOut = $null
 $tree = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$errorsOut)
