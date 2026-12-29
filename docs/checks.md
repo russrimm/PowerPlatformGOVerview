@@ -1039,6 +1039,6 @@ Every automated finding is listed below, grouped like the report: six sections a
   - **Rated:** Not verified. A check step threw an unexpected error; the run continues and the error message is recorded in the Detail. No recommendation is attached: read the message and the API call log in the appendix, then re-run or verify the item manually.
 - **varies** **Any check, Not verified**
   - **Rated:** Not verified. The API call behind the check failed (permissions, a preview endpoint, or a feature the tenant does not have). The Detail shows the HTTP status and message.
-  - **Do:** Check permissions or endpoint availability, then verify this item manually.
+  - **Do:** Check permissions or endpoint availability, then verify this item manually. When the call answered HTTP 200 but the answer was not in the shape the script expects, the recommendation says so instead: the service answered, so it is not a permission problem. Check `api-log.csv`, run the script again later (preview APIs can change), report the answer if it keeps happening, and verify the item manually.
 - **9.1** (when the inventory has no agents) titled **Copilot Studio agents**
   - **Rated:** Informational. The inventory returned no Copilot Studio agents, so the agent step raises only this finding (`No agents in inventory`) and ends: the other findings of that step, which read the agent inventory, are not raised. If you expected agents, check the signed-in account, its role and the tenant (see [troubleshooting](troubleshooting.md)).
