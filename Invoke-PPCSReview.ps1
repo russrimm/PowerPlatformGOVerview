@@ -2172,6 +2172,8 @@ function Get-ApiFailureAdvice {
     if (-not $Result) { return $default }
     $s = [int]$Result.Status
     if (($s -eq 401 -or $s -eq 403) -and $Source -like "$PowerPlatformApiHost*") { return "$(Get-PowerPlatformApiAdvice $s ([string]$Result.Error)) Then verify this item manually." }
+    # A 200 answer in a shape the script does not recognize (Get-ShapeFailure) is not about permissions or availability: the service answered.
+    if ($s -eq 200) { return 'The service answered, but not in the shape this script expects, so this is not a permission or availability problem. Check api-log.csv for the call, run the script again later (preview APIs can change), and report the answer if it keeps happening. Then verify this item manually.' }
     return $default
 }
 
