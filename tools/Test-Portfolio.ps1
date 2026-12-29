@@ -1270,12 +1270,12 @@ Assert-That ($later.Code -eq 0 -and ((($rows4 | ForEach-Object { "$($_.Customer)
 # ---- 12.4 a review that runs too long is stopped with everything it started, and the next tenant still runs; at most -MaxParallel reviews run at once
 $slowConfig = [ordered]@{
     Tenants = @(
-        (Get-StubEntry 'slow1.onmicrosoft.com' 'Slow One' 'slow1' @('-StubChild', '-StubSleep', '90') @{ TimeoutMinutes = 0.1 })
+        (Get-StubEntry 'slow1.onmicrosoft.com' 'Slow One' 'slow1' @('-StubChild', '-StubSleep', '90') @{ TimeoutMinutes = 0.4 })
         (Get-StubEntry 'slow2.onmicrosoft.com' 'Slow Two' 'slow2' @('-StubSleep', '90'))
         (Get-StubEntry 'quick.onmicrosoft.com' 'Quick One' 'quick' @('-StubScore', '66') @{ TimeoutMinutes = 2 })
     )
 }
-$slow = Invoke-RunMode 'timeout' (Write-ConfigFile 'timeout.json' (ConvertTo-Json -InputObject $slowConfig -Depth 6)) @('-MaxParallel', '2', '-TenantTimeoutMinutes', '0.1') -Environment $logEnvironment
+$slow = Invoke-RunMode 'timeout' (Write-ConfigFile 'timeout.json' (ConvertTo-Json -InputObject $slowConfig -Depth 6)) @('-MaxParallel', '2', '-TenantTimeoutMinutes', '0.4') -Environment $logEnvironment
 Assert-That ($slow.Result.Code -eq 2) "A review that times out should make the exit code 2 (exit $($slow.Result.Code)): $($slow.Result.Err)"
 Assert-That ($slow.Result.Seconds -lt 80) "The slow reviews sleep for 90 seconds, so the runner should stop them at their timeout (the run took $([int]$slow.Result.Seconds) s)."
 Assert-That ($slow.Text -match 'slow1: TIMED OUT after' -and $slow.Text -match 'slow2: TIMED OUT after') 'Both slow reviews should be reported as timed out (one by its own TimeoutMinutes, one by -TenantTimeoutMinutes).'
@@ -1290,7 +1290,7 @@ foreach ($slug in 'slow1', 'slow2') {
     $att = Read-JsonFile (Join-Path $slow.Root "$slug\last-attempt.json")
     Assert-That ($att.Result -eq 'Timed out') "The attempt file of $slug should say Timed out (got $($att.Result))."
     $logText = [System.IO.File]::ReadAllText((Join-Path $slow.Root "_logs\$($att.Log)"))
-    Assert-That ($logText -match 'stopped this review after 0\.1 minutes, the timeout' -and $logText -match 'Result: Timed out\.') "The log of $slug should say that the runner stopped it."
+    Assert-That ($logText -match 'stopped this review after 0\.4 minutes, the timeout' -and $logText -match 'Result: Timed out\.') "The log of $slug should say that the runner stopped it."
 }
 Assert-That ($slowTraces['slow1'].GrandchildPid -gt 0 -and (Test-ProcessGone ([int]$slowTraces['slow1'].GrandchildPid))) 'A timeout should stop the whole process tree: the process that the review started is gone too.'
 $slowRows = Read-Rows $slow.Root
