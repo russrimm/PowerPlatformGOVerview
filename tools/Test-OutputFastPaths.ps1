@@ -14,7 +14,9 @@
       5. that the plural helper, callout, empty state, ledger, register, band and status chip encode every text that is not marked as already encoded;
       6. that Add-EvidenceOwner and Resolve-EvidenceOwnerName give exactly what the code that called a function for every row gave (kept below as references) for
          every table shape, including hashtable, string and object rows, owners that differ only by case, empty and missing owners, a name two resources share, and
-         the accounts looked up in Microsoft Graph in the same order, and that they read a table without a function call per row.
+         the accounts looked up in Microsoft Graph in the same order, and that they read a table without a function call per row;
+      7. that Get-Prop, which now caches the split segments of each path, gives exactly what the code before the cache gave (kept below as a reference) for every
+         shape of object and path, including @odata. names, empty segments, missing keys, null values and every kind of default.
     It prints the time the references and the current code take for the same rows, so a slowdown is visible; the pass or fail does not depend on timing.
     It exits with code 1 when anything is wrong. It needs PowerShell 7 and runs in CI on PowerShell 7.
 .EXAMPLE
@@ -41,6 +43,26 @@ function Assert-That {
 }
 
 # ---- the code as it was before the fast paths, kept as the reference
+function Get-PropReference {
+    param($Obj, [string]$Path, $Default = $null)
+    $cur = $Obj
+    $Path = $Path.Replace('@odata.', '@odata~')
+    foreach ($seg0 in $Path.Split('.')) {
+        $seg = $seg0.Replace('@odata~', '@odata.')
+        if ($null -eq $cur) { return $Default }
+        if ($cur -is [System.Collections.IDictionary]) {
+            if ($cur.Contains($seg)) { $cur = $cur[$seg] } else { return $Default }
+        }
+        else {
+            $p = $cur.PSObject.Properties[$seg]
+            if ($null -eq $p) { return $Default }
+            $cur = $p.Value
+        }
+    }
+    if ($null -eq $cur) { return $Default }
+    return $cur
+}
+
 function ConvertTo-CellTextReference {
     param($Value)
     if ($null -eq $Value) { return '' }
@@ -526,6 +548,39 @@ try {
     $ownerNew = (Measure-Command { Add-EvidenceOwner }).TotalMilliseconds
     Assert-That ($refDump -ceq (Get-EvidenceDump)) 'The 2,700-row owner tables must match the reference.'
     Write-Output ('2,700 evidence rows (108 owner tables) on {0} {1}: Add-EvidenceOwner {2:N0} ms before, {3:N0} ms now.' -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion, $ownerRef, $ownerNew)
+
+    # ---- 7. Get-Prop gives the same result as the code before the path cache, for every shape of object and path
+    $pObj = [pscustomobject]@{ Id = 'a'; Nested = [pscustomobject]@{ Value = 3; List = @(10, 20) }; '@odata.nextLink' = 'https://contoso.example/next'; '@odata.count' = 5; Empty = ''; Zero = 0; Flag = $false; Nil = $null }
+    $pOrdered = [ordered]@{ 'Id' = 'b'; 'Inner' = [ordered]@{ 'Deep' = 'd' }; '@odata.nextLink' = 'https://contoso.example/n2'; 'Zero' = 0; 'Nil' = $null; '' = 'blank' }
+    $pHash = @{ 'Key' = 'h'; 'Nested' = @{ 'Value' = $null }; '@odata.count' = 7; 'True' = $true }
+    $pList = [System.Collections.Generic.List[object]]::new(); $pList.Add([pscustomobject]@{ Id = 'l' })
+    $pJson = '{"value":[{"id":1,"tags":["x","y"]}],"@odata.nextLink":"https://contoso.example/n4"}' | ConvertFrom-Json
+    $pPaths = @('Id', 'id', 'Nested.Value', 'Nested.List', 'Nested.Missing', 'Missing', '', 'Inner.Deep', 'Key', 'key', 'Zero', 'Flag', 'True', 'Nil', 'Empty', 'Empty.Length', '@odata.nextLink', '@odata.count', '@odata.missing', 'Nested.Nil', 'Nested.List.Count', 'value', 'value.id', 'value.tags', 'a..b', '.Id', 'Id.', '@odata~nextLink', 'Nested.Value.Nope')
+    $pObjects = @($pObj, $pOrdered, $pHash, $pList, $pJson, $null, 'text', 42, @(1, 2), [pscustomobject]@{})
+    $pDefaults = @($null, 'fallback', 0, '')
+    $pCacheBefore = $script:GetPropPaths.Count
+    $pCases = 0; $pBad = New-Object System.Collections.Generic.List[string]
+    foreach ($o in $pObjects) {
+        foreach ($path in $pPaths) {
+            foreach ($d in $pDefaults) {
+                $pCases++
+                $was = Get-PropReference $o $path $d
+                $now = Get-Prop $o $path $d
+                $wasText = if ($null -eq $was) { '<null>' } else { "$($was.GetType().FullName)=$($was | ConvertTo-Json -Depth 8 -Compress)" }
+                $nowText = if ($null -eq $now) { '<null>' } else { "$($now.GetType().FullName)=$($now | ConvertTo-Json -Depth 8 -Compress)" }
+                if ($wasText -cne $nowText) { $pBad.Add("$path on $(if ($null -ne $o) { $o.GetType().Name } else { 'null' }) with default '$d': was $wasText, now $nowText") }
+            }
+        }
+    }
+    Assert-That ($pCases -eq ($pObjects.Count * $pPaths.Count * $pDefaults.Count)) "The Get-Prop corpus should run every path on every object with every default (ran $pCases)."
+    Assert-That ($pBad.Count -eq 0) "Get-Prop must give the same result as before the path cache ($($pBad.Count) differences, first: $(@($pBad)[0]))."
+    # The second call for a path comes from the cache and still gives the same answer, also for an object that gained a property.
+    $pAgain = Get-Prop $pObj 'Nested.Value'
+    $pObj | Add-Member -NotePropertyName 'Grown' -NotePropertyValue 'yes'
+    Assert-That ($pAgain -eq 3 -and (Get-Prop $pObj 'Grown') -eq 'yes' -and (Get-Prop ([pscustomobject]@{ '@odata.nextLink' = 'z' }) '@odata.nextLink') -eq 'z') 'Get-Prop should reuse the cached path and still read the live value of each object.'
+    $pDistinct = @($pPaths | Select-Object -Unique).Count
+    Assert-That ($script:GetPropPaths.Count -gt $pCacheBefore -and $script:GetPropPaths.Count -le ($pCacheBefore + $pDistinct)) 'The path cache should hold one entry per distinct path, not one per call.'
+    Write-Output "Get-Prop path cache: $pCases cases matched the reference, $($script:GetPropPaths.Count) paths cached."
 }
 finally { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
 
