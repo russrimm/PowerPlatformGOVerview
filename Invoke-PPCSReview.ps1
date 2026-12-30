@@ -4702,6 +4702,40 @@ function Get-DataverseOrgSecurity {
     return [pscustomobject]@{ Values = $values; Read = @($read) }
 }
 
+function Get-DvEnvironmentSecurityRead {
+    param($Env, $Context)
+    $e = $Env
+    $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
+    if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
+    $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
+    if ($s.Read.Count -eq 0) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
+    $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
+    $csp = { param($enforced, $reporting) if ($null -eq $enforced) { 'Not reported' } elseif ([bool]$enforced) { 'Enforced' } elseif ($reporting) { 'Report-only' } else { 'Off' } }
+    $timeout = { param($on, $mins) if ($null -eq $on) { 'Not reported' } elseif ([bool]$on) { $(if ($mins) { "On ($mins min)" } else { 'On' }) } else { 'Off' } }
+    $v = $s.Values
+    $firewall = 'Not reported'
+    $enabled = $v['enableipbasedfirewallrule']
+    $auditOnly = $v['enableipbasedfirewallruleinauditmode']
+    if ($null -ne $enabled) {
+        $firewall = if (-not [bool]$enabled) { 'Off' } elseif ($null -eq $auditOnly) { 'On' } elseif ([bool]$auditOnly) { 'Audit-only' } else { 'Enforced' }
+    }
+    $ranges = $null
+    if ($null -ne $v['allowediprangeforfirewall']) { $ranges = @(([string]$v['allowediprangeforfirewall']) -split ',' | Where-Object { $_.Trim() }).Count }
+    $guest = 'Not reported'
+    if ($null -ne $v['restrictGuestUserAccess']) {
+        $guest = if ([bool]$v['restrictGuestUserAccess']) { 'Restricted' } else { 'Allowed' }
+        Add-EnvFact $e.Id 'GuestRestricted' ([bool]$v['restrictGuestUserAccess'])
+    }
+    $reporting = -not [string]::IsNullOrWhiteSpace([string]$v['contentsecuritypolicyreporturi'])
+    $row = [pscustomobject]@{
+        Environment = $e.Name; Type = $e.Type; Managed = $(if ($e.IsManaged) { 'Yes' } else { 'No' })
+        IpFirewall = $firewall; AllowedIpRanges = $ranges; IpCookieBinding = (& $onOff $v['enableipbasedcookiebinding']); GuestAccess = $guest
+        CspModelDriven = (& $csp $v['iscontentsecuritypolicyenabled'] $reporting); CspCanvas = (& $csp $v['iscontentsecuritypolicyenabledforcanvas'] $reporting)
+        SessionTimeout = (& $timeout $v['sessiontimeoutenabled'] $v['sessiontimeoutinmins']); InactivityTimeout = (& $timeout $v['inactivitytimeoutenabled'] $v['inactivitytimeoutinmins'])
+    }
+    return [pscustomobject]@{ Row = $row; Read = @($s.Read); Skipped = $false }
+}
+
 function Test-DataverseEnvironmentSecurity {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -4710,39 +4744,19 @@ function Test-DataverseEnvironmentSecurity {
     $rows = New-Object System.Collections.ArrayList
     $readBy = @{ Network = 0; Guest = 0; Web = 0 }
     $skipped = 0
-    $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
-    $csp = { param($enforced, $reporting) if ($null -eq $enforced) { 'Not reported' } elseif ([bool]$enforced) { 'Enforced' } elseif ($reporting) { 'Report-only' } else { 'Off' } }
-    $timeout = { param($on, $mins) if ($null -eq $on) { 'Not reported' } elseif ([bool]$on) { $(if ($mins) { "On ($mins min)" } else { 'On' }) } else { 'Off' } }
     $progress = Get-LoopProgress 'Dataverse security settings' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { $skipped++; continue }
-        $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
-        if ($s.Read.Count -eq 0) { $skipped++; continue }
-        foreach ($g in $s.Read) { $readBy[$g]++ }
-        $v = $s.Values
-        $firewall = 'Not reported'
-        $enabled = $v['enableipbasedfirewallrule']
-        $auditOnly = $v['enableipbasedfirewallruleinauditmode']
-        if ($null -ne $enabled) {
-            $firewall = if (-not [bool]$enabled) { 'Off' } elseif ($null -eq $auditOnly) { 'On' } elseif ([bool]$auditOnly) { 'Audit-only' } else { 'Enforced' }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvEnvironmentSecurityRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $r = Receive-DvResult $batch $e
+            if ($r.Skipped -or $null -eq $r.Row) { $skipped++; continue }
+            foreach ($g in $r.Read) { $readBy[$g]++ }
+            [void]$rows.Add($r.Row)
         }
-        $ranges = $null
-        if ($null -ne $v['allowediprangeforfirewall']) { $ranges = @(([string]$v['allowediprangeforfirewall']) -split ',' | Where-Object { $_.Trim() }).Count }
-        $guest = 'Not reported'
-        if ($null -ne $v['restrictGuestUserAccess']) {
-            $guest = if ([bool]$v['restrictGuestUserAccess']) { 'Restricted' } else { 'Allowed' }
-            Add-EnvFact $e.Id 'GuestRestricted' ([bool]$v['restrictGuestUserAccess'])
-        }
-        $reporting = -not [string]::IsNullOrWhiteSpace([string]$v['contentsecuritypolicyreporturi'])
-        [void]$rows.Add([pscustomobject]@{
-                Environment = $e.Name; Type = $e.Type; Managed = $(if ($e.IsManaged) { 'Yes' } else { 'No' })
-                IpFirewall = $firewall; AllowedIpRanges = $ranges; IpCookieBinding = (& $onOff $v['enableipbasedcookiebinding']); GuestAccess = $guest
-                CspModelDriven = (& $csp $v['iscontentsecuritypolicyenabled'] $reporting); CspCanvas = (& $csp $v['iscontentsecuritypolicyenabledforcanvas'] $reporting)
-                SessionTimeout = (& $timeout $v['sessiontimeoutenabled'] $v['sessiontimeoutinmins']); InactivityTimeout = (& $timeout $v['inactivitytimeoutenabled'] $v['inactivitytimeoutinmins'])
-            })
     }
+    finally { Stop-DvBatch $batch }
     if ($rows.Count -eq 0) {
         $why = "No targeted environment could be read ($skipped not accessible). $(if ($script:Auth.AppOnly) { 'Create an application user for the application in the target environments, with a security role that can read them (docs\service-principal.md).' } else { 'Sign in with a user that has a role in the target environments.' })"
         Add-Finding -Id '6.6' -Title 'IP firewall, cookie binding, content security policy and session settings' -Status Unavailable -Severity 'Medium' -Source $src -Detail $why
