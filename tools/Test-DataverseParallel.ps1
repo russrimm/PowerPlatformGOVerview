@@ -477,11 +477,15 @@ $script:DvParityJson = @{
     dvteamsstruct = '{"value":[{"teamid":"__TEAMID__","name":"Support Team","teamtype":0,"membershiptype":1,"isdefault":false,"azureactivedirectoryobjectid":null,"_businessunitid_value":"bu-child","teamroles_association":[{"name":"System Administrator"}]}]}'
     dvfsprofile = '{"value":[{"fieldsecurityprofileid":"55555555-5555-5555-5555-555555555555","name":"Salary Profile"}]}'
     dvfieldperms = '{"value":[{"_fieldsecurityprofileid_value":"55555555-5555-5555-5555-555555555555","entityname":"contact","attributelogicalname":"salary"}]}'
+    dvarauthsa = '{"@odata.count":6,"value":[]}'
+    dvarauthmaker = '{"@odata.count":7,"value":[]}'
+    dvarauthbotauthor = '{"@odata.count":5000,"value":[]}'
 }
 $script:DvParityDenyHost = 'none'
 $script:DvParityTeamRich = $false
 $script:DvParityDenyTeams = 'none'
 $script:DvParityStruct = $false
+$script:DvParityAuthorRole = $false
 $script:DvParitySeqMock = {
     param($Uri, $Method)
     $content = '{"value":[]}'
@@ -523,6 +527,7 @@ $script:DvParitySeqMock = {
         $content = $script:DvParityJson.dvfsprofile
     }
     elseif ($script:DvParityStruct -and $Uri -like '*fieldpermissions*') { $content = $script:DvParityJson.dvfieldperms }
+    elseif ($script:DvParityAuthorRole -and $Uri -like '*systemuserroles_association/any*') { if ($Uri -like '*Environment Maker*') { $content = $script:DvParityJson.dvarauthmaker } elseif ($Uri -like '*Bot Author*') { $content = $script:DvParityJson.dvarauthbotauthor } elseif ($Uri -like '*System Administrator*') { $content = $script:DvParityJson.dvarauthsa } else { $content = '{"value":[]}' } }
     elseif ($Uri -like '*systemusers*') { if ($Uri -like '*EXT*') { if ($script:DvParityTeamRich) { $content = $script:DvParityJson.dvguestsrich.Replace('__TEAMIDB__', "44444444-4444-4444-4444-44444444444" + [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value) } else { $content = $script:DvParityJson.dvguests } } else { $content = $script:DvParityJson.systemusers } }
     elseif ($Uri -like '*botcomponents*') { $content = $script:DvParityJson.botcomponents }
     elseif ($Uri -like '*bots*') { $content = $script:DvParityJson.bots }
@@ -582,6 +587,7 @@ function Invoke-DvParityWebRequest {
         $content = '__DVFSPROFILE__'
     }
     elseif ('__STRUCT__' -eq 'true' -and $Uri -like '*fieldpermissions*') { $content = '__DVFIELDSPERMS__' }
+    elseif ('__AUTHORROLE__' -eq 'true' -and $Uri -like '*systemuserroles_association/any*') { if ($Uri -like '*Environment Maker*') { $content = '__DVARAUTHMAKER__' } elseif ($Uri -like '*Bot Author*') { $content = '__DVARAUTHBOTAUTHOR__' } elseif ($Uri -like '*System Administrator*') { $content = '__DVARAUTHSA__' } else { $content = '{"value":[]}' } }
     elseif ($Uri -like '*systemusers*') { if ($Uri -like '*EXT*') { if ('__TEAMRICH__' -eq 'true') { $content = '__DVGUESTSRICH__' } else { $content = '__DVGUESTS__' } } else { $content = '__SYSTEMUSERS__' } }
     elseif ($Uri -like '*botcomponents*') { $content = '__BOTCOMPONENTS__' }
     elseif ($Uri -like '*bots*') { $content = '__BOTS__' }
@@ -599,7 +605,7 @@ function Invoke-WebRequest {
     Invoke-DvParityWebRequest @PSBoundParameters
 }
 '@
-    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__DVORGS__', $script:DvParityJson.dataverseorgs).Replace('__DVORGSEC__', $script:DvParityJson.dvorgsec).Replace('__DVADMINS__', $script:DvParityJson.dvadmins).Replace('__DVPRIVILEGED__', $script:DvParityJson.dvprivileged).Replace('__DVVIEWERS__', $script:DvParityJson.dvviewers).Replace('__DVGUESTS__', $script:DvParityJson.dvguests).Replace('__DVTEAMCOUNTS__', $script:DvParityJson.dvteamcounts).Replace('__DVTEAMS__', $script:DvParityJson.dvteams).Replace('__DVTEAMMEMBERS__', $script:DvParityJson.dvteammembers).Replace('__DVTRANSCRIPTS__', $script:DvParityJson.dvtranscripts).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows).Replace('__DVTEAMSRICH__', $script:DvParityJson.dvteamsrich).Replace('__DVGUESTSRICH__', $script:DvParityJson.dvguestsrich).Replace('__DVTEAMCOUNTSRICH__', $script:DvParityJson.dvteamcountsrich).Replace('__DVTEAMSSTRUCT__', $script:DvParityJson.dvteamsstruct).Replace('__DVBUS__', $script:DvParityJson.dvbu).Replace('__DVBUCOUNTS__', $script:DvParityJson.dvbucounts).Replace('__DVFSPROFILE__', $script:DvParityJson.dvfsprofile).Replace('__DVFIELDSPERMS__', $script:DvParityJson.dvfieldperms).Replace("'__STRUCT__'", $(if ($script:DvParityStruct) { "'true'" } else { "'false'" })).Replace("'__TEAMRICH__'", $(if ($script:DvParityTeamRich) { "'true'" } else { "'false'" })).Replace("'__DENYTEAMS__'", "'$($script:DvParityDenyTeams)'").Replace("'__DENYORG__'", $(if ($script:DvParityDenyHost -ne 'none') { "'true'" } else { "'false'" }))
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__DVORGS__', $script:DvParityJson.dataverseorgs).Replace('__DVORGSEC__', $script:DvParityJson.dvorgsec).Replace('__DVADMINS__', $script:DvParityJson.dvadmins).Replace('__DVPRIVILEGED__', $script:DvParityJson.dvprivileged).Replace('__DVVIEWERS__', $script:DvParityJson.dvviewers).Replace('__DVGUESTS__', $script:DvParityJson.dvguests).Replace('__DVTEAMCOUNTS__', $script:DvParityJson.dvteamcounts).Replace('__DVTEAMS__', $script:DvParityJson.dvteams).Replace('__DVTEAMMEMBERS__', $script:DvParityJson.dvteammembers).Replace('__DVTRANSCRIPTS__', $script:DvParityJson.dvtranscripts).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows).Replace('__DVTEAMSRICH__', $script:DvParityJson.dvteamsrich).Replace('__DVGUESTSRICH__', $script:DvParityJson.dvguestsrich).Replace('__DVTEAMCOUNTSRICH__', $script:DvParityJson.dvteamcountsrich).Replace('__DVTEAMSSTRUCT__', $script:DvParityJson.dvteamsstruct).Replace('__DVBUS__', $script:DvParityJson.dvbu).Replace('__DVBUCOUNTS__', $script:DvParityJson.dvbucounts).Replace('__DVFSPROFILE__', $script:DvParityJson.dvfsprofile).Replace('__DVFIELDSPERMS__', $script:DvParityJson.dvfieldperms).Replace("'__STRUCT__'", $(if ($script:DvParityStruct) { "'true'" } else { "'false'" })).Replace("'__TEAMRICH__'", $(if ($script:DvParityTeamRich) { "'true'" } else { "'false'" })).Replace("'__DENYTEAMS__'", "'$($script:DvParityDenyTeams)'").Replace('__DVARAUTHSA__', $script:DvParityJson.dvarauthsa).Replace('__DVARAUTHMAKER__', $script:DvParityJson.dvarauthmaker).Replace('__DVARAUTHBOTAUTHOR__', $script:DvParityJson.dvarauthbotauthor).Replace("'__DENYORG__'", $(if ($script:DvParityDenyHost -ne 'none') { "'true'" } else { "'false'" })).Replace("'__AUTHORROLE__'", $(if ($script:DvParityAuthorRole) { "'true'" } else { "'false'" }))
     $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
     $script:DvPreludeFiles.Add($path)
@@ -878,6 +884,29 @@ $script:DvParallelism = 1
 $script:DvWorkerPrelude = $null
 $script:DvWorkerRunner = $null
 $script:DvParityStruct = $false
+
+# ---- 16. agent author roles: Test-DataverseAuthorRole in both modes
+$script:DvParityAuthorRole = $true
+$script:DvParityTeamRich = $true
+$author = Test-DvParity -Action { Test-DataverseAuthorRole -EnvMap $testEnvs }
+Assert-That ($null -ne (Get-Command Get-DvAuthorRoleRead -ErrorAction SilentlyContinue)) "Get-DvAuthorRoleRead exists"
+Assert-That ($null -eq $author.Inline.Err -and $null -eq $author.Parallel.Err) "Test-DataverseAuthorRole completes in both modes (inline '$($author.Inline.Err)', pool '$($author.Parallel.Err)')"
+Assert-That ($author.Inline.Findings -gt 0) "Test-DataverseAuthorRole adds findings sequentially (got $($author.Inline.Findings))"
+Assert-That ($author.Inline.Signature -ceq $author.Parallel.Signature) "Test-DataverseAuthorRole findings, team snapshots and facts are identical sequentially and in the pool (inline: $($author.Inline.FindingIds); pool: $($author.Parallel.FindingIds))"
+Assert-That ($author.Inline.ApiLog -ceq $author.Parallel.ApiLog -and $author.Inline.ApiCount -eq 36) "Test-DataverseAuthorRole API log is identical sequentially and in the pool (inline: $($author.Inline.ApiCount) calls: $($author.Inline.LogNames); pool: $($author.Parallel.LogNames))"
+$authorFinding = @($script:Findings | Where-Object { $_.Id -eq '9.8' -and $_.Title -eq 'Who holds the agent author roles' })
+$authorEv = @($authorFinding[0].Evidence)
+Assert-That ($authorFinding.Count -eq 1 -and $authorFinding[0].Status -eq 'Info' -and $authorFinding[0].Value -eq 'Highest number of users holding a role in one environment: Environment Maker 7, System Administrator 6; 4 accessible environment(s) checked' -and $authorFinding[0].Recommendation -like 'Recommended: keep System Administrator*' -and $authorEv.Count -eq 20 -and $authorEv[0].Environment -eq 'e1' -and $authorEv[0].Type -eq 'Production' -and $authorEv[0].Role -eq 'System Administrator' -and $authorEv[0].UsersWithRole -eq '6' -and $authorEv[0].TeamsWithRole -eq '1' -and $authorEv[0].TeamMemberships -eq '1' -and $authorEv[1].Role -eq 'System Customizer' -and $authorEv[1].UsersWithRole -eq 'Not read' -and $authorEv[1].TeamsWithRole -eq '0' -and $authorEv[1].TeamMemberships -eq '0' -and $authorEv[2].Role -eq 'Environment Maker' -and $authorEv[2].UsersWithRole -eq '7' -and $authorEv[2].TeamsWithRole -eq '1' -and $authorEv[2].TeamMemberships -eq '2' -and $authorEv[3].Role -eq 'Bot Author (deprecated)' -and $authorEv[3].UsersWithRole -eq '5000+' -and $authorEv[3].TeamsWithRole -eq '0' -and $authorEv[3].TeamMemberships -eq '0' -and $authorEv[4].Role -eq 'Bot Contributor' -and $authorEv[4].UsersWithRole -eq 'Not read' -and $authorEv[19].Environment -eq 'e4') "author role finding reports the highest counts per role and the rows for each environment (got '$(if ($authorFinding.Count -gt 0) { $authorFinding[0].Value } else { 'no finding' })'; rows $($authorEv.Count))"
+Reset-DvState
+$script:TokenCalls.Clear()
+$script:DvLimiter = $null
+$script:DvParallelism = 1
+$global:DvMockResponse = $script:DvParitySeqMock
+try { $authorRead = Get-DvAuthorRoleRead -Env $testEnvs['00000000-0000-0000-0000-000000000001'] -Context @{ AgentView = @() } } finally { $global:DvMockResponse = $null }
+Assert-That ($null -ne $authorRead -and @($authorRead.Rows).Count -eq 5 -and [int]$authorRead.Read -eq 5 -and [int]$authorRead.Highest['System Administrator'] -eq 6 -and [int]$authorRead.Highest['Environment Maker'] -eq 7 -and [int]$authorRead.Highest['Bot Author (deprecated)'] -eq 5000 -and -not $authorRead.Highest.ContainsKey('Bot Contributor')) "Get-DvAuthorRoleRead returns the rows, read count and highest users per role for one environment (got '$($authorRead | ConvertTo-Json -Compress -Depth 4)')"
+Reset-DvState
+$script:DvParityAuthorRole = $false
+$script:DvParityTeamRich = $false
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null

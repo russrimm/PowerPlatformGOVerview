@@ -7178,11 +7178,11 @@ function Test-DataverseStructure {
 }
 
 # ---- who holds the roles that let people build agents (9.8)
-function Test-DataverseAuthorRole {
-    param($EnvMap)
-    $targets = @(Get-DataverseReadableTarget $EnvMap)
-    if ($targets.Count -eq 0) { return }
-    $src = 'Dataverse users, teams and security roles per environment (needs access to each environment)'
+# ---- who holds the roles that let people build agents (9.8)
+# Reads one environment's agent author role holders. Collector for Test-DataverseAuthorRole.
+function Get-DvAuthorRoleRead {
+    param($Env, $Context)
+    $e = $Env
     $roles = @(
         @{ Label = 'System Administrator'; Test = "o/name eq 'System Administrator'"; Like = 'System Administrator' }
         @{ Label = 'System Customizer'; Test = "o/name eq 'System Customizer'"; Like = 'System Customizer' }
@@ -7192,9 +7192,7 @@ function Test-DataverseAuthorRole {
     )
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $highest = @{}; $notRead = 'Not read'
-    $progress = Get-LoopProgress 'Agent author roles' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
+    try {
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         $snap = Get-DataverseTeamSnapshot $e
         if ($snap.PrivRead -and @($snap.Teams).Count -gt 0) { try { Add-DataverseTeamMemberCount $e $snap } catch { Write-Verbose "Team member counts could not be read in $($e.Name): $($_.Exception.Message)" } }
@@ -7223,7 +7221,32 @@ function Test-DataverseAuthorRole {
             }
             catch { Write-Verbose "Role $($ro.Label) in $($e.Name) could not be counted: $($_.Exception.Message)" }
         }
-    }
+
+    } catch { Write-Verbose "Agent author roles could not be read in $($e.Name): $($_.Exception.Message)" }
+    return [pscustomobject]@{ Rows = @($rows.ToArray()); Read = $read; Highest = $highest }
+}
+
+function Test-DataverseAuthorRole {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse users, teams and security roles per environment (needs access to each environment)'
+    $rows = New-Object System.Collections.ArrayList
+    $read = 0; $highest = @{}
+    $progress = Get-LoopProgress 'Agent author roles' $targets.Count
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAuthorRoleRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($r in @($p.Rows)) { [void]$rows.Add($r) }
+            $read += [int]$p.Read
+            foreach ($k in @($p.Highest.Keys)) {
+                if (-not $highest.ContainsKey($k) -or [int]$p.Highest[$k] -gt [int]$highest[$k]) { $highest[$k] = [int]$p.Highest[$k] }
+            }
+        }
+    } finally { Stop-DvBatch $batch }
     if ($read -eq 0) { Add-Finding -Id '9.8' -Title 'Who holds the agent author roles' -Status Unavailable -Source $src -Detail "Users and teams with the author roles could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users, teams and security roles."; return }
     $top = (@('Environment Maker', 'System Customizer', 'System Administrator') | ForEach-Object { if ($highest.ContainsKey($_)) { "$_ $($highest[$_])" } } | Where-Object { $_ }) -join ', '
     $manyAdmins = (@('System Administrator', 'System Customizer') | Where-Object { $highest.ContainsKey($_) -and $highest[$_] -gt 5 }).Count -gt 0
