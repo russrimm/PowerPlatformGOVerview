@@ -202,6 +202,9 @@ Invoke-ScriptAnalyzer -Path .\Invoke-PPCSReview.ps1 -Severity Error, Warning
 
 # 47. The objects behind the key numbers: the agents that need no sign-in and the apps, flows and agents with no active owner (and every other number that counts objects) are listed under their row on the Summary, in key-number-objects.csv and in the Word report, counts agree with the numbers, a zero says nothing was found, a source that was cut or not read is said next to its list, a long list is cut with the full list in the file, hostile text, -Redact and a 6,000-object timing check (PowerShell 7 only, no tenant)
 .\tools\Test-KpiObjects.ps1
+
+# 48. Parallel Dataverse reads (-DataverseParallelism): the parameter range, the limiter, the batch orchestrator and the runspace pool give the same output as a sequential run (no tenant)
+.\tools\Test-DataverseParallel.ps1
 ```
 
 New functions should use singular nouns and avoid unused parameters so the lint warning count does not grow. A script under `companions\` is linted the same way (`Invoke-ScriptAnalyzer -Path .\companions\Publish-PPCSWorkItems.ps1 -Severity Error, Warning`: 0 errors and 0 warnings today) and is not part of the read-only review: it is opt-in, a dry run by default and tested against mock servers only. The work item publisher accepts http for a loopback address only through a variable that its test sets in its own session; see [docs/trackers.md](docs/trackers.md#for-contributors-how-the-test-reaches-a-mock-server).

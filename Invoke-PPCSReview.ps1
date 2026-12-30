@@ -388,6 +388,9 @@
     on every affected finding, under Getting more coverage and in run-summary.json (Coverage), with the value that scans everything (0). It never
     changes the exit code (see -FailOn).
 
+.PARAMETER DataverseParallelism
+    How many Dataverse environments each Dataverse check reads at once. Default 1, which reads them one after another exactly as before. A value up to 52 lets a check read several environments together; the output is the same, and requests stay inside Dataverse limits (at most 52 at once and 6,000 per user per 5 minutes, pausing on Retry-After).
+
 .PARAMETER MaxEnvironmentSettingsCalls
     Environments whose management settings and Managed Environment settings are read, default then production then sandbox first. Default 0, which
     reads all of them.
@@ -555,6 +558,7 @@ param(
     [ValidateRange(0, 2147483647)][int]$MaxAppSharingEnvironments = 0,
     [ValidateRange(1, 2147483647)][int]$TopN = 15,
     [ValidateRange(0, 2147483647)][int]$MaxDataverseEnvironments = 0,
+    [ValidateRange(1, 52)][int]$DataverseParallelism = 1,
     [ValidateRange(0, 2147483647)][int]$MaxEnvironmentSettingsCalls = 0,
     [ValidateRange(1, 2147483647)][int]$StaleDays = 365,
     [ValidateRange(0, 2147483647)][int]$DefaultEnvironmentAssetWarnThreshold = 25,
@@ -833,6 +837,7 @@ $script:RunCreditReport = -not $SkipCreditReport
 # sign-in client may not carry and reads one row for each licensed person, so -SkipSeatActivity turns it off on its own.
 $script:RunSeatActivity = $script:RunM365Copilot -and (-not $SkipSeatActivity)
 $script:ApiTimeoutSeconds = $ApiTimeoutSec
+$script:DvParallelism = $DataverseParallelism
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
