@@ -423,6 +423,120 @@ $secondErr = $null
 try { Stop-DvBatch $batch4 } catch { $secondErr = $_ }
 Assert-That ($null -eq $secondErr -and $batch4.Stopped -eq $true) "a second Stop-DvBatch on a stopped blocked batch does not throw"
 
+# ---- 6. step parity: a Dataverse step gives the same findings and API log sequentially and in the pool
+# The standard parity mock: one service endpoint to a non-Microsoft host, one Secret-type variable and one solution under the default publisher.
+$script:DvParityJson = @{
+    serviceendpoints = '{"value":[{"serviceendpointid":"11111111-1111-1111-1111-111111111111","name":"ep1","contract":"1","authtype":"5","url":"https://hooks.contoso.example.com/hook","ismanaged":false}]}'
+    environmentvariabledefinitions = '{"value":[{"schemaname":"contoso_Secret","displayname":"Secret","type":"100000005","ismanaged":false}]}'
+    solutions = '{"value":[{"uniquename":"contoso_Core","friendlyname":"Core","ismanaged":false,"publisherid":{"publisherid":"d21aab71-79e7-11dd-8874-00188b01e34f","uniquename":"DefaultPublisher","friendlyname":"Default Publisher","customizationprefix":"new"}}]}'
+    organizations = '{"value":[{"name":"org","isauditenabled":true,"isuseraccessauditenabled":true,"isreadauditenabled":false,"auditretentionperiodv2":-1}]}'
+}
+$script:DvParitySeqMock = {
+    param($Uri, $Method)
+    $content = '{"value":[]}'
+    if ($Uri -like '*serviceendpoints*') { $content = $script:DvParityJson.serviceendpoints }
+    elseif ($Uri -like '*environmentvariabledefinitions*') { $content = $script:DvParityJson.environmentvariabledefinitions }
+    elseif ($Uri -like '*solutions*') { $content = $script:DvParityJson.solutions }
+    elseif ($Uri -like '*organizations*') { $content = $script:DvParityJson.organizations }
+    return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
+}
+function Set-DvParityWorkerMock {
+    $preludeText = @'
+function Invoke-DvParityWebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    $content = '{"value":[]}'
+    if ($Uri -like '*serviceendpoints*') { $content = '__SERVICEENDPOINTS__' }
+    elseif ($Uri -like '*environmentvariabledefinitions*') { $content = '__ENVIRONMENTVARIABLEDEFINITIONS__' }
+    elseif ($Uri -like '*solutions*') { $content = '__SOLUTIONS__' }
+    elseif ($Uri -like '*organizations*') { $content = '__ORGANIZATIONS__' }
+    return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
+}
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    Invoke-DvParityWebRequest @PSBoundParameters
+}
+'@
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations)
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
+    Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
+    $script:DvPreludeFiles.Add($path)
+    return $path
+}
+$testEnvs = @{}
+foreach ($n in 1..4) {
+    $id = "00000000-0000-0000-0000-00000000000$n"
+    $testEnvs[$id] = [pscustomobject]@{ Id = $id; Name = "e$n"; Type = 'Production'; Url = "https://org$n.crm.dynamics.com"; DataverseId = "dv-$n" }
+}
+
+# Runs one step at parallelism 1 (inline, main-runspace mock) and 4 (pool, worker prelude mock) from the same clean state and returns both outcomes.
+# ApiLog is compared on the fields a run controls (Name, Method, Endpoint, Status, Ok, Rows, Error) because Ms is a timing and RequestId comes from the service.
+function Test-DvParity {
+    param([scriptblock]$Action, [string[]]$Exclude = @('ApiLog'))
+    $names = @('Findings', 'ApiLog', 'Limitations', 'AccessRows', 'AccessSource', 'EnvFacts', 'DvTeams', 'DvTeamMembers', 'DeepAgentRows', 'AgentAccess', 'Kpi')
+    $sigNames = @($names | Where-Object { $Exclude -notcontains $_ })
+    $out = @{}
+    foreach ($mode in @('Inline', 'Parallel')) {
+        Reset-DvState
+        $script:StepConfidence = 'Configuration'
+        $script:StepCoverage = ''
+        $script:StepCoverageKeys.Clear()
+        $script:StepCoverageNotes = @{}
+        $script:TokenByHost = @{}
+        $script:TokenCalls.Clear()
+        $script:DvLimiter = $null
+        $script:StepIndex = 0
+        $script:StepTotal = 0
+        $script:DvWorkerRunner = $null
+        $err = $null
+        if ($mode -eq 'Inline') {
+            $script:DvParallelism = 1
+            $script:DvWorkerPrelude = $null
+            $global:DvMockResponse = $script:DvParitySeqMock
+        }
+        else {
+            $script:DvParallelism = 4
+            $script:DvWorkerPrelude = Set-DvParityWorkerMock
+            $global:DvMockResponse = $null
+        }
+        try { $null = & $Action }
+        catch { $err = $_.Exception.Message }
+        finally {
+            $script:DvParallelism = 1
+            $script:DvWorkerPrelude = $null
+            $script:DvWorkerRunner = $null
+            $global:DvMockResponse = $null
+        }
+        $log = @($script:ApiLog | ForEach-Object { "$($_.Name)|$($_.Method)|$($_.Endpoint)|$($_.Status)|$($_.Ok)|$($_.Rows)|$($_.Error)" })
+        $out[$mode] = @{
+            Signature = Get-DvStateSignature -Names $sigNames
+            ApiLog = ($log -join "`n")
+            ApiCount = $log.Count
+            LogNames = ((@($script:ApiLog | ForEach-Object { "$($_.Name)[$($_.Rows)]" })) -join ',')
+            Findings = @($script:Findings).Count
+            FindingIds = ((@($script:Findings | ForEach-Object { "$($_.Id)=$($_.Status)" })) -join ',')
+            AccessRows = @($script:AccessRows).Count
+            TokenCalls = ($script:TokenCalls -join ',')
+            Err = $err
+        }
+    }
+    return $out
+}
+
+$parity = Test-DvParity -Action { Test-DataverseIntegration -EnvMap $testEnvs }
+Assert-That ($null -eq $parity.Inline.Err) "Test-DataverseIntegration inline completes without an error (got '$($parity.Inline.Err)')"
+Assert-That ($null -eq $parity.Parallel.Err) "Test-DataverseIntegration in the pool completes without an error (got '$($parity.Parallel.Err)')"
+Assert-That ($null -ne (Get-Command Get-DvIntegrationRead -ErrorAction SilentlyContinue)) "Get-DvIntegrationRead exists"
+Assert-That ($parity.Inline.Findings -gt 0) "Test-DataverseIntegration adds findings sequentially (got $($parity.Inline.Findings))"
+Assert-That ($parity.Inline.Signature -ceq $parity.Parallel.Signature) "Test-DataverseIntegration findings and state are identical sequentially and in the pool (inline: $($parity.Inline.FindingIds); pool: $($parity.Parallel.FindingIds))"
+Assert-That ($parity.Inline.ApiLog -ceq $parity.Parallel.ApiLog) "Test-DataverseIntegration API log is identical sequentially and in the pool (inline: $($parity.Inline.LogNames); pool: $($parity.Parallel.LogNames))"
+Assert-That ($parity.Inline.ApiCount -gt 0 -and $parity.Parallel.ApiCount -eq $parity.Inline.ApiCount) "Test-DataverseIntegration makes the same API calls in both modes (inline $($parity.Inline.ApiCount), pool $($parity.Parallel.ApiCount))"
+$inlineHosts = (@($parity.Inline.TokenCalls -split ',' | Sort-Object -Unique) -join ',')
+$poolHosts = (@($parity.Parallel.TokenCalls -split ',' | Sort-Object -Unique) -join ',')
+$poolTokenCalls = @($parity.Parallel.TokenCalls -split ',').Count
+Assert-That ($inlineHosts -ceq $poolHosts -and $poolTokenCalls -eq 4) "Test-DataverseIntegration asks the main thread for one token per environment and for the same hosts as a sequential run (inline '$($parity.Inline.TokenCalls)', pool '$($parity.Parallel.TokenCalls)')"
+
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null
 $script:DvWorkerPrelude = $null

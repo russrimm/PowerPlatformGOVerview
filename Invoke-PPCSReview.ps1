@@ -5717,7 +5717,7 @@ $env:PPCS_DOTSOURCE = '1'
 $null = . $ScriptPath 3>$null
 if ($Prelude) { $null = . $Prelude 3>$null }
 $script:Ui.Quiet = $true
-$script:GetPropPaths = @{}
+$script:GetPropPaths = [System.Collections.Generic.Dictionary[string, string[]]]::new([System.StringComparer]::Ordinal)
 $script:DvLimiter = $Limiter
 $script:EnvFacts = Copy-DvValue $Snapshots.EnvFacts
 $script:DvTeams = Copy-DvValue $Snapshots.DvTeams
@@ -7101,6 +7101,86 @@ function Test-DataverseApplicationUser {
         -Recommendation $(if ($enabled.Count -gt 0) { 'Recommended: confirm each enabled application user is still needed, give it a least-privilege role, and check its app registration owners and secret or certificate expiry in Microsoft Entra ID.' } else { '' })
 }
 
+# Reads one environment's Dataverse service endpoints, environment variables and default-publisher solutions. Collector for Test-DataverseIntegration.
+function Get-DvIntegrationRead {
+    param($Env, $Context)
+    $e = $Env
+    $base = ([string]$e.Url).TrimEnd('/')
+    $h = Get-DataverseHeaders
+    $ha = Get-DataverseHeaders -Annotated
+    $ep = New-Object System.Collections.ArrayList
+    $ev = New-Object System.Collections.ArrayList
+    $dp = New-Object System.Collections.ArrayList
+    $epRead = 0
+    $evRead = 0
+    $evTotal = 0
+    $evSecret = 0
+    $dpRead = 0
+    $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
+    # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
+    $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
+    try {
+        $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
+        if ($r.Ok) {
+            $epRead++
+            foreach ($s in @($r.Data)) {
+                # Only the host is kept: the URL, its query string and any key in it are never written to the results.
+                $hostName = Get-UrlHostName ([string](Get-Prop $s 'url' ''))
+                if (-not $hostName) { $hostName = Get-UrlHostName ([string](Get-Prop $s 'namespaceaddress' '')) }
+                $contract = Get-DataverseAnnotation $s 'contract'
+                if (-not $contract) { $contract = [string](Get-Prop $s 'contract' '') }
+                $auth = Get-DataverseAnnotation $s 'authtype'
+                if (-not $auth) { $auth = [string](Get-Prop $s 'authtype' '') }
+                # The platform creates a Managed Data Lake endpoint (contract 10) in every environment. It is not tenant configuration, so it is counted apart.
+                $isPlatform = (-not $hostName) -and (([string](Get-Prop $s 'contract' '') -eq '10') -or $contract -eq 'Managed Data Lake')
+                $hosting = 'Other'
+                if ($isPlatform) { $hosting = 'Microsoft platform' }
+                elseif (-not $hostName) { $hosting = 'Unknown' }
+                elseif (Test-MicrosoftHostName $hostName) { $hosting = 'Microsoft or Azure' }
+                [void]$ep.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Endpoint = [string](Get-Prop $s 'name' ''); Contract = $contract; Authentication = $auth; DestinationHost = $hostName; Hosting = $hosting; Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+            }
+        }
+    }
+    catch { Write-Verbose "Service endpoints in $($e.Name) could not be read: $($_.Exception.Message)" }
+    try {
+        $r = Invoke-Api -Name "Dataverse: environment variable definitions ($($e.Name))" -Uri "$base/api/data/v9.2/environmentvariabledefinitions?`$select=schemaname,displayname,type,ismanaged" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $ha -NoServerRetry
+        if ($r.Ok) {
+            $evRead++
+            foreach ($d in @($r.Data)) {
+                $evTotal++
+                $label = [string](Get-Prop $d 'displayname' '')
+                if (-not $label) { $label = [string](Get-Prop $d 'schemaname' '') }
+                $isSecretType = ([string](Get-Prop $d 'type' '') -eq '100000005')
+                if ($isSecretType) { $evSecret++; continue }
+                $schema = [string](Get-Prop $d 'schemaname' '')
+                $matched = @($label, $schema) | Where-Object { $_ -and $_ -match $secretName } | Select-Object -First 1
+                if (-not $matched) { continue }
+                if (($matched -creplace '([a-z0-9])([A-Z])', '$1 $2') -match $notTheSecret) { continue }
+                $typeLabel = Get-DataverseAnnotation $d 'type'
+                if (-not $typeLabel) { $typeLabel = [string](Get-Prop $d 'type' '') }
+                [void]$ev.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Variable = $label; VariableType = $typeLabel; Managed = $(if ((Get-Prop $d 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+            }
+        }
+    }
+    catch { Write-Verbose "Environment variables in $($e.Name) could not be read: $($_.Exception.Message)" }
+    try {
+        $r = Invoke-Api -Name "Dataverse: solution publishers ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true&`$expand=publisherid(`$select=publisherid,uniquename,friendlyname,customizationprefix)" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
+        if ($r.Ok) {
+            $dpRead++
+            foreach ($s in @($r.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })) {
+                $pub = Get-Prop $s 'publisherid' $null
+                if ($null -eq $pub) { continue }
+                $pubId = ([string](Get-Prop $pub 'publisherid' '')).ToLower()
+                if ($pubId -ne 'd21aab71-79e7-11dd-8874-00188b01e34f' -and ([string](Get-Prop $pub 'uniquename' '')) -notmatch '(?i)^(cds)?defaultpublisher') { continue }
+                $solName = [string](Get-Prop $s 'friendlyname' '')
+                if (-not $solName) { $solName = [string](Get-Prop $s 'uniquename' '') }
+                [void]$dp.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Solution = $solName; Publisher = [string](Get-Prop $pub 'friendlyname' ''); Prefix = [string](Get-Prop $pub 'customizationprefix' ''); Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+            }
+        }
+    }
+    catch { Write-Verbose "Solution publishers in $($e.Name) could not be read: $($_.Exception.Message)" }
+    return [pscustomobject]@{ Endpoints = $ep.ToArray(); Variables = $ev.ToArray(); Publishers = $dp.ToArray(); EndpointsRead = $epRead; VariablesRead = $evRead; VariablesTotal = $evTotal; VariablesSecret = $evSecret; PublishersRead = $dpRead }
+}
 # ---- Dataverse service endpoints, secret-like environment variables and default publisher use (8.6, 5.10, 13.1)
 function Test-DataverseIntegration {
     param($EnvMap)
@@ -7109,70 +7189,24 @@ function Test-DataverseIntegration {
     $src = 'Dataverse service endpoints, environment variables and solutions per environment (needs access to each environment)'
     $ep = New-Object System.Collections.ArrayList; $ev = New-Object System.Collections.ArrayList; $dp = New-Object System.Collections.ArrayList
     $epRead = 0; $evRead = 0; $evTotal = 0; $evSecret = 0; $dpRead = 0
-    $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
-    # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
-    $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
     $progress = Get-LoopProgress 'Service endpoints and variables' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders; $ha = Get-DataverseHeaders -Annotated
-        try {
-            $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
-            if ($r.Ok) {
-                $epRead++
-                foreach ($s in @($r.Data)) {
-                    # Only the host is kept: the URL, its query string and any key in it are never written to the results.
-                    $hostName = Get-UrlHostName ([string](Get-Prop $s 'url' ''))
-                    if (-not $hostName) { $hostName = Get-UrlHostName ([string](Get-Prop $s 'namespaceaddress' '')) }
-                    $contract = Get-DataverseAnnotation $s 'contract'; if (-not $contract) { $contract = [string](Get-Prop $s 'contract' '') }
-                    $auth = Get-DataverseAnnotation $s 'authtype'; if (-not $auth) { $auth = [string](Get-Prop $s 'authtype' '') }
-                    # The platform creates a Managed Data Lake endpoint (contract 10) in every environment. It has no address and is not something a customer registered.
-                    $isPlatform = (-not $hostName) -and (([string](Get-Prop $s 'contract' '') -eq '10') -or $contract -eq 'Managed Data Lake')
-                    [void]$ep.Add([pscustomobject]@{
-                            Environment = $e.Name; Type = $e.Type; Endpoint = [string](Get-Prop $s 'name' ''); Contract = $contract; Authentication = $auth
-                            DestinationHost = $hostName; Hosting = $(if ($isPlatform) { 'Microsoft platform' } elseif (-not $hostName) { 'Unknown' } elseif (Test-MicrosoftHostName $hostName) { 'Microsoft or Azure' } else { 'Other' })
-                            Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' })
-                        })
-                }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvIntegrationRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Endpoints)) { [void]$ep.Add($x) }
+            foreach ($x in @($p.Variables)) { [void]$ev.Add($x) }
+            foreach ($x in @($p.Publishers)) { [void]$dp.Add($x) }
+            $epRead += [int]$p.EndpointsRead
+            $evRead += [int]$p.VariablesRead
+            $evTotal += [int]$p.VariablesTotal
+            $evSecret += [int]$p.VariablesSecret
+            $dpRead += [int]$p.PublishersRead
         }
-        catch { Write-Verbose "Service endpoints in $($e.Name) could not be read: $($_.Exception.Message)" }
-        try {
-            $r = Invoke-Api -Name "Dataverse: environment variable definitions ($($e.Name))" -Uri "$base/api/data/v9.2/environmentvariabledefinitions?`$select=schemaname,displayname,type,ismanaged" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $ha -NoServerRetry
-            if ($r.Ok) {
-                $evRead++
-                foreach ($d in @($r.Data)) {
-                    $evTotal++
-                    $label = [string](Get-Prop $d 'displayname' ''); if (-not $label) { $label = [string](Get-Prop $d 'schemaname' '') }
-                    $isSecretType = ([string](Get-Prop $d 'type' '') -eq '100000005')
-                    if ($isSecretType) { $evSecret++; continue }
-                    $schema = [string](Get-Prop $d 'schemaname' '')
-                    $matched = @($label, $schema) | Where-Object { $_ -and $_ -match $secretName } | Select-Object -First 1
-                    if (-not $matched) { continue }
-                    if (($matched -creplace '([a-z0-9])([A-Z])', '$1 $2') -match $notTheSecret) { continue }
-                    $typeLabel = Get-DataverseAnnotation $d 'type'; if (-not $typeLabel) { $typeLabel = [string](Get-Prop $d 'type' '') }
-                    [void]$ev.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Variable = $label; VariableType = $typeLabel; Managed = $(if ((Get-Prop $d 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
-                }
-            }
-        }
-        catch { Write-Verbose "Environment variables in $($e.Name) could not be read: $($_.Exception.Message)" }
-        try {
-            $r = Invoke-Api -Name "Dataverse: solution publishers ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true&`$expand=publisherid(`$select=publisherid,uniquename,friendlyname,customizationprefix)" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
-            if ($r.Ok) {
-                $dpRead++
-                foreach ($s in @($r.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })) {
-                    $pub = Get-Prop $s 'publisherid' $null
-                    if ($null -eq $pub) { continue }
-                    $pubId = ([string](Get-Prop $pub 'publisherid' '')).ToLower()
-                    if ($pubId -ne 'd21aab71-79e7-11dd-8874-00188b01e34f' -and ([string](Get-Prop $pub 'uniquename' '')) -notmatch '(?i)^(cds)?defaultpublisher') { continue }
-                    $solName = [string](Get-Prop $s 'friendlyname' ''); if (-not $solName) { $solName = [string](Get-Prop $s 'uniquename' '') }
-                    [void]$dp.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Solution = $solName; Publisher = [string](Get-Prop $pub 'friendlyname' ''); Prefix = [string](Get-Prop $pub 'customizationprefix' ''); Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
-                }
-            }
-        }
-        catch { Write-Verbose "Solution publishers in $($e.Name) could not be read: $($_.Exception.Message)" }
     }
-
+    finally { Stop-DvBatch $batch }
     if ($epRead -eq 0) { Add-Finding -Id '8.6' -Title 'Dataverse service endpoints and webhooks' -Status Unavailable -Severity 'High' -Source $src -Detail "Service endpoints could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Service Endpoint table." }
     else {
         # Endpoints the platform creates for its own features are listed but are not customer destinations, so they are neither counted nor rated.
