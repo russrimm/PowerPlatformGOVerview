@@ -6347,54 +6347,74 @@ function Test-DeepAgents {
         -Recommendation $(if ($sk.Count -gt 0) { 'Allow-list skills or block the Skills with Copilot Studio connector.' } else { '' })
 }
 
+# Reads one environment's Dataverse bots (access control policy, authentication mode and trigger) and records each agent's access flags in $script:AgentAccess. Collector for Test-AgentAccessControl.
+function Get-DvAgentAccessRead {
+    param($Env, $Context)
+    $e = $Env
+    $policyName = @{ 0 = 'Any'; 1 = 'Agent readers'; 2 = 'Group membership'; 3 = 'Any (multi-tenant)' }
+    $modeName = @{ 0 = 'Unspecified'; 1 = 'None'; 2 = 'Integrated'; 3 = 'Custom Entra ID'; 4 = 'Generic OAuth2' }
+    $triggerName = @{ 0 = 'As needed'; 1 = 'Always' }
+    $label = { param($map, $code) if ($null -ne $code -and $map.ContainsKey([int]$code)) { $map[[int]$code] } else { 'Not reported' } }
+    $view = @{}
+    foreach ($a in @($Context.AgentView)) { $view[([string]$a.Id).ToLower()] = $a }
+    $deep = @{}
+    foreach ($d in @($script:DeepAgentRows)) { $deep[([string]$d.AgentId).ToLower()] = $d }
+    $rows = New-Object System.Collections.ArrayList
+    $failed = 0; $read = 0
+    $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
+    if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) {
+        return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read }
+    }
+    $base = $e.Url.TrimEnd('/')
+    $b = Invoke-Api -Name "Dataverse: agent access settings ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,accesscontrolpolicy,authenticationmode,authenticationtrigger,publishedon" -Resource $base -Paged -MaxPages 20 -ExtraHeaders (Get-DataverseHeaders)
+    if (-not $b.Ok) { $failed++; return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read } }
+    $read++
+    foreach ($bot in @($b.Data)) {
+        $id = ([string]$bot.botid).ToLower()
+        $av = $view[$id]
+        $dp = $deep[$id]
+        $pol = Get-Prop $bot 'accesscontrolpolicy' $null
+        $mode = Get-Prop $bot 'authenticationmode' $null
+        $trg = Get-Prop $bot 'authenticationtrigger' $null
+        $published = [bool](Get-Prop $bot 'publishedon' $null)
+        if (-not $published -and $av -and $av.LastPublished) { $published = $true }
+        $makerTools = if ($av) { @($av.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }).Count } else { 0 }
+        $spKnowledge = [bool]($dp -and $dp.SharePointSites)
+        $multi = ($null -ne $pol -and [int]$pol -eq 3)
+        $manual = ($null -ne $mode -and [int]$mode -in @(3, 4))
+        $asNeeded = ($manual -and $null -ne $trg -and [int]$trg -eq 0)
+        [void]$rows.Add([pscustomobject]@{
+                Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id; Published = $(if ($published) { 'Yes' } else { 'No' })
+                AccessPolicy = (& $label $policyName $pol); Authentication = (& $label $modeName $mode); SignIn = (& $label $triggerName $trg)
+                Channels = $(if ($av) { [string]$av.Channels } else { '' }); MakerCredentialTools = $makerTools; SharePointKnowledge = $(if ($spKnowledge) { 'Yes' } else { 'No' })
+                HasPolicy = ($null -ne $pol); MultiTenant = $multi; ManualAuth = $manual; SignInAsNeeded = $asNeeded
+            })
+        $script:AgentAccess[$id] = @{ MultiTenant = $multi; SignInAsNeeded = $asNeeded; Published = $published }
+    }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read }
+}
+
 # ---- agents: who may chat (access control policy) and when sign-in is asked for (Dataverse bot table)
 function Test-AgentAccessControl {
     param($EnvMap, $AgentView)
     $targets = @(Get-DataverseTargets $EnvMap)
     if ($targets.Count -eq 0) { return }
     $src = 'Dataverse bot table (accesscontrolpolicy, authenticationmode, authenticationtrigger)'
-    $policyName = @{ 0 = 'Any'; 1 = 'Agent readers'; 2 = 'Group membership'; 3 = 'Any (multi-tenant)' }
-    $modeName = @{ 0 = 'Unspecified'; 1 = 'None'; 2 = 'Integrated'; 3 = 'Custom Entra ID'; 4 = 'Generic OAuth2' }
-    $triggerName = @{ 0 = 'As needed'; 1 = 'Always' }
-    $label = { param($map, $code) if ($null -ne $code -and $map.ContainsKey([int]$code)) { $map[[int]$code] } else { 'Not reported' } }
-    $view = @{}
-    foreach ($a in @($AgentView)) { $view[([string]$a.Id).ToLower()] = $a }
-    $deep = @{}
-    foreach ($d in @($script:DeepAgentRows)) { $deep[([string]$d.AgentId).ToLower()] = $d }
     $rows = New-Object System.Collections.ArrayList
     $failed = 0; $read = 0
     $progress = Get-LoopProgress 'Agent access control' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { continue }
-        $base = $e.Url.TrimEnd('/')
-        $b = Invoke-Api -Name "Dataverse: agent access settings ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,accesscontrolpolicy,authenticationmode,authenticationtrigger,publishedon" -Resource $base -Paged -MaxPages 20 -ExtraHeaders (Get-DataverseHeaders)
-        if (-not $b.Ok) { $failed++; continue }
-        $read++
-        foreach ($bot in @($b.Data)) {
-            $id = ([string]$bot.botid).ToLower()
-            $av = $view[$id]
-            $dp = $deep[$id]
-            $pol = Get-Prop $bot 'accesscontrolpolicy' $null
-            $mode = Get-Prop $bot 'authenticationmode' $null
-            $trg = Get-Prop $bot 'authenticationtrigger' $null
-            $published = [bool](Get-Prop $bot 'publishedon' $null)
-            if (-not $published -and $av -and $av.LastPublished) { $published = $true }
-            $makerTools = if ($av) { @($av.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }).Count } else { 0 }
-            $spKnowledge = [bool]($dp -and $dp.SharePointSites)
-            $multi = ($null -ne $pol -and [int]$pol -eq 3)
-            $manual = ($null -ne $mode -and [int]$mode -in @(3, 4))
-            $asNeeded = ($manual -and $null -ne $trg -and [int]$trg -eq 0)
-            [void]$rows.Add([pscustomobject]@{
-                    Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id; Published = $(if ($published) { 'Yes' } else { 'No' })
-                    AccessPolicy = (& $label $policyName $pol); Authentication = (& $label $modeName $mode); SignIn = (& $label $triggerName $trg)
-                    Channels = $(if ($av) { [string]$av.Channels } else { '' }); MakerCredentialTools = $makerTools; SharePointKnowledge = $(if ($spKnowledge) { 'Yes' } else { 'No' })
-                    HasPolicy = ($null -ne $pol); MultiTenant = $multi; ManualAuth = $manual; SignInAsNeeded = $asNeeded
-                })
-            $script:AgentAccess[$id] = @{ MultiTenant = $multi; SignInAsNeeded = $asNeeded; Published = $published }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAgentAccessRead' -Context @{ AgentView = $AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Rows)) { [void]$rows.Add($x) }
+            $failed += [int]$p.Failed
+            $read += [int]$p.Read
         }
     }
+    finally { Stop-DvBatch $batch }
     if ($rows.Count -eq 0) {
         if ($read -eq 0 -and $failed -gt 0) {
             Add-Finding -Id '9.1' -Title 'Agent access control and sign-in settings' -Status Unavailable -Severity 'Medium' -Source $src `

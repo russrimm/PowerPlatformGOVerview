@@ -431,6 +431,7 @@ $script:DvParityJson = @{
     solutions = '{"value":[{"uniquename":"contoso_Core","friendlyname":"Core","ismanaged":false,"publisherid":{"publisherid":"d21aab71-79e7-11dd-8874-00188b01e34f","uniquename":"DefaultPublisher","friendlyname":"Default Publisher","customizationprefix":"new"}}]}'
     organizations = '{"value":[{"name":"org","isauditenabled":true,"isuseraccessauditenabled":true,"isreadauditenabled":false,"auditretentionperiodv2":-1}]}'
     systemusers = '{"value":[{"systemuserid":"22222222-2222-2222-2222-222222222222","fullname":"svc-flow","applicationid":"app-1","isdisabled":false,"accessmode":0,"systemuserroles_association":[{"name":"System Administrator"}]}]}'
+    bots = '{"value":[{"botid":"bot-1","name":"Agent One","accesscontrolpolicy":1,"authenticationmode":2,"authenticationtrigger":1,"publishedon":"2026-01-02T03:04:05Z"}]}'
 }
 $script:DvParitySeqMock = {
     param($Uri, $Method)
@@ -440,6 +441,7 @@ $script:DvParitySeqMock = {
     elseif ($Uri -like '*solutions*') { $content = $script:DvParityJson.solutions }
     elseif ($Uri -like '*organizations*') { $content = $script:DvParityJson.organizations }
     elseif ($Uri -like '*systemusers*') { $content = $script:DvParityJson.systemusers }
+    elseif ($Uri -like '*bots*') { $content = $script:DvParityJson.bots }
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
 function Set-DvParityWorkerMock {
@@ -453,6 +455,7 @@ function Invoke-DvParityWebRequest {
     elseif ($Uri -like '*solutions*') { $content = '__SOLUTIONS__' }
     elseif ($Uri -like '*organizations*') { $content = '__ORGANIZATIONS__' }
     elseif ($Uri -like '*systemusers*') { $content = '__SYSTEMUSERS__' }
+    elseif ($Uri -like '*bots*') { $content = '__BOTS__' }
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
 function Invoke-WebRequest {
@@ -461,7 +464,7 @@ function Invoke-WebRequest {
     Invoke-DvParityWebRequest @PSBoundParameters
 }
 '@
-    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers)
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots)
     $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
     $script:DvPreludeFiles.Add($path)
@@ -521,6 +524,7 @@ function Test-DvParity {
             FindingIds = ((@($script:Findings | ForEach-Object { "$($_.Id)=$($_.Status)" })) -join ',')
             AccessRows = @($script:AccessRows).Count
             TokenCalls = ($script:TokenCalls -join ',')
+            AgentAccess = $script:AgentAccess
             Err = $err
         }
     }
@@ -549,6 +553,17 @@ Assert-That ($app.Inline.AccessRows -gt 0) "Test-DataverseApplicationUser adds a
 Assert-That ($app.Inline.AccessRows -eq $app.Parallel.AccessRows) "Test-DataverseApplicationUser adds the same access rows sequentially and in the pool (inline $($app.Inline.AccessRows), pool $($app.Parallel.AccessRows))"
 Assert-That ($app.Inline.Signature -ceq $app.Parallel.Signature) "Test-DataverseApplicationUser findings, access rows and state are identical sequentially and in the pool (inline: $($app.Inline.FindingIds); pool: $($app.Parallel.FindingIds))"
 Assert-That ($app.Inline.ApiLog -ceq $app.Parallel.ApiLog -and $app.Inline.ApiCount -gt 0) "Test-DataverseApplicationUser API log is identical sequentially and in the pool (inline: $($app.Inline.LogNames); pool: $($app.Parallel.LogNames))"
+
+# Section 8: agent access control and sign-in (9.1).
+$agent = Test-DvParity -Action { Test-AgentAccessControl -EnvMap $testEnvs -AgentView @() }
+Assert-That ($null -eq $agent.Inline.Err) "Test-AgentAccessControl inline completes without an error (got '$($agent.Inline.Err)')"
+Assert-That ($null -eq $agent.Parallel.Err) "Test-AgentAccessControl in the pool completes without an error (got '$($agent.Parallel.Err)')"
+Assert-That ($null -ne (Get-Command Get-DvAgentAccessRead -ErrorAction SilentlyContinue)) "Get-DvAgentAccessRead exists"
+Assert-That ($agent.Inline.Signature -ceq $agent.Parallel.Signature) "Test-AgentAccessControl findings and state are identical sequentially and in the pool (inline: $($agent.Inline.FindingIds); pool: $($agent.Parallel.FindingIds))"
+Assert-That ($agent.Inline.ApiLog -ceq $agent.Parallel.ApiLog -and $agent.Inline.ApiCount -gt 0) "Test-AgentAccessControl API log is identical sequentially and in the pool (inline: $($agent.Inline.LogNames); pool: $($agent.Parallel.LogNames))"
+Assert-That ($agent.Inline.AgentAccess['bot-1'].MultiTenant -eq $false) "Test-AgentAccessControl records AgentAccess for bot-1 sequentially (got '$($agent.Inline.AgentAccess['bot-1'].MultiTenant)')"
+Assert-That ($agent.Parallel.AgentAccess['bot-1'].MultiTenant -eq $false) "Test-AgentAccessControl records AgentAccess for bot-1 in the pool (got '$($agent.Parallel.AgentAccess['bot-1'].MultiTenant)')"
+Assert-That ($agent.Inline.AgentAccess['bot-1'].Published -eq $true -and $agent.Inline.AgentAccess['bot-1'].SignInAsNeeded -eq $false) "Test-AgentAccessControl records published and sign-in flags for bot-1"
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null
