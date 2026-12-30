@@ -433,6 +433,7 @@ $script:DvParityJson = @{
     systemusers = '{"value":[{"systemuserid":"22222222-2222-2222-2222-222222222222","fullname":"svc-flow","applicationid":"app-1","isdisabled":false,"accessmode":0,"systemuserroles_association":[{"name":"System Administrator"}]}]}'
     bots = '{"value":[{"botid":"bot-1","name":"Agent One","accesscontrolpolicy":1,"authenticationmode":2,"authenticationtrigger":1,"publishedon":"2026-01-02T03:04:05Z"}]}'
     botcomponents = '{"value":[{"botcomponentid":"c1","name":"Topic1","componenttype":9,"data":"kind: AdaptiveDialog\nbeginDialog:\n  actions:\n    - kind: HttpRequestAction\n      url: https://api.contoso.com/data\n","_parentbotid_value":"bot-1"}]}'
+    workflows = '{"value":[{"workflowid":"wf-1","name":"Flow One","statecode":1,"modifiedon":"2026-01-02T03:04:05Z","clientdata":"{\"definition\":{\"triggers\":{\"manual\":{\"kind\":\"Http\",\"triggerAuthenticationType\":\"All\"}},\"actions\":{\"Call\":{\"type\":\"Http\",\"inputs\":{\"uri\":\"http://api.contoso.com/data\"}}}}}"},{"workflowid":"wf-2","name":"Flow Two","statecode":2,"modifiedon":"2026-01-03T04:05:06Z","clientdata":"{\"definition\":{\"triggers\":{\"manual\":{\"kind\":\"Request\",\"triggerAuthenticationType\":\"Tenant\"}},\"actions\":{\"Post\":{\"type\":\"Http\",\"inputs\":{\"uri\":\"https://hooks.contoso.example.net/callback\"}}}}}"}],"@odata.nextLink":"__BASE__/api/data/v9.2/workflows?$skiptoken=2"}'
 }
 $script:DvParitySeqMock = {
     param($Uri, $Method)
@@ -444,6 +445,7 @@ $script:DvParitySeqMock = {
     elseif ($Uri -like '*systemusers*') { $content = $script:DvParityJson.systemusers }
     elseif ($Uri -like '*botcomponents*') { $content = $script:DvParityJson.botcomponents }
     elseif ($Uri -like '*bots*') { $content = $script:DvParityJson.bots }
+    elseif ($Uri -like '*workflows*') { $content = $script:DvParityJson.workflows.Replace('__BASE__', [regex]::Match($Uri, '^https://[^/]+').Value) }
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
 function Set-DvParityWorkerMock {
@@ -459,6 +461,8 @@ function Invoke-DvParityWebRequest {
     elseif ($Uri -like '*systemusers*') { $content = '__SYSTEMUSERS__' }
     elseif ($Uri -like '*botcomponents*') { $content = '__BOTCOMPONENTS__' }
     elseif ($Uri -like '*bots*') { $content = '__BOTS__' }
+    elseif ($Uri -like '*workflows*') { $content = '__WORKFLOWS__' }
+    $content = $content.Replace('__BASE__', [regex]::Match($Uri, '^https://[^/]+').Value)
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
 function Invoke-WebRequest {
@@ -467,7 +471,7 @@ function Invoke-WebRequest {
     Invoke-DvParityWebRequest @PSBoundParameters
 }
 '@
-    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents)
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows)
     $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
     $script:DvPreludeFiles.Add($path)
@@ -577,6 +581,17 @@ Assert-That ($deep.Inline.Signature -ceq $deep.Parallel.Signature) "Test-DeepAge
 Assert-That ($deep.Inline.ApiLog -ceq $deep.Parallel.ApiLog -and $deep.Inline.ApiCount -gt 0) "Test-DeepAgents API log is identical sequentially and in the pool (inline: $($deep.Inline.LogNames); pool: $($deep.Parallel.LogNames))"
 Assert-That ($script:DeepAgentRows.Count -eq $testEnvs.Count) "Test-DeepAgents records one agent row per environment (got $($script:DeepAgentRows.Count))"
 Assert-That (@($script:DeepAgentRows | Where-Object { $_.Agent -eq 'Agent One' -and $_.HttpNodes -eq 1 -and $_.HttpHosts -eq 'api.contoso.com' -and -not $_.McpActions -and $_.Triggers -eq '' }).Count -eq $testEnvs.Count) "Test-DeepAgents rows carry the bot name and its HTTP node host (got '@($script:DeepAgentRows | ForEach-Object { "$($_.Agent)/$($_.HttpNodes)/$($_.HttpHosts)" })')"
+
+# Section 10: flow definitions (8.2-8.8).
+$flow = Test-DvParity -Action { Test-DeepFlows -EnvMap $testEnvs }
+Assert-That ($null -eq $flow.Inline.Err) "Test-DeepFlows inline completes without an error (got '$($flow.Inline.Err)')"
+Assert-That ($null -eq $flow.Parallel.Err) "Test-DeepFlows in the pool completes without an error (got '$($flow.Parallel.Err)')"
+Assert-That ($null -ne (Get-Command Get-DvFlowRead -ErrorAction SilentlyContinue)) "Get-DvFlowRead exists"
+Assert-That ($flow.Inline.Signature -ceq $flow.Parallel.Signature) "Test-DeepFlows findings and state are identical sequentially and in the pool (inline: $($flow.Inline.FindingIds); pool: $($flow.Parallel.FindingIds))"
+Assert-That ($flow.Inline.ApiLog -ceq $flow.Parallel.ApiLog -and $flow.Inline.ApiCount -gt 0) "Test-DeepFlows API log is identical sequentially and in the pool (inline: $($flow.Inline.LogNames); pool: $($flow.Parallel.LogNames))"
+$capped = @($script:Limitations | Where-Object { $_.Area -eq 'Flow definition scan' -and $_.Text -match 'capped at about \d+ \(-MaxFlowDefinitionsPerEnvironment\)' })
+Assert-That ($capped.Count -eq $testEnvs.Count) "a truncated flow page adds the capped limitation for each environment (got $($capped.Count))"
+Assert-That (@($script:Findings | Where-Object { $_.Id -eq '8.2' -and $_.Status -eq 'Fail' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '8.6' -and $_.Status -eq 'Warning' }).Count -eq 2 -and @($script:Findings | Where-Object { $_.Id -eq '8.8' -and $_.Status -eq 'Warning' }).Count -eq 1) "flow findings reflect the open trigger, external host, plain HTTP action and suspended flow (got $($flow.Parallel.FindingIds))"
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null

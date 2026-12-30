@@ -6497,6 +6497,59 @@ function Find-SecretAction {
     }
     foreach ($p in $Node.PSObject.Properties) { Find-SecretAction $p.Value $p.Name $Found }
 }
+function Get-DvFlowRead {
+    param($Env, $Context)
+    $e = $Env
+    $httpTrig = New-Object System.Collections.ArrayList; $secrets = New-Object System.Collections.ArrayList; $ext = New-Object System.Collections.ArrayList; $susp = New-Object System.Collections.ArrayList
+    $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
+    $scanned = 0; $total = 0; $failed = 0
+    $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
+    $empty = { [pscustomobject]@{ HttpTriggers = @(); Secrets = @(); External = @(); Suspicious = @(); SecretActions = @(); PlainHttp = @(); SecretUnread = $secretUnread; Total = $total; Failed = $failed; Scanned = $scanned } }
+    if (Test-DataverseUnreachable $e) { $failed++; return (& $empty) }
+    $base = $e.Url.TrimEnd('/')
+    $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
+    $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
+    if (-not $r.Ok) { $failed++; return (& $empty) }
+    if ($r.Truncated) { Add-Limitation 'Flow definition scan' "Flow definitions in $($e.Name) were capped at about $MaxFlowDefinitionsPerEnvironment (-MaxFlowDefinitionsPerEnvironment), so some flows were not scanned." }
+    $scanned++
+    foreach ($f in @($r.Data)) {
+        $total++
+        $cd = [string](Get-Prop $f 'clientdata' '')
+        $name = [string](Get-Prop $f 'name' '')
+        if ([string](Get-Prop $f 'statecode' '') -eq '2') { [void]$susp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Modified = [string](Get-Prop $f 'modifiedon' '') }) }
+        if (-not $cd) { continue }
+        if ($cd -match '"kind"\s*:\s*"Http"') {
+            $am = [regex]::Match($cd, '"triggerAuthenticationType"\s*:\s*"(\w+)"')
+            $setting = if ($am.Success) { $am.Groups[1].Value } else { '' }
+            $who = switch -Regex ($setting) { '^$' { 'Not stated in the definition' } '^(All|Anonymous|Anyone)$' { 'Anyone' } '^Tenant$' { 'Any user in my tenant' } default { $setting } }
+            $flowState = switch ([string](Get-Prop $f 'statecode' '')) { '0' { 'Off' } '1' { 'On' } '2' { 'Suspended' } default { '' } }
+            [void]$httpTrig.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; State = $flowState; WhoCanTrigger = $who; Setting = $setting })
+        }
+        if ($cd -match $SecretJson) { [void]$secrets.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name }) }
+        $hosts = @{}
+        foreach ($m in [regex]::Matches($cd, '"uri"\s*:\s*"(https?://[^"/]+)')) {
+            $hh = Get-HostFromUrl $m.Groups[1].Value
+            if ($hh -and $hh -notmatch $MicrosoftHostPattern) { $hosts[$hh] = 1 }
+        }
+        if ($hosts.Count -gt 0) { [void]$ext.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; ExternalHosts = (($hosts.Keys | Sort-Object) -join ', ') }) }
+        $plain = @{}
+        foreach ($m in [regex]::Matches($cd, '(?i)"uri"\s*:\s*"http://([^"/:?#]+)')) {
+            $hh = $m.Groups[1].Value.ToLower()
+            if ($hh -and $hh -notmatch '^(localhost|127\.0\.0\.1|\[::1\])$') { $plain[$hh] = 1 }
+        }
+        if ($plain.Count -gt 0) { [void]$plainHttp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; HttpHosts = (($plain.Keys | Sort-Object) -join ', ') }) }
+        # The definition is parsed only when it names an action that returns a secret.
+        if ($cd -match 'GetSecret|RetrieveEnvironmentVariableSecretValue') {
+            try {
+                $found = New-Object System.Collections.ArrayList
+                Find-SecretAction ($cd | ConvertFrom-Json) '' $found
+                foreach ($a in $found) { [void]$secretActions.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Action = $a.Action; Kind = $a.Kind; SecureOutputs = $(if ($a.SecureOutputs) { 'On' } else { 'Off' }) }) }
+            }
+            catch { $secretUnread++; Write-Verbose "The definition of flow '$name' could not be parsed: $($_.Exception.Message)" }
+        }
+    }
+    return [pscustomobject]@{ HttpTriggers = @($httpTrig.ToArray()); Secrets = @($secrets.ToArray()); External = @($ext.ToArray()); Suspicious = @($susp.ToArray()); SecretActions = @($secretActions.ToArray()); PlainHttp = @($plainHttp.ToArray()); SecretUnread = $secretUnread; Total = $total; Failed = $failed; Scanned = $scanned }
+}
 function Test-DeepFlows {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -6505,54 +6558,26 @@ function Test-DeepFlows {
     $httpTrig = New-Object System.Collections.ArrayList; $secrets = New-Object System.Collections.ArrayList; $ext = New-Object System.Collections.ArrayList; $susp = New-Object System.Collections.ArrayList
     $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
     $scanned = 0; $total = 0; $failed = 0
-    $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
     $progress = Get-LoopProgress 'Flow definitions' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        if (Test-DataverseUnreachable $e) { $failed++; continue }
-        $base = $e.Url.TrimEnd('/')
-        $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
-        $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
-        if (-not $r.Ok) { $failed++; continue }
-        if ($r.Truncated) { Add-Limitation 'Flow definition scan' "Flow definitions in $($e.Name) were capped at about $MaxFlowDefinitionsPerEnvironment (-MaxFlowDefinitionsPerEnvironment), so some flows were not scanned." }
-        $scanned++
-        foreach ($f in @($r.Data)) {
-            $total++
-            $cd = [string](Get-Prop $f 'clientdata' '')
-            $name = [string](Get-Prop $f 'name' '')
-            if ([string](Get-Prop $f 'statecode' '') -eq '2') { [void]$susp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Modified = [string](Get-Prop $f 'modifiedon' '') }) }
-            if (-not $cd) { continue }
-            if ($cd -match '"kind"\s*:\s*"Http"') {
-                $am = [regex]::Match($cd, '"triggerAuthenticationType"\s*:\s*"(\w+)"')
-                $setting = if ($am.Success) { $am.Groups[1].Value } else { '' }
-                $who = switch -Regex ($setting) { '^$' { 'Not stated in the definition' } '^(All|Anonymous|Anyone)$' { 'Anyone' } '^Tenant$' { 'Any user in my tenant' } default { $setting } }
-                $flowState = switch ([string](Get-Prop $f 'statecode' '')) { '0' { 'Off' } '1' { 'On' } '2' { 'Suspended' } default { '' } }
-                [void]$httpTrig.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; State = $flowState; WhoCanTrigger = $who; Setting = $setting })
-            }
-            if ($cd -match $SecretJson) { [void]$secrets.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name }) }
-            $hosts = @{}
-            foreach ($m in [regex]::Matches($cd, '"uri"\s*:\s*"(https?://[^"/]+)')) {
-                $hh = Get-HostFromUrl $m.Groups[1].Value
-                if ($hh -and $hh -notmatch $MicrosoftHostPattern) { $hosts[$hh] = 1 }
-            }
-            if ($hosts.Count -gt 0) { [void]$ext.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; ExternalHosts = (($hosts.Keys | Sort-Object) -join ', ') }) }
-            $plain = @{}
-            foreach ($m in [regex]::Matches($cd, '(?i)"uri"\s*:\s*"http://([^"/:?#]+)')) {
-                $hh = $m.Groups[1].Value.ToLower()
-                if ($hh -and $hh -notmatch '^(localhost|127\.0\.0\.1|\[::1\])$') { $plain[$hh] = 1 }
-            }
-            if ($plain.Count -gt 0) { [void]$plainHttp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; HttpHosts = (($plain.Keys | Sort-Object) -join ', ') }) }
-            # The definition is parsed only when it names an action that returns a secret.
-            if ($cd -match 'GetSecret|RetrieveEnvironmentVariableSecretValue') {
-                try {
-                    $found = New-Object System.Collections.ArrayList
-                    Find-SecretAction ($cd | ConvertFrom-Json) '' $found
-                    foreach ($a in $found) { [void]$secretActions.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Action = $a.Action; Kind = $a.Kind; SecureOutputs = $(if ($a.SecureOutputs) { 'On' } else { 'Off' }) }) }
-                }
-                catch { $secretUnread++; Write-Verbose "The definition of flow '$name' could not be parsed: $($_.Exception.Message)" }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvFlowRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.HttpTriggers)) { [void]$httpTrig.Add($x) }
+            foreach ($x in @($p.Secrets)) { [void]$secrets.Add($x) }
+            foreach ($x in @($p.External)) { [void]$ext.Add($x) }
+            foreach ($x in @($p.Suspicious)) { [void]$susp.Add($x) }
+            foreach ($x in @($p.SecretActions)) { [void]$secretActions.Add($x) }
+            foreach ($x in @($p.PlainHttp)) { [void]$plainHttp.Add($x) }
+            $secretUnread += [int]$p.SecretUnread
+            $total += [int]$p.Total
+            $failed += [int]$p.Failed
+            $scanned += [int]$p.Scanned
         }
     }
+    finally { Stop-DvBatch $batch }
     if ($scanned -eq 0) {
         Add-Finding -Id '8.2' -Title 'Flow definition scan' -Status Unavailable -Source $src -Detail "Workflows could not be read in any of $($targets.Count) environment(s). Needs a Dataverse role that can read the workflow table."
         return
