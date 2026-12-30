@@ -4523,6 +4523,63 @@ function Test-PowerPlatformRbac {
 }
 
 # ------------------------------------------------------------------ Dataverse
+# Reads, for one environment, what the Dataverse organization, administrator, transcript and solution checks need. A refused organization read returns Blocked = 1 and no rows.
+function Get-DvOrganizationRead {
+    param($Env, $Context)
+    $e = $Env
+    $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
+    $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
+    $base = $e.Url.TrimEnd('/')
+    $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
+    $o = Invoke-Api -Name "Dataverse: organization ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled,isuseraccessauditenabled,isreadauditenabled,auditretentionperiodv2" -Resource $base -ExtraHeaders $h
+    if (-not $o.Ok) {
+        $o = Invoke-Api -Name "Dataverse: organization basic ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled" -Resource $base -ExtraHeaders $h
+    }
+    if (-not $o.Ok) { Add-EnvFact $e.Id 'DvAccess' $false; $blocked++; return [pscustomobject]@{ Audit = @(); Admins = @(); Transcripts = @(); Solutions = @(); Blocked = $blocked; AdminRead = $adminRead; TeamPartial = $teamPartial; ViaTeam = $viaTeam } }
+    Add-EnvFact $e.Id 'DvAccess' $true
+    $org = @(Get-Prop $o.Data 'value' @()) | Select-Object -First 1
+    [void]$audit.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; AuditEnabled = [bool](Get-Prop $org 'isauditenabled' $false); UserAccessAudit = Get-Prop $org 'isuseraccessauditenabled' $null; ReadAudit = Get-Prop $org 'isreadauditenabled' $null; RetentionDays = Get-Prop $org 'auditretentionperiodv2' $null })
+    Add-EnvFact $e.Id 'DvAudit' ([bool](Get-Prop $org 'isauditenabled' $false))
+    $r = Invoke-Api -Name "Dataverse: System Administrators ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)" -Resource $base -ExtraHeaders $h
+    if ($r.Ok) {
+        $adminRead++
+        $seen = @{}
+        foreach ($role in @(Get-Prop $r.Data 'value' @())) {
+            foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
+                if ($u.isdisabled -or $u.applicationid -or $u.accessmode -eq 4) { continue }
+                $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
+                if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }); Add-AccessRow '6.1' $e ([string]$u.fullname) ([string]$u.domainname) 'User' 'System Administrator' 'Direct' }
+            }
+        }
+        Add-EnvFact $e.Id 'SysAdmins' $seen.Count
+        # People who hold the role only through a team. A failure here leaves the direct count as it is and marks the environment as partly read.
+        try {
+            $th = Get-TeamRoleHolder $e @('System Administrator')
+            if (-not $th.Complete) { $teamPartial++ }
+            foreach ($x in @($th.Rows)) {
+                $key = $x.Upn; if (-not $key) { $key = $x.User }
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = 1; $viaTeam++
+                [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                Add-AccessRow '6.1' $e ([string]$x.User) ([string]$x.Upn) 'User' 'System Administrator' 'Via team' ([string]$x.Team)
+            }
+            Add-EnvFact $e.Id 'SysAdmins' $seen.Count
+        }
+        catch { $teamPartial++; Write-Verbose "Administrators who hold the role through a team could not be added in $($e.Name): $($_.Exception.Message)" }
+    }
+    $t = Invoke-Api -Name "Dataverse: conversation transcripts ($($e.Name))" -Uri "$base/api/data/v9.2/conversationtranscripts?`$select=createdon&`$orderby=createdon asc&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h
+    if ($t.Ok) {
+        $oldest = @(Get-Prop $t.Data 'value' @()) | Select-Object -First 1
+        [void]$tx.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Count = [int](Get-Prop $t.Data '@odata.count' 0); Oldest = [string](Get-Prop $oldest 'createdon' ''); OldestAgeDays = (Get-DaysSince (Get-Prop $oldest 'createdon' '')); DeletionJob = (Get-TranscriptDeletionJob $e) })
+    }
+    $s = Invoke-Api -Name "Dataverse: solutions ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true" -Resource $base -Paged -ExtraHeaders $h
+    if ($s.Ok) {
+        $custom = @($s.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })
+        [void]$sol.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Managed = @($custom | Where-Object ismanaged).Count; Unmanaged = @($custom | Where-Object { -not $_.ismanaged }).Count })
+    }
+    return [pscustomobject]@{ Audit = @($audit.ToArray()); Admins = @($admins.ToArray()); Transcripts = @($tx.ToArray()); Solutions = @($sol.ToArray()); Blocked = $blocked; AdminRead = $adminRead; TeamPartial = $teamPartial; ViaTeam = $viaTeam }
+}
+
 function Test-Dataverse {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -4530,57 +4587,20 @@ function Test-Dataverse {
     $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
     $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
     $progress = Get-LoopProgress 'Dataverse (per environment)' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = $e.Url.TrimEnd('/')
-        $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
-        $o = Invoke-Api -Name "Dataverse: organization ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled,isuseraccessauditenabled,isreadauditenabled,auditretentionperiodv2" -Resource $base -ExtraHeaders $h
-        if (-not $o.Ok) {
-            $o = Invoke-Api -Name "Dataverse: organization basic ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled" -Resource $base -ExtraHeaders $h
-        }
-        if (-not $o.Ok) { Add-EnvFact $e.Id 'DvAccess' $false; $blocked++; continue }
-        Add-EnvFact $e.Id 'DvAccess' $true
-        $org = @(Get-Prop $o.Data 'value' @()) | Select-Object -First 1
-        [void]$audit.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; AuditEnabled = [bool](Get-Prop $org 'isauditenabled' $false); UserAccessAudit = Get-Prop $org 'isuseraccessauditenabled' $null; ReadAudit = Get-Prop $org 'isreadauditenabled' $null; RetentionDays = Get-Prop $org 'auditretentionperiodv2' $null })
-        Add-EnvFact $e.Id 'DvAudit' ([bool](Get-Prop $org 'isauditenabled' $false))
-        $r = Invoke-Api -Name "Dataverse: System Administrators ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)" -Resource $base -ExtraHeaders $h
-        if ($r.Ok) {
-            $adminRead++
-            $seen = @{}
-            foreach ($role in @(Get-Prop $r.Data 'value' @())) {
-                foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
-                    if ($u.isdisabled -or $u.applicationid -or $u.accessmode -eq 4) { continue }
-                    $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
-                    if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }); Add-AccessRow '6.1' $e ([string]$u.fullname) ([string]$u.domainname) 'User' 'System Administrator' 'Direct' }
-                }
-            }
-            Add-EnvFact $e.Id 'SysAdmins' $seen.Count
-            # People who hold the role only through a team. A failure here leaves the direct count as it is and marks the environment as partly read.
-            try {
-                $th = Get-TeamRoleHolder $e @('System Administrator')
-                if (-not $th.Complete) { $teamPartial++ }
-                foreach ($x in @($th.Rows)) {
-                    $key = $x.Upn; if (-not $key) { $key = $x.User }
-                    if ($seen.ContainsKey($key)) { continue }
-                    $seen[$key] = 1; $viaTeam++
-                    [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
-                    Add-AccessRow '6.1' $e ([string]$x.User) ([string]$x.Upn) 'User' 'System Administrator' 'Via team' ([string]$x.Team)
-                }
-                Add-EnvFact $e.Id 'SysAdmins' $seen.Count
-            }
-            catch { $teamPartial++; Write-Verbose "Administrators who hold the role through a team could not be added in $($e.Name): $($_.Exception.Message)" }
-        }
-        $t = Invoke-Api -Name "Dataverse: conversation transcripts ($($e.Name))" -Uri "$base/api/data/v9.2/conversationtranscripts?`$select=createdon&`$orderby=createdon asc&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h
-        if ($t.Ok) {
-            $oldest = @(Get-Prop $t.Data 'value' @()) | Select-Object -First 1
-            [void]$tx.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Count = [int](Get-Prop $t.Data '@odata.count' 0); Oldest = [string](Get-Prop $oldest 'createdon' ''); OldestAgeDays = (Get-DaysSince (Get-Prop $oldest 'createdon' '')); DeletionJob = (Get-TranscriptDeletionJob $e) })
-        }
-        $s = Invoke-Api -Name "Dataverse: solutions ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true" -Resource $base -Paged -ExtraHeaders $h
-        if ($s.Ok) {
-            $custom = @($s.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })
-            [void]$sol.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Managed = @($custom | Where-Object ismanaged).Count; Unmanaged = @($custom | Where-Object { -not $_.ismanaged }).Count })
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvOrganizationRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Audit)) { [void]$audit.Add($x) }
+            foreach ($x in @($p.Admins)) { [void]$admins.Add($x) }
+            foreach ($x in @($p.Transcripts)) { [void]$tx.Add($x) }
+            foreach ($x in @($p.Solutions)) { [void]$sol.Add($x) }
+            $blocked += [int]$p.Blocked; $adminRead += [int]$p.AdminRead; $teamPartial += [int]$p.TeamPartial; $viaTeam += [int]$p.ViaTeam
         }
     }
+    finally { Stop-DvBatch $batch }
     $src = 'Dataverse Web API per environment (needs access to each environment)'
     $note = "$($targets.Count) environment(s) targeted" + $(if ($blocked -gt 0) { "; $blocked not accessible" } else { '' })
     Add-AccessSource '6.1' -Read $adminRead -Total $audit.Count -Partial $teamPartial

@@ -428,20 +428,30 @@ Assert-That ($null -eq $secondErr -and $batch4.Stopped -eq $true) "a second Stop
 $script:DvParityJson = @{
     serviceendpoints = '{"value":[{"serviceendpointid":"11111111-1111-1111-1111-111111111111","name":"ep1","contract":"1","authtype":"5","url":"https://hooks.contoso.example.com/hook","ismanaged":false}]}'
     environmentvariabledefinitions = '{"value":[{"schemaname":"contoso_Secret","displayname":"Secret","type":"100000005","ismanaged":false}]}'
-    solutions = '{"value":[{"uniquename":"contoso_Core","friendlyname":"Core","ismanaged":false,"publisherid":{"publisherid":"d21aab71-79e7-11dd-8874-00188b01e34f","uniquename":"DefaultPublisher","friendlyname":"Default Publisher","customizationprefix":"new"}}]}'
+    solutions = '{"value":[{"uniquename":"contoso_Core","friendlyname":"Core","ismanaged":false,"publisherid":{"publisherid":"d21aab71-79e7-11dd-8874-00188b01e34f","uniquename":"DefaultPublisher","friendlyname":"Default Publisher","customizationprefix":"new"}},{"uniquename":"contoso_Managed","friendlyname":"Managed","ismanaged":true,"publisherid":{"publisherid":"d21aab71-79e7-11dd-8874-00188b01e34f","uniquename":"DefaultPublisher","friendlyname":"Default Publisher","customizationprefix":"new"}}]}'
     organizations = '{"value":[{"name":"org","isauditenabled":true,"isuseraccessauditenabled":true,"isreadauditenabled":false,"auditretentionperiodv2":-1}]}'
     systemusers = '{"value":[{"systemuserid":"22222222-2222-2222-2222-222222222222","fullname":"svc-flow","applicationid":"app-1","isdisabled":false,"accessmode":0,"systemuserroles_association":[{"name":"System Administrator"}]}]}'
     bots = '{"value":[{"botid":"bot-1","name":"Agent One","accesscontrolpolicy":1,"authenticationmode":2,"authenticationtrigger":1,"publishedon":"2026-01-02T03:04:05Z"}]}'
     botcomponents = '{"value":[{"botcomponentid":"c1","name":"Topic1","componenttype":9,"data":"kind: AdaptiveDialog\nbeginDialog:\n  actions:\n    - kind: HttpRequestAction\n      url: https://api.contoso.com/data\n","_parentbotid_value":"bot-1"}]}'
+    dataverseorgs = '{"value":[{"name":"org","isauditenabled":true,"isuseraccessauditenabled":true,"isreadauditenabled":false,"auditretentionperiodv2":-1}]}'
+    dvadmins = '{"value":[{"name":"System Administrator","systemuserroles_association":[{"fullname":"Ada Admin","domainname":"ada@contoso.com","isdisabled":false,"accessmode":0,"applicationid":null}]}]}'
+    dvteams = '{"value":[{"teamid":"__TEAMID__","name":"Admins Team","teamtype":0,"membershiptype":0,"isdefault":false,"azureactivedirectoryobjectid":null,"teamroles_association":[{"name":"System Administrator"}]}]}'
+    dvteammembers = '{"value":[{"systemuserid":"44444444-4444-4444-4444-444444444444","fullname":"Team Admin","domainname":"team@contoso.com","isdisabled":false,"accessmode":0,"applicationid":null}]}'
+    dvtranscripts = '{"@odata.count":7,"value":[{"createdon":"2024-01-01T00:00:00Z"}]}'
     workflows = '{"value":[{"workflowid":"wf-1","name":"Flow One","statecode":1,"modifiedon":"2026-01-02T03:04:05Z","clientdata":"{\"definition\":{\"triggers\":{\"manual\":{\"kind\":\"Http\",\"triggerAuthenticationType\":\"All\"}},\"actions\":{\"Call\":{\"type\":\"Http\",\"inputs\":{\"uri\":\"http://api.contoso.com/data\"}}}}}"},{"workflowid":"wf-2","name":"Flow Two","statecode":2,"modifiedon":"2026-01-03T04:05:06Z","clientdata":"{\"definition\":{\"triggers\":{\"manual\":{\"kind\":\"Request\",\"triggerAuthenticationType\":\"Tenant\"}},\"actions\":{\"Post\":{\"type\":\"Http\",\"inputs\":{\"uri\":\"https://hooks.contoso.example.net/callback\"}}}}}"}],"@odata.nextLink":"__BASE__/api/data/v9.2/workflows?$skiptoken=2"}'
 }
+$script:DvParityDenyHost = 'none'
 $script:DvParitySeqMock = {
     param($Uri, $Method)
     $content = '{"value":[]}'
     if ($Uri -like '*serviceendpoints*') { $content = $script:DvParityJson.serviceendpoints }
     elseif ($Uri -like '*environmentvariabledefinitions*') { $content = $script:DvParityJson.environmentvariabledefinitions }
     elseif ($Uri -like '*solutions*') { $content = $script:DvParityJson.solutions }
-    elseif ($Uri -like '*organizations*') { $content = $script:DvParityJson.organizations }
+    elseif ($Uri -like '*organizations*') { if ($script:DvParityDenyHost -ne 'none' -and ($Uri -like 'https://org1.crm.dynamics.com/*' -or $Uri -like 'https://org3.crm.dynamics.com/*')) { return [pscustomobject]@{ StatusCode = 403; Content = '{"error":{"code":"0x80040220","message":"Principal user is missing prvReadOrganization privilege"}}'; Headers = $null } }; $content = $script:DvParityJson.dataverseorgs }
+    elseif ($Uri -like '*/teams(*/teammembership_association*') { $content = $script:DvParityJson.dvteammembers }
+    elseif ($Uri -like '*/teams?*') { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value; $content = $script:DvParityJson.dvteams.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
+    elseif ($Uri -like '*/roles?*') { $content = $script:DvParityJson.dvadmins }
+    elseif ($Uri -like '*conversationtranscripts*') { $content = $script:DvParityJson.dvtranscripts }
     elseif ($Uri -like '*systemusers*') { $content = $script:DvParityJson.systemusers }
     elseif ($Uri -like '*botcomponents*') { $content = $script:DvParityJson.botcomponents }
     elseif ($Uri -like '*bots*') { $content = $script:DvParityJson.bots }
@@ -457,11 +467,24 @@ function Invoke-DvParityWebRequest {
     if ($Uri -like '*serviceendpoints*') { $content = '__SERVICEENDPOINTS__' }
     elseif ($Uri -like '*environmentvariabledefinitions*') { $content = '__ENVIRONMENTVARIABLEDEFINITIONS__' }
     elseif ($Uri -like '*solutions*') { $content = '__SOLUTIONS__' }
-    elseif ($Uri -like '*organizations*') { $content = '__ORGANIZATIONS__' }
+    elseif ($Uri -like '*/teams(*/teammembership_association*') { $content = '__DVTEAMMEMBERS__' }
+    elseif ($Uri -like '*/teams?*') { $content = '__DVTEAMS__' }
+    elseif ($Uri -like '*/roles?*') { $content = '__DVADMINS__' }
+    elseif ($Uri -like '*conversationtranscripts*') { $content = '__DVTRANSCRIPTS__' }
+    elseif ($Uri -like '*organizations*') {
+        if ('__DENYORG__' -eq 'true' -and ($Uri -like 'https://org1.crm.dynamics.com/*' -or $Uri -like 'https://org3.crm.dynamics.com/*')) {
+            $resp = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], 403))
+            $er = New-Object System.Management.Automation.ErrorRecord((New-Object ApiFailException('Response status code does not indicate success: 403 (Forbidden).', $resp)), 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
+            $PSCmdlet.ThrowTerminatingError($er)
+        }
+        $content = '__DVORGS__'
+    }
     elseif ($Uri -like '*systemusers*') { $content = '__SYSTEMUSERS__' }
     elseif ($Uri -like '*botcomponents*') { $content = '__BOTCOMPONENTS__' }
     elseif ($Uri -like '*bots*') { $content = '__BOTS__' }
     elseif ($Uri -like '*workflows*') { $content = '__WORKFLOWS__' }
+    if ($content.Contains('__TEAMID__')) { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value
+        $content = $content.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
     $content = $content.Replace('__BASE__', [regex]::Match($Uri, '^https://[^/]+').Value)
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
@@ -471,7 +494,7 @@ function Invoke-WebRequest {
     Invoke-DvParityWebRequest @PSBoundParameters
 }
 '@
-    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows)
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__DVORGS__', $script:DvParityJson.dataverseorgs).Replace('__DVADMINS__', $script:DvParityJson.dvadmins).Replace('__DVTEAMS__', $script:DvParityJson.dvteams).Replace('__DVTEAMMEMBERS__', $script:DvParityJson.dvteammembers).Replace('__DVTRANSCRIPTS__', $script:DvParityJson.dvtranscripts).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows).Replace("'__DENYORG__'", $(if ($script:DvParityDenyHost -ne 'none') { "'true'" } else { "'false'" }))
     $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
     $script:DvPreludeFiles.Add($path)
@@ -592,6 +615,39 @@ Assert-That ($flow.Inline.ApiLog -ceq $flow.Parallel.ApiLog -and $flow.Inline.Ap
 $capped = @($script:Limitations | Where-Object { $_.Area -eq 'Flow definition scan' -and $_.Text -match 'capped at about \d+ \(-MaxFlowDefinitionsPerEnvironment\)' })
 Assert-That ($capped.Count -eq $testEnvs.Count) "a truncated flow page adds the capped limitation for each environment (got $($capped.Count))"
 Assert-That (@($script:Findings | Where-Object { $_.Id -eq '8.2' -and $_.Status -eq 'Fail' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '8.6' -and $_.Status -eq 'Warning' }).Count -eq 2 -and @($script:Findings | Where-Object { $_.Id -eq '8.8' -and $_.Status -eq 'Warning' }).Count -eq 1) "flow findings reflect the open trigger, external host, plain HTTP action and suspended flow (got $($flow.Parallel.FindingIds))"
+
+# ---- 11. organization, administrators, transcripts and solutions: Test-Dataverse in both modes, and one environment refused
+$org = Test-DvParity -Action { Test-Dataverse -EnvMap $testEnvs }
+Assert-That ($null -eq $org.Inline.Err) "Test-Dataverse inline completes without an error (got '$($org.Inline.Err)')"
+Assert-That ($null -eq $org.Parallel.Err) "Test-Dataverse in the pool completes without an error (got '$($org.Parallel.Err)')"
+Assert-That ($null -ne (Get-Command Get-DvOrganizationRead -ErrorAction SilentlyContinue)) "Get-DvOrganizationRead exists"
+Assert-That ($org.Inline.Signature -ceq $org.Parallel.Signature) "Test-Dataverse findings and state are identical sequentially and in the pool (inline: $($org.Inline.FindingIds); pool: $($org.Parallel.FindingIds))"
+Assert-That ($org.Inline.ApiLog -ceq $org.Parallel.ApiLog -and $org.Inline.ApiCount -gt 0) "Test-Dataverse API log is identical sequentially and in the pool (inline: $($org.Inline.LogNames); pool: $($org.Parallel.LogNames))"
+Assert-That ($org.Inline.AccessRows -eq $testEnvs.Count * 2) "Test-Dataverse adds the direct and team System Administrator access rows for each environment (got $($org.Inline.AccessRows))"
+Assert-That (@($script:AccessRows | Where-Object { $_.Source -eq '6.1' -and $_.How -eq 'Direct' }).Count -eq $testEnvs.Count -and @($script:AccessRows | Where-Object { $_.Source -eq '6.1' -and $_.How -eq 'Via team' -and $_.Team -eq 'Admins Team' }).Count -eq $testEnvs.Count) "the 6.1 access rows record the direct holder and the team holder (got $(@($script:AccessRows | ForEach-Object { "$($_.How):$($_.Principal)" }) -join '; '))"
+$factsOk = $true
+foreach ($e in $testEnvs.Values) {
+    $f = $script:EnvFacts[[string]$e.Id]
+    if ($null -eq $f -or $f['DvAccess'] -ne $true -or $f['DvAudit'] -ne $true -or [int]$f['SysAdmins'] -ne 2) { $factsOk = $false }
+}
+Assert-That $factsOk "every environment records DvAccess, DvAudit and two System Administrators in both modes (got '$($script:EnvFacts | ConvertTo-Json -Compress -Depth 4)')"
+Assert-That (@($script:Findings | Where-Object { $_.Id -eq '6.4' -and $_.Status -eq 'Pass' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '6.4' -and $_.Status -eq 'Info' -and $_.AlsoCovers -contains '16.3' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '6.1' -and $_.Status -eq 'Pass' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '6.5' -and $_.Status -eq 'Warning' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '13.1' -and $_.Status -eq 'Warning' }).Count -eq 1) "Test-Dataverse reports auditing, retention, administrators, transcript retention and solutions (got $($org.Parallel.FindingIds))"
+Assert-That ([int]$script:AccessSource['6.1'].Read -eq $testEnvs.Count -and [int]$script:AccessSource['6.1'].Total -eq $testEnvs.Count -and [int]$script:AccessSource['6.1'].Partial -eq 0 -and [int]$script:Limitations.Count -eq 0) "the 6.1 access source counts every environment as fully read (Read '$($script:AccessSource['6.1'].Read)', Partial $($script:AccessSource['6.1'].Partial), limitations $($script:Limitations.Count))"
+
+$script:DvParityDenyHost = 'org1,org3'
+$denied = Test-DvParity -Action { Test-Dataverse -EnvMap $testEnvs }
+$script:DvParityDenyHost = 'none'
+Assert-That ($null -eq $denied.Inline.Err -and $null -eq $denied.Parallel.Err) "Test-Dataverse with one refused environment completes in both modes (inline '$($denied.Inline.Err)', pool '$($denied.Parallel.Err)')"
+Assert-That ($denied.Inline.Signature -ceq $denied.Parallel.Signature) "a refused environment gives the same findings, access rows and facts sequentially and in the pool (inline: $($denied.Inline.FindingIds); pool: $($denied.Parallel.FindingIds))"
+Assert-That ($denied.Inline.ApiLog -ceq $denied.Parallel.ApiLog) "a refused environment gives the same API log sequentially and in the pool (inline: $($denied.Inline.LogNames); pool: $($denied.Parallel.LogNames))"
+$deniedFact = $script:EnvFacts['00000000-0000-0000-0000-000000000001']
+Assert-That ($null -ne $deniedFact -and $deniedFact.ContainsKey('DvAccess') -and $deniedFact['DvAccess'] -eq $false -and -not $deniedFact.ContainsKey('DvAudit') -and -not $deniedFact.ContainsKey('SysAdmins')) "the refused environment records DvAccess false and no audit or admin facts (got '$($deniedFact | ConvertTo-Json -Compress)')"
+Assert-That ($script:EnvFacts['00000000-0000-0000-0000-000000000002']['DvAccess'] -eq $true -and [int]$script:EnvFacts['00000000-0000-0000-0000-000000000002']['SysAdmins'] -eq 2 -and $script:EnvFacts['00000000-0000-0000-0000-000000000003']['DvAccess'] -eq $false -and $script:EnvFacts['00000000-0000-0000-0000-000000000004']['DvAccess'] -eq $true) "only the refused environments are blocked (got '$($script:EnvFacts | ConvertTo-Json -Compress -Depth 4)')"
+$blockedNote = @($script:Limitations | Where-Object { $_.Area -eq 'Dataverse' -and $_.Text -match '^2 of 4 targeted environments were not accessible to .+, so auditing, admin counts, transcripts and solutions are unknown for them\.$' })
+Assert-That ($blockedNote.Count -eq 1) "two refused environments add one blocked limitation naming the count (got '$(@($script:Limitations | ForEach-Object { $_.Text }) -join ' | ')')"
+$refusals = @($script:ApiLog | Where-Object { $_.Name -match '^Dataverse: organization( basic)? \((e1|e3)\)$' -and -not $_.Ok })
+Assert-That ($refusals.Count -eq 4 -and @($refusals | Where-Object { $_.Status -eq 403 -and $_.Error -eq 'The service returned no error details.' }).Count -eq 4) "each refused environment logs the two failed organization reads with HTTP 403 (got $(@($refusals | ForEach-Object { "$($_.Name)=$($_.Status):$($_.Error)" }) -join ' | '))"
+Assert-That ([int]$script:AccessSource['6.1'].Read -eq 2 -and [int]$script:AccessSource['6.1'].Total -eq 2 -and @($script:Findings | Where-Object { $_.Id -eq '6.1' -and $_.Status -eq 'Pass' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '13.1' -and $_.Status -eq 'Warning' -and $_.Value -match '^2 production environment' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '6.5' -and $_.Status -eq 'Warning' }).Count -eq 1) "the accessible environments still report administrators and solutions (got $($denied.Parallel.FindingIds))"
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null
