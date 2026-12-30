@@ -6216,6 +6216,81 @@ function Get-TranscriptDeletionJob {
 }
 
 # ---- agents: topic, knowledge, trigger and tool scan (Dataverse bot and botcomponent tables)
+# Reads one environment's Dataverse bots and their components and scans the component YAML for HTTP nodes, MCP actions, skills, triggers, knowledge sources and secret-like literals. Collector for Test-DeepAgents.
+function Get-DvAgentRead {
+    param($Env, $Context)
+    $e = $Env
+    $AgentView = $Context.AgentView
+    $rows = New-Object System.Collections.ArrayList
+    $secretRows = New-Object System.Collections.ArrayList
+    $failed = 0; $scanned = 0
+    $pageCap = [int][math]::Ceiling($MaxAgentComponentsPerEnvironment / 100.0)
+    if (Test-DataverseUnreachable $e) { $failed++; return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    $base = $e.Url.TrimEnd('/')
+    $h = Get-DataverseHeaders
+    $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
+    if (-not $b.Ok) { $b = Invoke-Api -Name "Dataverse: bots basic ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h }
+    if (-not $b.Ok) { $failed++; return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    $bots = @($b.Data)
+    if ($b.Truncated) { Add-Limitation 'Agent deep scan' "Only the first $($bots.Count) agents were read in $($e.Name) (page cap)." }
+    if ($bots.Count -eq 0) { return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    $c = Invoke-Api -Name "Dataverse: botcomponents ($($e.Name))" -Uri "$base/api/data/v9.2/botcomponents?`$select=botcomponentid,name,componenttype,data,_parentbotid_value" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
+    if (-not $c.Ok) { $failed++; return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    if ($c.Truncated) { Add-Limitation 'Agent deep scan' "Agent components in $($e.Name) were capped at about $MaxAgentComponentsPerEnvironment rows (-MaxAgentComponentsPerEnvironment), so some topics and knowledge sources were not scanned." }
+    $scanned++
+    $byBot = @{}
+    foreach ($comp in @($c.Data)) { $k = ([string](Get-Prop $comp '_parentbotid_value' '')).ToLower(); if (-not $byBot.ContainsKey($k)) { $byBot[$k] = New-Object System.Collections.ArrayList }; [void]$byBot[$k].Add($comp) }
+    foreach ($bot in $bots) {
+        $id = ([string]$bot.botid).ToLower()
+        $cfg = $null
+        try { if ($bot.configuration) { $cfg = $bot.configuration | ConvertFrom-Json } } catch { Write-Verbose "Agent configuration for $id is not valid JSON." }
+        $comps = if ($byBot.ContainsKey($id)) { @($byBot[$id]) } else { @() }
+        $http = 0; $hosts = @{}; $plainHosts = @{}; $dynamic = $false; $mcp = 0; $skills = 0; $triggers = @(); $sp = @{}; $pub = @{}; $classicPublic = $false; $secretComps = @()
+        foreach ($comp in $comps) {
+            $data = [string](Get-Prop $comp 'data' '')
+            if (-not $data) { continue }
+            if ($data -match 'HttpRequestAction') {
+                $http += ([regex]::Matches($data, 'HttpRequestAction')).Count
+                foreach ($m in [regex]::Matches($data, $YamlUrlLine)) {
+                    $u = $m.Groups[1].Value.Trim().Trim('"', "'")
+                    if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1; if ($u -match '(?i)^http://' -and $hh -notmatch '^(localhost|127\.0\.0\.1)(:\d+)?$') { $plainHosts[$hh] = 1 } } else { $dynamic = $true } }
+                }
+            }
+            if ($data -match 'InvokeExternalAgentTaskAction') { $mcp += ([regex]::Matches($data, 'InvokeExternalAgentTaskAction')).Count }
+            if ($data -match 'InvokeSkillAction') { $skills += ([regex]::Matches($data, 'InvokeSkillAction')).Count }
+            if ([string](Get-Prop $comp 'componenttype' '') -eq '17') {
+                $tt = [regex]::Match($data, '(?im)triggerConnectionType:\s*(\S+)')
+                $triggers += $(if ($tt.Success) { $tt.Groups[1].Value } else { 'external trigger' })
+            }
+            if ($data -match 'KnowledgeSourceConfiguration|publicdatasource|sharePointSearchDataSource|SearchAndSummarizeContent|searchAndSummarizeContent') {
+                if ($data -match 'publicdatasource') { $classicPublic = $true }
+                foreach ($m in [regex]::Matches($data, 'https?://[^\s"''\)\]]+')) {
+                    $hh = Get-HostFromUrl $m.Value
+                    if (-not $hh -or $hh -match $SchemaHostPattern) { continue }
+                    $hostOnly = $hh -replace ':\d+$', ''
+                    if ($hostOnly -eq 'sharepoint.com' -or $hostOnly.EndsWith('.sharepoint.com')) { $sp[(($m.Value -replace '^(https?://)[^/]*@', '$1') -replace '[\?#].*$', '')] = 1 } else { $pub[$hh] = 1 }
+                }
+            }
+            if ($data -match $SecretYaml -or $data -match $SecretJson) { $secretComps += [string](Get-Prop $comp 'name' 'component') }
+        }
+        $view = $AgentView | Where-Object { ([string]$_.Id).ToLower() -eq $id } | Select-Object -First 1
+        # AI settings are nested under aISettings in the bot configuration JSON; older shapes kept them at the root.
+        $ai = Get-Prop $cfg 'aISettings'
+        [void]$rows.Add([pscustomobject]@{
+                Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id
+                HttpNodes = $http; HttpHosts = (($hosts.Keys | Sort-Object) -join ', '); DynamicHttpUrl = $dynamic; PlainHttpHosts = (($plainHosts.Keys | Sort-Object) -join ', ')
+                McpActions = $mcp; Skills = $skills; Triggers = (($triggers | Sort-Object -Unique) -join ', '); Autonomous = ($triggers.Count -gt 0)
+                SharePointSites = (($sp.Keys | Sort-Object) -join '; '); PublicSites = (($pub.Keys | Sort-Object) -join ', '); ClassicPublicSource = $classicPublic
+                ModelKnowledge = [bool](Get-Prop $ai 'useModelKnowledge' (Get-Prop $cfg 'useModelKnowledge' $false)); FileAnalysis = [bool](Get-Prop $ai 'isFileAnalysisEnabled' (Get-Prop $cfg 'isFileAnalysisEnabled' $false))
+                ContentModeration = [string](Get-Prop $ai 'contentModeration' (Get-Prop $cfg 'contentModeration' ''))
+                MakerCredentialTools = $(if ($view) { @($view.Ops | Where-Object { $_.Provider -eq 'Maker' }).Count } else { 0 }); Auth = $(if ($view) { $view.Auth } else { '' })
+                SecretComponents = ($secretComps -join '; ')
+            })
+        if ($secretComps.Count -gt 0) { [void]$secretRows.Add([pscustomobject]@{ Agent = [string]$bot.name; Environment = $e.Name; Components = ($secretComps -join '; ') }) }
+    }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); SecretRows = $secretRows.ToArray(); Failed = $failed; Scanned = $scanned }
+}
+
 function Test-DeepAgents {
     param($EnvMap, $AgentView)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -6224,74 +6299,20 @@ function Test-DeepAgents {
     $rows = New-Object System.Collections.ArrayList
     $secretRows = New-Object System.Collections.ArrayList
     $failed = 0; $scanned = 0
-    $pageCap = [int][math]::Ceiling($MaxAgentComponentsPerEnvironment / 100.0)
     $progress = Get-LoopProgress 'Agent topics and knowledge' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        if (Test-DataverseUnreachable $e) { $failed++; continue }
-        $base = $e.Url.TrimEnd('/')
-        $h = Get-DataverseHeaders
-        $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
-        if (-not $b.Ok) { $b = Invoke-Api -Name "Dataverse: bots basic ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h }
-        if (-not $b.Ok) { $failed++; continue }
-        $bots = @($b.Data)
-        if ($b.Truncated) { Add-Limitation 'Agent deep scan' "Only the first $($bots.Count) agents were read in $($e.Name) (page cap)." }
-        if ($bots.Count -eq 0) { continue }
-        $c = Invoke-Api -Name "Dataverse: botcomponents ($($e.Name))" -Uri "$base/api/data/v9.2/botcomponents?`$select=botcomponentid,name,componenttype,data,_parentbotid_value" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
-        if (-not $c.Ok) { $failed++; continue }
-        if ($c.Truncated) { Add-Limitation 'Agent deep scan' "Agent components in $($e.Name) were capped at about $MaxAgentComponentsPerEnvironment rows (-MaxAgentComponentsPerEnvironment), so some topics and knowledge sources were not scanned." }
-        $scanned++
-        $byBot = @{}
-        foreach ($comp in @($c.Data)) { $k = ([string](Get-Prop $comp '_parentbotid_value' '')).ToLower(); if (-not $byBot.ContainsKey($k)) { $byBot[$k] = New-Object System.Collections.ArrayList }; [void]$byBot[$k].Add($comp) }
-        foreach ($bot in $bots) {
-            $id = ([string]$bot.botid).ToLower()
-            $cfg = $null
-            try { if ($bot.configuration) { $cfg = $bot.configuration | ConvertFrom-Json } } catch { Write-Verbose "Agent configuration for $id is not valid JSON." }
-            $comps = if ($byBot.ContainsKey($id)) { @($byBot[$id]) } else { @() }
-            $http = 0; $hosts = @{}; $plainHosts = @{}; $dynamic = $false; $mcp = 0; $skills = 0; $triggers = @(); $sp = @{}; $pub = @{}; $classicPublic = $false; $secretComps = @()
-            foreach ($comp in $comps) {
-                $data = [string](Get-Prop $comp 'data' '')
-                if (-not $data) { continue }
-                if ($data -match 'HttpRequestAction') {
-                    $http += ([regex]::Matches($data, 'HttpRequestAction')).Count
-                    foreach ($m in [regex]::Matches($data, $YamlUrlLine)) {
-                        $u = $m.Groups[1].Value.Trim().Trim('"', "'")
-                        if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1; if ($u -match '(?i)^http://' -and $hh -notmatch '^(localhost|127\.0\.0\.1)(:\d+)?$') { $plainHosts[$hh] = 1 } } else { $dynamic = $true } }
-                    }
-                }
-                if ($data -match 'InvokeExternalAgentTaskAction') { $mcp += ([regex]::Matches($data, 'InvokeExternalAgentTaskAction')).Count }
-                if ($data -match 'InvokeSkillAction') { $skills += ([regex]::Matches($data, 'InvokeSkillAction')).Count }
-                if ([string](Get-Prop $comp 'componenttype' '') -eq '17') {
-                    $tt = [regex]::Match($data, '(?im)triggerConnectionType:\s*(\S+)')
-                    $triggers += $(if ($tt.Success) { $tt.Groups[1].Value } else { 'external trigger' })
-                }
-                if ($data -match 'KnowledgeSourceConfiguration|publicdatasource|sharePointSearchDataSource|SearchAndSummarizeContent|searchAndSummarizeContent') {
-                    if ($data -match 'publicdatasource') { $classicPublic = $true }
-                    foreach ($m in [regex]::Matches($data, 'https?://[^\s"''\)\]]+')) {
-                        $hh = Get-HostFromUrl $m.Value
-                        if (-not $hh -or $hh -match $SchemaHostPattern) { continue }
-                        $hostOnly = $hh -replace ':\d+$', ''
-                        if ($hostOnly -eq 'sharepoint.com' -or $hostOnly.EndsWith('.sharepoint.com')) { $sp[(($m.Value -replace '^(https?://)[^/]*@', '$1') -replace '[\?#].*$', '')] = 1 } else { $pub[$hh] = 1 }
-                    }
-                }
-                if ($data -match $SecretYaml -or $data -match $SecretJson) { $secretComps += [string](Get-Prop $comp 'name' 'component') }
-            }
-            $view = $AgentView | Where-Object { ([string]$_.Id).ToLower() -eq $id } | Select-Object -First 1
-            # AI settings are nested under aISettings in the bot configuration JSON; older shapes kept them at the root.
-            $ai = Get-Prop $cfg 'aISettings'
-            [void]$rows.Add([pscustomobject]@{
-                    Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id
-                    HttpNodes = $http; HttpHosts = (($hosts.Keys | Sort-Object) -join ', '); DynamicHttpUrl = $dynamic; PlainHttpHosts = (($plainHosts.Keys | Sort-Object) -join ', ')
-                    McpActions = $mcp; Skills = $skills; Triggers = (($triggers | Sort-Object -Unique) -join ', '); Autonomous = ($triggers.Count -gt 0)
-                    SharePointSites = (($sp.Keys | Sort-Object) -join '; '); PublicSites = (($pub.Keys | Sort-Object) -join ', '); ClassicPublicSource = $classicPublic
-                    ModelKnowledge = [bool](Get-Prop $ai 'useModelKnowledge' (Get-Prop $cfg 'useModelKnowledge' $false)); FileAnalysis = [bool](Get-Prop $ai 'isFileAnalysisEnabled' (Get-Prop $cfg 'isFileAnalysisEnabled' $false))
-                    ContentModeration = [string](Get-Prop $ai 'contentModeration' (Get-Prop $cfg 'contentModeration' ''))
-                    MakerCredentialTools = $(if ($view) { @($view.Ops | Where-Object { $_.Provider -eq 'Maker' }).Count } else { 0 }); Auth = $(if ($view) { $view.Auth } else { '' })
-                    SecretComponents = ($secretComps -join '; ')
-                })
-            if ($secretComps.Count -gt 0) { [void]$secretRows.Add([pscustomobject]@{ Agent = [string]$bot.name; Environment = $e.Name; Components = ($secretComps -join '; ') }) }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAgentRead' -Context @{ AgentView = $AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Rows)) { [void]$rows.Add($x) }
+            foreach ($x in @($p.SecretRows)) { [void]$secretRows.Add($x) }
+            $failed += [int]$p.Failed
+            $scanned += [int]$p.Scanned
         }
     }
+    finally { Stop-DvBatch $batch }
     $script:DeepAgentRows = $rows.ToArray()
     if ($rows.Count -eq 0) {
         Add-Finding -Id '9.7' -Title 'Agent deep scan (topics, knowledge, triggers)' -Status Unavailable -Source $src -Detail "No agents could be read from $($targets.Count) environment(s) ($failed failed). Needs a Dataverse role that can read the bot and botcomponent tables."
