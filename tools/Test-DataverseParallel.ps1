@@ -45,8 +45,34 @@ foreach ($bad in 0, 53) {
 }
 $ErrorActionPreference = 'Stop'
 
+function Get-InfoLine {
+    param([scriptblock]$Action)
+    return , @(& $Action 6>&1 | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { ([string]$_.MessageData) })
+}
+
+# ---- 2. the scan forecast and the coverage wording
+Assert-That ((Get-ScanForecast 84) -eq 'about 3,046 calls in all, about 13 to 25 minutes if a call takes 0.25 to 0.5 s') "default forecast unchanged (got '$(Get-ScanForecast 84)')."
+Assert-That ((Get-ScanForecast 84 -Parallelism 4) -eq 'about 3,046 calls in all, about 3 to 6 minutes if a call takes 0.25 to 0.5 s') "parallel forecast divides by parallelism (got '$(Get-ScanForecast 84 -Parallelism 4)')."
+Assert-That ((Get-ScanForecast 84 -Parallelism 52) -match 'about 1 minute') "parallel forecast never below 1 (got '$(Get-ScanForecast 84 -Parallelism 52)')."
+
+function Reset-Coverage {
+    $script:CoverageRecords.Clear(); $script:StepCoverageKeys.Clear(); $script:StepCoverageNotes = @{}; $script:StepCoverage = ''
+}
+
+$script:DvParallelism = 4
+Reset-Coverage
+$lines = Get-InfoLine { Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned 60 -Total 60 -Cap 0 -Parameter 'MaxDataverseEnvironments' -Announce }
+$want = '  Dataverse checks will scan all 60 environments, up to 4 at a time: about 2,230 calls in all, about 2 to 5 minutes if a call takes 0.25 to 0.5 s. To limit it, run with -MaxDataverseEnvironments <n>.'
+Assert-That ($lines[0] -ceq $want) "parallel Announce line should say 'up to 4 at a time' (got '$($lines -join ' | ')')."
+$script:DvParallelism = 1
+Reset-Coverage
+$lines = Get-InfoLine { Add-CoverageRecord -Key 'dataverse' -Step 'Dataverse checks' -Scanned 60 -Total 60 -Cap 0 -Parameter 'MaxDataverseEnvironments' -Announce }
+$want = '  Dataverse checks will scan all 60 environments, one at a time: about 2,230 calls in all, about 9 to 19 minutes if a call takes 0.25 to 0.5 s. To limit it, run with -MaxDataverseEnvironments <n>.'
+Assert-That ($lines[0] -ceq $want) "sequential Announce line should be unchanged (got '$($lines -join ' | ')')."
+
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Output "FAIL: $_" }
     throw "$($failures.Count) of $checks parallel Dataverse checks failed."
 }
 Write-Output "PASS: $checks parallel Dataverse checks."
+

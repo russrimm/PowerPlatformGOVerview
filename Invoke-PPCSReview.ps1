@@ -1308,19 +1308,25 @@ function Add-CoverageRecord {
         Write-StepNote "$Step will cover $Scanned of $Total $units$capText.$lead $Action"
     }
     elseif ($first -and $Announce -and $Total -gt $script:ManyEnvironments) {
-        Write-StepNote "$Step will scan all $Total $units, one at a time: $(Get-ScanForecast $Total). To limit it, run with -$Parameter <n>."
+        if ($script:DvParallelism -gt 1) {
+            Write-StepNote "$Step will scan all $Total $units, up to $($script:DvParallelism) at a time: $(Get-ScanForecast $Total -Parallelism $script:DvParallelism). To limit it, run with -$Parameter <n>."
+        }
+        else {
+            Write-StepNote "$Step will scan all $Total $units, one at a time: $(Get-ScanForecast $Total). To limit it, run with -$Parameter <n>."
+        }
     }
 }
 
 # What the README says a scan costs ("Scan limits and large tenants"): a whole run makes about 190 calls plus about 34 for each environment, and a call takes about
-# 0.25 to 0.5 s. The numbers are an estimate, so the console says "about".
+# 0.25 to 0.5 s. The numbers are an estimate, so the console says "about". Reading environments together divides the estimate by the parallelism.
 function Get-ScanForecast {
-    param([int]$Environments)
+    param([int]$Environments, [int]$Parallelism = 1)
     $calls = 190 + 34 * $Environments
-    $low = [Math]::Max(1, [int][Math]::Round($calls * 0.25 / 60))
-    $high = [Math]::Max($low, [int][Math]::Round($calls * 0.5 / 60))
+    $low = [Math]::Max(1, [int][Math]::Round($calls * 0.25 / 60 / $Parallelism))
+    $high = [Math]::Max($low, [int][Math]::Round($calls * 0.5 / 60 / $Parallelism))
     $range = if ($low -eq $high) { "about $low" } else { "about $low to $high" }
-    return "about $($calls.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)) calls in all, $range minutes if a call takes 0.25 to 0.5 s"
+    $unit = if ($low -eq 1 -and $high -eq 1) { 'minute' } else { 'minutes' }
+    return "about $($calls.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)) calls in all, $range $unit if a call takes 0.25 to 0.5 s"
 }
 
 function Get-CoverageNote {
