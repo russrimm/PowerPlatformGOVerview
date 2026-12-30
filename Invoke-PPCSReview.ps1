@@ -5642,6 +5642,30 @@ function Get-DvTokenSnapshot {
     return $map
 }
 
+# Deep-copies the plain data shared with workers: hashtables, dictionaries, ordered dictionaries, arrays and property bags.
+# PSSerializer is not used because a deserialized PSCustomObject rejects a property it did not carry, and collectors add properties to snapshot objects.
+function Copy-DvValue {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [string] -or $Value -is [ValueType]) { return $Value }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $h = @{}
+        foreach ($k in @($Value.Keys)) { $h[$k] = Copy-DvValue $Value[$k] }
+        return $h
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $o = [ordered]@{}
+        foreach ($p in $Value.PSObject.Properties) { $o[$p.Name] = Copy-DvValue $p.Value }
+        return [pscustomobject]$o
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $l = New-Object System.Collections.ArrayList
+        foreach ($i in $Value) { [void]$l.Add((Copy-DvValue $i)) }
+        return , $l
+    }
+    return $Value
+}
+
 # Starts a batch of per-environment reads: at parallelism 1 the collector runs inline on the main thread; above 1 a shared limiter and token snapshot are created and the targets go to workers.
 function Start-DvBatch {
     param($Targets = @(), [string]$Collector, $Context = @{})
@@ -5652,7 +5676,7 @@ function Start-DvBatch {
     $tokens = Get-DvTokenSnapshot -Targets $targetList
     $limiter = New-DvLimiter -MaxConcurrent $script:DvParallelism
     $stop = [hashtable]::Synchronized(@{ Value = $false })
-    $results = @{}
+    $results = [hashtable]::Synchronized(@{})
     $events = @{}
     if ($script:DvWorkerRunner) {
         $r = & $script:DvWorkerRunner $targetList $Collector $limiter $tokens $Context
@@ -5665,7 +5689,107 @@ function Start-DvBatch {
         $k = ([string]$t.Id).ToLower()
         if (-not $events.ContainsKey($k)) { $events[$k] = New-Object System.Threading.ManualResetEventSlim($false) }
     }
-    return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; Limiter = $limiter; Workers = @(); Pool = $null; Stopped = $false }
+    $poolSize = [Math]::Max(1, [Math]::Min($script:DvParallelism, $targetList.Count))
+    $pool = [runspacefactory]::CreateRunspacePool(1, $poolSize)
+    $pool.Open()
+    $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    foreach ($t in $targetList) { [void]$queue.Enqueue($t) }
+    $agentView = $script:AgentView
+    if ($Context -is [System.Collections.IDictionary]) {
+        if ($Context.Contains('AgentView')) { $agentView = $Context['AgentView'] }
+    } elseif ($null -ne $Context -and $Context.PSObject.Properties['AgentView']) {
+        $agentView = $Context.AgentView
+    }
+    $snapshots = @{
+        EnvFacts = Copy-DvValue $script:EnvFacts
+        DvTeams = Copy-DvValue $script:DvTeams
+        DvTeamMembers = Copy-DvValue $script:DvTeamMembers
+        DvMemberFailures = Copy-DvValue $script:DvMemberFailures
+        AgentView = Copy-DvValue $agentView
+        DeepAgentRows = Copy-DvValue $script:DeepAgentRows
+    }
+    $scriptFile = Join-Path $scriptDir 'Invoke-PPCSReview.ps1'
+    $preludeArg = if ($script:DvWorkerPrelude) { [string]$script:DvWorkerPrelude } else { '' }
+    $contextArg = if ($null -eq $Context) { @{} } else { $Context }
+    $workerText = @'
+param($ScriptPath, $Collector, $Context, $Queue, $Results, $Events, $Limiter, $Tokens, $Snapshots, $Prelude, $Stop)
+$env:PPCS_DOTSOURCE = '1'
+$null = . $ScriptPath 3>$null
+if ($Prelude) { $null = . $Prelude 3>$null }
+$script:Ui.Quiet = $true
+$script:GetPropPaths = @{}
+$script:DvLimiter = $Limiter
+$script:EnvFacts = Copy-DvValue $Snapshots.EnvFacts
+$script:DvTeams = Copy-DvValue $Snapshots.DvTeams
+$script:DvTeamMembers = Copy-DvValue $Snapshots.DvTeamMembers
+$script:DvMemberFailures = Copy-DvValue $Snapshots.DvMemberFailures
+$script:AgentView = Copy-DvValue $Snapshots.AgentView
+$script:DeepAgentRows = Copy-DvValue $Snapshots.DeepAgentRows
+function Get-AccessTokenFor {
+    param([string]$Resource)
+    $h = ''
+    try { $h = ([uri]$Resource).Host.ToLower() } catch { $h = '' }
+    if ($null -ne $Tokens -and $Tokens.ContainsKey($h)) { return $Tokens[$h] }
+    return $null
+}
+$target = $null
+while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
+    $envId = [string]$target.Id
+    $envKey = $envId.ToLower()
+    $payload = $null
+    $err = $null
+    $apiStart = $script:ApiLog.Count
+    $limStart = $script:Limitations.Count
+    $accStart = $script:AccessRows.Count
+    $envReadSeed = @($script:AccessEnvRead.Keys)
+    $agentSeed = @($script:AgentAccess.Keys)
+    $memberSeed = @($script:DvTeamMembers.Keys)
+    $failSeed = @($script:DvMemberFailures.Keys)
+    $teamsSeed = @($script:DvTeams.Keys)
+    $factSeed = @()
+    if ($script:EnvFacts.ContainsKey($envKey)) { $factSeed = @($script:EnvFacts[$envKey].Keys) }
+    try { $payload = & $Collector $target $Context } catch { $err = $_.Exception.Message }
+    $apiNew = @()
+    for ($i = $apiStart; $i -lt $script:ApiLog.Count; $i++) { $apiNew += $script:ApiLog[$i] }
+    $limNew = @()
+    for ($i = $limStart; $i -lt $script:Limitations.Count; $i++) { $limNew += $script:Limitations[$i] }
+    $accNew = @()
+    for ($i = $accStart; $i -lt $script:AccessRows.Count; $i++) { $accNew += $script:AccessRows[$i] }
+    $envReadNew = @{}
+    foreach ($k in @($script:AccessEnvRead.Keys)) { if ($envReadSeed -notcontains $k) { $envReadNew[[string]$k] = $true } }
+    $agentNew = @{}
+    foreach ($k in @($script:AgentAccess.Keys)) { if ($agentSeed -notcontains $k) { $agentNew[[string]$k] = $script:AgentAccess[$k] } }
+    $memberNew = @{}
+    foreach ($k in @($script:DvTeamMembers.Keys)) { if ($memberSeed -notcontains $k) { $memberNew[[string]$k] = $script:DvTeamMembers[$k] } }
+    $failNew = @{}
+    foreach ($k in @($script:DvMemberFailures.Keys)) { if ($failSeed -notcontains $k) { $failNew[[string]$k] = $script:DvMemberFailures[$k] } }
+    $teamsNew = @{}
+    foreach ($k in @($script:DvTeams.Keys)) {
+        if (([string]$k).ToLower() -ne $envKey) { continue }
+        if ($teamsSeed -notcontains $k) { $teamsNew[[string]$k] = $script:DvTeams[$k] }
+    }
+    $factsNew = @{}
+    if ($script:EnvFacts.ContainsKey($envKey)) {
+        foreach ($name in @($script:EnvFacts[$envKey].Keys)) {
+            if ($factSeed -notcontains $name) { $factsNew[[string]$name] = $script:EnvFacts[$envKey][$name] }
+        }
+    }
+    $record = @{ EnvId = $envId; Payload = $payload; Error = $err; ApiLog = $apiNew; Limitations = $limNew; AccessRows = $accNew; AccessEnvRead = $envReadNew; AgentAccess = $agentNew; DvTeams = $teamsNew; DvTeamMembers = $memberNew; DvMemberFailures = $failNew; EnvFacts = @{} }
+    if ($factsNew.Count -gt 0) { $record.EnvFacts[$envKey] = $factsNew }
+    $Results[$envKey] = $record
+    if ($Events.ContainsKey($envKey)) { $Events[$envKey].Set() }
+    $target = $null
+}
+'@
+    $workers = @()
+    for ($w = 0; $w -lt $poolSize; $w++) {
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $pool
+        [void]$ps.AddScript($workerText).AddArgument($scriptFile).AddArgument($Collector).AddArgument($contextArg).AddArgument($queue).AddArgument($results).AddArgument($events).AddArgument($limiter).AddArgument($tokens).AddArgument($snapshots).AddArgument($preludeArg).AddArgument($stop)
+        $null = $ps.BeginInvoke()
+        $workers += $ps
+    }
+    return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; Limiter = $limiter; Workers = $workers; Pool = $pool; Stopped = $false }
 }
 
 # Copies one worker's additions into the main runspace: list entries are appended, cache entries are added only when missing, and snapshots only for the record's own environment.
@@ -5723,8 +5847,25 @@ function Receive-DvResult {
         return (& $Batch.Collector $Env $Batch.Context)
     }
     $envKey = ([string]$Env.Id).ToLower()
+    if ($null -eq $Batch.Pool) {
+        if (-not $Batch.Results.ContainsKey($envKey)) {
+            throw "No result for environment '$($Env.Name)' was produced by the batch runner."
+        }
+        $record = $Batch.Results[$envKey]
+        Merge-DvResult $record
+        if ($record.Error) { throw ([string]$record.Error) }
+        return $record.Payload
+    }
+    $missing = "Environment '$($Env.Name)' did not produce a result."
     if (-not $Batch.Results.ContainsKey($envKey)) {
-        throw "No result for environment '$($Env.Name)' was produced by the batch runner."
+        if ($Batch.Stop.Value -or $Batch.Stopped) { throw $missing }
+        $ev = $null
+        if ($Batch.Events -is [System.Collections.IDictionary] -and $Batch.Events.ContainsKey($envKey)) { $ev = $Batch.Events[$envKey] }
+        if ($null -eq $ev) { throw $missing }
+        while (-not $ev.Wait(200)) {
+            if ($Batch.Stop.Value -or $Batch.Stopped) { break }
+        }
+        if (-not $Batch.Results.ContainsKey($envKey)) { throw $missing }
     }
     $record = $Batch.Results[$envKey]
     Merge-DvResult $record
@@ -5732,11 +5873,39 @@ function Receive-DvResult {
     return $record.Payload
 }
 
-# Stops a batch: sets the shared stop flag and marks it stopped. Safe to call more than once.
+# Stops a batch: sets the shared stop flag, gives workers a short grace period, stops and disposes any still running, and closes the pool. Safe to call more than once.
 function Stop-DvBatch {
     param($Batch)
     if ($null -eq $Batch -or $Batch.Mode -ne 'Parallel' -or $Batch.Stopped) { return }
     if ($Batch.Stop) { $Batch.Stop.Value = $true }
+    $workerList = @()
+    if ($Batch.Workers) { $workerList = @($Batch.Workers) }
+    if ($workerList.Count -gt 0 -or $null -ne $Batch.Pool) {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $busy = $false
+            foreach ($w in $workerList) {
+                $state = ''
+                try { $state = [string]$w.InvocationStateInfo.State } catch { $state = '' }
+                if ($state -eq 'Running' -or $state -eq 'NotStarted') { $busy = $true; break }
+            }
+            if (-not $busy) { break }
+            [System.Threading.Thread]::Sleep(50)
+        }
+        foreach ($w in $workerList) {
+            try {
+                $state = [string]$w.InvocationStateInfo.State
+                if ($state -eq 'Running' -or $state -eq 'NotStarted') { $w.Stop() }
+            } catch { }
+        }
+        foreach ($w in $workerList) {
+            try { $w.Dispose() } catch { }
+        }
+        if ($null -ne $Batch.Pool) {
+            try { $Batch.Pool.Close() } catch { }
+            try { $Batch.Pool.Dispose() } catch { }
+        }
+    }
     $Batch.Stopped = $true
 }
 

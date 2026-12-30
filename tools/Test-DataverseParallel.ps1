@@ -312,6 +312,118 @@ Assert-That (@($snap.Keys).Count -eq 3) "one snapshot entry per distinct host (g
 Assert-That ($snap['a.crm.dynamics.com'] -eq 'tok-a.crm.dynamics.com' -and $snap['b.crm.dynamics.com'] -eq 'tok-b.crm.dynamics.com') "the snapshot holds each host's token"
 Assert-That ($snap.ContainsKey('c.crm.dynamics.com') -and $null -eq $snap['c.crm.dynamics.com']) "a host with no token maps to `$null and stays in the snapshot"
 
+# ---- 5. the runspace pool: workers read environments with the same output as a sequential run
+$script:DvPreludeFiles = New-Object System.Collections.Generic.List[string]
+function Set-DvWorkerMock {
+    param([int]$SleepSeconds = 0, [string]$ResponseContent = '{"value":[]}')
+    $preludeText = @'
+$global:DvWorkerSleepSeconds = __SLEEP__
+$global:DvWorkerResponseContent = '__CONTENT__'
+function Invoke-DvWorkerWebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    if ($global:DvWorkerSleepSeconds -gt 0) { Start-Sleep -Seconds $global:DvWorkerSleepSeconds }
+    return [pscustomobject]@{ StatusCode = 200; Content = $global:DvWorkerResponseContent; Headers = $null }
+}
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    Invoke-DvWorkerWebRequest @PSBoundParameters
+}
+function Get-DvProbeRead {
+    param($Env, $Context)
+    Write-UiLine 'worker note that must stay quiet'
+    $r = Invoke-Api -Name "probe $($Env.Name)" -Uri "$($Env.Url)/api/data/v9.2/roles" -Resource $Env.Url
+    return [pscustomobject]@{ Tag = $Env.Name; TokenSeen = (Get-AccessTokenFor $Env.Url); Ok = [bool]$r.Ok; Rows = @($r.Data.value).Count }
+}
+'@
+    $preludeText = $preludeText.Replace('__SLEEP__', [string]$SleepSeconds).Replace('__CONTENT__', $ResponseContent.Replace("'", "''"))
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-prelude-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
+    Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
+    $script:DvPreludeFiles.Add($path)
+    return $path
+}
+
+$p1 = [pscustomobject]@{ Id = 'id-1'; Name = 'e1'; Url = 'https://a.crm.dynamics.com'; Type = 'Production' }
+$p2 = [pscustomobject]@{ Id = 'id-2'; Name = 'e2'; Url = 'https://b.crm.dynamics.com'; Type = 'Production' }
+$p3 = [pscustomobject]@{ Id = 'id-3'; Name = 'e3'; Url = 'https://c.crm.dynamics.com'; Type = 'Production' }
+$p4 = [pscustomobject]@{ Id = 'id-4'; Name = 'e4'; Url = 'https://d.crm.dynamics.com'; Type = 'Production' }
+
+# 4 targets at parallelism 4: four runspaces, each environment's payload, token and log entry in target order
+Reset-DvState
+$script:DvWorkerRunner = $null
+$script:DvParallelism = 4
+$script:DvWorkerPrelude = Set-DvWorkerMock
+$script:TokenCalls.Clear()
+$script:TokenByHost = @{}
+$script:DvLimiter = $null
+$script:PoolBatch = $null
+$script:PoolPayloads = @()
+$mainInfo = Get-InfoLine {
+    $script:PoolBatch = Start-DvBatch -Targets @($p1, $p2, $p3, $p4) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @() }
+    $script:PoolPayloads = @(foreach ($e in @($p1, $p2, $p3, $p4)) { Receive-DvResult $script:PoolBatch $e })
+}
+$batch = $script:PoolBatch
+$payloads = @($script:PoolPayloads)
+Assert-That ($batch.Mode -eq 'Parallel' -and $null -ne $batch.Pool) "a batch without a fake runner creates a runspace pool"
+Assert-That ($batch.Pool.GetMaxRunspaces() -eq 4) "the pool has one runspace per target up to the parallelism (got $($batch.Pool.GetMaxRunspaces()))"
+Assert-That (@($batch.Workers).Count -eq 4) "four workers are started (got $(@($batch.Workers).Count))"
+Assert-That (($payloads | ForEach-Object { $_.Tag }) -join ',' -eq 'e1,e2,e3,e4') "payloads come back in target order (got '$(($payloads | ForEach-Object { $_.Tag }) -join ',')')"
+Assert-That ($payloads[0].TokenSeen -eq 'tok-a.crm.dynamics.com' -and $payloads[1].TokenSeen -eq 'tok-b.crm.dynamics.com' -and $payloads[2].TokenSeen -eq 'tok-c.crm.dynamics.com' -and $payloads[3].TokenSeen -eq 'tok-d.crm.dynamics.com') "workers see the snapshot token for their host (got '$(($payloads | ForEach-Object { $_.TokenSeen }) -join ',')')"
+Assert-That (@($payloads | Where-Object { -not $_.Ok }).Count -eq 0) "each worker's API call succeeds"
+Assert-That (($script:TokenCalls -join ',') -eq 'https://a.crm.dynamics.com,https://b.crm.dynamics.com,https://c.crm.dynamics.com,https://d.crm.dynamics.com') "tokens are asked for once per host on the main thread (asked for '$($script:TokenCalls -join ',')')"
+$poolLogNames = (@($script:ApiLog | ForEach-Object { $_.Name })) -join ','
+Assert-That ($poolLogNames -eq 'probe e1,probe e2,probe e3,probe e4') "ApiLog entries are merged in target order (got '$poolLogNames')"
+Assert-That ($null -eq $script:DvLimiter) "the main runspace keeps its limiter unset when the pool runs"
+Assert-That (@($mainInfo).Count -eq 0) "the pool emits nothing on the information stream in the main runspace (got '$(@($mainInfo) -join ' | ')')"
+$chatty = @($batch.Workers | Where-Object { $_.Streams.Information.Count -gt 0 })
+Assert-That ($chatty.Count -eq 0) "workers emit nothing on their information stream (count $($chatty.Count))"
+Stop-DvBatch $batch
+Assert-That ($batch.Stopped -eq $true -and $batch.Stop.Value -eq $true) "Stop-DvBatch marks the pool batch stopped"
+Assert-That ([string]$batch.Pool.RunspacePoolStateInfo.State -eq 'Closed') "Stop-DvBatch closes the pool (state $([string]$batch.Pool.RunspacePoolStateInfo.State))"
+$notDisposed = @($batch.Workers | Where-Object { $null -ne $_.Runspace -or -not (@('Completed', 'Failed', 'Stopped') -contains [string]$_.InvocationStateInfo.State) })
+Assert-That ($notDisposed.Count -eq 0) "Stop-DvBatch stops and disposes every worker (count $($notDisposed.Count))"
+$secondErr = $null
+try { Stop-DvBatch $batch } catch { $secondErr = $_ }
+Assert-That ($null -eq $secondErr) "a second Stop-DvBatch on a stopped pool batch does not throw"
+
+# 2 targets at parallelism 52: the pool is capped at the target count
+Reset-DvState
+$script:DvParallelism = 52
+$batch2 = Start-DvBatch -Targets @($p1, $p2) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @() }
+Assert-That ($batch2.Pool.GetMaxRunspaces() -eq 2 -and @($batch2.Workers).Count -eq 2) "the pool caps runspaces at the target count (max $($batch2.Pool.GetMaxRunspaces()), workers $(@($batch2.Workers).Count))"
+$tags2 = @(foreach ($e in @($p1, $p2)) { (Receive-DvResult $batch2 $e).Tag })
+Assert-That (($tags2 -join ',') -eq 'e1,e2') "both environments read in parallel (got '$($tags2 -join ',')')"
+Stop-DvBatch $batch2
+
+# 1 target at parallelism 4: one runspace, never zero
+Reset-DvState
+$script:DvParallelism = 4
+$batch3 = Start-DvBatch -Targets @($p1) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @() }
+Assert-That ($batch3.Pool.GetMaxRunspaces() -eq 1 -and @($batch3.Workers).Count -eq 1) "a single target gets one runspace (max $($batch3.Pool.GetMaxRunspaces()), workers $(@($batch3.Workers).Count))"
+Assert-That ((Receive-DvResult $batch3 $p1).Tag -eq 'e1') "the single environment's payload is returned"
+Stop-DvBatch $batch3
+
+# a worker blocked in the prelude: Stop-DvBatch returns quickly, stops the worker and is safe to call again
+Reset-DvState
+$script:DvParallelism = 2
+$script:DvWorkerPrelude = Set-DvWorkerMock -SleepSeconds 6
+$batch4 = Start-DvBatch -Targets @($p1, $p2) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @() }
+Start-Sleep -Milliseconds 800
+$stopWatch = [Diagnostics.Stopwatch]::StartNew()
+Stop-DvBatch $batch4
+$stopWatch.Stop()
+Assert-That ($stopWatch.Elapsed.TotalSeconds -lt 3) "Stop-DvBatch returns within a few seconds while a worker is blocked (took $([Math]::Round($stopWatch.Elapsed.TotalSeconds, 2)) s)"
+Assert-That (@($batch4.Workers | Where-Object { [string]$_.InvocationStateInfo.State -eq 'Running' }).Count -eq 0) "no worker is still running after Stop-DvBatch"
+Assert-That ([string]$batch4.Pool.RunspacePoolStateInfo.State -eq 'Closed') "the pool is closed after stopping a blocked batch"
+$caught = $null
+try { $null = Receive-DvResult $batch4 $p1 } catch { $caught = $_ }
+Assert-That ($null -ne $caught -and $caught.Exception.Message -eq "Environment 'e1' did not produce a result.") "a stopped batch's missing result names the environment (got '$($caught.Exception.Message)')"
+$secondErr = $null
+try { Stop-DvBatch $batch4 } catch { $secondErr = $_ }
+Assert-That ($null -eq $secondErr -and $batch4.Stopped -eq $true) "a second Stop-DvBatch on a stopped blocked batch does not throw"
+
+foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null
 $script:DvWorkerPrelude = $null
 $script:DvParallelism = 1
