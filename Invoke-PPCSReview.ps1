@@ -838,6 +838,8 @@ $script:RunCreditReport = -not $SkipCreditReport
 $script:RunSeatActivity = $script:RunM365Copilot -and (-not $SkipSeatActivity)
 $script:ApiTimeoutSeconds = $ApiTimeoutSec
 $script:DvParallelism = $DataverseParallelism
+# Set only inside Dataverse worker runspaces (or tests): the shared limiter that every worker's Invoke-Api call passes through.
+$script:DvLimiter = $null
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
@@ -1960,6 +1962,56 @@ function ConvertTo-ResponseText {
     return ([string]$t).TrimStart([char]0xFEFF)
 }
 
+# The shared limiter for parallel Dataverse reads: one synchronized hashtable holds the concurrency cap, the recent start times for the 5-minute rolling window
+# and the pause until a Retry-After has passed. Workers take a slot before each HTTP call and release it after, so a throttling answer pauses every worker.
+function New-DvLimiter {
+    param([ValidateRange(1, 52)][int]$MaxConcurrent, [int]$Limit = 6000, [int]$WindowSeconds = 300)
+    return [hashtable]::Synchronized(@{
+        Lock = [object]::new()
+        Max = $MaxConcurrent
+        Limit = $Limit
+        WindowSeconds = $WindowSeconds
+        InFlight = 0
+        Starts = [System.Collections.Generic.Queue[DateTime]]::new()
+        PauseUntil = [DateTime]::MinValue
+    })
+}
+
+function Wait-DvLimiterSlot {
+    param($Limiter)
+    while ($true) {
+        $ready = $false
+        [System.Threading.Monitor]::Enter($Limiter.Lock)
+        try {
+            $now = [DateTime]::UtcNow
+            $cutoff = $now.AddSeconds(-$Limiter.WindowSeconds)
+            while ($Limiter.Starts.Count -gt 0 -and $Limiter.Starts.Peek() -le $cutoff) { [void]$Limiter.Starts.Dequeue() }
+            if ($Limiter.InFlight -lt $Limiter.Max -and $Limiter.Starts.Count -lt $Limiter.Limit -and $now -ge $Limiter.PauseUntil) {
+                $Limiter.InFlight = $Limiter.InFlight + 1
+                $Limiter.Starts.Enqueue($now)
+                $ready = $true
+            }
+        }
+        finally { [System.Threading.Monitor]::Exit($Limiter.Lock) }
+        if ($ready) { return }
+        Start-Sleep -Milliseconds 50
+    }
+}
+
+function Close-DvLimiterSlot {
+    param($Limiter, [double]$RetryAfter = 0)
+    if (-not $Limiter) { return }
+    [System.Threading.Monitor]::Enter($Limiter.Lock)
+    try {
+        if ($Limiter.InFlight -gt 0) { $Limiter.InFlight = $Limiter.InFlight - 1 }
+        if ($RetryAfter -gt 0) {
+            $until = [DateTime]::UtcNow.AddSeconds($RetryAfter)
+            if ($until -gt $Limiter.PauseUntil) { $Limiter.PauseUntil = $until }
+        }
+    }
+    finally { [System.Threading.Monitor]::Exit($Limiter.Lock) }
+}
+
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
@@ -1994,10 +2046,13 @@ function Invoke-Api {
         $json = $null
         $shapeError = ''
         while ($true) {
+            $slotHeld = $false
             try {
                 $req = @{ Uri = $next; Method = $Method; Headers = $headers; UseBasicParsing = $true; ErrorAction = 'Stop'; TimeoutSec = $TimeoutSec }
                 if ($null -ne $Body -and $Method -ne 'GET') { $req.Body = ($Body | ConvertTo-Json -Depth 20 -Compress); $req.ContentType = 'application/json' }
+                if ($script:DvLimiter) { Wait-DvLimiterSlot $script:DvLimiter; $slotHeld = $true }
                 $resp = Invoke-WebRequest @req
+                if ($slotHeld) { Close-DvLimiterSlot $script:DvLimiter; $slotHeld = $false }
                 $lastHeaders = $resp.Headers
                 $code = 0
                 try { $code = [int]$resp.StatusCode } catch { Write-Verbose "No status code on the response: $($_.Exception.Message)" }
@@ -2020,6 +2075,12 @@ function Invoke-Api {
             }
             catch {
                 $status = Get-HttpStatus $_
+                if ($slotHeld) {
+                    $pause = 0
+                    if ($status -eq 429) { $pause = Get-RetryAfterSeconds $_ 0 }
+                    Close-DvLimiterSlot $script:DvLimiter -RetryAfter $pause
+                    $slotHeld = $false
+                }
                 # -NoServerRetry is for optional reads that have a fallback: a 5xx there should fall back at once, not wait through four retries.
                 # -NoRetry is for a request that must not be sent twice (a report submission): the caller reads the refusal itself.
                 if (-not $NoRetry -and ($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt $maxRetries) {
