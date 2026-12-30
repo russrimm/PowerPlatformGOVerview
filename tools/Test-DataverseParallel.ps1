@@ -289,11 +289,36 @@ $null = Receive-DvResult $batch $e1
 Stop-DvBatch $batch
 Assert-That ($script:EnvFacts['id-1']['Pre'] -eq 'keep') "a fact set by an earlier step is not overwritten by a worker record"
 Assert-That ($script:EnvFacts['id-1']['F9'] -eq 'v9') "a new fact for the record's own environment is merged"
-Assert-That (-not $script:EnvFacts['id-1'].ContainsKey('other') -and -not $script:EnvFacts.ContainsKey('id-9')) "foreign EnvFacts entries are ignored"
+Assert-That (-not $script:EnvFacts['id-1'].Contains('other') -and -not $script:EnvFacts.ContainsKey('id-9')) "foreign EnvFacts entries are ignored"
 Assert-That ($script:DvTeams.ContainsKey('id-1') -and [object]::ReferenceEquals($script:DvTeams['id-1'], $mainSnap)) "a team snapshot already in the main runspace is kept"
 Assert-That (-not $script:DvTeams.ContainsKey('id-9')) "a team snapshot for another environment is ignored"
 Assert-That ($script:DvTeamMembers.ContainsKey('t2') -and $script:DvMemberFailures['id-1'] -eq 2) "team member rows and member failures are merged"
 Assert-That ($script:AccessEnvRead['5.4|id-1'] -eq $true) "AccessEnvRead given as a hashtable has its keys merged"
+
+# environment facts keep the order they were added in, through Copy-DvValue and through a worker record
+Reset-DvState
+$factNames = @('DvAccess', 'DvAudit', 'SysAdmins', 'GuestRestricted', 'ConvAudit', 'CreditPool', 'CreditAllocated', 'DefaultTeamPrivileged')
+foreach ($name in $factNames) { Add-EnvFact 'id-1' $name $true }
+$factOrder = (@($script:EnvFacts['id-1'].Keys) -join ',')
+Assert-That ($factOrder -eq ($factNames -join ',')) "environment facts keep the order they were added in (got '$factOrder')"
+$factJson = ConvertTo-Json -InputObject $script:EnvFacts['id-1'] -Compress
+Assert-That ($factJson -eq ('{' + (($factNames | ForEach-Object { '"' + $_ + '":true' }) -join ',') + '}')) "environment facts serialize in the order they were added in (got '$factJson')"
+$factCopy = Copy-DvValue $script:EnvFacts
+$copyOrder = (@($factCopy['id-1'].Keys) -join ',')
+Assert-That ($copyOrder -eq ($factNames -join ',')) "Copy-DvValue keeps the order of environment facts (got '$copyOrder')"
+$factCopy['id-1']['DvAudit'] = $false
+Assert-That ($script:EnvFacts['id-1']['DvAudit'] -eq $true) "Copy-DvValue copies environment facts rather than sharing them"
+$script:DvParallelism = 4
+$script:DvWorkerRunner = { param($Targets, $Collector, $Limiter, $Tokens, $Context)
+    $facts = [ordered]@{}
+    foreach ($name in @('WorkerFirst', 'DvAudit', 'WorkerSecond')) { $facts[$name] = $true }
+    @{ 'id-1' = @{ EnvId = 'id-1'; Payload = [pscustomobject]@{ Tag = 'e1' }; Error = $null; ApiLog = @(); Limitations = @(); AccessRows = @(); AccessEnvRead = @{}; AgentAccess = @{}; DvTeams = @{}; DvTeamMembers = @{}; DvMemberFailures = @{}; EnvFacts = @{ 'id-1' = $facts } } } }
+$batch = Start-DvBatch -Targets @($e1) -Collector 'Get-DvProbeRead' -Context @{}
+$null = Receive-DvResult $batch $e1
+Stop-DvBatch $batch
+$mergedOrder = (@($script:EnvFacts['id-1'].Keys) -join ',')
+Assert-That ($mergedOrder -eq (($factNames + @('WorkerFirst', 'WorkerSecond')) -join ',')) "merged worker facts are added after the earlier facts in the worker's order (got '$mergedOrder')"
+
 
 # the token snapshot asks for one token per distinct host, in target order, skips empty URLs, and keeps a missing token as $null
 $script:TokenCalls.Clear()
@@ -656,7 +681,7 @@ Assert-That ($null -eq $denied.Inline.Err -and $null -eq $denied.Parallel.Err) "
 Assert-That ($denied.Inline.Signature -ceq $denied.Parallel.Signature) "a refused environment gives the same findings, access rows and facts sequentially and in the pool (inline: $($denied.Inline.FindingIds); pool: $($denied.Parallel.FindingIds))"
 Assert-That ($denied.Inline.ApiLog -ceq $denied.Parallel.ApiLog) "a refused environment gives the same API log sequentially and in the pool (inline: $($denied.Inline.LogNames); pool: $($denied.Parallel.LogNames))"
 $deniedFact = $script:EnvFacts['00000000-0000-0000-0000-000000000001']
-Assert-That ($null -ne $deniedFact -and $deniedFact.ContainsKey('DvAccess') -and $deniedFact['DvAccess'] -eq $false -and -not $deniedFact.ContainsKey('DvAudit') -and -not $deniedFact.ContainsKey('SysAdmins')) "the refused environment records DvAccess false and no audit or admin facts (got '$($deniedFact | ConvertTo-Json -Compress)')"
+Assert-That ($null -ne $deniedFact -and $deniedFact.Contains('DvAccess') -and $deniedFact['DvAccess'] -eq $false -and -not $deniedFact.Contains('DvAudit') -and -not $deniedFact.Contains('SysAdmins')) "the refused environment records DvAccess false and no audit or admin facts (got '$($deniedFact | ConvertTo-Json -Compress)')"
 Assert-That ($script:EnvFacts['00000000-0000-0000-0000-000000000002']['DvAccess'] -eq $true -and [int]$script:EnvFacts['00000000-0000-0000-0000-000000000002']['SysAdmins'] -eq 2 -and $script:EnvFacts['00000000-0000-0000-0000-000000000003']['DvAccess'] -eq $false -and $script:EnvFacts['00000000-0000-0000-0000-000000000004']['DvAccess'] -eq $true) "only the refused environments are blocked (got '$($script:EnvFacts | ConvertTo-Json -Compress -Depth 4)')"
 $blockedNote = @($script:Limitations | Where-Object { $_.Area -eq 'Dataverse' -and $_.Text -match '^2 of 4 targeted environments were not accessible to .+, so auditing, admin counts, transcripts and solutions are unknown for them\.$' })
 Assert-That ($blockedNote.Count -eq 1) "two refused environments add one blocked limitation naming the count (got '$(@($script:Limitations | ForEach-Object { $_.Text }) -join ' | ')')"

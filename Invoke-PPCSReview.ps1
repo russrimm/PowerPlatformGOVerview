@@ -1345,7 +1345,7 @@ function Get-CoverageNote {
 # environment's organization record, and an environment that refuses it is skipped by the later steps, so the log of that read says why.
 function Get-DataverseRefusal {
     $refused = 0
-    foreach ($f in @($script:EnvFacts.Values)) { if ($f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ } }
+    foreach ($f in @($script:EnvFacts.Values)) { if ($f.Contains('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ } }
     $groups = @($script:ApiLog | Where-Object { -not $_.Ok -and ([string]$_.Name) -like 'Dataverse: organization basic (*' } | Group-Object { [int]$_.Status } | Sort-Object @{ Expression = 'Count'; Descending = $true }, @{ Expression = { [int]$_.Name } })
     $parts = @($groups | ForEach-Object { "$(if ([int]$_.Name -gt 0) { "HTTP $($_.Name)" } else { 'no response' }) x$($_.Count)" })
     return [pscustomobject]@{ Count = $refused; Causes = ($parts -join ', ') }
@@ -1381,7 +1381,7 @@ function Write-StepCoverageEnd {
 function Add-EnvFact {
     param([string]$EnvId, [string]$Name, $Value)
     $k = ([string]$EnvId).ToLower()
-    if (-not $script:EnvFacts.ContainsKey($k)) { $script:EnvFacts[$k] = @{} }
+    if (-not $script:EnvFacts.ContainsKey($k)) { $script:EnvFacts[$k] = [ordered]@{} }
     $script:EnvFacts[$k][$Name] = $Value
 }
 
@@ -4706,7 +4706,7 @@ function Get-DvEnvironmentSecurityRead {
     param($Env, $Context)
     $e = $Env
     $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
-    if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
+    if ($null -ne $facts -and $facts.Contains('DvAccess') -and -not [bool]$facts['DvAccess']) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
     $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
     if ($s.Read.Count -eq 0) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
     $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
@@ -5683,7 +5683,7 @@ function Copy-DvValue {
     if ($null -eq $Value) { return $null }
     if ($Value -is [string] -or $Value -is [ValueType]) { return $Value }
     if ($Value -is [System.Collections.IDictionary]) {
-        $h = @{}
+        $h = if ($Value -is [System.Collections.Specialized.OrderedDictionary]) { [ordered]@{} } else { @{} }
         foreach ($k in @($Value.Keys)) { $h[$k] = Copy-DvValue $Value[$k] }
         return $h
     }
@@ -5802,7 +5802,7 @@ while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
         if (([string]$k).ToLower() -ne $envKey) { continue }
         if ($teamsSeed -notcontains $k) { $teamsNew[[string]$k] = $script:DvTeams[$k] }
     }
-    $factsNew = @{}
+    $factsNew = [ordered]@{}
     if ($script:EnvFacts.ContainsKey($envKey)) {
         foreach ($name in @($script:EnvFacts[$envKey].Keys)) {
             if ($factSeed -notcontains $name) { $factsNew[[string]$name] = $script:EnvFacts[$envKey][$name] }
@@ -5862,12 +5862,12 @@ function Merge-DvResult {
                 if ([string]$k -ne $recordKey) { continue }
                 foreach ($name in @($value.Keys)) {
                     $existing = $script:EnvFacts[$recordKey]
-                    if ($null -ne $existing -and $existing.ContainsKey($name)) { continue }
+                    if ($null -ne $existing -and $existing.Contains($name)) { continue }
                     Add-EnvFact $Record.EnvId ([string]$name) $value[$name]
                 }
             } else {
                 $existing = $script:EnvFacts[$recordKey]
-                if ($null -ne $existing -and $existing.ContainsKey([string]$k)) { continue }
+                if ($null -ne $existing -and $existing.Contains([string]$k)) { continue }
                 Add-EnvFact $Record.EnvId ([string]$k) $value
             }
         }
@@ -6417,7 +6417,7 @@ function Get-DvAgentAccessRead {
     $rows = New-Object System.Collections.ArrayList
     $failed = 0; $read = 0
     $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
-    if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) {
+    if ($null -ne $facts -and $facts.Contains('DvAccess') -and -not [bool]$facts['DvAccess']) {
         return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read }
     }
     $base = $e.Url.TrimEnd('/')
@@ -6817,7 +6817,7 @@ function Test-DataverseAccess {
 function Test-DataverseUnreachable {
     param($Env)
     $f = $script:EnvFacts[([string]$Env.Id).ToLower()]
-    return ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess'])
+    return ($null -ne $f -and $f.Contains('DvAccess') -and -not [bool]$f['DvAccess'])
 }
 
 function Get-DataverseReadableTarget {
@@ -6825,7 +6825,7 @@ function Get-DataverseReadableTarget {
     $out = New-Object System.Collections.ArrayList
     foreach ($e in @(Get-DataverseTargets $EnvMap)) {
         $f = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { continue }
+        if ($null -ne $f -and $f.Contains('DvAccess') -and -not [bool]$f['DvAccess']) { continue }
         [void]$out.Add($e)
     }
     return @($out)
@@ -9230,7 +9230,7 @@ function Get-AccessDataverseScope {
         if (-not $e.Url) { continue }
         $capable++
         $f = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ }
+        if ($null -ne $f -and $f.Contains('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ }
     }
     $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq 'dataverse' } | Select-Object -First 1)
     $capped = 0
@@ -9496,7 +9496,7 @@ function Get-PeopleModel {
     $sysCount = 0; $over5 = 0; $over10 = 0
     foreach ($e in @($script:EnvMap.Values)) {
         $f = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -eq $f -or -not $f.ContainsKey('SysAdmins')) { continue }
+        if ($null -eq $f -or -not $f.Contains('SysAdmins')) { continue }
         $sysCount++
         if ([int]$f['SysAdmins'] -gt 10) { $over10++ }
         if ([int]$f['SysAdmins'] -gt 5) { $over5++ }
@@ -9618,7 +9618,7 @@ function Get-PeopleModel {
                 $a = $agg[$k]
                 # A column is a number only when the step that fills it read this environment: an environment that refused the read, or that the Dataverse scan limit left out, was read by none
                 # of them and says Not read, never 0. Guests come from two reads (System Administrators and the maker roles), so with only one of them the number is a floor.
-                $read61 = ($null -ne $f -and $f.ContainsKey('SysAdmins'))
+                $read61 = ($null -ne $f -and $f.Contains('SysAdmins'))
                 $read33 = $script:AccessEnvRead.ContainsKey("3.3|$k")
                 $read54 = $script:AccessEnvRead.ContainsKey("5.4|$k")
                 $ts = $script:DvTeams[$k]
@@ -9736,7 +9736,7 @@ function Get-PeopleUnnamedText {
 # Not read, and a value is never worked out from another one.
 function Get-EnvFact {
     param($Facts, [string]$Name)
-    if ($null -ne $Facts -and $Facts.ContainsKey($Name)) { return $Facts[$Name] }
+    if ($null -ne $Facts -and $Facts.Contains($Name)) { return $Facts[$Name] }
     return $null
 }
 
@@ -9827,17 +9827,17 @@ function Get-EnvironmentProfile {
         if ($e.DataverseId -and -not $e.SecurityGroupId) {
             if ($e.Type -in @('Production', 'Sandbox')) { AddFlag 12 'No security group restricts access' } elseif ($e.Type -eq 'Trial') { AddFlag 3 'No security group' }
         }
-        if ($null -ne $facts -and $facts.ContainsKey('ConvAudit') -and $null -ne $facts['ConvAudit'] -and -not [bool]$facts['ConvAudit']) { AddFlag 10 'Conversation audit logging is off' }
-        if ($null -ne $facts -and $facts.ContainsKey('DvAudit') -and -not [bool]$facts['DvAudit']) { AddFlag $(if ($isProd) { 15 } else { 6 }) 'Dataverse auditing is off' }
-        if ($null -ne $facts -and $facts.ContainsKey('GuestRestricted') -and -not [bool]$facts['GuestRestricted'] -and $isProd) { AddFlag 8 'Guest access to Dataverse is allowed' }
+        if ($null -ne $facts -and $facts.Contains('ConvAudit') -and $null -ne $facts['ConvAudit'] -and -not [bool]$facts['ConvAudit']) { AddFlag 10 'Conversation audit logging is off' }
+        if ($null -ne $facts -and $facts.Contains('DvAudit') -and -not [bool]$facts['DvAudit']) { AddFlag $(if ($isProd) { 15 } else { 6 }) 'Dataverse auditing is off' }
+        if ($null -ne $facts -and $facts.Contains('GuestRestricted') -and -not [bool]$facts['GuestRestricted'] -and $isProd) { AddFlag 8 'Guest access to Dataverse is allowed' }
         if ($e.Type -eq 'Production' -and $e.Retention -eq 'P7D') { AddFlag 5 'Production backups kept 7 days' }
         if ($e.Type -eq 'Default' -and $assets -gt $DefaultEnvironmentAssetWarnThreshold) { AddFlag 15 "$assets assets live in the default environment" }
         if ($unauth.ContainsKey($k)) { AddFlag ([Math]::Min(20, 10 * [int]$unauth[$k])) "$($unauth[$k]) published agent(s) with no authentication" }
         if ($makerAg.ContainsKey($k)) { AddFlag ([Math]::Min(9, 3 * [int]$makerAg[$k])) "$($makerAg[$k]) agent(s) use maker credentials" }
-        if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $sa = [int]$facts['SysAdmins']; if ($sa -gt 10) { AddFlag 15 "$sa System Administrators" } elseif ($sa -gt 5) { AddFlag 8 "$sa System Administrators" } }
-        if ($null -ne $facts -and $facts.ContainsKey('DefaultTeamPrivileged') -and [bool]$facts['DefaultTeamPrivileged']) { AddFlag 12 'A default team holds an administrator or build role' }
-        if ($null -ne $facts -and $facts.ContainsKey('GuestTeamPrivileged') -and [bool]$facts['GuestTeamPrivileged']) { AddFlag 8 'A team with guest members holds an administrator or build role' }
-        if ($null -ne $facts -and $facts.ContainsKey('CreditPool') -and [bool]$facts['CreditPool'] -and [double]$facts['CreditAllocated'] -eq 0 -and $e.Type -in @('Developer', 'Trial', 'Sandbox', 'Default')) { AddFlag 5 'Draws on the credit pool with no allocation' }
+        if ($null -ne $facts -and $facts.Contains('SysAdmins')) { $sa = [int]$facts['SysAdmins']; if ($sa -gt 10) { AddFlag 15 "$sa System Administrators" } elseif ($sa -gt 5) { AddFlag 8 "$sa System Administrators" } }
+        if ($null -ne $facts -and $facts.Contains('DefaultTeamPrivileged') -and [bool]$facts['DefaultTeamPrivileged']) { AddFlag 12 'A default team holds an administrator or build role' }
+        if ($null -ne $facts -and $facts.Contains('GuestTeamPrivileged') -and [bool]$facts['GuestTeamPrivileged']) { AddFlag 8 'A team with guest members holds an administrator or build role' }
+        if ($null -ne $facts -and $facts.Contains('CreditPool') -and [bool]$facts['CreditPool'] -and [double]$facts['CreditAllocated'] -eq 0 -and $e.Type -in @('Developer', 'Trial', 'Sandbox', 'Default')) { AddFlag 5 'Draws on the credit pool with no allocation' }
         if ($e.State -and $e.State -notin @('Ready', 'Succeeded', 'Enabled')) { AddFlag 8 "State: $($e.State)" }
         if ($e.Type -in @('Production', 'Sandbox', 'Trial') -and $assets -eq 0 -and $null -ne (Get-DaysSince $e.CreatedAt) -and (Get-DaysSince $e.CreatedAt) -gt 90) { AddFlag 3 'No assets after 90 days' }
         $pts = 0; foreach ($f in $flags) { $pts += $f.P }
@@ -9848,9 +9848,9 @@ function Get-EnvironmentProfile {
             Environment = $e.Name; Type = $e.Type; Managed = $(if ($e.Type -eq 'Teams') { 'n/a' } elseif ($e.IsManaged) { 'Yes' } else { 'No' }); Group = $e.Group
             SecurityGroup = $(if (-not $e.DataverseId) { 'n/a' } elseif ($e.SecurityGroupId) { 'Yes' } else { 'No' }); Geo = $(if ($e.Geo) { $e.Geo } else { $e.Location }); Retention = $e.Retention; State = $e.State
             Apps = $e.Apps; Flows = $e.Flows; Agents = $e.Agents; Sites = $e.Sites
-            ConversationAudit = $(if ($null -ne $facts -and $facts.ContainsKey('ConvAudit')) { & $onOff $facts['ConvAudit'] } else { 'n/a' })
-            DataverseAudit = $(if ($null -ne $facts -and $facts.ContainsKey('DvAudit')) { & $onOff $facts['DvAudit'] } else { 'n/a' })
-            SystemAdmins = $(if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $facts['SysAdmins'] } else { $null })
+            ConversationAudit = $(if ($null -ne $facts -and $facts.Contains('ConvAudit')) { & $onOff $facts['ConvAudit'] } else { 'n/a' })
+            DataverseAudit = $(if ($null -ne $facts -and $facts.Contains('DvAudit')) { & $onOff $facts['DvAudit'] } else { 'n/a' })
+            SystemAdmins = $(if ($null -ne $facts -and $facts.Contains('SysAdmins')) { $facts['SysAdmins'] } else { $null })
             RiskScore = $score; Rating = $rating; Flags = (($flags | ForEach-Object { $_.T }) -join '; '); EnvironmentId = $e.Id
             Creator = (Get-EnvCreatorText $e $facts); Created = (Get-EnvDateText $e.CreatedAt (Get-EnvFact $facts 'BapCreated')); LastModified = (Get-EnvDateText $e.LastModifiedAt (Get-EnvFact $facts 'BapModified'))
             Description = (Get-EnvDescriptionText $facts); ReleaseChannel = $(if (Get-EnvFact $facts 'ReleaseChannel') { [string](Get-EnvFact $facts 'ReleaseChannel') } else { 'Not read' })
