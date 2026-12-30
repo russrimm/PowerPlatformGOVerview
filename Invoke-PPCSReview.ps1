@@ -7050,6 +7050,93 @@ function Test-DataverseTeam {
 }
 
 # ---- Dataverse structure: business units (6.2) and column security (6.3)
+function Get-DvStructureRead {
+    param($Env, $Context)
+    $e = $Env
+    $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+    $buRows = New-Object System.Collections.ArrayList; $csRows = New-Object System.Collections.ArrayList
+    $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
+    $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
+    try {
+        $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
+        if ($b.Ok) {
+            $buRead++
+            $units = @($b.Data)
+            $unitTotal += $units.Count
+            if ($e.Type -eq 'Production') { $prodRead++; if (@($units | Where-Object { -not $_.isdisabled }).Count -le 1) { $prodRootOnly++ } }
+            $byId = @{}
+            foreach ($u in $units) { $byId[([string]$u.businessunitid).ToLower()] = $u }
+            # Users per business unit come from one grouped FetchXML count (it scans at most 50,000 rows); if the service refuses it the column reads Not read.
+            $userCounts = @{}; $usersRead = $false
+            $fx = '<fetch aggregate="true"><entity name="systemuser"><attribute name="systemuserid" alias="n" aggregate="count"/><attribute name="businessunitid" alias="bu" groupby="true"/><filter><condition attribute="isdisabled" operator="eq" value="0"/><condition attribute="accessmode" operator="ne" value="4"/></filter></entity></fetch>'
+            $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri "$base/api/data/v9.2/systemusers?fetchXml=$([uri]::EscapeDataString($fx))" -Resource $base -ExtraHeaders $h -NoServerRetry
+            if ($ua.Ok) {
+                $usersRead = $true
+                foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row 'bu' '')).ToLower()] = [int](Get-Prop $row 'n' 0) }
+            }
+            $snap = Get-DataverseTeamSnapshot $e
+            $teamsKnown = ($snap.Read -and $snap.HasMembershipType)
+            foreach ($u in @($units | Sort-Object { [string]$_.name })) {
+                $id = ([string]$u.businessunitid).ToLower()
+                $parentId = ([string]$u._parentbusinessunitid_value).ToLower()
+                $level = 1; $walk = $parentId; $guard = 0
+                while ($walk -and $byId.ContainsKey($walk) -and $guard -lt 25) { $level++; $walk = ([string]$byId[$walk]._parentbusinessunitid_value).ToLower(); $guard++ }
+                [void]$buRows.Add([pscustomobject]@{
+                        Environment = $e.Name; Type = $e.Type; BusinessUnit = [string]$u.name
+                        ParentBusinessUnit = $(if ($parentId -and $byId.ContainsKey($parentId)) { [string]$byId[$parentId].name } else { '' })
+                        Level = $level; Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' })
+                        Users = $(if ($usersRead) { $(if ($userCounts.ContainsKey($id)) { $userCounts[$id] } else { 0 }) } else { 'Not read' })
+                        Teams = $(if ($teamsKnown) { Format-AtLeast @($snap.Teams | Where-Object { $_.BusinessUnitId.ToLower() -eq $id -and $_.Type -ne 1 }).Count $snap.TeamsCapped } else { 'Not read' })
+                    })
+            }
+        }
+    }
+    catch { Write-Verbose "Business units in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    try {
+        $expand = "&`$expand=systemuserprofiles_association(`$select=systemuserid),teamprofiles_association(`$select=teamid)"
+        $fp = Invoke-Api -Name "Dataverse: column security profiles ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name$expand" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+        $withMembers = $true
+        if (-not $fp.Ok -and $fp.Status -eq 400) {
+            $withMembers = $false
+            $fp = Invoke-Api -Name "Dataverse: column security profiles, basic ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+        }
+        if ($fp.Ok) {
+            $csRead++
+            if ($e.Type -eq 'Production') { $prodCsRead++; if (@($fp.Data).Count -eq 0) { $prodNoProfile++ } }
+            $perm = Invoke-Api -Name "Dataverse: secured columns ($($e.Name))" -Uri "$base/api/data/v9.2/fieldpermissions?`$select=_fieldsecurityprofileid_value,entityname,attributelogicalname" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h -NoServerRetry
+            $perProfile = @{}; $permOk = [bool]$perm.Ok
+            if ($permOk) {
+                if ($perm.Truncated) { $permCut++ }
+                foreach ($p in @($perm.Data)) {
+                    $pk = ([string](Get-Prop $p '_fieldsecurityprofileid_value' '')).ToLower()
+                    if (-not $perProfile.ContainsKey($pk)) { $perProfile[$pk] = New-Object System.Collections.ArrayList }
+                    [void]$perProfile[$pk].Add($p)
+                    $columns["$($e.Id)|$($p.entityname)|$($p.attributelogicalname)"] = 1
+                    $tables["$($e.Id)|$($p.entityname)"] = 1
+                }
+            }
+            foreach ($pr in @($fp.Data | Sort-Object { [string]$_.name })) {
+                $profileTotal++
+                $pk = ([string]$pr.fieldsecurityprofileid).ToLower()
+                $list = @($perProfile[$pk])
+                [void]$csRows.Add([pscustomobject]@{
+                        Environment = $e.Name; Type = $e.Type; Profile = [string]$pr.name
+                        SecuredColumns = $(if ($permOk) { $list.Count } else { 'Not read' })
+                        Tables = $(if ($permOk) { @($list | ForEach-Object { [string]$_.entityname } | Select-Object -Unique).Count } else { 'Not read' })
+                        Users = $(if ($withMembers) { @(Get-Prop $pr 'systemuserprofiles_association' @()).Count } else { 'Not read' })
+                        Teams = $(if ($withMembers) { @(Get-Prop $pr 'teamprofiles_association' @()).Count } else { 'Not read' })
+                    })
+            }
+        }
+    }
+    catch { Write-Verbose "Column security in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    return [pscustomobject]@{
+        BuRows = @($buRows.ToArray()); CsRows = @($csRows.ToArray()); Columns = $columns; Tables = $tables
+        BuRead = $buRead; ProdRead = $prodRead; ProdRootOnly = $prodRootOnly; UnitTotal = $unitTotal
+        CsRead = $csRead; ProdCsRead = $prodCsRead; ProdNoProfile = $prodNoProfile; ProfileTotal = $profileTotal; PermCut = $permCut
+    }
+}
+
 function Test-DataverseStructure {
     param($EnvMap)
     $targets = @(Get-DataverseReadableTarget $EnvMap)
@@ -7059,84 +7146,21 @@ function Test-DataverseStructure {
     $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
     $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
     $progress = Get-LoopProgress 'Business units and column security' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
-        try {
-            $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
-            if ($b.Ok) {
-                $buRead++
-                $units = @($b.Data)
-                $unitTotal += $units.Count
-                if ($e.Type -eq 'Production') { $prodRead++; if (@($units | Where-Object { -not $_.isdisabled }).Count -le 1) { $prodRootOnly++ } }
-                $byId = @{}
-                foreach ($u in $units) { $byId[([string]$u.businessunitid).ToLower()] = $u }
-                # Users per business unit come from one grouped FetchXML count (it scans at most 50,000 rows); if the service refuses it the column reads Not read.
-                $userCounts = @{}; $usersRead = $false
-                $fx = '<fetch aggregate="true"><entity name="systemuser"><attribute name="systemuserid" alias="n" aggregate="count"/><attribute name="businessunitid" alias="bu" groupby="true"/><filter><condition attribute="isdisabled" operator="eq" value="0"/><condition attribute="accessmode" operator="ne" value="4"/></filter></entity></fetch>'
-                $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri "$base/api/data/v9.2/systemusers?fetchXml=$([uri]::EscapeDataString($fx))" -Resource $base -ExtraHeaders $h -NoServerRetry
-                if ($ua.Ok) {
-                    $usersRead = $true
-                    foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row 'bu' '')).ToLower()] = [int](Get-Prop $row 'n' 0) }
-                }
-                $snap = Get-DataverseTeamSnapshot $e
-                $teamsKnown = ($snap.Read -and $snap.HasMembershipType)
-                foreach ($u in @($units | Sort-Object { [string]$_.name })) {
-                    $id = ([string]$u.businessunitid).ToLower()
-                    $parentId = ([string]$u._parentbusinessunitid_value).ToLower()
-                    $level = 1; $walk = $parentId; $guard = 0
-                    while ($walk -and $byId.ContainsKey($walk) -and $guard -lt 25) { $level++; $walk = ([string]$byId[$walk]._parentbusinessunitid_value).ToLower(); $guard++ }
-                    [void]$buRows.Add([pscustomobject]@{
-                            Environment = $e.Name; Type = $e.Type; BusinessUnit = [string]$u.name
-                            ParentBusinessUnit = $(if ($parentId -and $byId.ContainsKey($parentId)) { [string]$byId[$parentId].name } else { '' })
-                            Level = $level; Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' })
-                            Users = $(if ($usersRead) { $(if ($userCounts.ContainsKey($id)) { $userCounts[$id] } else { 0 }) } else { 'Not read' })
-                            Teams = $(if ($teamsKnown) { Format-AtLeast @($snap.Teams | Where-Object { $_.BusinessUnitId.ToLower() -eq $id -and $_.Type -ne 1 }).Count $snap.TeamsCapped } else { 'Not read' })
-                        })
-                }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvStructureRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($r in @($p.BuRows)) { [void]$buRows.Add($r) }
+            foreach ($r in @($p.CsRows)) { [void]$csRows.Add($r) }
+            foreach ($k in @($p.Columns.Keys)) { $columns[[string]$k] = 1 }
+            foreach ($k in @($p.Tables.Keys)) { $tables[[string]$k] = 1 }
+            $buRead += [int]$p.BuRead; $prodRead += [int]$p.ProdRead; $prodRootOnly += [int]$p.ProdRootOnly; $unitTotal += [int]$p.UnitTotal
+            $csRead += [int]$p.CsRead; $prodCsRead += [int]$p.ProdCsRead; $prodNoProfile += [int]$p.ProdNoProfile; $profileTotal += [int]$p.ProfileTotal; $permCut += [int]$p.PermCut
         }
-        catch { Write-Verbose "Business units in $($e.Name) could not be summarized: $($_.Exception.Message)" }
-        try {
-            $expand = "&`$expand=systemuserprofiles_association(`$select=systemuserid),teamprofiles_association(`$select=teamid)"
-            $fp = Invoke-Api -Name "Dataverse: column security profiles ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name$expand" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
-            $withMembers = $true
-            if (-not $fp.Ok -and $fp.Status -eq 400) {
-                $withMembers = $false
-                $fp = Invoke-Api -Name "Dataverse: column security profiles, basic ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
-            }
-            if ($fp.Ok) {
-                $csRead++
-                if ($e.Type -eq 'Production') { $prodCsRead++; if (@($fp.Data).Count -eq 0) { $prodNoProfile++ } }
-                $perm = Invoke-Api -Name "Dataverse: secured columns ($($e.Name))" -Uri "$base/api/data/v9.2/fieldpermissions?`$select=_fieldsecurityprofileid_value,entityname,attributelogicalname" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h -NoServerRetry
-                $perProfile = @{}; $permOk = [bool]$perm.Ok
-                if ($permOk) {
-                    if ($perm.Truncated) { $permCut++ }
-                    foreach ($p in @($perm.Data)) {
-                        $pk = ([string](Get-Prop $p '_fieldsecurityprofileid_value' '')).ToLower()
-                        if (-not $perProfile.ContainsKey($pk)) { $perProfile[$pk] = New-Object System.Collections.ArrayList }
-                        [void]$perProfile[$pk].Add($p)
-                        $columns["$($e.Id)|$($p.entityname)|$($p.attributelogicalname)"] = 1
-                        $tables["$($e.Id)|$($p.entityname)"] = 1
-                    }
-                }
-                foreach ($pr in @($fp.Data | Sort-Object { [string]$_.name })) {
-                    $profileTotal++
-                    $pk = ([string]$pr.fieldsecurityprofileid).ToLower()
-                    $list = @($perProfile[$pk])
-                    [void]$csRows.Add([pscustomobject]@{
-                            Environment = $e.Name; Type = $e.Type; Profile = [string]$pr.name
-                            SecuredColumns = $(if ($permOk) { $list.Count } else { 'Not read' })
-                            Tables = $(if ($permOk) { @($list | ForEach-Object { [string]$_.entityname } | Select-Object -Unique).Count } else { 'Not read' })
-                            Users = $(if ($withMembers) { @(Get-Prop $pr 'systemuserprofiles_association' @()).Count } else { 'Not read' })
-                            Teams = $(if ($withMembers) { @(Get-Prop $pr 'teamprofiles_association' @()).Count } else { 'Not read' })
-                        })
-                }
-            }
-        }
-        catch { Write-Verbose "Column security in $($e.Name) could not be summarized: $($_.Exception.Message)" }
     }
-
+    finally { Stop-DvBatch $batch }
     if ($buRead -eq 0) { Add-Finding -Id '6.2' -Title 'Business unit structure' -Status Unavailable -Source $src -Detail "Business units could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Business Unit table." }
     else {
         Add-Finding -Id '6.2' -Title 'Business unit structure' -Status Info -Source $src `
