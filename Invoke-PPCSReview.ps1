@@ -840,6 +840,9 @@ $script:ApiTimeoutSeconds = $ApiTimeoutSec
 $script:DvParallelism = $DataverseParallelism
 # Set only inside Dataverse worker runspaces (or tests): the shared limiter that every worker's Invoke-Api call passes through.
 $script:DvLimiter = $null
+# Test hooks for the parallel Dataverse batch: a runner scriptblock replaces the runspace pool, and a prelude scriptblock is run in every worker before its collector.
+$script:DvWorkerRunner = $null
+$script:DvWorkerPrelude = $null
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
@@ -5621,6 +5624,120 @@ $MicrosoftDomainPattern = '(^|\.)(microsoft\.com|microsoftonline\.com|windows\.n
 function Test-MicrosoftHostName {
     param([string]$HostName)
     return [bool]($HostName -and ($HostName -match $MicrosoftDomainPattern))
+}
+
+# ---- Parallel Dataverse reads: a batch runs one environment's collector per worker, then merges each environment's entries into the main runspace in target order
+
+# One token per distinct Dataverse host, asked for on the main thread before any worker starts so workers never call Get-AccessTokenFor themselves.
+function Get-DvTokenSnapshot {
+    param($Targets = @())
+    $map = @{}
+    foreach ($t in @($Targets)) {
+        $hostName = Get-UrlHostName ([string]$t.Url)
+        if (-not $hostName -or $map.ContainsKey($hostName)) { continue }
+        $token = $null
+        try { $token = Get-AccessTokenFor "https://$hostName" } catch { $token = $null }
+        $map[$hostName] = $token
+    }
+    return $map
+}
+
+# Starts a batch of per-environment reads: at parallelism 1 the collector runs inline on the main thread; above 1 a shared limiter and token snapshot are created and the targets go to workers.
+function Start-DvBatch {
+    param($Targets = @(), [string]$Collector, $Context = @{})
+    $targetList = @($Targets)
+    if ($script:DvParallelism -le 1) {
+        return @{ Mode = 'Inline'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $null; Events = @{}; Stop = $null; Tokens = $null; Limiter = $null; Workers = @(); Pool = $null; Stopped = $false }
+    }
+    $tokens = Get-DvTokenSnapshot -Targets $targetList
+    $limiter = New-DvLimiter -MaxConcurrent $script:DvParallelism
+    $stop = [hashtable]::Synchronized(@{ Value = $false })
+    $results = @{}
+    $events = @{}
+    if ($script:DvWorkerRunner) {
+        $r = & $script:DvWorkerRunner $targetList $Collector $limiter $tokens $Context
+        if ($r -is [System.Collections.IDictionary]) {
+            foreach ($k in @($r.Keys)) { $results[([string]$k).ToLower()] = $r[$k] }
+        }
+        return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; Limiter = $limiter; Workers = @(); Pool = $null; Stopped = $false }
+    }
+    foreach ($t in $targetList) {
+        $k = ([string]$t.Id).ToLower()
+        if (-not $events.ContainsKey($k)) { $events[$k] = New-Object System.Threading.ManualResetEventSlim($false) }
+    }
+    return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; Limiter = $limiter; Workers = @(); Pool = $null; Stopped = $false }
+}
+
+# Copies one worker's additions into the main runspace: list entries are appended, cache entries are added only when missing, and snapshots only for the record's own environment.
+function Merge-DvResult {
+    param($Record)
+    if ($null -eq $Record) { return }
+    $recordKey = ([string]$Record.EnvId).ToLower()
+    foreach ($entry in @($Record.ApiLog)) { if ($null -ne $entry) { [void]$script:ApiLog.Add($entry) } }
+    foreach ($entry in @($Record.Limitations)) { if ($null -ne $entry) { [void]$script:Limitations.Add($entry) } }
+    foreach ($entry in @($Record.AccessRows)) { if ($null -ne $entry) { [void]$script:AccessRows.Add($entry) } }
+    if ($Record.AccessEnvRead -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.AccessEnvRead.Keys)) { $script:AccessEnvRead[[string]$k] = $true }
+    } else {
+        foreach ($k in @($Record.AccessEnvRead)) { if ($null -ne $k) { $script:AccessEnvRead[[string]$k] = $true } }
+    }
+    if ($Record.AgentAccess -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.AgentAccess.Keys)) { if (-not $script:AgentAccess.ContainsKey($k)) { $script:AgentAccess[$k] = $Record.AgentAccess[$k] } }
+    }
+    if ($Record.DvTeams -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.DvTeams.Keys)) {
+            $key = [string]$k
+            if ($key.ToLower() -ne $recordKey) { continue }
+            if (-not $script:DvTeams.ContainsKey($key)) { $script:DvTeams[$key] = $Record.DvTeams[$k] }
+        }
+    }
+    if ($Record.DvTeamMembers -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.DvTeamMembers.Keys)) { if (-not $script:DvTeamMembers.ContainsKey($k)) { $script:DvTeamMembers[$k] = $Record.DvTeamMembers[$k] } }
+    }
+    if ($Record.DvMemberFailures -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.DvMemberFailures.Keys)) { if (-not $script:DvMemberFailures.ContainsKey($k)) { $script:DvMemberFailures[$k] = $Record.DvMemberFailures[$k] } }
+    }
+    if ($Record.EnvFacts -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.EnvFacts.Keys)) {
+            $value = $Record.EnvFacts[$k]
+            if ($value -is [System.Collections.IDictionary]) {
+                if ([string]$k -ne $recordKey) { continue }
+                foreach ($name in @($value.Keys)) {
+                    $existing = $script:EnvFacts[$recordKey]
+                    if ($null -ne $existing -and $existing.ContainsKey($name)) { continue }
+                    Add-EnvFact $Record.EnvId ([string]$name) $value[$name]
+                }
+            } else {
+                $existing = $script:EnvFacts[$recordKey]
+                if ($null -ne $existing -and $existing.ContainsKey([string]$k)) { continue }
+                Add-EnvFact $Record.EnvId ([string]$k) $value
+            }
+        }
+    }
+}
+
+# Returns one environment's collector result: inline it calls the collector on the main thread; in parallel it merges the worker's record and re-throws a worker error after the partial entries are merged.
+function Receive-DvResult {
+    param($Batch, $Env)
+    if ($Batch.Mode -eq 'Inline') {
+        return (& $Batch.Collector $Env $Batch.Context)
+    }
+    $envKey = ([string]$Env.Id).ToLower()
+    if (-not $Batch.Results.ContainsKey($envKey)) {
+        throw "No result for environment '$($Env.Name)' was produced by the batch runner."
+    }
+    $record = $Batch.Results[$envKey]
+    Merge-DvResult $record
+    if ($record.Error) { throw ([string]$record.Error) }
+    return $record.Payload
+}
+
+# Stops a batch: sets the shared stop flag and marks it stopped. Safe to call more than once.
+function Stop-DvBatch {
+    param($Batch)
+    if ($null -eq $Batch -or $Batch.Mode -ne 'Parallel' -or $Batch.Stopped) { return }
+    if ($Batch.Stop) { $Batch.Stop.Value = $true }
+    $Batch.Stopped = $true
 }
 
 # ---- Dataverse teams: one cached read per environment, shared by the System Administrator count, production least privilege and the team findings

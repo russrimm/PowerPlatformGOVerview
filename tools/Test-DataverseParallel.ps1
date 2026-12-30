@@ -140,6 +140,183 @@ Assert-That ($script:ApiMockSlept -eq 1) "the retry still asked for the 1 s wait
 Assert-That ($inFlightAfter -eq 0) "the slot is released after the call (InFlight is $inFlightAfter)."
 Assert-That ($callMs -ge 800) "a 429 Retry-After pauses the next slot until the pause passes (the call took $([int]$callMs) ms)."
 
+# ---- 4. the batch orchestrator: inline mode, token snapshot, merge and the fake runner hook
+function Get-DvProbeRead { param($Env, $Context) return [pscustomobject]@{ Tag = $Env.Name } }
+
+function Reset-DvState {
+    $script:Findings.Clear(); $script:ApiLog.Clear(); $script:Limitations.Clear(); $script:AccessRows.Clear(); $script:CoverageRecords.Clear()
+    $script:Kpi.Clear()
+    $script:AccessSource = @{}; $script:AccessEnvRead = @{}; $script:AccessLevelOf = @{}
+    $script:EnvFacts = @{}; $script:DvTeams = @{}; $script:DvTeamMembers = @{}; $script:DvMemberFailures = @{}
+    $script:DeepAgentRows = @(); $script:AgentAccess = @{}; $script:AgentView = @()
+    $script:DvLimitNoted = $false; $script:DvNoUrlNoted = $false
+}
+
+function Get-DvStateSignature {
+    param([string[]]$Names = @('Findings', 'ApiLog', 'Limitations', 'AccessRows', 'AccessSource', 'EnvFacts', 'DvTeams', 'DvTeamMembers', 'DeepAgentRows', 'AgentAccess', 'Kpi'))
+    $state = [ordered]@{}
+    foreach ($n in $Names) { $state[$n] = (Get-Variable -Name $n -Scope Script -ValueOnly) }
+    return ($state | ConvertTo-Json -Compress -Depth 8)
+}
+
+# The network mock for the main runspace: a test sets $global:DvMockResponse to a response object (StatusCode, Content, Headers) or a scriptblock that returns one.
+$global:DvMockResponse = $null
+function Invoke-DvMockWebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec)
+    $r = $global:DvMockResponse
+    if ($r -is [scriptblock]) { $r = & $r $Uri $Method }
+    if ($null -eq $r) { return [pscustomobject]@{ StatusCode = 200; Content = '{"value":[]}'; Headers = $null } }
+    $status = 200
+    if ($r.StatusCode) { $status = [int]$r.StatusCode }
+    if ($status -ge 400) {
+        $resp = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], $status))
+        if ($r.Headers) { foreach ($k in $r.Headers.Keys) { [void]$resp.Headers.TryAddWithoutValidation($k, [string]$r.Headers[$k]) } }
+        $er = New-Object System.Management.Automation.ErrorRecord((New-Object ApiFailException("Response status code does not indicate success: $status.", $resp)), 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
+        $PSCmdlet.ThrowTerminatingError($er)
+    }
+    return [pscustomobject]@{ StatusCode = $status; Content = [string]$r.Content; Headers = $r.Headers }
+}
+function Invoke-WebRequest { [CmdletBinding()] param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec) Invoke-DvMockWebRequest @PSBoundParameters }
+function global:Invoke-WebRequest { [CmdletBinding()] param([string]$Uri, [string]$Method = 'GET', $Headers, [switch]$UseBasicParsing, $Body, $ContentType, [int]$TimeoutSec) Invoke-DvMockWebRequest @PSBoundParameters }
+
+$script:TokenCalls = New-Object System.Collections.Generic.List[string]
+$script:TokenByHost = @{}
+function Get-AccessTokenFor {
+    param([string]$Resource)
+    [void]$script:TokenCalls.Add($Resource)
+    $h = ''
+    try { $h = ([uri]$Resource).Host.ToLower() } catch { $h = '' }
+    if ($script:TokenByHost.ContainsKey($h)) { return $script:TokenByHost[$h] }
+    return "tok-$h"
+}
+
+Assert-That ($null -ne (Get-Variable -Name 'DvWorkerRunner' -Scope Script -ErrorAction SilentlyContinue)) "`$script:DvWorkerRunner is set at script scope"
+Assert-That ($null -ne (Get-Variable -Name 'DvWorkerPrelude' -Scope Script -ErrorAction SilentlyContinue)) "`$script:DvWorkerPrelude is set at script scope"
+
+$e1 = [pscustomobject]@{ Id = 'id-1'; Name = 'e1'; Url = 'https://a.crm.dynamics.com'; Type = 'Production' }
+$e2 = [pscustomobject]@{ Id = 'id-2'; Name = 'e2'; Url = 'https://b.crm.dynamics.com'; Type = 'Production' }
+$e3 = [pscustomobject]@{ Id = 'id-3'; Name = 'e3'; Url = 'https://a.crm.dynamics.com'; Type = 'Production' }
+
+# inline mode: collector runs on the main thread, no token snapshot, no limiter, no merge
+Reset-DvState
+$script:TokenCalls.Clear()
+$script:DvParallelism = 1
+$batch = Start-DvBatch -Targets @($e1) -Collector 'Get-DvProbeRead' -Context @{}
+Assert-That ($batch.Mode -eq 'Inline') "default batch is inline"
+Assert-That ($null -eq $batch.Tokens -and $null -eq $batch.Limiter -and $null -eq $batch.Pool) "an inline batch starts no token snapshot, limiter or pool"
+Assert-That ($script:TokenCalls.Count -eq 0) "an inline batch asks for no token (asked for $($script:TokenCalls.Count))"
+Assert-That ($batch.Collector -eq 'Get-DvProbeRead' -and $batch.Context -is [hashtable]) "inline batch keeps the collector name and context"
+Assert-That ((Receive-DvResult $batch $e1).Tag -eq 'e1') "inline collector result returned"
+Stop-DvBatch $batch; Stop-DvBatch $batch
+Assert-That ($script:ApiLog.Count -eq 0 -and $script:EnvFacts.Count -eq 0) "inline mode merges nothing"
+
+# parallel with fake runner: out-of-order records merged in target order
+Reset-DvState
+$script:DvParallelism = 4
+$script:RunnerSaw = $null
+$script:DvWorkerRunner = { param($Targets, $Collector, $Limiter, $Tokens, $Context)
+    $script:RunnerSaw = @{ Targets = @($Targets | ForEach-Object { $_.Name }); Collector = $Collector; Limiter = $Limiter; Tokens = $Tokens; Context = $Context }
+    @{
+        'id-3' = @{ EnvId = 'id-3'; Payload = [pscustomobject]@{ Tag = 'e3' }; Error = $null; ApiLog = @([pscustomobject]@{ Name = '3' }); Limitations = @([pscustomobject]@{ Area = 'Dataverse'; Text = 'L3' }); AccessRows = @(); AccessEnvRead = @(); AgentAccess = @{}; DvTeams = @{}; DvTeamMembers = @{}; DvMemberFailures = @{}; EnvFacts = @{ F3 = 'v3' } }
+        'id-1' = @{ EnvId = 'id-1'; Payload = [pscustomobject]@{ Tag = 'e1' }; Error = $null; ApiLog = @([pscustomobject]@{ Name = '1' }); Limitations = @([pscustomobject]@{ Area = 'Dataverse'; Text = 'L1' }); AccessRows = @([pscustomobject]@{ Source = '3.3'; Principal = 'p1' }); AccessEnvRead = @('3.3|id-1'); AgentAccess = @{ a1 = @{ MultiTenant = $false; SignInAsNeeded = $false; Published = $true } }; DvTeams = @{ 'id-1' = [pscustomobject]@{ EnvId = 'id-1'; Read = $true } }; DvTeamMembers = @{ t1 = [pscustomobject]@{ Ok = $true } }; DvMemberFailures = @{}; EnvFacts = @{ F3 = 'v1' } }
+        'id-2' = @{ EnvId = 'id-2'; Payload = [pscustomobject]@{ Tag = 'e2' }; Error = $null; ApiLog = @([pscustomobject]@{ Name = '2' }); Limitations = @([pscustomobject]@{ Area = 'Dataverse'; Text = 'L2' }); AccessRows = @(); AccessEnvRead = @(); AgentAccess = @{}; DvTeams = @{}; DvTeamMembers = @{}; DvMemberFailures = @{}; EnvFacts = @{ F3 = 'v2' } }
+    }
+}
+$batch = Start-DvBatch -Targets @($e1, $e2, $e3) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @('av') }
+Assert-That ($batch.Mode -eq 'Parallel') "parallel batch is Parallel at parallelism 4"
+Assert-That ($script:DvLimiter -eq $null) "the main runspace keeps its limiter unset"
+Assert-That ($null -ne $script:RunnerSaw) "the fake runner was called"
+Assert-That (($script:RunnerSaw.Targets -join ',') -eq 'e1,e2,e3') "runner receives the targets in order (got '$($script:RunnerSaw.Targets -join ',')')"
+Assert-That ($script:RunnerSaw.Collector -eq 'Get-DvProbeRead') "runner receives the collector name"
+Assert-That ($script:RunnerSaw.Limiter -is [hashtable] -and $script:RunnerSaw.Limiter.IsSynchronized -and $script:RunnerSaw.Limiter.Max -eq 4) "runner receives a shared limiter sized to the parallelism"
+Assert-That ($script:RunnerSaw.Tokens.Keys.Count -eq 2) "one token per distinct host"
+Assert-That ($script:RunnerSaw.Tokens['a.crm.dynamics.com'] -eq 'tok-a.crm.dynamics.com' -and $script:RunnerSaw.Tokens['b.crm.dynamics.com'] -eq 'tok-b.crm.dynamics.com') "token snapshot maps each host to its token"
+Assert-That ($script:RunnerSaw.Context['AgentView'][0] -eq 'av') "runner receives the context"
+Assert-That ($batch.Pool -eq $null -and @($batch.Workers).Count -eq 0) "the fake runner starts no runspaces"
+Assert-That ($batch.Results.ContainsKey('id-3') -and $batch.Results.ContainsKey('id-1') -and $batch.Results.ContainsKey('id-2')) "runner records are stored in Results by environment id"
+$tags = foreach ($e in @($e1, $e2, $e3)) { (Receive-DvResult $batch $e).Tag }
+Assert-That (($tags -join ',') -eq 'e1,e2,e3') "payloads returned in target order (got '$($tags -join ',')')"
+Stop-DvBatch $batch
+Assert-That ($batch.Stopped -eq $true -and $batch.Stop.Value -eq $true) "Stop-DvBatch marks the batch stopped"
+Stop-DvBatch $batch
+$logNames = (@($script:ApiLog | ForEach-Object { $_.Name })) -join ','
+Assert-That ($logNames -eq '1,2,3') "ApiLog merged in target order (got '$logNames')"
+Assert-That ($script:Limitations.Count -eq 3 -and (@($script:Limitations | ForEach-Object { $_.Text }) -join ',') -eq 'L1,L2,L3') "limitations merged in target order"
+Assert-That ($script:AccessRows.Count -eq 1 -and $script:AccessRows[0].Source -eq '3.3') "access rows merged"
+Assert-That ($script:AccessEnvRead['3.3|id-1'] -eq $true) "access environment read keys merged"
+Assert-That ($script:AgentAccess['a1'].Published -eq $true -and $script:AgentAccess['a1'].MultiTenant -eq $false) "agent access merged"
+Assert-That ($script:DvTeams.ContainsKey('id-1') -and $script:DvTeams['id-1'].Read -eq $true) "team snapshot merged"
+Assert-That ($script:DvTeamMembers.ContainsKey('t1') -and $script:DvTeamMembers['t1'].Ok -eq $true) "team members merged"
+Assert-That ($script:EnvFacts['id-1']['F3'] -eq 'v1') "own env facts merged (id-1 keeps its own v1)"
+Assert-That ($script:EnvFacts['id-2']['F3'] -eq 'v2' -and $script:EnvFacts['id-3']['F3'] -eq 'v3') "each environment keeps its own facts"
+
+# a worker error: partial entries are merged, then the error is re-thrown
+Reset-DvState
+$script:DvParallelism = 4
+$script:DvWorkerRunner = { param($Targets, $Collector, $Limiter, $Tokens, $Context)
+    @{ 'id-2' = @{ EnvId = 'id-2'; Payload = $null; Error = 'boom'; ApiLog = @([pscustomobject]@{ Name = '2-failed' }); Limitations = @([pscustomobject]@{ Area = 'Dataverse'; Text = 'L2' }); EnvFacts = @{ Failed = $true } } } }
+$batch = Start-DvBatch -Targets @($e1, $e2) -Collector 'Get-DvProbeRead' -Context @{}
+$caught = $null
+try { $null = Receive-DvResult $batch $e2 } catch { $caught = $_ }
+Stop-DvBatch $batch
+Assert-That ($null -ne $caught -and $caught.Exception.Message -eq 'boom') "an error record re-throws the worker error (got '$($caught.Exception.Message)')"
+Assert-That ($null -ne $caught -and $caught.Exception -is [System.Management.Automation.RuntimeException]) "the re-thrown error is a RuntimeException"
+Assert-That ($script:ApiLog.Count -eq 1 -and $script:ApiLog[0].Name -eq '2-failed') "the failed worker's partial ApiLog entries are still merged"
+Assert-That ($script:Limitations.Count -eq 1 -and $script:EnvFacts['id-2']['Failed'] -eq $true) "the failed worker's partial limitations and facts are still merged"
+
+# a runner that omits an environment: Receive-DvResult names the environment
+Reset-DvState
+$script:DvParallelism = 4
+$script:DvWorkerRunner = { param($Targets, $Collector, $Limiter, $Tokens, $Context)
+    @{ 'id-1' = @{ EnvId = 'id-1'; Payload = [pscustomobject]@{ Tag = 'e1' }; Error = $null; ApiLog = @(); Limitations = @(); EnvFacts = @{} } } }
+$batch = Start-DvBatch -Targets @($e1, $e2) -Collector 'Get-DvProbeRead' -Context @{}
+$caught = $null
+try { $null = Receive-DvResult $batch $e2 } catch { $caught = $_ }
+Stop-DvBatch $batch
+Assert-That ($null -ne $caught -and $caught.Exception.Message -eq "No result for environment 'e2' was produced by the batch runner.") "a missing worker result names the environment (got '$($caught.Exception.Message)')"
+
+# merge keeps facts earlier steps set, takes only this environment's snapshot, and ignores foreign keys
+Reset-DvState
+$script:DvParallelism = 4
+$script:EnvFacts['id-1'] = @{ Pre = 'keep' }
+$mainSnap = [pscustomobject]@{ EnvId = 'id-1'; Read = $false }
+$script:DvTeams['id-1'] = $mainSnap
+$script:DvWorkerRunner = { param($Targets, $Collector, $Limiter, $Tokens, $Context)
+    @{ 'id-1' = @{ EnvId = 'id-1'; Payload = [pscustomobject]@{ Tag = 'e1' }; Error = $null; ApiLog = @(); Limitations = @(); AccessRows = @(); AccessEnvRead = @{ '5.4|id-1' = $true }; AgentAccess = @{}; DvTeams = @{ 'id-9' = [pscustomobject]@{ EnvId = 'id-9'; Read = $true }; 'id-1' = [pscustomobject]@{ EnvId = 'id-1'; Read = $true } }; DvTeamMembers = @{ 't2' = [pscustomobject]@{ Ok = $false } }; DvMemberFailures = @{ 'id-1' = 2 }; EnvFacts = @{ Pre = 'new'; F9 = 'v9'; other = @{ X = '1' }; 'id-9' = @{ other = 'x' } } } } }
+$batch = Start-DvBatch -Targets @($e1) -Collector 'Get-DvProbeRead' -Context @{}
+$null = Receive-DvResult $batch $e1
+Stop-DvBatch $batch
+Assert-That ($script:EnvFacts['id-1']['Pre'] -eq 'keep') "a fact set by an earlier step is not overwritten by a worker record"
+Assert-That ($script:EnvFacts['id-1']['F9'] -eq 'v9') "a new fact for the record's own environment is merged"
+Assert-That (-not $script:EnvFacts['id-1'].ContainsKey('other') -and -not $script:EnvFacts.ContainsKey('id-9')) "foreign EnvFacts entries are ignored"
+Assert-That ($script:DvTeams.ContainsKey('id-1') -and [object]::ReferenceEquals($script:DvTeams['id-1'], $mainSnap)) "a team snapshot already in the main runspace is kept"
+Assert-That (-not $script:DvTeams.ContainsKey('id-9')) "a team snapshot for another environment is ignored"
+Assert-That ($script:DvTeamMembers.ContainsKey('t2') -and $script:DvMemberFailures['id-1'] -eq 2) "team member rows and member failures are merged"
+Assert-That ($script:AccessEnvRead['5.4|id-1'] -eq $true) "AccessEnvRead given as a hashtable has its keys merged"
+
+# the token snapshot asks for one token per distinct host, in target order, skips empty URLs, and keeps a missing token as $null
+$script:TokenCalls.Clear()
+$script:TokenByHost = @{ 'c.crm.dynamics.com' = $null }
+$snap = Get-DvTokenSnapshot -Targets @(
+    [pscustomobject]@{ Url = 'https://a.crm.dynamics.com' }
+    [pscustomobject]@{ Url = '' }
+    [pscustomobject]@{ Url = 'https://b.crm.dynamics.com' }
+    [pscustomobject]@{ Url = 'https://a.crm.dynamics.com' }
+    [pscustomobject]@{ Url = 'https://C.crm.dynamics.com' }
+    [pscustomobject]@{ Url = $null }
+    [pscustomobject]@{ Id = 'no-url' }
+)
+Assert-That (($script:TokenCalls -join ',') -eq 'https://a.crm.dynamics.com,https://b.crm.dynamics.com,https://c.crm.dynamics.com') "Get-DvTokenSnapshot asks once per distinct host in target order (asked for '$($script:TokenCalls -join ',')')"
+Assert-That (@($snap.Keys).Count -eq 3) "one snapshot entry per distinct host (got $(@($snap.Keys).Count))"
+Assert-That ($snap['a.crm.dynamics.com'] -eq 'tok-a.crm.dynamics.com' -and $snap['b.crm.dynamics.com'] -eq 'tok-b.crm.dynamics.com') "the snapshot holds each host's token"
+Assert-That ($snap.ContainsKey('c.crm.dynamics.com') -and $null -eq $snap['c.crm.dynamics.com']) "a host with no token maps to `$null and stays in the snapshot"
+
+$script:DvWorkerRunner = $null
+$script:DvWorkerPrelude = $null
+$script:DvParallelism = 1
+$script:TokenByHost = @{}
+
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Output "FAIL: $_" }
     throw "$($failures.Count) of $checks parallel Dataverse checks failed."
