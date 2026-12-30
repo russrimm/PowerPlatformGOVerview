@@ -7057,23 +7057,19 @@ function Test-DataverseAuthorRole {
 }
 
 # ---- application users and the roles they hold (5.4)
-function Test-DataverseApplicationUser {
-    param($EnvMap)
-    $targets = @(Get-DataverseReadableTarget $EnvMap)
-    if ($targets.Count -eq 0) { return }
-    $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
+# Reads one environment's Dataverse application users and the roles they hold. Collector for Test-DataverseApplicationUser.
+function Get-DvApplicationUserRead {
+    param($Env, $Context)
+    $e = $Env
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $cut = 0; $noRoles = 0
-    $progress = Get-LoopProgress 'Application users' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
-        try {
-            $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
-            $r = Invoke-Api -Name "Dataverse: application users ($($e.Name))" -Uri ($uri + "&`$expand=systemuserroles_association(`$select=name)") -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
-            $withRoles = $true
-            if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
-            if (-not $r.Ok) { continue }
+    $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+    try {
+        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
+        $r = Invoke-Api -Name "Dataverse: application users ($($e.Name))" -Uri ($uri + "&`$expand=systemuserroles_association(`$select=name)") -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
+        $withRoles = $true
+        if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
+        if ($r.Ok) {
             $read++
             Add-AccessEnvironment '5.4' $e
             if ($r.Truncated) { $cut++ }
@@ -7087,8 +7083,32 @@ function Test-DataverseApplicationUser {
                     })
             }
         }
-        catch { Write-Verbose "Application users in $($e.Name) could not be read: $($_.Exception.Message)" }
     }
+    catch { Write-Verbose "Application users in $($e.Name) could not be read: $($_.Exception.Message)" }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); Read = $read; Cut = $cut; NoRoles = $noRoles }
+}
+
+function Test-DataverseApplicationUser {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
+    $rows = New-Object System.Collections.ArrayList
+    $read = 0; $cut = 0; $noRoles = 0
+    $progress = Get-LoopProgress 'Application users' $targets.Count
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvApplicationUserRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Rows)) { [void]$rows.Add($x) }
+            $read += [int]$p.Read
+            $cut += [int]$p.Cut
+            $noRoles += [int]$p.NoRoles
+        }
+    }
+    finally { Stop-DvBatch $batch }
     Add-AccessSource '5.4' -Read $read -Total $targets.Count -Partial $cut
     if ($read -eq 0) { Add-Finding -Id '5.4' -Title 'Application users and the roles they hold' -Status Unavailable -Source $src -Detail "Application users could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users and security roles."; return }
     $enabled = @($rows | Where-Object Disabled -eq 'No')

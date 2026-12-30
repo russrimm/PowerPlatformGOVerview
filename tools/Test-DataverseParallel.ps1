@@ -430,6 +430,7 @@ $script:DvParityJson = @{
     environmentvariabledefinitions = '{"value":[{"schemaname":"contoso_Secret","displayname":"Secret","type":"100000005","ismanaged":false}]}'
     solutions = '{"value":[{"uniquename":"contoso_Core","friendlyname":"Core","ismanaged":false,"publisherid":{"publisherid":"d21aab71-79e7-11dd-8874-00188b01e34f","uniquename":"DefaultPublisher","friendlyname":"Default Publisher","customizationprefix":"new"}}]}'
     organizations = '{"value":[{"name":"org","isauditenabled":true,"isuseraccessauditenabled":true,"isreadauditenabled":false,"auditretentionperiodv2":-1}]}'
+    systemusers = '{"value":[{"systemuserid":"22222222-2222-2222-2222-222222222222","fullname":"svc-flow","applicationid":"app-1","isdisabled":false,"accessmode":0,"systemuserroles_association":[{"name":"System Administrator"}]}]}'
 }
 $script:DvParitySeqMock = {
     param($Uri, $Method)
@@ -438,6 +439,7 @@ $script:DvParitySeqMock = {
     elseif ($Uri -like '*environmentvariabledefinitions*') { $content = $script:DvParityJson.environmentvariabledefinitions }
     elseif ($Uri -like '*solutions*') { $content = $script:DvParityJson.solutions }
     elseif ($Uri -like '*organizations*') { $content = $script:DvParityJson.organizations }
+    elseif ($Uri -like '*systemusers*') { $content = $script:DvParityJson.systemusers }
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
 function Set-DvParityWorkerMock {
@@ -450,6 +452,7 @@ function Invoke-DvParityWebRequest {
     elseif ($Uri -like '*environmentvariabledefinitions*') { $content = '__ENVIRONMENTVARIABLEDEFINITIONS__' }
     elseif ($Uri -like '*solutions*') { $content = '__SOLUTIONS__' }
     elseif ($Uri -like '*organizations*') { $content = '__ORGANIZATIONS__' }
+    elseif ($Uri -like '*systemusers*') { $content = '__SYSTEMUSERS__' }
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
 function Invoke-WebRequest {
@@ -458,7 +461,7 @@ function Invoke-WebRequest {
     Invoke-DvParityWebRequest @PSBoundParameters
 }
 '@
-    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations)
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers)
     $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
     $script:DvPreludeFiles.Add($path)
@@ -536,6 +539,16 @@ $inlineHosts = (@($parity.Inline.TokenCalls -split ',' | Sort-Object -Unique) -j
 $poolHosts = (@($parity.Parallel.TokenCalls -split ',' | Sort-Object -Unique) -join ',')
 $poolTokenCalls = @($parity.Parallel.TokenCalls -split ',').Count
 Assert-That ($inlineHosts -ceq $poolHosts -and $poolTokenCalls -eq 4) "Test-DataverseIntegration asks the main thread for one token per environment and for the same hosts as a sequential run (inline '$($parity.Inline.TokenCalls)', pool '$($parity.Parallel.TokenCalls)')"
+
+# Section 7: application users and the roles they hold (5.4).
+$app = Test-DvParity -Action { Test-DataverseApplicationUser -EnvMap $testEnvs }
+Assert-That ($null -eq $app.Inline.Err) "Test-DataverseApplicationUser inline completes without an error (got '$($app.Inline.Err)')"
+Assert-That ($null -eq $app.Parallel.Err) "Test-DataverseApplicationUser in the pool completes without an error (got '$($app.Parallel.Err)')"
+Assert-That ($null -ne (Get-Command Get-DvApplicationUserRead -ErrorAction SilentlyContinue)) "Get-DvApplicationUserRead exists"
+Assert-That ($app.Inline.AccessRows -gt 0) "Test-DataverseApplicationUser adds access rows sequentially (got $($app.Inline.AccessRows))"
+Assert-That ($app.Inline.AccessRows -eq $app.Parallel.AccessRows) "Test-DataverseApplicationUser adds the same access rows sequentially and in the pool (inline $($app.Inline.AccessRows), pool $($app.Parallel.AccessRows))"
+Assert-That ($app.Inline.Signature -ceq $app.Parallel.Signature) "Test-DataverseApplicationUser findings, access rows and state are identical sequentially and in the pool (inline: $($app.Inline.FindingIds); pool: $($app.Parallel.FindingIds))"
+Assert-That ($app.Inline.ApiLog -ceq $app.Parallel.ApiLog -and $app.Inline.ApiCount -gt 0) "Test-DataverseApplicationUser API log is identical sequentially and in the pool (inline: $($app.Inline.LogNames); pool: $($app.Parallel.LogNames))"
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null
