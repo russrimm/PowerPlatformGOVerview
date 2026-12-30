@@ -465,12 +465,17 @@ $script:DvParityJson = @{
     dvguests = '{"value":[{"fullname":"Guest One","domainname":"guest1_contoso.com#EXT#@contoso.onmicrosoft.com"},{"fullname":"Guest Two","domainname":"guest2_contoso.com#EXT#@contoso.onmicrosoft.com"}]}'
     dvteams = '{"value":[{"teamid":"__TEAMID__","name":"Admins Team","teamtype":0,"membershiptype":0,"isdefault":false,"azureactivedirectoryobjectid":null,"teamroles_association":[{"name":"System Administrator"},{"name":"Environment Maker"}]}]}'
     dvteamcounts = '{"value":[{"t":"__TEAMID__","n":1}]}'
+    dvteamsrich = '{"value":[{"teamid":"__TEAMID__","name":"Default Team","teamtype":0,"isdefault":true,"azureactivedirectoryobjectid":null,"teamroles_association":[{"name":"System Administrator"}]},{"teamid":"__TEAMIDB__","name":"Guest Team","teamtype":2,"membershiptype":1,"isdefault":false,"azureactivedirectoryobjectid":"grp-2","teamroles_association":[{"name":"Environment Maker"}]}]}'
+    dvguestsrich = '{"value":[{"fullname":"Guest One","domainname":"guest1_contoso.com#EXT#@contoso.onmicrosoft.com","teammembership_association":[{"teamid":"__TEAMIDB__"}]},{"fullname":"Guest Two","domainname":"guest2_contoso.com#EXT#@contoso.onmicrosoft.com"}]}'
+    dvteamcountsrich = '{"value":[{"t":"__TEAMID__","n":1},{"t":"__TEAMIDB__","n":2}]}'
     dvteammembers = '{"value":[{"systemuserid":"44444444-4444-4444-4444-444444444444","fullname":"Team Admin","domainname":"team@contoso.com","isdisabled":false,"accessmode":0,"applicationid":null}]}'
     dvtranscripts = '{"@odata.count":7,"value":[{"createdon":"2024-01-01T00:00:00Z"}]}'
     dvorgsec = '{"value":[{"enableipbasedfirewallrule":true,"enableipbasedfirewallruleinauditmode":false,"allowediprangeforfirewall":"10.0.0.0/8, 192.168.0.0/16","enableipbasedcookiebinding":true,"restrictGuestUserAccess":true,"iscontentsecuritypolicyenabled":true,"iscontentsecuritypolicyenabledforcanvas":true,"contentsecuritypolicyreporturi":"","sessiontimeoutenabled":true,"sessiontimeoutinmins":480,"inactivitytimeoutenabled":true,"inactivitytimeoutinmins":30}]}'
     workflows = '{"value":[{"workflowid":"wf-1","name":"Flow One","statecode":1,"modifiedon":"2026-01-02T03:04:05Z","clientdata":"{\"definition\":{\"triggers\":{\"manual\":{\"kind\":\"Http\",\"triggerAuthenticationType\":\"All\"}},\"actions\":{\"Call\":{\"type\":\"Http\",\"inputs\":{\"uri\":\"http://api.contoso.com/data\"}}}}}"},{"workflowid":"wf-2","name":"Flow Two","statecode":2,"modifiedon":"2026-01-03T04:05:06Z","clientdata":"{\"definition\":{\"triggers\":{\"manual\":{\"kind\":\"Request\",\"triggerAuthenticationType\":\"Tenant\"}},\"actions\":{\"Post\":{\"type\":\"Http\",\"inputs\":{\"uri\":\"https://hooks.contoso.example.net/callback\"}}}}}"}],"@odata.nextLink":"__BASE__/api/data/v9.2/workflows?$skiptoken=2"}'
 }
 $script:DvParityDenyHost = 'none'
+$script:DvParityTeamRich = $false
+$script:DvParityDenyTeams = 'none'
 $script:DvParitySeqMock = {
     param($Uri, $Method)
     $content = '{"value":[]}'
@@ -479,15 +484,32 @@ $script:DvParitySeqMock = {
     elseif ($Uri -like '*solutions*') { $content = $script:DvParityJson.solutions }
     elseif ($Uri -like '*organizations*') { if ($Uri -like '*enableipbasedfirewallrule*') { $content = $script:DvParityJson.dvorgsec } else { if ($script:DvParityDenyHost -ne 'none' -and ($Uri -like 'https://org1.crm.dynamics.com/*' -or $Uri -like 'https://org3.crm.dynamics.com/*')) { return [pscustomobject]@{ StatusCode = 403; Content = '{"error":{"code":"0x80040220","message":"Principal user is missing prvReadOrganization privilege"}}'; Headers = $null } }; $content = $script:DvParityJson.dataverseorgs } }
     elseif ($Uri -like '*/teams(*/teammembership_association*') { $content = $script:DvParityJson.dvteammembers }
-    elseif ($Uri -like '*/teams?*') { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value; $content = $script:DvParityJson.dvteams.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
-    elseif ($Uri -like '*teammemberships?fetchXml=*') { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value; $content = $script:DvParityJson.dvteamcounts.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
+    elseif ($Uri -like '*/teams?*') {
+        $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value
+        if ($script:DvParityTeamRich) {
+            $rich = $script:DvParityJson.dvteamsrich.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo").Replace('__TEAMIDB__', "44444444-4444-4444-4444-44444444444$teamNo")
+            if ($Uri -like '*teamroles_association/any*') { $content = $rich }
+            elseif ($Uri -like '*teamtype ne 1*') {
+                if ($script:DvParityDenyTeams -eq 'org3' -and $Uri -like 'https://org3.crm.dynamics.com/*') { return [pscustomobject]@{ StatusCode = 403; Content = '{"error":{"code":"0x80040220","message":"Principal user is missing prvReadTeam privilege"}}'; Headers = $null } }
+                $content = $rich
+            }
+            elseif ($Uri -like '*teamtype eq 1*') { $content = '{"@odata.count":0}' }
+            else { $content = $rich }
+        }
+        else { $content = $script:DvParityJson.dvteams.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
+    }
+    elseif ($Uri -like '*teammemberships?fetchXml=*') {
+        $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value
+        if ($script:DvParityTeamRich) { $content = $script:DvParityJson.dvteamcountsrich.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo").Replace('__TEAMIDB__', "44444444-4444-4444-4444-44444444444$teamNo") }
+        else { $content = $script:DvParityJson.dvteamcounts.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
+    }
     elseif ($Uri -like '*/roles?*') {
         if ($Uri -like '*Bot Transcript Viewer*') { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value; $content = $script:DvParityJson.dvviewers.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
         elseif ($Uri -like '*Environment Maker*') { $content = $script:DvParityJson.dvprivileged }
         else { $content = $script:DvParityJson.dvadmins }
     }
     elseif ($Uri -like '*conversationtranscripts*') { $content = $script:DvParityJson.dvtranscripts }
-    elseif ($Uri -like '*systemusers*') { if ($Uri -like '*EXT*') { $content = $script:DvParityJson.dvguests } else { $content = $script:DvParityJson.systemusers } }
+    elseif ($Uri -like '*systemusers*') { if ($Uri -like '*EXT*') { if ($script:DvParityTeamRich) { $content = $script:DvParityJson.dvguestsrich.Replace('__TEAMIDB__', "44444444-4444-4444-4444-44444444444" + [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value) } else { $content = $script:DvParityJson.dvguests } } else { $content = $script:DvParityJson.systemusers } }
     elseif ($Uri -like '*botcomponents*') { $content = $script:DvParityJson.botcomponents }
     elseif ($Uri -like '*bots*') { $content = $script:DvParityJson.bots }
     elseif ($Uri -like '*workflows*') { $content = $script:DvParityJson.workflows.Replace('__BASE__', [regex]::Match($Uri, '^https://[^/]+').Value) }
@@ -503,8 +525,23 @@ function Invoke-DvParityWebRequest {
     elseif ($Uri -like '*environmentvariabledefinitions*') { $content = '__ENVIRONMENTVARIABLEDEFINITIONS__' }
     elseif ($Uri -like '*solutions*') { $content = '__SOLUTIONS__' }
     elseif ($Uri -like '*/teams(*/teammembership_association*') { $content = '__DVTEAMMEMBERS__' }
-    elseif ($Uri -like '*/teams?*') { $content = '__DVTEAMS__' }
-    elseif ($Uri -like '*teammemberships?fetchXml=*') { $content = '__DVTEAMCOUNTS__' }
+    elseif ($Uri -like '*/teams?*') {
+        if ('__TEAMRICH__' -eq 'true') {
+            if ($Uri -like '*teamroles_association/any*') { $content = '__DVTEAMSRICH__' }
+            elseif ($Uri -like '*teamtype ne 1*') {
+                if ('__DENYTEAMS__' -eq 'org3' -and $Uri -like 'https://org3.crm.dynamics.com/*') {
+                    $resp = New-Object System.Net.Http.HttpResponseMessage([System.Enum]::ToObject([System.Net.HttpStatusCode], 403))
+                    $er = New-Object System.Management.Automation.ErrorRecord((New-Object ApiFailException('Response status code does not indicate success: 403 (Forbidden).', $resp)), 'WebCmdletWebResponseException', [System.Management.Automation.ErrorCategory]::InvalidOperation, $null)
+                    $PSCmdlet.ThrowTerminatingError($er)
+                }
+                $content = '__DVTEAMSRICH__'
+            }
+            elseif ($Uri -like '*teamtype eq 1*') { $content = '{"@odata.count":0}' }
+            else { $content = '__DVTEAMSRICH__' }
+        }
+        else { $content = '__DVTEAMS__' }
+    }
+    elseif ($Uri -like '*teammemberships?fetchXml=*') { if ('__TEAMRICH__' -eq 'true') { $content = '__DVTEAMCOUNTSRICH__' } else { $content = '__DVTEAMCOUNTS__' } }
     elseif ($Uri -like '*/roles?*') {
         if ($Uri -like '*Bot Transcript Viewer*') { $content = '__DVVIEWERS__' }
         elseif ($Uri -like '*Environment Maker*') { $content = '__DVPRIVILEGED__' }
@@ -519,12 +556,14 @@ function Invoke-DvParityWebRequest {
         }
         if ($Uri -like '*enableipbasedfirewallrule*') { $content = '__DVORGSEC__' } else { $content = '__DVORGS__' }
     }
-    elseif ($Uri -like '*systemusers*') { if ($Uri -like '*EXT*') { $content = '__DVGUESTS__' } else { $content = '__SYSTEMUSERS__' } }
+    elseif ($Uri -like '*systemusers*') { if ($Uri -like '*EXT*') { if ('__TEAMRICH__' -eq 'true') { $content = '__DVGUESTSRICH__' } else { $content = '__DVGUESTS__' } } else { $content = '__SYSTEMUSERS__' } }
     elseif ($Uri -like '*botcomponents*') { $content = '__BOTCOMPONENTS__' }
     elseif ($Uri -like '*bots*') { $content = '__BOTS__' }
     elseif ($Uri -like '*workflows*') { $content = '__WORKFLOWS__' }
     if ($content.Contains('__TEAMID__')) { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value
         $content = $content.Replace('__TEAMID__', "33333333-3333-3333-3333-33333333333$teamNo") }
+    if ($content.Contains('__TEAMIDB__')) { $teamNo = [regex]::Match($Uri, '^https://org(\d)\.').Groups[1].Value
+        $content = $content.Replace('__TEAMIDB__', "44444444-4444-4444-4444-44444444444$teamNo") }
     $content = $content.Replace('__BASE__', [regex]::Match($Uri, '^https://[^/]+').Value)
     return [pscustomobject]@{ StatusCode = 200; Content = $content; Headers = $null }
 }
@@ -534,7 +573,7 @@ function Invoke-WebRequest {
     Invoke-DvParityWebRequest @PSBoundParameters
 }
 '@
-    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__DVORGS__', $script:DvParityJson.dataverseorgs).Replace('__DVORGSEC__', $script:DvParityJson.dvorgsec).Replace('__DVADMINS__', $script:DvParityJson.dvadmins).Replace('__DVPRIVILEGED__', $script:DvParityJson.dvprivileged).Replace('__DVVIEWERS__', $script:DvParityJson.dvviewers).Replace('__DVGUESTS__', $script:DvParityJson.dvguests).Replace('__DVTEAMCOUNTS__', $script:DvParityJson.dvteamcounts).Replace('__DVTEAMS__', $script:DvParityJson.dvteams).Replace('__DVTEAMMEMBERS__', $script:DvParityJson.dvteammembers).Replace('__DVTRANSCRIPTS__', $script:DvParityJson.dvtranscripts).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows).Replace("'__DENYORG__'", $(if ($script:DvParityDenyHost -ne 'none') { "'true'" } else { "'false'" }))
+    $preludeText = $preludeText.Replace('__SERVICEENDPOINTS__', $script:DvParityJson.serviceendpoints).Replace('__ENVIRONMENTVARIABLEDEFINITIONS__', $script:DvParityJson.environmentvariabledefinitions).Replace('__SOLUTIONS__', $script:DvParityJson.solutions).Replace('__ORGANIZATIONS__', $script:DvParityJson.organizations).Replace('__DVORGS__', $script:DvParityJson.dataverseorgs).Replace('__DVORGSEC__', $script:DvParityJson.dvorgsec).Replace('__DVADMINS__', $script:DvParityJson.dvadmins).Replace('__DVPRIVILEGED__', $script:DvParityJson.dvprivileged).Replace('__DVVIEWERS__', $script:DvParityJson.dvviewers).Replace('__DVGUESTS__', $script:DvParityJson.dvguests).Replace('__DVTEAMCOUNTS__', $script:DvParityJson.dvteamcounts).Replace('__DVTEAMS__', $script:DvParityJson.dvteams).Replace('__DVTEAMMEMBERS__', $script:DvParityJson.dvteammembers).Replace('__DVTRANSCRIPTS__', $script:DvParityJson.dvtranscripts).Replace('__SYSTEMUSERS__', $script:DvParityJson.systemusers).Replace('__BOTS__', $script:DvParityJson.bots).Replace('__BOTCOMPONENTS__', $script:DvParityJson.botcomponents).Replace('__WORKFLOWS__', $script:DvParityJson.workflows).Replace('__DVTEAMSRICH__', $script:DvParityJson.dvteamsrich).Replace('__DVGUESTSRICH__', $script:DvParityJson.dvguestsrich).Replace('__DVTEAMCOUNTSRICH__', $script:DvParityJson.dvteamcountsrich).Replace("'__TEAMRICH__'", $(if ($script:DvParityTeamRich) { "'true'" } else { "'false'" })).Replace("'__DENYTEAMS__'", "'$($script:DvParityDenyTeams)'").Replace("'__DENYORG__'", $(if ($script:DvParityDenyHost -ne 'none') { "'true'" } else { "'false'" }))
     $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-parity-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $path -Value $preludeText -Encoding UTF8
     $script:DvPreludeFiles.Add($path)
@@ -732,6 +771,50 @@ Assert-That (@($testEnvs.Keys | Where-Object { -not $script:DvTeams.ContainsKey(
 Assert-That (@($script:AccessRows | Where-Object { $_.Source -eq '3.3' -and $_.How -eq 'Via team' -and $_.Team -eq 'Admins Team' }).Count -eq $testEnvs.Count -and @($script:AccessRows | Where-Object { $_.Source -eq '5.4' -and $_.Kind -eq 'Application' -and $_.Role -eq 'System Administrator' }).Count -eq $testEnvs.Count -and @($script:AccessRows | Where-Object { $_.Source -eq '6.5' -and $_.Principal -in @('Vera Viewer', 'Admins Team') }).Count -eq $testEnvs.Count * 2) "the access rows record the maker via team, the application administrator and both transcript viewers (got '$((@($script:AccessRows | Where-Object { $_.Source -ne '6.1' } | ForEach-Object { "$($_.Source):$($_.How):$($_.Principal)" })) -join '; ')')"
 Assert-That (@($script:Findings | Where-Object { $_.Id -eq '3.3' -and $_.Status -eq 'Warning' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '3.3' -and $_.Value -match '^8 user/role assignment\(s\)' -and $_.Value -match '4 of them through a team' -and $_.Value -match 'direct assignments only: 4' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '5.4' -and $_.Status -eq 'Warning' -and $_.Value -match '^4 application user\(s\)' -and @($_.Evidence).Count -eq 4 -and $_.Evidence[0].ApplicationUser -eq 'svc-admin' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '5.7' -and $_.Status -eq 'Warning' -and $_.Value -match '^8 enabled guest user\(s\)' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '6.5' -and $_.Status -eq 'Info' -and $_.Value -match '^4 user\(s\) and 4 team\(s\)' -and $_.Value -match '4 team membership\(s\) in total' }).Count -eq 1) "access findings report makers, application administrators, guests and transcript viewers (got $($acc.Parallel.FindingIds))"
 Assert-That ([int]$script:AccessSource['3.3'].Read -eq $testEnvs.Count -and [int]$script:AccessSource['3.3'].Partial -eq 0 -and [int]$script:AccessSource['6.5'].Read -eq $testEnvs.Count -and [int]$script:AccessSource['6.5'].Total -eq $testEnvs.Count) "sources 3.3 and 6.5 count every environment as fully read (3.3 read '$($script:AccessSource['3.3'].Read)' partial '$($script:AccessSource['3.3'].Partial)'; 6.5 read '$($script:AccessSource['6.5'].Read)')"
+
+# ---- 14. teams and team membership: Test-DataverseTeam in both modes
+$script:TeamLimits = @{}
+$script:DvParityTeamRich = $true
+$script:DvParityDenyTeams = 'none'
+$team = Test-DvParity -Action {
+    Test-DataverseTeam -EnvMap $testEnvs
+    $script:TeamLimits[$script:DvParallelism] = (@($script:Limitations | ForEach-Object { "$($_.Area)|$($_.Text)" }) -join "`n")
+}
+Assert-That ($null -ne (Get-Command Get-DvTeamRead -ErrorAction SilentlyContinue)) "Get-DvTeamRead exists"
+Assert-That ($null -eq $team.Inline.Err -and $null -eq $team.Parallel.Err) "Test-DataverseTeam completes in both modes (inline '$($team.Inline.Err)', pool '$($team.Parallel.Err)')"
+Assert-That ($team.Inline.Findings -gt 0) "Test-DataverseTeam adds findings sequentially (got $($team.Inline.Findings))"
+Assert-That ($team.Inline.Signature -ceq $team.Parallel.Signature) "Test-DataverseTeam findings, team snapshots and facts are identical sequentially and in the pool (inline: $($team.Inline.FindingIds); pool: $($team.Parallel.FindingIds))"
+Assert-That ($team.Inline.ApiLog -ceq $team.Parallel.ApiLog -and $team.Inline.ApiCount -eq 20) "Test-DataverseTeam API log is identical sequentially and in the pool (inline: $($team.Inline.ApiCount) calls: $($team.Inline.LogNames); pool: $($team.Parallel.LogNames))"
+$teamFactsOk = $true
+foreach ($e in $testEnvs.Values) {
+    $f = $script:EnvFacts[[string]$e.Id]
+    $snap = $script:DvTeams[[string]$e.Id]
+    if ($null -eq $f -or $f['DefaultTeamPrivileged'] -ne $true -or $f['GuestTeamPrivileged'] -ne $true -or $null -eq $snap -or $snap.CountsRead -ne $true -or $snap.GuestState -ne 'Read' -or $snap.Read -ne $true) { $teamFactsOk = $false }
+}
+Assert-That $teamFactsOk "each environment records its team counts, guest state and privileged team facts in both modes (got '$($script:EnvFacts | ConvertTo-Json -Compress -Depth 4)')"
+$teamCounts = @($script:Findings | Where-Object { $_.Id -eq '6.2' -and $_.Status -eq 'Info' -and $_.Title -eq 'Dataverse team counts by environment' })
+Assert-That ($teamCounts.Count -eq 1 -and $teamCounts[0].Value -eq '8 team(s) (not counting access teams) in 4 of 4 accessible environment(s); 0 with no members; the largest has 2 member(s)' -and @($teamCounts[0].Evidence).Count -eq 4 -and $teamCounts[0].Evidence[0].OwnerTeams -eq '0' -and $teamCounts[0].Evidence[0].SecurityGroupTeams -eq '1' -and $teamCounts[0].Evidence[0].Microsoft365GroupTeams -eq '0' -and $teamCounts[0].Evidence[0].AccessTeams -eq '0' -and $teamCounts[0].Evidence[0].DefaultTeams -eq '1' -and $teamCounts[0].Evidence[0].TeamMemberships -eq '3' -and $teamCounts[0].Evidence[0].EmptyTeams -eq '0' -and $teamCounts[0].Evidence[0].LargestTeam -eq '2') "team counts finding reports the teams of every environment (got '$(if ($teamCounts.Count -gt 0) { $teamCounts[0].Value } else { 'no finding' })')"
+$teamMembers = @($script:Findings | Where-Object { $_.Id -eq '6.2' -and $_.Status -eq 'Info' -and $_.Title -eq 'Dataverse team membership counts by team' })
+$teamMemberEv = @($teamMembers[0].Evidence)
+Assert-That ($teamMembers.Count -eq 1 -and $teamMembers[0].Value -eq '8 team(s) listed with their member counts (largest first; 0 with no members)' -and $teamMemberEv.Count -eq 8 -and $teamMemberEv[0].Environment -eq 'e1' -and $teamMemberEv[0].Team -eq 'Guest Team' -and $teamMemberEv[0].TeamType -eq 'Entra security group' -and $teamMemberEv[0].Includes -eq 'Members' -and $teamMemberEv[0].Members -eq '2' -and $teamMemberEv[0].Roles -eq 'Environment Maker' -and $teamMemberEv[0].OtherRoles -eq 0 -and $teamMemberEv[0].DefaultTeam -eq 'No' -and $teamMemberEv[0].EntraGroupId -eq 'grp-2' -and $teamMemberEv[4].Team -eq 'Default Team' -and $teamMemberEv[4].TeamType -eq 'Owner' -and $teamMemberEv[4].Includes -eq '' -and $teamMemberEv[4].Members -eq '1' -and $teamMemberEv[4].Roles -eq 'System Administrator' -and $teamMemberEv[4].DefaultTeam -eq 'Yes') "team membership finding lists teams largest first with their membership type and roles (got '$(if ($teamMembers.Count -gt 0) { $teamMembers[0].Value } else { 'no finding' })')"
+$teamPriv = @($script:Findings | Where-Object { $_.Id -eq '6.2' -and $_.Status -eq 'Fail' -and $_.AlsoCovers -contains '6.1' -and $_.Title -eq 'Teams that hold administrator or build roles' })
+$teamPrivEv = @($teamPriv[0].Evidence)
+Assert-That ($teamPriv.Count -eq 1 -and $teamPriv[0].Value -eq '8 team(s) hold an administrator or build role: 4 rated Fail, 4 rated Warning' -and $teamPrivEv.Count -eq 8 -and $teamPrivEv[0].Team -eq 'Default Team' -and $teamPrivEv[0].Rating -eq 'Fail' -and $teamPrivEv[0].Concern -eq 'The default team holds System Administrator, so every user in its business unit is an administrator' -and $teamPrivEv[0].GuestMembers -eq '0' -and $teamPrivEv[4].Team -eq 'Guest Team' -and $teamPrivEv[4].Rating -eq 'Warning' -and $teamPrivEv[4].Concern -eq 'A team with guest members holds a build role' -and $teamPrivEv[4].GuestMembers -eq '1' -and $teamPrivEv[4].Includes -eq 'Members') "privileged teams are rated Fail for the default team and Warning for the guest team (got '$(if ($teamPriv.Count -gt 0) { $teamPriv[0].Value } else { 'no finding' })')"
+Assert-That ($script:TeamLimits[1] -ceq $script:TeamLimits[4]) "Test-DataverseTeam limitations are identical sequentially and in the pool (inline '$($script:TeamLimits[1])'; pool '$($script:TeamLimits[4])')"
+Assert-That (-not ($script:TeamLimits[1] -match 'could not be read')) "a fully read team list adds no limitation (got '$($script:TeamLimits[1])')"
+
+$script:DvParityDenyTeams = 'org3'
+$denied = Test-DvParity -Action {
+    Test-DataverseTeam -EnvMap $testEnvs
+    $script:TeamLimits[$script:DvParallelism] = (@($script:Limitations | ForEach-Object { "$($_.Area)|$($_.Text)" }) -join "`n")
+}
+Assert-That ($null -eq $denied.Inline.Err -and $null -eq $denied.Parallel.Err) "Test-DataverseTeam with an unreadable team list completes in both modes (inline '$($denied.Inline.Err)', pool '$($denied.Parallel.Err)')"
+Assert-That ($denied.Inline.Signature -ceq $denied.Parallel.Signature) "an environment whose team list is denied is reported identically sequentially and in the pool (inline: $($denied.Inline.FindingIds); pool: $($denied.Parallel.FindingIds))"
+Assert-That ($denied.Inline.ApiLog -ceq $denied.Parallel.ApiLog -and $denied.Inline.ApiCount -eq 20) "the denied team list makes the same calls in both modes (inline: $($denied.Inline.LogNames); pool: $($denied.Parallel.LogNames))"
+Assert-That ($script:TeamLimits[1] -ceq $script:TeamLimits[4] -and $script:TeamLimits[1] -eq "Dataverse teams|The team list could not be read in 1 of 4 accessible environment(s), so team counts are missing there (teams: HTTP 403). The API call log shows which calls failed.") "the unread team list limitation is identical sequentially and in the pool (inline '$($script:TeamLimits[1])'; pool '$($script:TeamLimits[4])')"
+Assert-That (@($script:Findings | Where-Object { $_.Id -eq '6.2' -and $_.Status -eq 'Info' -and $_.Title -eq 'Dataverse team counts by environment' -and $_.Value -eq '6 team(s) (not counting access teams) in 3 of 4 accessible environment(s); 0 with no members; the largest has 2 member(s)' -and @($_.Evidence)[3].Environment -eq 'e4' -and @($_.Evidence)[2].OwnerTeams -eq 'Not read' -and @($_.Evidence)[2].AccessTeams -eq '0' }).Count -eq 1 -and @($script:Findings | Where-Object { $_.Id -eq '6.2' -and $_.Status -eq 'Fail' -and $_.Value -eq '8 team(s) hold an administrator or build role: 4 rated Fail, 4 rated Warning' }).Count -eq 1) "the unread team list lowers the environment counts but keeps privileged teams from every environment (got $($denied.Parallel.FindingIds))"
+$script:DvParityTeamRich = $false
+$script:DvParityDenyTeams = 'none'
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null

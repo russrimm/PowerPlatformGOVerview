@@ -6885,20 +6885,17 @@ function Get-PrivilegedTeamRating {
     return [pscustomobject]@{ Rating = 'Info'; Concern = 'Holds a build role' }
 }
 
-function Test-DataverseTeam {
-    param($EnvMap)
-    $targets = @(Get-DataverseReadableTarget $EnvMap)
-    if ($targets.Count -eq 0) { return }
-    $src = 'Dataverse teams, team members and security roles per environment (needs access to each environment)'
+# Reads the teams, membership counts and privileged-team state of one environment for the parallel batch.
+function Get-DvTeamRead {
+    param($Env, $Context)
+    $e = $Env
     $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
     $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
+    $privilegedDefault = $false; $privilegedGuest = $false
     $notRead = 'Not read'
-    $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $snap = Get-DataverseTeamSnapshot $e
-        if (-not $snap.PrivRead) { $privUnread++ }
-        try {
+    $snap = Get-DataverseTeamSnapshot $e
+    if (-not $snap.PrivRead) { $privUnread++ }
+    try {
             if (@($snap.Teams).Count -gt 0) { Add-DataverseTeamMemberCount $e $snap; Add-DataverseTeamAdministratorState $e $snap }
             $listOk = [bool]$snap.Read
             $cap = [bool]$snap.TeamsCapped
@@ -6959,8 +6956,8 @@ function Test-DataverseTeam {
                 if ($snap.GuestState -eq 'Read') { $guestN = $(if ($snap.GuestTeams.ContainsKey($t.Id)) { [int]$snap.GuestTeams[$t.Id] } else { 0 }) }
                 $rate = Get-PrivilegedTeamRating -EnvType $e.Type -Team $t -Roles $held -HasGuest ($guestN -gt 0)
                 if ($rate.Rating -ne 'Info') {
-                    if ($t.IsDefault -eq $true) { Add-EnvFact $e.Id 'DefaultTeamPrivileged' $true }
-                    elseif ($guestN -gt 0) { Add-EnvFact $e.Id 'GuestTeamPrivileged' $true }
+                    if ($t.IsDefault -eq $true) { Add-EnvFact $e.Id 'DefaultTeamPrivileged' $true; $privilegedDefault = $true }
+                    elseif ($guestN -gt 0) { Add-EnvFact $e.Id 'GuestTeamPrivileged' $true; $privilegedGuest = $true }
                 }
                 [void]$privRows.Add([pscustomobject]@{
                         Environment = $e.Name; Type = $e.Type; Team = $t.Name; TeamType = $t.TypeLabel
@@ -6970,9 +6967,42 @@ function Test-DataverseTeam {
                         Roles = ($held -join ', '); Rating = $rate.Rating; Concern = $rate.Concern
                     })
             }
-        }
-        catch { Write-Verbose "Teams in $($e.Name) could not be summarized: $($_.Exception.Message)" }
     }
+    catch { Write-Verbose "Teams in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    return [pscustomobject]@{
+        EnvRows = @($envRows.ToArray()); TeamRows = @($teamRows.ToArray()); PrivRows = @($privRows.ToArray())
+        ListRead = $listRead; ListCapped = $listCapped; PrivUnread = $privUnread; GuestUnread = $guestUnread; TeamTotal = $teamTotal; EmptyTotal = $emptyTotal
+        AdminOff = $adminOff; Largest = $largest; PartialAny = $partialAny; KnownTotal = $knownTotal; UnknownTotal = $unknownTotal; CountGaps = $countGaps
+        PrivilegedDefault = $privilegedDefault; PrivilegedGuest = $privilegedGuest
+    }
+}
+
+function Test-DataverseTeam {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse teams, team members and security roles per environment (needs access to each environment)'
+    $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
+    $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
+    $notRead = 'Not read'
+    $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvTeamRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.EnvRows)) { [void]$envRows.Add($x) }
+            foreach ($x in @($p.TeamRows)) { [void]$teamRows.Add($x) }
+            foreach ($x in @($p.PrivRows)) { [void]$privRows.Add($x) }
+            $listRead += [int]$p.ListRead; $listCapped += [int]$p.ListCapped; $privUnread += [int]$p.PrivUnread; $guestUnread += [int]$p.GuestUnread
+            $teamTotal += [int]$p.TeamTotal; $emptyTotal += [int]$p.EmptyTotal; $adminOff += [int]$p.AdminOff
+            if ([int]$p.Largest -gt $largest) { $largest = [int]$p.Largest }
+            $partialAny = $partialAny -or [bool]$p.PartialAny
+            $knownTotal += [int]$p.KnownTotal; $unknownTotal += [int]$p.UnknownTotal; $countGaps += [int]$p.CountGaps
+        }
+    }
+    finally { Stop-DvBatch $batch }
     if ($listCapped -gt 0) {
         Add-Limitation 'Dataverse teams' "The team list was cut at $MaxTeamsPerEnvironment teams in $listCapped environment(s) (-MaxTeamsPerEnvironment), so team counts there are lower bounds. Teams that hold administrator, maker or transcript roles are always included."
     }
