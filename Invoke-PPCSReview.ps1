@@ -6657,6 +6657,101 @@ function Test-DeepFlows {
 }
 
 # ---- production least privilege
+# Reads the security roles, guest users and transcript viewers of one environment for Test-DataverseAccess.
+function Get-DvAccessRead {
+    param($Env, $Context)
+    $e = $Env
+    $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
+    $viewers = New-Object System.Collections.ArrayList
+    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
+    if (Test-DataverseUnreachable $e) {
+        return [pscustomobject]@{ Makers = @(); Guests = @(); AppAdmins = @(); Viewers = @(); Ok = $ok; ViewersRead = $viewersRead; ViewersNoTeams = $viewersNoTeams; MakerTeamPartial = $makerTeamPartial; GuestCut = $guestCut }
+    }
+    $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
+    $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
+    $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
+    $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
+    $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
+    if ($r.Ok) {
+        $ok++
+        Add-AccessEnvironment '3.3' $e
+        $have = @{}
+        foreach ($role in @(Get-Prop $r.Data 'value' @())) {
+            foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
+                if ($u.isdisabled) { continue }
+                $isApp = ($u.applicationid -or $u.accessmode -eq 4)
+                if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }); Add-AccessRow '5.4' $e ([string]$u.fullname) ([string]$u.applicationid) 'Application' 'System Administrator' 'Direct' }
+                elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) {
+                    [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' })
+                    Add-AccessRow '3.3' $e ([string]$u.fullname) ([string]$u.domainname) 'User' ([string]$role.name) 'Direct'
+                    $have["$($role.name)|$(if ($u.domainname) { $u.domainname } else { $u.fullname })"] = 1
+                }
+            }
+        }
+        # Production only: people who hold a build role through a team. A failure here leaves the direct list as it is and marks the environment as partly read.
+        if ($e.Type -eq 'Production') {
+            try {
+                $th = Get-TeamRoleHolder $e @('Environment Maker', 'System Customizer')
+                if (-not $th.Complete) { $makerTeamPartial++ }
+                foreach ($x in @($th.Rows)) {
+                    $k = "$($x.Role)|$(if ($x.Upn) { $x.Upn } else { $x.User })"
+                    if ($have.ContainsKey($k)) { continue }
+                    $have[$k] = 1
+                    [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $x.Role; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                    Add-AccessRow '3.3' $e ([string]$x.User) ([string]$x.Upn) 'User' ([string]$x.Role) 'Via team' ([string]$x.Team)
+                }
+            }
+            catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
+        }
+    }
+    $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
+    if ($g.Ok) {
+        foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
+        if ($g.Truncated) { $guestCut++ }
+    }
+    # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
+    $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
+    $teamsRead = $true
+    if (-not $tv.Ok -and $tv.Status -eq 400) {
+        $teamsRead = $false
+        $tv = Invoke-Api -Name "Dataverse: transcript viewers, users only ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers" -Resource $base -ExtraHeaders $h
+    }
+    if ($tv.Ok) {
+        $viewersRead++
+        if (-not $teamsRead) { $viewersNoTeams++ }
+        $seen = @{}
+        $viewerSnap = $null; $countsTried = $false
+        foreach ($role in @(Get-Prop $tv.Data 'value' @())) {
+            foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
+                if ($null -eq $u -or $u.isdisabled) { continue }
+                $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
+                if ($seen.ContainsKey("U|$key")) { continue }
+                $seen["U|$key"] = 1
+                $holder = if ($u.applicationid -or $u.accessmode -eq 4) { 'Application user' } else { 'User' }
+                [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname; Members = '' })
+                Add-AccessRow '6.5' $e ([string]$u.fullname) $(if ($u.applicationid) { [string]$u.applicationid } else { [string]$u.domainname }) $(if ($holder -eq 'User') { 'User' } else { 'Application' }) 'Bot Transcript Viewer' 'Direct'
+            }
+            foreach ($tm in @(Get-Prop $role 'teamroles_association' @())) {
+                if ($null -eq $tm) { continue }
+                $tid = ([string](Get-Prop $tm 'teamid' '')).ToLower()
+                $key = if ($tid) { $tid } else { [string]$tm.name }
+                if ($seen.ContainsKey("T|$key")) { continue }
+                $seen["T|$key"] = 1
+                $kind = switch ([string]$tm.teamtype) { '0' { 'Owner team' } '1' { 'Access team' } '2' { 'Entra security group team' } '3' { 'Entra Microsoft 365 group team' } default { 'Team' } }
+                # The team member counts come from the shared team read, which can fail without affecting this list.
+                if (-not $countsTried) {
+                    $countsTried = $true
+                    try { $viewerSnap = Get-DataverseTeamSnapshot $e; Add-DataverseTeamMemberCount $e $viewerSnap }
+                    catch { $viewerSnap = $null; Write-Verbose "Transcript viewer team counts could not be read in $($e.Name): $($_.Exception.Message)" }
+                }
+                [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = [string]$tm.name; Account = [string]$tm.azureactivedirectoryobjectid; Members = (Get-TeamMemberText $viewerSnap $tid) })
+                Add-AccessRow '6.5' $e ([string]$tm.name) '' $(if ([string]$tm.teamtype -in @('2', '3')) { 'Group' } else { 'Team' }) 'Bot Transcript Viewer' 'Direct' '' $tid
+            }
+        }
+    }
+    return [pscustomobject]@{ Makers = @($makers.ToArray()); Guests = @($guests.ToArray()); AppAdmins = @($appAdmins.ToArray()); Viewers = @($viewers.ToArray()); Ok = $ok; ViewersRead = $viewersRead; ViewersNoTeams = $viewersNoTeams; MakerTeamPartial = $makerTeamPartial; GuestCut = $guestCut }
+}
+
 function Test-DataverseAccess {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -6665,93 +6760,21 @@ function Test-DataverseAccess {
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
     $viewers = New-Object System.Collections.ArrayList
     $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
-    $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
-    $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
     $progress = Get-LoopProgress 'Dataverse access review' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        if (Test-DataverseUnreachable $e) { continue }
-        $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
-        $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
-        $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
-        if ($r.Ok) {
-            $ok++
-            Add-AccessEnvironment '3.3' $e
-            $have = @{}
-            foreach ($role in @(Get-Prop $r.Data 'value' @())) {
-                foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
-                    if ($u.isdisabled) { continue }
-                    $isApp = ($u.applicationid -or $u.accessmode -eq 4)
-                    if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }); Add-AccessRow '5.4' $e ([string]$u.fullname) ([string]$u.applicationid) 'Application' 'System Administrator' 'Direct' }
-                    elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) {
-                        [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' })
-                        Add-AccessRow '3.3' $e ([string]$u.fullname) ([string]$u.domainname) 'User' ([string]$role.name) 'Direct'
-                        $have["$($role.name)|$(if ($u.domainname) { $u.domainname } else { $u.fullname })"] = 1
-                    }
-                }
-            }
-            # Production only: people who hold a build role through a team. A failure here leaves the direct list as it is and marks the environment as partly read.
-            if ($e.Type -eq 'Production') {
-                try {
-                    $th = Get-TeamRoleHolder $e @('Environment Maker', 'System Customizer')
-                    if (-not $th.Complete) { $makerTeamPartial++ }
-                    foreach ($x in @($th.Rows)) {
-                        $k = "$($x.Role)|$(if ($x.Upn) { $x.Upn } else { $x.User })"
-                        if ($have.ContainsKey($k)) { continue }
-                        $have[$k] = 1
-                        [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $x.Role; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
-                        Add-AccessRow '3.3' $e ([string]$x.User) ([string]$x.Upn) 'User' ([string]$x.Role) 'Via team' ([string]$x.Team)
-                    }
-                }
-                catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
-            }
-        }
-        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
-        if ($g.Ok) {
-            foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
-            if ($g.Truncated) { $guestCut++ }
-        }
-        # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
-        $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
-        $teamsRead = $true
-        if (-not $tv.Ok -and $tv.Status -eq 400) {
-            $teamsRead = $false
-            $tv = Invoke-Api -Name "Dataverse: transcript viewers, users only ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers" -Resource $base -ExtraHeaders $h
-        }
-        if ($tv.Ok) {
-            $viewersRead++
-            if (-not $teamsRead) { $viewersNoTeams++ }
-            $seen = @{}
-            $viewerSnap = $null; $countsTried = $false
-            foreach ($role in @(Get-Prop $tv.Data 'value' @())) {
-                foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
-                    if ($null -eq $u -or $u.isdisabled) { continue }
-                    $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
-                    if ($seen.ContainsKey("U|$key")) { continue }
-                    $seen["U|$key"] = 1
-                    $holder = if ($u.applicationid -or $u.accessmode -eq 4) { 'Application user' } else { 'User' }
-                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname; Members = '' })
-                    Add-AccessRow '6.5' $e ([string]$u.fullname) $(if ($u.applicationid) { [string]$u.applicationid } else { [string]$u.domainname }) $(if ($holder -eq 'User') { 'User' } else { 'Application' }) 'Bot Transcript Viewer' 'Direct'
-                }
-                foreach ($tm in @(Get-Prop $role 'teamroles_association' @())) {
-                    if ($null -eq $tm) { continue }
-                    $tid = ([string](Get-Prop $tm 'teamid' '')).ToLower()
-                    $key = if ($tid) { $tid } else { [string]$tm.name }
-                    if ($seen.ContainsKey("T|$key")) { continue }
-                    $seen["T|$key"] = 1
-                    $kind = switch ([string]$tm.teamtype) { '0' { 'Owner team' } '1' { 'Access team' } '2' { 'Entra security group team' } '3' { 'Entra Microsoft 365 group team' } default { 'Team' } }
-                    # The team member counts come from the shared team read, which can fail without affecting this list.
-                    if (-not $countsTried) {
-                        $countsTried = $true
-                        try { $viewerSnap = Get-DataverseTeamSnapshot $e; Add-DataverseTeamMemberCount $e $viewerSnap }
-                        catch { $viewerSnap = $null; Write-Verbose "Transcript viewer team counts could not be read in $($e.Name): $($_.Exception.Message)" }
-                    }
-                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = [string]$tm.name; Account = [string]$tm.azureactivedirectoryobjectid; Members = (Get-TeamMemberText $viewerSnap $tid) })
-                    Add-AccessRow '6.5' $e ([string]$tm.name) '' $(if ([string]$tm.teamtype -in @('2', '3')) { 'Group' } else { 'Team' }) 'Bot Transcript Viewer' 'Direct' '' $tid
-                }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAccessRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Makers)) { [void]$makers.Add($x) }
+            foreach ($x in @($p.Guests)) { [void]$guests.Add($x) }
+            foreach ($x in @($p.AppAdmins)) { [void]$appAdmins.Add($x) }
+            foreach ($x in @($p.Viewers)) { [void]$viewers.Add($x) }
+            $ok += [int]$p.Ok; $viewersRead += [int]$p.ViewersRead; $viewersNoTeams += [int]$p.ViewersNoTeams; $makerTeamPartial += [int]$p.MakerTeamPartial; $guestCut += [int]$p.GuestCut
         }
     }
+    finally { Stop-DvBatch $batch }
     Add-AccessSource '3.3' -Read $ok -Total $targets.Count -Partial $makerTeamPartial
     Add-AccessSource '6.5' -Read $viewersRead -Total $targets.Count -Partial $viewersNoTeams
     if ($viewersRead -gt 0) {
