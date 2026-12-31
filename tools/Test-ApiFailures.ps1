@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Checks how failed Power Platform API calls are reported (finding 18.6 and the other Not verified findings), against made-up service answers.
 
@@ -253,6 +253,31 @@ $errText = Get-HttpErrorText ([System.Management.Automation.ErrorRecord]::new([S
 Assert-That ($errText -eq 'The operation has timed out.') 'Without an HTTP response the exception message should be used.'
 Assert-That ((Get-MissingPermission 'Application missing required delegated permissions: A.B.C, D.E.F. Contact your admin.') -join ',' -eq 'A.B.C,D.E.F') 'Get-MissingPermission should read every permission the message names.'
 Assert-That (@(Get-MissingPermission 'The user is not an administrator.').Count -eq 0) 'Get-MissingPermission should return nothing when the message names none.'
+
+# ---- 2b: a 200 answer in a wrong shape is not a permissions problem
+Reset-State
+Set-Route 'environmentmanagement/environments' @(@{ Body = @{ value = 'not an array' } })
+$r = Invoke-Api -Name 'EnvironmentManagement: list environments' -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -NoServerRetry
+Add-Unavailable '3.8' 'Environment security groups' $r $ppApi
+$f = Get-OneFinding '3.8'
+Assert-That (-not $r.Ok -and $r.Status -eq 200 -and $f.Status -eq 'Unavailable' -and $f.Confidence -eq 'NotVerified') 'A 200 answer that is not in the documented shape should leave the finding Unavailable with confidence NotVerified.'
+Assert-That ($f.Detail -like 'HTTP 200 OK - *must contain a value or objectResult array*') "The detail should show the HTTP 200 and the reason the script gave (got: $($f.Detail))."
+Assert-That ($f.Recommendation -like 'The service answered, but not in the shape this script expects*' -and $f.Recommendation -like '*not a permission or availability problem*' -and $f.Recommendation -like '*api-log.csv*' -and $f.Recommendation -like '*verify this item manually.*') "A 200 wrong-shape answer should get its own advice, saying the service answered (got: $($f.Recommendation))."
+Assert-That ($f.Recommendation -notlike '*Check permissions or endpoint availability*' -and $f.Recommendation -notlike '*Grant admin consent*') 'The advice must not blame permissions or endpoint availability.'
+Assert-That ($script:ApiLog.Count -eq 1 -and -not $script:ApiLog[0].Ok -and $script:ApiLog[0].Status -eq 200) 'The API log should hold the shape failure as a failed 200 call.'
+Reset-State
+Set-Route 'environmentmanagement/environments' @(@{ Body = @{ value = @('not an object') } })
+$r = Invoke-Api -Name 'EnvironmentManagement: list environments' -Uri "https://$PowerPlatformApiHost/environmentmanagement/environments?api-version=$ApiVersion" -Resource "https://$PowerPlatformApiHost" -Paged -NoServerRetry
+Add-Unavailable '3.8' 'Environment security groups' $r $ppApi
+$f = Get-OneFinding '3.8'
+Assert-That ($f.Detail -like 'HTTP 200 OK - *item that is not an object*' -and $f.Recommendation -like 'The service answered, but not in the shape this script expects*') "A paged answer with a non-object item is a shape failure with the same advice (got: $($f.Detail) / $($f.Recommendation))."
+Assert-That ((Get-ApiFailureAdvice $r $ppApi) -like 'The service answered, but not in the shape this script expects*') 'Get-ApiFailureAdvice should give the shape advice for a 200 failure, whatever the source.'
+Assert-That ((Get-ApiFailureAdvice (Get-ShapeFailure 'x') 'example') -like 'The service answered, but not in the shape this script expects*') 'Get-ShapeFailure results should get the shape advice.'
+Reset-State
+Set-Route 'environmentmanagement/environments' @(@{ Status = 404; Reason = 'Not Found'; ErrorDetails = '{"error":{"code":"NotFound","message":"No such thing."}}' })
+$r = Invoke-One 'EnvironmentManagement: list environments' 'environmentmanagement/environments' -NoServerRetry
+Assert-That ((Get-ApiFailureAdvice $r $ppApi) -eq 'Check permissions or endpoint availability, then verify this item manually.') 'Other statuses should keep the generic recommendation.'
+
 
 # ---- 3: 429 and 5xx keep their behavior
 Reset-State

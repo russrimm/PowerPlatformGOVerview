@@ -4,7 +4,36 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
 ## 2.3.1 - unreleased
 
+### Added
+
+- **Parallel Dataverse reads (`-DataverseParallelism`).** Each Dataverse step can read up to n environments at once (1 to 52, default 1) instead of one after another. The output is identical for every value.
+
+  <details>
+  <summary>Details</summary>
+
+  **Same results, faster reads.** `-DataverseParallelism <n>` reads up to n environments at once inside each of the eleven Dataverse steps; the steps themselves still run one after another. At the default 1 nothing changes (same calls, order, console text and files). Above 1, each worker is a separate PowerShell runspace with its own copy of the script: tokens are read once on the main thread and a worker never signs in or refreshes a token, one limiter is shared by the workers of a step, and results are merged into the main state in environment order, so findings, `findings.csv`, `api-log.csv`, `run-summary.json`, access rows and environment facts are the same for every value. Requests stay within Dataverse limits: at most 52 concurrent requests, at most 6,000 request starts per user per 5 minutes, and a `Retry-After` from any environment pauses every in-flight read before the next request. The console forecast and coverage lines say `up to N at a time` with the time estimate divided by N; the call count is unchanged. `tools\Test-DataverseParallel.ps1` checks the parameter, the limiter, the orchestrator and parity between parallelism 1 and 4 for every step.
+
+  </details>
+
 ### Fixed
+
+- **Reading a property by path in the inventory loops is faster: the script splits each path once instead of on every call.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Cached property paths.** `Get-Prop`, which reads a value such as `Nested.Value` or `@odata.nextLink` from an answer, split the path string and replaced `@odata.` placeholders on every call. Almost every path is a literal in the script, and the inventory loops read several paths for each app, flow, agent and environment, so the same strings were split again and again. The split segments are now kept in a dictionary keyed by the path, one entry per distinct path (a few hundred for a full run). The result is unchanged, including `@odata.` names, empty segments, missing keys, null values and every kind of default. `tools\Test-OutputFastPaths.ps1` compares the new function with the previous code for every shape of object and path (1,160 cases) and fails on any difference.
+
+  </details>
+
+- **A Not verified finding whose API call answered HTTP 200 in an unexpected shape no longer tells you to check permissions.**
+
+  <details>
+  <summary>Details</summary>
+
+  **Advice that fits the answer.** When a service answered but the script could not read the answer in the shape it expects, the finding correctly showed Not verified, but its recommendation was the generic "Check permissions or endpoint availability". `Get-ApiFailureAdvice` now has its own advice for an HTTP 200 failure: the service answered, so this is not a permission or availability problem; check `api-log.csv` for the call, run the script again later because preview APIs can change, report the answer if it keeps happening, and verify the item manually. Refused calls, server errors and other statuses keep their existing advice. `docs\checks.md` and `tools\Test-ApiFailures.ps1` cover the new case.
+
+  </details>
 
 - **The Appendix's severity and confidence labels no longer split mid-word on narrow screens.**
 

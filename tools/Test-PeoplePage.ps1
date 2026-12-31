@@ -580,9 +580,9 @@ $bapEnv = [pscustomobject]@{ name = $envA.Id; properties = [pscustomobject]@{
 Add-BapEnvironmentFact $bapEnv
 Add-BapEnvironmentFact ([pscustomobject]@{ name = 'e0000000-0000-4000-8000-0000000000c2'; properties = [pscustomobject]@{ displayName = 'Empty' } })
 $fa = $script:EnvFacts[$envA.Id.ToLower()]
-Assert-That ($fa['CreatorName'] -eq 'Bap Creator' -and $fa['ReleaseChannel'] -eq 'Frequent' -and $fa['KeyManagedBy'] -eq 'Customer' -and $fa.ContainsKey('BapBackupsFrom') -and $fa['BapRead'] -eq $true) 'The BAP environment read stores the creator, release channel, key management and earliest backup.'
+Assert-That ($fa['CreatorName'] -eq 'Bap Creator' -and $fa['ReleaseChannel'] -eq 'Frequent' -and $fa['KeyManagedBy'] -eq 'Customer' -and $fa.Contains('BapBackupsFrom') -and $fa['BapRead'] -eq $true) 'The BAP environment read stores the creator, release channel, key management and earliest backup.'
 $fe = $script:EnvFacts['e0000000-0000-4000-8000-0000000000c2']
-Assert-That ($fe['BapRead'] -eq $true -and -not $fe.ContainsKey('Description') -and -not $fe.ContainsKey('CreatorName') -and -not $fe.ContainsKey('ReleaseChannel')) 'A field the BAP read did not return is not stored, so it can only be Not read.'
+Assert-That ($fe['BapRead'] -eq $true -and -not $fe.Contains('Description') -and -not $fe.Contains('CreatorName') -and -not $fe.Contains('ReleaseChannel')) 'A field the BAP read did not return is not stored, so it can only be Not read.'
 $mm = Merge-Environments @{ Envs = (New-Result @([pscustomobject]@{ name = $envA.Id; location = 'unitedstates'; properties = [pscustomobject]@{ displayName = 'Env Alpha'; environmentType = 'Production'; createdBy = 'a1111111-1111-4111-8111-0000000000c1'; createdAt = '2024-03-01T00:00:00Z' } })); EnvMgmt = (New-Result @([pscustomobject]@{ id = $envA.Id; displayName = 'Env Alpha'; type = 'Production'; url = 'https://orgA.crm.dynamics.com'; dataverseId = 'dv-A'; securityGroupId = 'b2222222-2222-4222-8222-000000000001'; retentionDetails = [pscustomobject]@{ retentionPeriod = 'P7D'; availableFromDateTime = '2026-10-01T00:00:00Z' } })); BapEnvs = $null }
 $fm = $script:EnvFacts[$envA.Id.ToLower()]
 Assert-That ($fm['BackupsFrom'] -eq '2026-10-01T00:00:00Z' -and $fm['CreatedByInventory'] -eq 'a1111111-1111-4111-8111-0000000000c1') 'Merge-Environments keeps the earliest backup and the creator the services returned.'
