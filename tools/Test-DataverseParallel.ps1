@@ -918,5 +918,7 @@ if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Output "FAIL: $_" }
     throw "$($failures.Count) of $checks parallel Dataverse checks failed."
 }
+# The child processes above leave their exit code in $LASTEXITCODE. A CI step runs this file inside a wrapper that exits with that variable when it is set, which would fail a passing test.
+$global:LASTEXITCODE = 0
 Write-Output "PASS: $checks parallel Dataverse checks."
 
