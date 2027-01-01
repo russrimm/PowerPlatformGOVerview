@@ -788,8 +788,11 @@ function Write-UiBanner {
     Write-UiLine ('Started {0} | {1}{2} | Output: {3}' -f (Get-Date -Format 'HH:mm'), $edition, $profileText, (Get-UiPath $OutputPath)) -Kind Dim
 }
 
+# True in a Dataverse worker runspace, which loads this script for its functions and must not start a review. The flag sits in that runspace's own global scope, so the process is untouched.
+function Test-DvWorkerRunspace { return ($null -ne (Get-Variable -Name 'PPCSDvWorker' -Scope Global -ErrorAction SilentlyContinue)) }
+
 # The banner is the first thing the script prints; the tests load the script with PPCS_DOTSOURCE and print nothing.
-if (-not $env:PPCS_DOTSOURCE) { Write-UiBanner }
+if (-not $env:PPCS_DOTSOURCE -and -not (Test-DvWorkerRunspace)) { Write-UiBanner }
 if (-not $AccessToken -and $env:PPCS_ACCESS_TOKEN) { $AccessToken = $env:PPCS_ACCESS_TOKEN }
 if ($MyInvocation.BoundParameters.ContainsKey('AccessToken')) { Write-Warning 'A token passed with -AccessToken is visible in the shell history and in process listings. Set the PPCS_ACCESS_TOKEN environment variable instead.' }
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -843,6 +846,8 @@ $script:DvLimiter = $null
 # Test hooks for the parallel Dataverse batch: a runner scriptblock replaces the runspace pool, and a prelude scriptblock is run in every worker before its collector.
 $script:DvWorkerRunner = $null
 $script:DvWorkerPrelude = $null
+# How often (in seconds) the main thread asks again for the tokens of a running batch while it waits for a result.
+$script:DvTokenRefreshSeconds = 30
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
@@ -5671,9 +5676,10 @@ function Test-MicrosoftHostName {
 # ---- Parallel Dataverse reads: a batch runs one environment's collector per worker, then merges each environment's entries into the main runspace in target order
 
 # One token per distinct Dataverse host, asked for on the main thread before any worker starts so workers never call Get-AccessTokenFor themselves.
+# The snapshot is synchronized because the main thread renews entries (Sync-DvTokenSnapshot) while workers read them.
 function Get-DvTokenSnapshot {
     param($Targets = @())
-    $map = @{}
+    $map = [hashtable]::Synchronized(@{})
     foreach ($t in @($Targets)) {
         $hostName = Get-UrlHostName ([string]$t.Url)
         if (-not $hostName -or $map.ContainsKey($hostName)) { continue }
@@ -5682,6 +5688,37 @@ function Get-DvTokenSnapshot {
         $map[$hostName] = $token
     }
     return $map
+}
+
+# A batch can run longer than the few minutes a token still had when the snapshot was made, and a worker cannot sign in. While the main thread waits for a result it asks its
+# own token cache again (which renews a token that is close to its end) and puts the answer where the workers read it, at most once every $script:DvTokenRefreshSeconds.
+function Sync-DvTokenSnapshot {
+    param($Batch)
+    if ($null -eq $Batch -or $null -eq $Batch.Tokens) { return }
+    $now = [DateTime]::UtcNow
+    if ($Batch.TokensCheckedAt -and ($now - $Batch.TokensCheckedAt).TotalSeconds -lt $script:DvTokenRefreshSeconds) { return }
+    $Batch.TokensCheckedAt = $now
+    foreach ($h in @($Batch.Tokens.Keys)) {
+        if (-not $Batch.Tokens[$h]) { continue }
+        $renewed = $null
+        try { $renewed = Get-AccessTokenFor "https://$h" } catch { $renewed = $null }
+        if ($renewed) { $Batch.Tokens[$h] = $renewed }
+    }
+}
+
+# The settings of the run that a collector reads and that a worker's own copy of the script would otherwise take from the defaults: the caps, the request timeout, the hosts
+# a token may go to, and the secrets to keep out of error text. The worker sets them after it loads the script (tools\Test-DataverseParallel.ps1 lists what a collector can reach).
+function Get-DvWorkerSetting {
+    return @{
+        MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
+        MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment
+        TeamReadCap = $script:TeamReadCap
+        ApiTimeoutSeconds = $script:ApiTimeoutSeconds
+        PowerPlatformApiHost = $PowerPlatformApiHost
+        BapApiHost = $BapApiHost
+        GraphHost = $GraphHost
+        Secrets = @($script:Auth.Secrets)
+    }
 }
 
 # Deep-copies the plain data shared with workers: hashtables, dictionaries, ordered dictionaries, arrays and property bags.
@@ -5725,7 +5762,7 @@ function Start-DvBatch {
         if ($r -is [System.Collections.IDictionary]) {
             foreach ($k in @($r.Keys)) { $results[([string]$k).ToLower()] = $r[$k] }
         }
-        return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; Limiter = $limiter; Workers = @(); Pool = $null; Stopped = $false }
+        return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; TokensCheckedAt = [DateTime]::UtcNow; Limiter = $limiter; Workers = @(); Pool = $null; Stopped = $false }
     }
     foreach ($t in $targetList) {
         $k = ([string]$t.Id).ToLower()
@@ -5753,10 +5790,20 @@ function Start-DvBatch {
     $scriptFile = Join-Path $scriptDir 'Invoke-PPCSReview.ps1'
     $preludeArg = if ($script:DvWorkerPrelude) { [string]$script:DvWorkerPrelude } else { '' }
     $contextArg = if ($null -eq $Context) { @{} } else { $Context }
+    $workerSettings = Get-DvWorkerSetting
     $workerText = @'
-param($ScriptPath, $Collector, $Context, $Queue, $Results, $Events, $Limiter, $Tokens, $Snapshots, $Prelude, $Stop)
-$env:PPCS_DOTSOURCE = '1'
+param($ScriptPath, $Collector, $Context, $Queue, $Results, $Events, $Limiter, $Tokens, $Snapshots, $Prelude, $Stop, $Settings)
+# A flag in this runspace's own global scope, not an environment variable: that would stay set in the whole process and make a later run in the same session skip its review.
+$global:PPCSDvWorker = $true
 $null = . $ScriptPath 3>$null
+$MaxAgentComponentsPerEnvironment = $Settings.MaxAgentComponentsPerEnvironment
+$MaxFlowDefinitionsPerEnvironment = $Settings.MaxFlowDefinitionsPerEnvironment
+$PowerPlatformApiHost = $Settings.PowerPlatformApiHost
+$BapApiHost = $Settings.BapApiHost
+$GraphHost = $Settings.GraphHost
+$script:TeamReadCap = $Settings.TeamReadCap
+$script:ApiTimeoutSeconds = $Settings.ApiTimeoutSeconds
+$script:Auth.Secrets = @($Settings.Secrets)
 if ($Prelude) { $null = . $Prelude 3>$null }
 $script:Ui.Quiet = $true
 $script:GetPropPaths = [System.Collections.Generic.Dictionary[string, string[]]]::new([System.StringComparer]::Ordinal)
@@ -5786,8 +5833,6 @@ while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
     $envReadSeed = @($script:AccessEnvRead.Keys)
     $agentSeed = @($script:AgentAccess.Keys)
     $memberSeed = @($script:DvTeamMembers.Keys)
-    $failSeed = @($script:DvMemberFailures.Keys)
-    $teamsSeed = @($script:DvTeams.Keys)
     $factSeed = @()
     if ($script:EnvFacts.ContainsKey($envKey)) { $factSeed = @($script:EnvFacts[$envKey].Keys) }
     try { $payload = & $Collector $target $Context } catch { $err = $_.Exception.Message }
@@ -5803,13 +5848,11 @@ while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
     foreach ($k in @($script:AgentAccess.Keys)) { if ($agentSeed -notcontains $k) { $agentNew[[string]$k] = $script:AgentAccess[$k] } }
     $memberNew = @{}
     foreach ($k in @($script:DvTeamMembers.Keys)) { if ($memberSeed -notcontains $k) { $memberNew[[string]$k] = $script:DvTeamMembers[$k] } }
+    # The team snapshot and the failure count of this environment are changed in place by later steps, so the record carries the final ones, not only new entries.
     $failNew = @{}
-    foreach ($k in @($script:DvMemberFailures.Keys)) { if ($failSeed -notcontains $k) { $failNew[[string]$k] = $script:DvMemberFailures[$k] } }
+    if ($script:DvMemberFailures.ContainsKey($envKey)) { $failNew[$envKey] = $script:DvMemberFailures[$envKey] }
     $teamsNew = @{}
-    foreach ($k in @($script:DvTeams.Keys)) {
-        if (([string]$k).ToLower() -ne $envKey) { continue }
-        if ($teamsSeed -notcontains $k) { $teamsNew[[string]$k] = $script:DvTeams[$k] }
-    }
+    if ($script:DvTeams.ContainsKey($envKey)) { $teamsNew[$envKey] = $script:DvTeams[$envKey] }
     $factsNew = [ordered]@{}
     if ($script:EnvFacts.ContainsKey($envKey)) {
         foreach ($name in @($script:EnvFacts[$envKey].Keys)) {
@@ -5827,14 +5870,15 @@ while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
     for ($w = 0; $w -lt $poolSize; $w++) {
         $ps = [powershell]::Create()
         $ps.RunspacePool = $pool
-        [void]$ps.AddScript($workerText).AddArgument($scriptFile).AddArgument($Collector).AddArgument($contextArg).AddArgument($queue).AddArgument($results).AddArgument($events).AddArgument($limiter).AddArgument($tokens).AddArgument($snapshots).AddArgument($preludeArg).AddArgument($stop)
+        [void]$ps.AddScript($workerText).AddArgument($scriptFile).AddArgument($Collector).AddArgument($contextArg).AddArgument($queue).AddArgument($results).AddArgument($events).AddArgument($limiter).AddArgument($tokens).AddArgument($snapshots).AddArgument($preludeArg).AddArgument($stop).AddArgument($workerSettings)
         $null = $ps.BeginInvoke()
         $workers += $ps
     }
-    return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; Limiter = $limiter; Workers = $workers; Pool = $pool; Stopped = $false }
+    return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; TokensCheckedAt = [DateTime]::UtcNow; Limiter = $limiter; Workers = $workers; Pool = $pool; Stopped = $false }
 }
 
-# Copies one worker's additions into the main runspace: list entries are appended, cache entries are added only when missing, and snapshots only for the record's own environment.
+# Copies one worker's additions into the main runspace: list entries are appended, cache entries are added only when missing, the team snapshot and the failure count of the record's own
+# environment are replaced by the worker's final ones (the worker started from a copy of them), and the facts and snapshots of any other environment are ignored.
 function Merge-DvResult {
     param($Record)
     if ($null -eq $Record) { return }
@@ -5854,14 +5898,18 @@ function Merge-DvResult {
         foreach ($k in @($Record.DvTeams.Keys)) {
             $key = [string]$k
             if ($key.ToLower() -ne $recordKey) { continue }
-            if (-not $script:DvTeams.ContainsKey($key)) { $script:DvTeams[$key] = $Record.DvTeams[$k] }
+            $script:DvTeams[$key] = $Record.DvTeams[$k]
         }
     }
     if ($Record.DvTeamMembers -is [System.Collections.IDictionary]) {
         foreach ($k in @($Record.DvTeamMembers.Keys)) { if (-not $script:DvTeamMembers.ContainsKey($k)) { $script:DvTeamMembers[$k] = $Record.DvTeamMembers[$k] } }
     }
     if ($Record.DvMemberFailures -is [System.Collections.IDictionary]) {
-        foreach ($k in @($Record.DvMemberFailures.Keys)) { if (-not $script:DvMemberFailures.ContainsKey($k)) { $script:DvMemberFailures[$k] = $Record.DvMemberFailures[$k] } }
+        foreach ($k in @($Record.DvMemberFailures.Keys)) {
+            $key = [string]$k
+            if ($key.ToLower() -ne $recordKey) { continue }
+            $script:DvMemberFailures[$key] = $Record.DvMemberFailures[$k]
+        }
     }
     if ($Record.EnvFacts -is [System.Collections.IDictionary]) {
         foreach ($k in @($Record.EnvFacts.Keys)) {
@@ -5882,7 +5930,34 @@ function Merge-DvResult {
     }
 }
 
+# True while a worker of the batch can still produce a result.
+function Test-DvWorkerRunning {
+    param($Batch)
+    if (@($Batch.Workers).Count -eq 0) { return $true }
+    foreach ($w in @($Batch.Workers)) {
+        $state = ''
+        try { $state = [string]$w.InvocationStateInfo.State } catch { $state = '' }
+        if ($state -eq 'Running' -or $state -eq 'NotStarted') { return $true }
+    }
+    return $false
+}
+
+# Why the workers of a batch ended without a result (for example the script could not load in the runspace): the first error text, shortened and cleaned.
+function Get-DvWorkerFailure {
+    param($Batch)
+    foreach ($w in @($Batch.Workers)) {
+        $text = ''
+        try {
+            if ($w.InvocationStateInfo.Reason) { $text = [string]$w.InvocationStateInfo.Reason.Message }
+            if (-not $text -and $w.Streams.Error.Count -gt 0) { $text = [string]$w.Streams.Error[0].Exception.Message }
+        } catch { $text = '' }
+        if ($text) { return (Protect-ErrorText $text 200) }
+    }
+    return ''
+}
+
 # Returns one environment's collector result: inline it calls the collector on the main thread; in parallel it merges the worker's record and re-throws a worker error after the partial entries are merged.
+# While it waits it renews the token snapshot, and it stops waiting when no worker is left to produce the result.
 function Receive-DvResult {
     param($Batch, $Env)
     if ($Batch.Mode -eq 'Inline') {
@@ -5906,8 +5981,14 @@ function Receive-DvResult {
         if ($null -eq $ev) { throw $missing }
         while (-not $ev.Wait(200)) {
             if ($Batch.Stop.Value -or $Batch.Stopped) { break }
+            Sync-DvTokenSnapshot $Batch
+            if (-not (Test-DvWorkerRunning $Batch)) { break }
         }
-        if (-not $Batch.Results.ContainsKey($envKey)) { throw $missing }
+        if (-not $Batch.Results.ContainsKey($envKey)) {
+            if ($Batch.Stop.Value -or $Batch.Stopped) { throw $missing }
+            $why = Get-DvWorkerFailure $Batch
+            throw "Environment '$($Env.Name)' did not produce a result: every worker ended before it was read$(if ($why) { " ($why)" })."
+        }
     }
     $record = $Batch.Results[$envKey]
     Merge-DvResult $record
@@ -25452,4 +25533,4 @@ function Invoke-Review {
     finally { Exit-RunGate $script:RunGate }
 }
 
-if (-not $env:PPCS_DOTSOURCE) { Invoke-ReviewGuarded }
+if (-not $env:PPCS_DOTSOURCE -and -not (Test-DvWorkerRunspace)) { Invoke-ReviewGuarded }
