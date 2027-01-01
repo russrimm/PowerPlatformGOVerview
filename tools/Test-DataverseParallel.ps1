@@ -99,6 +99,20 @@ $third = $sw.Elapsed.TotalMilliseconds
 Assert-That ($firstTwo -lt 500) "two starts within the window are immediate (took $([int]$firstTwo) ms)."
 Assert-That ($third -ge 800) "a start over the window limit waits for the window (waited $([int]$third) ms)."
 
+# A waiter on a paused limiter sleeps until the pause ends; it does not wake every 50 ms for the whole Retry-After.
+$p = New-DvLimiter -MaxConcurrent 5
+Close-DvLimiterSlot $p -RetryAfter 1.5
+$script:SleepCalls = New-Object System.Collections.Generic.List[int]
+$sw = [Diagnostics.Stopwatch]::StartNew()
+& {
+    function Start-Sleep { param([int]$Milliseconds) $script:SleepCalls.Add($Milliseconds); Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds }
+    Wait-DvLimiterSlot $p
+}
+$sw.Stop()
+Close-DvLimiterSlot $p
+Assert-That ($sw.Elapsed.TotalMilliseconds -ge 1300 -and $sw.Elapsed.TotalMilliseconds -lt 2500) "a waiter is released when the pause ends (waited $([int]$sw.Elapsed.TotalMilliseconds) ms for a 1,500 ms pause)."
+Assert-That ($script:SleepCalls.Count -le 5) "a waiter on a paused limiter sleeps in a few long slices, not every 50 ms (slept $($script:SleepCalls.Count) times)."
+
 if (-not ('ApiFailException' -as [type])) {
     Add-Type -TypeDefinition @'
 public class ApiFailException : System.Exception {

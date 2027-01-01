@@ -389,7 +389,7 @@
     changes the exit code (see -FailOn).
 
 .PARAMETER DataverseParallelism
-    How many Dataverse environments each Dataverse check reads at once. Default 1, which reads them one after another exactly as before. A value up to 52 lets a check read several environments together; the output is the same, and requests stay inside Dataverse limits (at most 52 at once and 6,000 per user per 5 minutes, pausing on Retry-After).
+    How many Dataverse environments each Dataverse check reads at once. Default 1, which reads them one after another exactly as before. A value up to 52 lets a check read several environments together; the output is the same, and requests stay inside Dataverse limits (at most 52 at once and 6,000 per user per 5 minutes, and a 429 answer with a Retry-After holds back every worker).
 
 .PARAMETER MaxEnvironmentSettingsCalls
     Environments whose management settings and Managed Environment settings are read, default then production then sandbox first. Default 0, which
@@ -1984,6 +1984,7 @@ function Wait-DvLimiterSlot {
     param($Limiter)
     while ($true) {
         $ready = $false
+        $delay = 50
         [System.Threading.Monitor]::Enter($Limiter.Lock)
         try {
             $now = [DateTime]::UtcNow
@@ -1994,10 +1995,17 @@ function Wait-DvLimiterSlot {
                 $Limiter.Starts.Enqueue($now)
                 $ready = $true
             }
+            elseif ($now -lt $Limiter.PauseUntil) {
+                $delay = [int][Math]::Min(1000, [Math]::Max(50, ($Limiter.PauseUntil - $now).TotalMilliseconds))
+            }
+            elseif ($Limiter.Starts.Count -ge $Limiter.Limit -and $Limiter.Starts.Count -gt 0) {
+                $delay = [int][Math]::Min(1000, [Math]::Max(50, ($Limiter.Starts.Peek().AddSeconds($Limiter.WindowSeconds) - $now).TotalMilliseconds))
+            }
         }
         finally { [System.Threading.Monitor]::Exit($Limiter.Lock) }
         if ($ready) { return }
-        Start-Sleep -Milliseconds 50
+        # A pause or a full window names the time it ends, so sleep until then (at most a second); a full set of slots can free at any moment, so poll that one.
+        Start-Sleep -Milliseconds $delay
     }
 }
 
