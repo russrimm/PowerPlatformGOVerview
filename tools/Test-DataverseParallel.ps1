@@ -99,6 +99,20 @@ $third = $sw.Elapsed.TotalMilliseconds
 Assert-That ($firstTwo -lt 500) "two starts within the window are immediate (took $([int]$firstTwo) ms)."
 Assert-That ($third -ge 800) "a start over the window limit waits for the window (waited $([int]$third) ms)."
 
+# A waiter on a paused limiter sleeps until the pause ends; it does not wake every 50 ms for the whole Retry-After.
+$p = New-DvLimiter -MaxConcurrent 5
+Close-DvLimiterSlot $p -RetryAfter 1.5
+$script:SleepCalls = New-Object System.Collections.Generic.List[int]
+$sw = [Diagnostics.Stopwatch]::StartNew()
+& {
+    function Start-Sleep { param([int]$Milliseconds) $script:SleepCalls.Add($Milliseconds); Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Milliseconds }
+    Wait-DvLimiterSlot $p
+}
+$sw.Stop()
+Close-DvLimiterSlot $p
+Assert-That ($sw.Elapsed.TotalMilliseconds -ge 1300 -and $sw.Elapsed.TotalMilliseconds -lt 2500) "a waiter is released when the pause ends (waited $([int]$sw.Elapsed.TotalMilliseconds) ms for a 1,500 ms pause)."
+Assert-That ($script:SleepCalls.Count -le 5) "a waiter on a paused limiter sleeps in a few long slices, not every 50 ms (slept $($script:SleepCalls.Count) times)."
+
 if (-not ('ApiFailException' -as [type])) {
     Add-Type -TypeDefinition @'
 public class ApiFailException : System.Exception {
@@ -153,7 +167,7 @@ function Reset-DvState {
 }
 
 function Get-DvStateSignature {
-    param([string[]]$Names = @('Findings', 'ApiLog', 'Limitations', 'AccessRows', 'AccessSource', 'EnvFacts', 'DvTeams', 'DvTeamMembers', 'DeepAgentRows', 'AgentAccess', 'Kpi'))
+    param([string[]]$Names = @('Findings', 'ApiLog', 'Limitations', 'AccessRows', 'AccessSource', 'EnvFacts', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DeepAgentRows', 'AgentAccess', 'Kpi'))
     $state = [ordered]@{}
     foreach ($n in $Names) { $state[$n] = (Get-Variable -Name $n -Scope Script -ValueOnly) }
     return ($state | ConvertTo-Json -Compress -Depth 8)
@@ -276,7 +290,7 @@ try { $null = Receive-DvResult $batch $e2 } catch { $caught = $_ }
 Stop-DvBatch $batch
 Assert-That ($null -ne $caught -and $caught.Exception.Message -eq "No result for environment 'e2' was produced by the batch runner.") "a missing worker result names the environment (got '$($caught.Exception.Message)')"
 
-# merge keeps facts earlier steps set, takes only this environment's snapshot, and ignores foreign keys
+# merge keeps facts earlier steps set, replaces the snapshot of this environment with the worker's final copy, and ignores foreign keys
 Reset-DvState
 $script:DvParallelism = 4
 $script:EnvFacts['id-1'] = @{ Pre = 'keep' }
@@ -290,7 +304,7 @@ Stop-DvBatch $batch
 Assert-That ($script:EnvFacts['id-1']['Pre'] -eq 'keep') "a fact set by an earlier step is not overwritten by a worker record"
 Assert-That ($script:EnvFacts['id-1']['F9'] -eq 'v9') "a new fact for the record's own environment is merged"
 Assert-That (-not $script:EnvFacts['id-1'].Contains('other') -and -not $script:EnvFacts.ContainsKey('id-9')) "foreign EnvFacts entries are ignored"
-Assert-That ($script:DvTeams.ContainsKey('id-1') -and [object]::ReferenceEquals($script:DvTeams['id-1'], $mainSnap)) "a team snapshot already in the main runspace is kept"
+Assert-That ($script:DvTeams.ContainsKey('id-1') -and $script:DvTeams['id-1'].Read -eq $true -and -not [object]::ReferenceEquals($script:DvTeams['id-1'], $mainSnap)) "the worker's final snapshot of its own environment replaces the one the main runspace held"
 Assert-That (-not $script:DvTeams.ContainsKey('id-9')) "a team snapshot for another environment is ignored"
 Assert-That ($script:DvTeamMembers.ContainsKey('t2') -and $script:DvMemberFailures['id-1'] -eq 2) "team member rows and member failures are merged"
 Assert-That ($script:AccessEnvRead['5.4|id-1'] -eq $true) "AccessEnvRead given as a hashtable has its keys merged"
@@ -621,7 +635,7 @@ foreach ($n in 1..4) {
 # ApiLog is compared on the fields a run controls (Name, Method, Endpoint, Status, Ok, Rows, Error) because Ms is a timing and RequestId comes from the service.
 function Test-DvParity {
     param([scriptblock]$Action, [string[]]$Exclude = @('ApiLog'))
-    $names = @('Findings', 'ApiLog', 'Limitations', 'AccessRows', 'AccessSource', 'EnvFacts', 'DvTeams', 'DvTeamMembers', 'DeepAgentRows', 'AgentAccess', 'Kpi')
+    $names = @('Findings', 'ApiLog', 'Limitations', 'AccessRows', 'AccessSource', 'EnvFacts', 'DvTeams', 'DvTeamMembers', 'DvMemberFailures', 'DeepAgentRows', 'AgentAccess', 'Kpi')
     $sigNames = @($names | Where-Object { $Exclude -notcontains $_ })
     $out = @{}
     foreach ($mode in @('Inline', 'Parallel')) {
@@ -666,6 +680,7 @@ function Test-DvParity {
             AccessRows = @($script:AccessRows).Count
             TokenCalls = ($script:TokenCalls -join ',')
             AgentAccess = $script:AgentAccess
+            Teams = ((@($script:DvTeams.Keys | Sort-Object) | ForEach-Object { $s = $script:DvTeams[$_]; "$_[counts=$($s.CountsRead);guests=$($s.GuestState)]:" + ((@($s.Teams) | ForEach-Object { "$($_.Name)=$($_.MemberCount)" }) -join ',') }) -join ' ; ')
             Err = $err
         }
     }
@@ -907,6 +922,247 @@ Assert-That ($null -ne $authorRead -and @($authorRead.Rows).Count -eq 5 -and [in
 Reset-DvState
 $script:DvParityAuthorRole = $false
 $script:DvParityTeamRich = $false
+
+# ---- 17. what the review of the branch found: settings, state changes, worker failures, tokens and process state
+function Set-DvPreludeText {
+    param([string]$Text)
+    $path = Join-Path ([System.IO.Path]::GetTempPath()) ("ppcs-dv-prelude-{0}.ps1" -f [guid]::NewGuid().ToString('N'))
+    Set-Content -LiteralPath $path -Value $Text -Encoding UTF8
+    $script:DvPreludeFiles.Add($path)
+    return $path
+}
+
+# 17a. Every parameter and script variable a collector can reach is passed to the workers or owned by them; a collector that reads a new one fails here until the workers get it.
+$astTokens = $null
+$astErrors = $null
+$scriptAst = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$astTokens, [ref]$astErrors)
+$paramNames = @($scriptAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+$funcAsts = @{}
+foreach ($f in $scriptAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { if (-not $funcAsts.ContainsKey($f.Name)) { $funcAsts[$f.Name] = $f } }
+$reach = New-Object System.Collections.Generic.HashSet[string]
+$todo = New-Object System.Collections.Queue
+foreach ($n in @($funcAsts.Keys | Where-Object { $_ -match '^Get-Dv.*Read$' })) { [void]$reach.Add($n); $todo.Enqueue($n) }
+while ($todo.Count -gt 0) {
+    $n = $todo.Dequeue()
+    foreach ($c in $funcAsts[$n].FindAll({ param($x) $x -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+        $cn = $c.GetCommandName()
+        if ($cn -and $funcAsts.ContainsKey($cn) -and $cn -ne 'Get-AccessTokenFor' -and $reach.Add($cn)) { $todo.Enqueue($cn) }
+    }
+}
+$readParams = New-Object System.Collections.Generic.HashSet[string]
+$readScript = New-Object System.Collections.Generic.HashSet[string]
+$readAuth = New-Object System.Collections.Generic.HashSet[string]
+foreach ($n in $reach) {
+    foreach ($v in $funcAsts[$n].FindAll({ param($x) $x -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
+        $vp = $v.VariablePath
+        if ($vp.IsScript) { [void]$readScript.Add(($vp.UserPath -replace '^script:', '')) }
+        elseif ($vp.IsUnqualified -and ($paramNames -contains $vp.UserPath)) { [void]$readParams.Add($vp.UserPath) }
+    }
+    foreach ($m in $funcAsts[$n].FindAll({ param($x) $x -is [System.Management.Automation.Language.MemberExpressionAst] -and $x.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and $x.Expression.VariablePath.UserPath -eq 'script:Auth' }, $true)) { [void]$readAuth.Add([string]$m.Member.Value) }
+}
+$knownParams = @('MaxAgentComponentsPerEnvironment', 'MaxFlowDefinitionsPerEnvironment', 'PowerPlatformApiHost', 'BapApiHost', 'GraphHost')
+$knownScript = @('AccessEnvRead', 'AccessLevelOf', 'AccessRows', 'AgentAccess', 'ApiLog', 'ApiTimeoutSeconds', 'Auth', 'CurrentStep', 'DeepAgentRows', 'DvLimiter', 'DvMemberFailures', 'DvTeamMembers', 'DvTeams', 'EnvFacts', 'GetPropPaths', 'Limitations', 'TeamReadCap', 'Ui')
+Assert-That ($reach.Count -gt 50 -and $readScript.Count -gt 10) "the reach of the collectors is found (functions $($reach.Count), script variables $($readScript.Count))"
+$unknownParams = @($readParams | Where-Object { $knownParams -notcontains $_ })
+Assert-That ($unknownParams.Count -eq 0) "a collector reads a parameter the workers do not receive: $($unknownParams -join ', ') (pass it in Get-DvWorkerSetting and set it in the worker)"
+$unknownScript = @($readScript | Where-Object { $knownScript -notcontains $_ })
+Assert-That ($unknownScript.Count -eq 0) "a collector reads a script variable the workers do not own or receive: $($unknownScript -join ', ') (pass it in Get-DvWorkerSetting and set it in the worker)"
+$unknownAuth = @($readAuth | Where-Object { $_ -ne 'Secrets' })
+Assert-That ($unknownAuth.Count -eq 0) "a collector reads a sign-in member the workers do not receive: $($unknownAuth -join ', ')"
+
+# 17b. Later steps change the team snapshot and the failure count an earlier step made; the worker changes its own copy, so its record carries the final ones back.
+Reset-DvState
+$script:DvParallelism = 4
+$olderSnap = [pscustomobject]@{ EnvId = 'id-1'; Read = $true; CountsRead = $false }
+$script:DvTeams['id-1'] = $olderSnap
+$script:DvMemberFailures['id-1'] = 1
+$script:DvWorkerRunner = { param($Targets, $Collector, $Limiter, $Tokens, $Context)
+    @{ 'id-1' = @{ EnvId = 'id-1'; Payload = [pscustomobject]@{ Tag = 'e1' }; Error = $null; ApiLog = @(); Limitations = @(); AccessRows = @(); AccessEnvRead = @{}; AgentAccess = @{}; DvTeams = @{ 'id-1' = [pscustomobject]@{ EnvId = 'id-1'; Read = $true; CountsRead = $true } }; DvTeamMembers = @{}; DvMemberFailures = @{ 'id-1' = 2 }; EnvFacts = @{} } } }
+$batch = Start-DvBatch -Targets @($e1) -Collector 'Get-DvProbeRead' -Context @{}
+$null = Receive-DvResult $batch $e1
+Stop-DvBatch $batch
+$script:DvWorkerRunner = $null
+Assert-That ($script:DvTeams['id-1'].CountsRead -eq $true) "a team snapshot that a later step changed replaces the older one (CountsRead is '$($script:DvTeams['id-1'].CountsRead)')"
+Assert-That ($script:DvMemberFailures['id-1'] -eq 2) "a failure count that a later step changed replaces the older one (got '$($script:DvMemberFailures['id-1'])')"
+
+$script:DvParityTeamRich = $true
+$multi = Test-DvParity -Action { Test-Dataverse -EnvMap $testEnvs; Test-DataverseAccess -EnvMap $testEnvs; Test-DataverseTeam -EnvMap $testEnvs }
+$script:DvParityTeamRich = $false
+function Get-FirstDifference {
+    param([string]$A, [string]$B)
+    $n = [Math]::Min($A.Length, $B.Length)
+    $i = 0
+    while ($i -lt $n -and $A[$i] -ceq $B[$i]) { $i++ }
+    $from = [Math]::Max(0, $i - 80)
+    return "at $i of $($A.Length)/$($B.Length): '$($A.Substring($from, [Math]::Min(220, $A.Length - $from)))' versus '$($B.Substring($from, [Math]::Min(220, $B.Length - $from)))'"
+}
+Assert-That ($null -eq $multi.Inline.Err -and $null -eq $multi.Parallel.Err) "three Dataverse steps in a row complete in both modes (inline '$($multi.Inline.Err)', pool '$($multi.Parallel.Err)')"
+Assert-That ($multi.Inline.Signature -ceq $multi.Parallel.Signature) "three Dataverse steps in a row leave the same findings and state sequentially and in the pool (first difference $(Get-FirstDifference $multi.Inline.Signature $multi.Parallel.Signature); teams inline: $($multi.Inline.Teams); pool: $($multi.Parallel.Teams))"
+Assert-That ($multi.Inline.ApiLog -ceq $multi.Parallel.ApiLog -and $multi.Inline.ApiCount -gt 0) "three Dataverse steps in a row make the same calls in both modes (inline $($multi.Inline.ApiCount), pool $($multi.Parallel.ApiCount); first difference $(Get-FirstDifference $multi.Inline.ApiLog $multi.Parallel.ApiLog))"
+
+# 17c. The caps, the timeout, the hosts and the secrets of the run reach the workers.
+$savedSettings = @{ Agent = $MaxAgentComponentsPerEnvironment; Flow = $MaxFlowDefinitionsPerEnvironment; Team = $script:TeamReadCap; Timeout = $script:ApiTimeoutSeconds; Secrets = $script:Auth.Secrets; Pp = $PowerPlatformApiHost; Bap = $BapApiHost; Graph = $GraphHost }
+$MaxAgentComponentsPerEnvironment = 13; $MaxFlowDefinitionsPerEnvironment = 11; $script:TeamReadCap = 7; $script:ApiTimeoutSeconds = 17
+$script:Auth.Secrets = @('secret-value-1'); $PowerPlatformApiHost = 'api.powerplatform.us'; $BapApiHost = 'api.bap.appsplatform.us'; $GraphHost = 'graph.microsoft.us'
+$script:DvWorkerPrelude = Set-DvPreludeText @'
+function Get-DvSettingsProbeRead {
+    param($Env, $Context)
+    return [pscustomobject]@{ Agent = $MaxAgentComponentsPerEnvironment; Flow = $MaxFlowDefinitionsPerEnvironment; Team = $script:TeamReadCap; Timeout = $script:ApiTimeoutSeconds; Secrets = (@($script:Auth.Secrets) -join ','); Hosts = "$PowerPlatformApiHost|$BapApiHost|$GraphHost" }
+}
+'@
+Reset-DvState
+$script:DvParallelism = 2
+$settingsBatch = $null
+$seen = $null
+try {
+    $settingsBatch = Start-DvBatch -Targets @($p1, $p2) -Collector 'Get-DvSettingsProbeRead' -Context @{ AgentView = @() }
+    $seen = Receive-DvResult $settingsBatch $p1
+}
+finally {
+    Stop-DvBatch $settingsBatch
+    $MaxAgentComponentsPerEnvironment = $savedSettings.Agent; $MaxFlowDefinitionsPerEnvironment = $savedSettings.Flow; $script:TeamReadCap = $savedSettings.Team; $script:ApiTimeoutSeconds = $savedSettings.Timeout
+    $script:Auth.Secrets = $savedSettings.Secrets; $PowerPlatformApiHost = $savedSettings.Pp; $BapApiHost = $savedSettings.Bap; $GraphHost = $savedSettings.Graph
+}
+Assert-That ($null -ne $seen -and $seen.Agent -eq 13 -and $seen.Flow -eq 11) "a worker reads with the agent component and flow definition caps of the run (saw agent '$($seen.Agent)', flow '$($seen.Flow)')"
+Assert-That ($null -ne $seen -and $seen.Team -eq 7) "a worker reads with the team cap of the run (saw '$($seen.Team)')"
+Assert-That ($null -ne $seen -and $seen.Timeout -eq 17) "a worker uses the request timeout of the run (saw '$($seen.Timeout)')"
+Assert-That ($null -ne $seen -and $seen.Secrets -ceq 'secret-value-1') "a worker removes the secrets of the run from error text (saw '$($seen.Secrets)')"
+Assert-That ($null -ne $seen -and $seen.Hosts -ceq 'api.powerplatform.us|api.bap.appsplatform.us|graph.microsoft.us') "a worker knows the hosts of the run (saw '$($seen.Hosts)')"
+
+# 17d. Starting workers leaves PPCS_DOTSOURCE as it was: a second run in the same session must not skip its review.
+$savedDot = $env:PPCS_DOTSOURCE
+Remove-Item Env:PPCS_DOTSOURCE -ErrorAction SilentlyContinue
+$script:DvWorkerPrelude = Set-DvWorkerMock
+$script:DvParallelism = 2
+Reset-DvState
+$dotBatch = $null
+$dotTag = $null
+$dotAfter = $null
+try {
+    $dotBatch = Start-DvBatch -Targets @($p1, $p2) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @() }
+    $dotTag = (Receive-DvResult $dotBatch $p1).Tag
+    $dotAfter = $env:PPCS_DOTSOURCE
+}
+finally {
+    Stop-DvBatch $dotBatch
+    if ($null -ne $savedDot) { $env:PPCS_DOTSOURCE = $savedDot }
+}
+Assert-That ($dotTag -eq 'e1') "workers load the script and read without PPCS_DOTSOURCE set in the process (got '$dotTag')"
+Assert-That ([string]::IsNullOrEmpty($dotAfter)) "starting workers does not set PPCS_DOTSOURCE in the process (it is '$dotAfter')"
+
+# 17e. A worker that cannot start leaves no one waiting: the caller gets an error that names the environment and the cause.
+$script:DvWorkerPrelude = Set-DvPreludeText "throw 'prelude boom'"
+$script:DvParallelism = 2
+Reset-DvState
+$deadBatch = Start-DvBatch -Targets @($p1, $p2) -Collector 'Get-DvProbeRead' -Context @{ AgentView = @() }
+$watchdog = [powershell]::Create()
+[void]$watchdog.AddScript({ param($stopFlag) Start-Sleep -Seconds 12; $stopFlag.Value = $true }).AddArgument($deadBatch.Stop)
+$null = $watchdog.BeginInvoke()
+$deadWatch = [Diagnostics.Stopwatch]::StartNew()
+$deadErr = $null
+try { $null = Receive-DvResult $deadBatch $p1 } catch { $deadErr = $_ }
+$deadWatch.Stop()
+$watchdog.Stop()
+$watchdog.Dispose()
+Stop-DvBatch $deadBatch
+Assert-That ($deadWatch.Elapsed.TotalSeconds -lt 8) "Receive-DvResult does not wait for a worker that failed to start (waited $([Math]::Round($deadWatch.Elapsed.TotalSeconds, 1)) s)"
+Assert-That ($null -ne $deadErr -and $deadErr.Exception.Message -match "Environment 'e1' did not produce a result" -and $deadErr.Exception.Message -match 'prelude boom') "the error names the environment and why the workers ended (got '$(if ($deadErr) { $deadErr.Exception.Message } else { 'no error' })')"
+
+# 17f. The token snapshot is asked again while the main thread waits, so a batch that outlasts a token keeps a valid one.
+Assert-That ($null -ne (Get-Command Sync-DvTokenSnapshot -ErrorAction SilentlyContinue)) "Sync-DvTokenSnapshot exists"
+if (Get-Command Sync-DvTokenSnapshot -ErrorAction SilentlyContinue) {
+    $script:DvTokenRefreshSeconds = 0
+    $script:TokenCalls.Clear()
+    $script:TokenByHost = @{ 'a.crm.dynamics.com' = 'tok-new' }
+    $tokBatch = @{ Tokens = [hashtable]::Synchronized(@{ 'a.crm.dynamics.com' = 'tok-old'; 'z.crm.dynamics.com' = $null }); TokensCheckedAt = [DateTime]::UtcNow.AddMinutes(-1) }
+    Sync-DvTokenSnapshot $tokBatch
+    Assert-That ($tokBatch.Tokens['a.crm.dynamics.com'] -eq 'tok-new') "a renewed token replaces the one in the snapshot (got '$($tokBatch.Tokens['a.crm.dynamics.com'])')"
+    Assert-That (($script:TokenCalls -join ',') -eq 'https://a.crm.dynamics.com') "only a host that has a token is asked again (asked for '$($script:TokenCalls -join ',')')"
+    $script:DvTokenRefreshSeconds = 30
+    $script:TokenCalls.Clear()
+    Sync-DvTokenSnapshot $tokBatch
+    Assert-That ($script:TokenCalls.Count -eq 0) "the snapshot is refreshed at most once in the refresh interval (asked $($script:TokenCalls.Count) times)"
+
+    $script:DvTokenRefreshSeconds = 0.3
+    $script:TokenByHost = @{ 'a.crm.dynamics.com' = 'tok-1' }
+    $script:DvWorkerPrelude = Set-DvPreludeText @'
+function Get-DvTokenProbeRead {
+    param($Env, $Context)
+    Start-Sleep -Milliseconds 2500
+    return [pscustomobject]@{ Tag = $Env.Name; TokenSeen = (Get-AccessTokenFor $Env.Url) }
+}
+'@
+    $script:DvParallelism = 2
+    Reset-DvState
+    $tokPool = $null
+    $tokSeen = $null
+    try {
+        $tokPool = Start-DvBatch -Targets @($p1) -Collector 'Get-DvTokenProbeRead' -Context @{ AgentView = @() }
+        $script:TokenByHost['a.crm.dynamics.com'] = 'tok-2'
+        $tokSeen = (Receive-DvResult $tokPool $p1).TokenSeen
+    }
+    finally { Stop-DvBatch $tokPool }
+    Assert-That ($tokSeen -eq 'tok-2') "a worker that is still reading when a token is renewed uses the new token (saw '$tokSeen')"
+    $script:DvTokenRefreshSeconds = 30
+}
+
+# 17h. A worker's copy of the state earlier steps built must be a private one. Copies that several workers make at once from the same objects lose members (PowerShell builds
+# the member list of an object on first use, which is not safe across threads), so the main thread makes one copy per environment and hands it to the worker that reads it.
+$script:DvPreludeSeed = Set-DvPreludeText @'
+function Get-DvSeedProbeRead {
+    param($Env, $Context)
+    $key = ([string]$Env.Id).ToLower()
+    $snap = $script:DvTeams[$key]
+    $rows = @($snap.Teams)
+    return [pscustomobject]@{ Tag = $Env.Name; Snap = $snap; Teams = $rows.Count; Members = @($rows[0].PSObject.Properties).Count; Props = @($snap.PSObject.Properties).Count; Facts = @($script:EnvFacts[$key].Keys).Count; ForeignKeys = @($script:DvTeams.Keys | Where-Object { $_ -ne $key }).Count }
+}
+'@
+$seedTargets = @(foreach ($n in 1..16) { [pscustomobject]@{ Id = "seed-$n"; Name = "s$n"; Url = "https://s$n.crm.dynamics.com"; Type = 'Production' } })
+$seedBad = New-Object System.Collections.Generic.List[string]
+$seedShared = 0
+$seedForeign = 0
+foreach ($round in 1..3) {
+    Reset-DvState
+    $script:DvParallelism = 8
+    $script:DvWorkerPrelude = $script:DvPreludeSeed
+    $mainSnaps = @{}
+    foreach ($t in $seedTargets) {
+        $teamList = New-Object System.Collections.ArrayList
+        foreach ($i in 1..25) { [void]$teamList.Add([pscustomobject]@{ Id = "$($t.Id)-t$i"; Name = "Team $i"; Type = 0; TypeLabel = 'Owner'; MembershipType = 0; Includes = 'Members'; IsDefault = $false; Roles = @('System Administrator'); MemberCount = $i; MemberCountCapped = $false }) }
+        $mainSnaps[$t.Id] = [pscustomobject]@{ EnvId = $t.Id; Read = $true; PrivRead = $true; HasMembershipType = $true; Teams = @($teamList); TeamsCapped = $false; CountsRead = $true; GuestState = 'Read'; GuestTeams = @{}; Problems = @() }
+        $script:DvTeams[$t.Id] = $mainSnaps[$t.Id]
+        Add-EnvFact $t.Id 'DvAccess' $true
+    }
+    $seedBatch = $null
+    try {
+        $seedBatch = Start-DvBatch -Targets $seedTargets -Collector 'Get-DvSeedProbeRead' -Context @{ AgentView = @() }
+        foreach ($t in $seedTargets) {
+            $r = Receive-DvResult $seedBatch $t
+            if ($r.Teams -ne 25 -or $r.Members -ne 10 -or $r.Props -ne 10 -or $r.Facts -ne 1) { $seedBad.Add("round $round $($t.Name): teams $($r.Teams), team properties $($r.Members), snapshot properties $($r.Props), facts $($r.Facts)") }
+            $seedForeign += [int]$r.ForeignKeys
+            if ([object]::ReferenceEquals($r.Snap, $mainSnaps[$t.Id])) { $seedShared++ }
+        }
+    }
+    finally { Stop-DvBatch $seedBatch }
+}
+Assert-That ($seedBad.Count -eq 0) "every worker reads a complete copy of its own environment's snapshot ($($seedBad.Count) of 48 were not: $(@($seedBad | Select-Object -First 3) -join ' | '))"
+Assert-That ($seedShared -eq 0) "a worker changes a copy of the snapshot, never the object the main runspace holds ($seedShared of 48 were shared)"
+Assert-That ($seedForeign -eq 0) "a worker is seeded with the entries of its own environment only, not a copy of every environment's ($seedForeign entries of other environments seen)"
+
+# 17g. A call that fails returns its limiter slot whatever the status.
+foreach ($failStatus in 404, 500) {
+    $slotLimiter = New-DvLimiter -MaxConcurrent 1
+    $script:DvLimiter = $slotLimiter
+    $global:DvMockResponse = [pscustomobject]@{ StatusCode = $failStatus; Content = ''; Headers = $null }
+    $slotResult = $null
+    try { $slotResult = Invoke-Api -Name probe -Uri 'https://org.crm.dynamics.com/api/data/v9.2/roles' -Resource 'https://org.crm.dynamics.com' -NoServerRetry }
+    finally { $script:DvLimiter = $null; $global:DvMockResponse = $null }
+    Assert-That ($null -ne $slotResult -and $slotResult.Ok -eq $false -and $slotResult.Status -eq $failStatus -and $slotLimiter.InFlight -eq 0) "a call that fails with HTTP $failStatus returns its slot (status '$($slotResult.Status)', in flight $($slotLimiter.InFlight))"
+}
+Reset-DvState
+$script:DvParallelism = 1
+$script:DvWorkerPrelude = $null
+$script:DvWorkerRunner = $null
 
 foreach ($p in $script:DvPreludeFiles) { Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }
 $script:DvWorkerRunner = $null
