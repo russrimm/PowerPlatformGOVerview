@@ -1973,6 +1973,7 @@ function ConvertTo-ResponseText {
 # The shared limiter for parallel Dataverse reads: one synchronized hashtable holds the concurrency cap, the recent start times for the 5-minute rolling window
 # and the pause until a Retry-After has passed. Workers take a slot before each HTTP call and release it after, so a throttling answer pauses every worker.
 function New-DvLimiter {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'It only builds an in-memory table; nothing outside the function changes.')]
     param([ValidateRange(1, 52)][int]$MaxConcurrent, [int]$Limit = 6000, [int]$WindowSeconds = 300)
     return [hashtable]::Synchronized(@{
         Lock = [object]::new()
@@ -4538,6 +4539,7 @@ function Test-PowerPlatformRbac {
 # ------------------------------------------------------------------ Dataverse
 # Reads, for one environment, what the Dataverse organization, administrator, transcript and solution checks need. A refused organization read returns Blocked = 1 and no rows.
 function Get-DvOrganizationRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
@@ -4716,6 +4718,7 @@ function Get-DataverseOrgSecurity {
 }
 
 function Get-DvEnvironmentSecurityRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
@@ -5747,6 +5750,7 @@ function Copy-DvValue {
 
 # Starts a batch of per-environment reads: at parallelism 1 the collector runs inline on the main thread; above 1 a shared limiter and token snapshot are created and the targets go to workers.
 function Start-DvBatch {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'It starts this run''s own worker runspaces, which only read; nothing outside the process changes.')]
     param($Targets = @(), [string]$Collector, $Context = @{})
     $targetList = @($Targets)
     if ($script:DvParallelism -le 1) {
@@ -6020,6 +6024,7 @@ function Receive-DvResult {
 
 # Stops a batch: sets the shared stop flag, gives workers a short grace period, stops and disposes any still running, and closes the pool. Safe to call more than once.
 function Stop-DvBatch {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'It stops this run''s own worker runspaces; nothing outside the process changes.')]
     param($Batch)
     if ($null -eq $Batch -or $Batch.Mode -ne 'Parallel' -or $Batch.Stopped) { return }
     if ($Batch.Stop) { $Batch.Stop.Value = $true }
@@ -6041,14 +6046,14 @@ function Stop-DvBatch {
             try {
                 $state = [string]$w.InvocationStateInfo.State
                 if ($state -eq 'Running' -or $state -eq 'NotStarted') { $w.Stop() }
-            } catch { }
+            } catch { Write-Verbose "A worker could not be stopped: $($_.Exception.Message)" }
         }
         foreach ($w in $workerList) {
-            try { $w.Dispose() } catch { }
+            try { $w.Dispose() } catch { Write-Verbose "A worker could not be disposed: $($_.Exception.Message)" }
         }
         if ($null -ne $Batch.Pool) {
-            try { $Batch.Pool.Close() } catch { }
-            try { $Batch.Pool.Dispose() } catch { }
+            try { $Batch.Pool.Close() } catch { Write-Verbose "The worker pool could not be closed: $($_.Exception.Message)" }
+            try { $Batch.Pool.Dispose() } catch { Write-Verbose "The worker pool could not be disposed: $($_.Exception.Message)" }
         }
     }
     $Batch.Stopped = $true
@@ -6643,6 +6648,7 @@ function Find-SecretAction {
     foreach ($p in $Node.PSObject.Properties) { Find-SecretAction $p.Value $p.Name $Found }
 }
 function Get-DvFlowRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $httpTrig = New-Object System.Collections.ArrayList; $secrets = New-Object System.Collections.ArrayList; $ext = New-Object System.Collections.ArrayList; $susp = New-Object System.Collections.ArrayList
@@ -6770,6 +6776,7 @@ function Test-DeepFlows {
 # ---- production least privilege
 # Reads the security roles, guest users and transcript viewers of one environment for Test-DataverseAccess.
 function Get-DvAccessRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
@@ -6998,6 +7005,7 @@ function Get-PrivilegedTeamRating {
 
 # Reads the teams, membership counts and privileged-team state of one environment for the parallel batch.
 function Get-DvTeamRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
@@ -7095,7 +7103,6 @@ function Test-DataverseTeam {
     $src = 'Dataverse teams, team members and security roles per environment (needs access to each environment)'
     $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
     $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
-    $notRead = 'Not read'
     $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
     $batch = $null
     try {
@@ -7162,6 +7169,7 @@ function Test-DataverseTeam {
 
 # ---- Dataverse structure: business units (6.2) and column security (6.3)
 function Get-DvStructureRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
@@ -7292,6 +7300,7 @@ function Test-DataverseStructure {
 # ---- who holds the roles that let people build agents (9.8)
 # Reads one environment's agent author role holders. Collector for Test-DataverseAuthorRole.
 function Get-DvAuthorRoleRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $roles = @(
@@ -7370,6 +7379,7 @@ function Test-DataverseAuthorRole {
 # ---- application users and the roles they hold (5.4)
 # Reads one environment's Dataverse application users and the roles they hold. Collector for Test-DataverseApplicationUser.
 function Get-DvApplicationUserRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $rows = New-Object System.Collections.ArrayList
@@ -7434,6 +7444,7 @@ function Test-DataverseApplicationUser {
 
 # Reads one environment's Dataverse service endpoints, environment variables and default-publisher solutions. Collector for Test-DataverseIntegration.
 function Get-DvIntegrationRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
     param($Env, $Context)
     $e = $Env
     $base = ([string]$e.Url).TrimEnd('/')
