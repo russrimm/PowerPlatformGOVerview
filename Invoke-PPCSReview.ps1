@@ -5779,13 +5779,27 @@ function Start-DvBatch {
     } elseif ($null -ne $Context -and $Context.PSObject.Properties['AgentView']) {
         $agentView = $Context.AgentView
     }
+    # The state earlier steps built, for the workers. A copy that several workers make at once from the same objects loses members (PowerShell builds the member list of an
+    # object on first use, which is not safe across threads), so the main thread makes every copy: one for each environment (a collector reads and changes only the facts,
+    # the team snapshot and the failure count of its own environment), handed to the worker that takes that environment. The team members (cached by team) and the agent
+    # rows are only read, so they are shared, with the team members in a table of their own that the main thread does not change while the batch runs.
+    $slices = @{}
+    foreach ($t in $targetList) {
+        $k = ([string]$t.Id).ToLower()
+        if ($slices.ContainsKey($k)) { continue }
+        $slice = @{ EnvFacts = $null; DvTeams = $null; DvMemberFailures = $null }
+        if ($script:EnvFacts.ContainsKey($k)) { $slice.EnvFacts = Copy-DvValue $script:EnvFacts[$k] }
+        if ($script:DvTeams.ContainsKey($k)) { $slice.DvTeams = Copy-DvValue $script:DvTeams[$k] }
+        if ($script:DvMemberFailures.ContainsKey($k)) { $slice.DvMemberFailures = $script:DvMemberFailures[$k] }
+        $slices[$k] = $slice
+    }
+    $teamMembers = @{}
+    foreach ($k in @($script:DvTeamMembers.Keys)) { $teamMembers[$k] = $script:DvTeamMembers[$k] }
     $snapshots = @{
-        EnvFacts = Copy-DvValue $script:EnvFacts
-        DvTeams = Copy-DvValue $script:DvTeams
-        DvTeamMembers = Copy-DvValue $script:DvTeamMembers
-        DvMemberFailures = Copy-DvValue $script:DvMemberFailures
-        AgentView = Copy-DvValue $agentView
-        DeepAgentRows = Copy-DvValue $script:DeepAgentRows
+        Slices = $slices
+        DvTeamMembers = $teamMembers
+        AgentView = $agentView
+        DeepAgentRows = $script:DeepAgentRows
     }
     $scriptFile = Join-Path $scriptDir 'Invoke-PPCSReview.ps1'
     $preludeArg = if ($script:DvWorkerPrelude) { [string]$script:DvWorkerPrelude } else { '' }
@@ -5808,12 +5822,10 @@ if ($Prelude) { $null = . $Prelude 3>$null }
 $script:Ui.Quiet = $true
 $script:GetPropPaths = [System.Collections.Generic.Dictionary[string, string[]]]::new([System.StringComparer]::Ordinal)
 $script:DvLimiter = $Limiter
-$script:EnvFacts = Copy-DvValue $Snapshots.EnvFacts
-$script:DvTeams = Copy-DvValue $Snapshots.DvTeams
-$script:DvTeamMembers = Copy-DvValue $Snapshots.DvTeamMembers
-$script:DvMemberFailures = Copy-DvValue $Snapshots.DvMemberFailures
-$script:AgentView = Copy-DvValue $Snapshots.AgentView
-$script:DeepAgentRows = Copy-DvValue $Snapshots.DeepAgentRows
+$script:AgentView = $Snapshots.AgentView
+$script:DeepAgentRows = $Snapshots.DeepAgentRows
+$script:DvTeamMembers = @{}
+foreach ($k in @($Snapshots.DvTeamMembers.Keys)) { $script:DvTeamMembers[$k] = $Snapshots.DvTeamMembers[$k] }
 function Get-AccessTokenFor {
     param([string]$Resource)
     $h = ''
@@ -5825,6 +5837,16 @@ $target = $null
 while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
     $envId = [string]$target.Id
     $envKey = $envId.ToLower()
+    # Only this environment's entries, copied by the main thread: the worker holds no other environment's facts, snapshot or failure count.
+    $slice = $Snapshots.Slices[$envKey]
+    $script:EnvFacts = @{}
+    $script:DvTeams = @{}
+    $script:DvMemberFailures = @{}
+    if ($null -ne $slice) {
+        if ($null -ne $slice.EnvFacts) { $script:EnvFacts[$envKey] = $slice.EnvFacts }
+        if ($null -ne $slice.DvTeams) { $script:DvTeams[$envKey] = $slice.DvTeams }
+        if ($null -ne $slice.DvMemberFailures) { $script:DvMemberFailures[$envKey] = $slice.DvMemberFailures }
+    }
     $payload = $null
     $err = $null
     $apiStart = $script:ApiLog.Count

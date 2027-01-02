@@ -208,15 +208,16 @@ main script. Tests use it to stub `Invoke-WebRequest` inside workers. It is
 
 ### Amendments after the review of the branch
 
-A fresh review of the whole branch found four differences from the promise of identical output and two ways to hang or leak; these changes supersede the text above where they overlap.
+A fresh review of the whole branch found four differences from the promise of identical output and two ways to hang or leak, and a flaky test then showed a fifth defect; these changes supersede the text above where they overlap.
 
 - **Settings reach the workers.** A worker loads its own copy of the script with default parameters, so `Get-DvWorkerSetting` hands it the values a collector reads (`-MaxAgentComponentsPerEnvironment`, `-MaxFlowDefinitionsPerEnvironment`, the team cap, the request timeout, the three API hosts and the secrets to keep out of error text) and the worker sets them after it loads the script. `Test-DataverseParallel.ps1` walks the functions a collector can reach and fails when one reads a parameter or script variable that is neither passed nor owned by the worker.
 - **The final snapshot comes back.** Later steps change the team snapshot (member counts, guest state, administrator state) and the failure count that an earlier step made. A worker changes its own copy, so its record carries the final `$script:DvTeams` entry and `$script:DvMemberFailures` count of its own environment, and `Merge-DvResult` replaces the main runspace's entry (the worker started from a copy of it). Facts, team members and agent access are still merged only when new.
+- **No shared copies.** Several workers that deep-copy the same objects at once lose members: PowerShell builds the member list of an object on first use, which is not safe across threads (about a third of the copies in a synthetic test came out without properties, and the multi-step test failed about one run in four). The main thread now makes every copy, one for each environment (a collector reads and changes only the facts, the team snapshot and the failure count of its own environment), and the worker that takes that environment is seeded with it alone. Team members (cached by team) and the agent rows are only read, so they are shared. This also ends the copy of every environment's state by every worker.
 - **No process-wide flag.** A worker marks itself with a variable in its own runspace's global scope (tested by `Test-DvWorkerRunspace`) instead of setting `PPCS_DOTSOURCE`, which stayed set for the whole process and made a later run in the same session skip its review.
 - **No wait without a worker.** `Receive-DvResult` stops waiting when no worker is running and the result is missing, and names the environment and the first worker error.
 - **The token snapshot is renewed.** While it waits, the main thread asks its token cache again every `$script:DvTokenRefreshSeconds` (30 s) and writes a renewed token into the synchronized snapshot the workers read, so a batch that runs longer than the few minutes a token had left does not fail with HTTP 401. A worker still never signs in.
 
-Known limits, left as they are: every worker copies all snapshots when it starts (memory grows with the number of environments and teams), workers are quiet so throttle waits do not print, and a 429 without `Retry-After` pauses only the worker that got it.
+Known limits, left as they are: workers are quiet so throttle waits do not print, and a 429 without `Retry-After` pauses only the worker that got it.
 
 ## Failure modes covered
 

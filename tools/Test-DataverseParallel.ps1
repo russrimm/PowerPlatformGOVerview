@@ -680,6 +680,7 @@ function Test-DvParity {
             AccessRows = @($script:AccessRows).Count
             TokenCalls = ($script:TokenCalls -join ',')
             AgentAccess = $script:AgentAccess
+            Teams = ((@($script:DvTeams.Keys | Sort-Object) | ForEach-Object { $s = $script:DvTeams[$_]; "$_[counts=$($s.CountsRead);guests=$($s.GuestState)]:" + ((@($s.Teams) | ForEach-Object { "$($_.Name)=$($_.MemberCount)" }) -join ',') }) -join ' ; ')
             Err = $err
         }
     }
@@ -987,9 +988,17 @@ Assert-That ($script:DvMemberFailures['id-1'] -eq 2) "a failure count that a lat
 $script:DvParityTeamRich = $true
 $multi = Test-DvParity -Action { Test-Dataverse -EnvMap $testEnvs; Test-DataverseAccess -EnvMap $testEnvs; Test-DataverseTeam -EnvMap $testEnvs }
 $script:DvParityTeamRich = $false
+function Get-FirstDifference {
+    param([string]$A, [string]$B)
+    $n = [Math]::Min($A.Length, $B.Length)
+    $i = 0
+    while ($i -lt $n -and $A[$i] -ceq $B[$i]) { $i++ }
+    $from = [Math]::Max(0, $i - 80)
+    return "at $i of $($A.Length)/$($B.Length): '$($A.Substring($from, [Math]::Min(220, $A.Length - $from)))' versus '$($B.Substring($from, [Math]::Min(220, $B.Length - $from)))'"
+}
 Assert-That ($null -eq $multi.Inline.Err -and $null -eq $multi.Parallel.Err) "three Dataverse steps in a row complete in both modes (inline '$($multi.Inline.Err)', pool '$($multi.Parallel.Err)')"
-Assert-That ($multi.Inline.Signature -ceq $multi.Parallel.Signature) "three Dataverse steps in a row leave the same findings and state sequentially and in the pool (inline: $($multi.Inline.FindingIds); pool: $($multi.Parallel.FindingIds))"
-Assert-That ($multi.Inline.ApiLog -ceq $multi.Parallel.ApiLog -and $multi.Inline.ApiCount -gt 0) "three Dataverse steps in a row make the same calls in both modes (inline $($multi.Inline.ApiCount), pool $($multi.Parallel.ApiCount))"
+Assert-That ($multi.Inline.Signature -ceq $multi.Parallel.Signature) "three Dataverse steps in a row leave the same findings and state sequentially and in the pool (first difference $(Get-FirstDifference $multi.Inline.Signature $multi.Parallel.Signature); teams inline: $($multi.Inline.Teams); pool: $($multi.Parallel.Teams))"
+Assert-That ($multi.Inline.ApiLog -ceq $multi.Parallel.ApiLog -and $multi.Inline.ApiCount -gt 0) "three Dataverse steps in a row make the same calls in both modes (inline $($multi.Inline.ApiCount), pool $($multi.Parallel.ApiCount); first difference $(Get-FirstDifference $multi.Inline.ApiLog $multi.Parallel.ApiLog))"
 
 # 17c. The caps, the timeout, the hosts and the secrets of the run reach the workers.
 $savedSettings = @{ Agent = $MaxAgentComponentsPerEnvironment; Flow = $MaxFlowDefinitionsPerEnvironment; Team = $script:TeamReadCap; Timeout = $script:ApiTimeoutSeconds; Secrets = $script:Auth.Secrets; Pp = $PowerPlatformApiHost; Bap = $BapApiHost; Graph = $GraphHost }
@@ -1096,6 +1105,49 @@ function Get-DvTokenProbeRead {
     Assert-That ($tokSeen -eq 'tok-2') "a worker that is still reading when a token is renewed uses the new token (saw '$tokSeen')"
     $script:DvTokenRefreshSeconds = 30
 }
+
+# 17h. A worker's copy of the state earlier steps built must be a private one. Copies that several workers make at once from the same objects lose members (PowerShell builds
+# the member list of an object on first use, which is not safe across threads), so the main thread makes one copy per environment and hands it to the worker that reads it.
+$script:DvPreludeSeed = Set-DvPreludeText @'
+function Get-DvSeedProbeRead {
+    param($Env, $Context)
+    $key = ([string]$Env.Id).ToLower()
+    $snap = $script:DvTeams[$key]
+    $rows = @($snap.Teams)
+    return [pscustomobject]@{ Tag = $Env.Name; Snap = $snap; Teams = $rows.Count; Members = @($rows[0].PSObject.Properties).Count; Props = @($snap.PSObject.Properties).Count; Facts = @($script:EnvFacts[$key].Keys).Count; ForeignKeys = @($script:DvTeams.Keys | Where-Object { $_ -ne $key }).Count }
+}
+'@
+$seedTargets = @(foreach ($n in 1..16) { [pscustomobject]@{ Id = "seed-$n"; Name = "s$n"; Url = "https://s$n.crm.dynamics.com"; Type = 'Production' } })
+$seedBad = New-Object System.Collections.Generic.List[string]
+$seedShared = 0
+$seedForeign = 0
+foreach ($round in 1..3) {
+    Reset-DvState
+    $script:DvParallelism = 8
+    $script:DvWorkerPrelude = $script:DvPreludeSeed
+    $mainSnaps = @{}
+    foreach ($t in $seedTargets) {
+        $teamList = New-Object System.Collections.ArrayList
+        foreach ($i in 1..25) { [void]$teamList.Add([pscustomobject]@{ Id = "$($t.Id)-t$i"; Name = "Team $i"; Type = 0; TypeLabel = 'Owner'; MembershipType = 0; Includes = 'Members'; IsDefault = $false; Roles = @('System Administrator'); MemberCount = $i; MemberCountCapped = $false }) }
+        $mainSnaps[$t.Id] = [pscustomobject]@{ EnvId = $t.Id; Read = $true; PrivRead = $true; HasMembershipType = $true; Teams = @($teamList); TeamsCapped = $false; CountsRead = $true; GuestState = 'Read'; GuestTeams = @{}; Problems = @() }
+        $script:DvTeams[$t.Id] = $mainSnaps[$t.Id]
+        Add-EnvFact $t.Id 'DvAccess' $true
+    }
+    $seedBatch = $null
+    try {
+        $seedBatch = Start-DvBatch -Targets $seedTargets -Collector 'Get-DvSeedProbeRead' -Context @{ AgentView = @() }
+        foreach ($t in $seedTargets) {
+            $r = Receive-DvResult $seedBatch $t
+            if ($r.Teams -ne 25 -or $r.Members -ne 10 -or $r.Props -ne 10 -or $r.Facts -ne 1) { $seedBad.Add("round $round $($t.Name): teams $($r.Teams), team properties $($r.Members), snapshot properties $($r.Props), facts $($r.Facts)") }
+            $seedForeign += [int]$r.ForeignKeys
+            if ([object]::ReferenceEquals($r.Snap, $mainSnaps[$t.Id])) { $seedShared++ }
+        }
+    }
+    finally { Stop-DvBatch $seedBatch }
+}
+Assert-That ($seedBad.Count -eq 0) "every worker reads a complete copy of its own environment's snapshot ($($seedBad.Count) of 48 were not: $(@($seedBad | Select-Object -First 3) -join ' | '))"
+Assert-That ($seedShared -eq 0) "a worker changes a copy of the snapshot, never the object the main runspace holds ($seedShared of 48 were shared)"
+Assert-That ($seedForeign -eq 0) "a worker is seeded with the entries of its own environment only, not a copy of every environment's ($seedForeign entries of other environments seen)"
 
 # 17g. A call that fails returns its limiter slot whatever the status.
 foreach ($failStatus in 404, 500) {
