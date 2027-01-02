@@ -4,6 +4,17 @@ All notable changes to `Invoke-PPCSReview.ps1`. Dates are release dates.
 
 ## 2.3.1 - unreleased
 
+### Added
+
+- **Parallel Dataverse reads (`-DataverseParallelism`).** Each Dataverse step can read up to n environments at once (1 to 52, default 1) instead of one after another. The output is identical for every value.
+
+  <details>
+  <summary>Details</summary>
+
+  **Same results, faster reads.** `-DataverseParallelism <n>` reads up to n environments at once inside each of the eleven Dataverse steps; the steps themselves still run one after another. At the default 1 nothing changes (same calls, order, console text and files). Above 1, each worker is a separate PowerShell runspace with its own copy of the script: tokens are read on the main thread and renewed there while a step runs, and a worker never signs in, one limiter is shared by the workers of a step, and results are merged into the main state in environment order, so findings, `findings.csv`, `api-log.csv`, `run-summary.json`, access rows and environment facts are the same for every value. Requests stay within Dataverse limits: at most 52 concurrent requests, at most 6,000 request starts per user per 5 minutes, and an HTTP 429 answer with a `Retry-After` from any environment holds back the next request of every worker until that time has passed. The console forecast and coverage lines say `up to N at a time` with the time estimate divided by N; the call count is unchanged. `tools\Test-DataverseParallel.ps1` checks the parameter, the limiter, the orchestrator and parity between parallelism 1 and 4 for every step.
+
+  </details>
+
 ### Fixed
 
 - **Reading a property by path in the inventory loops is faster: the script splits each path once instead of on every call.**

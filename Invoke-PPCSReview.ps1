@@ -388,6 +388,9 @@
     on every affected finding, under Getting more coverage and in run-summary.json (Coverage), with the value that scans everything (0). It never
     changes the exit code (see -FailOn).
 
+.PARAMETER DataverseParallelism
+    How many Dataverse environments each Dataverse check reads at once. Default 1, which reads them one after another exactly as before. A value up to 52 lets a check read several environments together; the output is the same, and requests stay inside Dataverse limits (at most 52 at once and 6,000 per user per 5 minutes, and a 429 answer with a Retry-After holds back every worker).
+
 .PARAMETER MaxEnvironmentSettingsCalls
     Environments whose management settings and Managed Environment settings are read, default then production then sandbox first. Default 0, which
     reads all of them.
@@ -555,6 +558,7 @@ param(
     [ValidateRange(0, 2147483647)][int]$MaxAppSharingEnvironments = 0,
     [ValidateRange(1, 2147483647)][int]$TopN = 15,
     [ValidateRange(0, 2147483647)][int]$MaxDataverseEnvironments = 0,
+    [ValidateRange(1, 52)][int]$DataverseParallelism = 1,
     [ValidateRange(0, 2147483647)][int]$MaxEnvironmentSettingsCalls = 0,
     [ValidateRange(1, 2147483647)][int]$StaleDays = 365,
     [ValidateRange(0, 2147483647)][int]$DefaultEnvironmentAssetWarnThreshold = 25,
@@ -784,8 +788,11 @@ function Write-UiBanner {
     Write-UiLine ('Started {0} | {1}{2} | Output: {3}' -f (Get-Date -Format 'HH:mm'), $edition, $profileText, (Get-UiPath $OutputPath)) -Kind Dim
 }
 
+# True in a Dataverse worker runspace, which loads this script for its functions and must not start a review. The flag sits in that runspace's own global scope, so the process is untouched.
+function Test-DvWorkerRunspace { return ($null -ne (Get-Variable -Name 'PPCSDvWorker' -Scope Global -ErrorAction SilentlyContinue)) }
+
 # The banner is the first thing the script prints; the tests load the script with PPCS_DOTSOURCE and print nothing.
-if (-not $env:PPCS_DOTSOURCE) { Write-UiBanner }
+if (-not $env:PPCS_DOTSOURCE -and -not (Test-DvWorkerRunspace)) { Write-UiBanner }
 if (-not $AccessToken -and $env:PPCS_ACCESS_TOKEN) { $AccessToken = $env:PPCS_ACCESS_TOKEN }
 if ($MyInvocation.BoundParameters.ContainsKey('AccessToken')) { Write-Warning 'A token passed with -AccessToken is visible in the shell history and in process listings. Set the PPCS_ACCESS_TOKEN environment variable instead.' }
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
@@ -833,6 +840,14 @@ $script:RunCreditReport = -not $SkipCreditReport
 # sign-in client may not carry and reads one row for each licensed person, so -SkipSeatActivity turns it off on its own.
 $script:RunSeatActivity = $script:RunM365Copilot -and (-not $SkipSeatActivity)
 $script:ApiTimeoutSeconds = $ApiTimeoutSec
+$script:DvParallelism = $DataverseParallelism
+# Set only inside Dataverse worker runspaces (or tests): the shared limiter that every worker's Invoke-Api call passes through.
+$script:DvLimiter = $null
+# Test hooks for the parallel Dataverse batch: a runner scriptblock replaces the runspace pool, and a prelude scriptblock is run in every worker before its collector.
+$script:DvWorkerRunner = $null
+$script:DvWorkerPrelude = $null
+# How often (in seconds) the main thread asks again for the tokens of a running batch while it waits for a result.
+$script:DvTokenRefreshSeconds = 30
 # The drift report settings, read once here so the functions that build it do not depend on the parameter variables.
 $script:RunDrift = -not $SkipDrift
 $script:HistoryFolder = $HistoryPath
@@ -1303,19 +1318,25 @@ function Add-CoverageRecord {
         Write-StepNote "$Step will cover $Scanned of $Total $units$capText.$lead $Action"
     }
     elseif ($first -and $Announce -and $Total -gt $script:ManyEnvironments) {
-        Write-StepNote "$Step will scan all $Total $units, one at a time: $(Get-ScanForecast $Total). To limit it, run with -$Parameter <n>."
+        if ($script:DvParallelism -gt 1) {
+            Write-StepNote "$Step will scan all $Total $units, up to $($script:DvParallelism) at a time: $(Get-ScanForecast $Total -Parallelism $script:DvParallelism). To limit it, run with -$Parameter <n>."
+        }
+        else {
+            Write-StepNote "$Step will scan all $Total $units, one at a time: $(Get-ScanForecast $Total). To limit it, run with -$Parameter <n>."
+        }
     }
 }
 
 # What the README says a scan costs ("Scan limits and large tenants"): a whole run makes about 190 calls plus about 34 for each environment, and a call takes about
-# 0.25 to 0.5 s. The numbers are an estimate, so the console says "about".
+# 0.25 to 0.5 s. The numbers are an estimate, so the console says "about". Reading environments together divides the estimate by the parallelism.
 function Get-ScanForecast {
-    param([int]$Environments)
+    param([int]$Environments, [int]$Parallelism = 1)
     $calls = 190 + 34 * $Environments
-    $low = [Math]::Max(1, [int][Math]::Round($calls * 0.25 / 60))
-    $high = [Math]::Max($low, [int][Math]::Round($calls * 0.5 / 60))
+    $low = [Math]::Max(1, [int][Math]::Round($calls * 0.25 / 60 / $Parallelism))
+    $high = [Math]::Max($low, [int][Math]::Round($calls * 0.5 / 60 / $Parallelism))
     $range = if ($low -eq $high) { "about $low" } else { "about $low to $high" }
-    return "about $($calls.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)) calls in all, $range minutes if a call takes 0.25 to 0.5 s"
+    $unit = if ($low -eq 1 -and $high -eq 1) { 'minute' } else { 'minutes' }
+    return "about $($calls.ToString('N0', [System.Globalization.CultureInfo]::InvariantCulture)) calls in all, $range $unit if a call takes 0.25 to 0.5 s"
 }
 
 function Get-CoverageNote {
@@ -1329,7 +1350,7 @@ function Get-CoverageNote {
 # environment's organization record, and an environment that refuses it is skipped by the later steps, so the log of that read says why.
 function Get-DataverseRefusal {
     $refused = 0
-    foreach ($f in @($script:EnvFacts.Values)) { if ($f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ } }
+    foreach ($f in @($script:EnvFacts.Values)) { if ($f.Contains('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ } }
     $groups = @($script:ApiLog | Where-Object { -not $_.Ok -and ([string]$_.Name) -like 'Dataverse: organization basic (*' } | Group-Object { [int]$_.Status } | Sort-Object @{ Expression = 'Count'; Descending = $true }, @{ Expression = { [int]$_.Name } })
     $parts = @($groups | ForEach-Object { "$(if ([int]$_.Name -gt 0) { "HTTP $($_.Name)" } else { 'no response' }) x$($_.Count)" })
     return [pscustomobject]@{ Count = $refused; Causes = ($parts -join ', ') }
@@ -1365,7 +1386,7 @@ function Write-StepCoverageEnd {
 function Add-EnvFact {
     param([string]$EnvId, [string]$Name, $Value)
     $k = ([string]$EnvId).ToLower()
-    if (-not $script:EnvFacts.ContainsKey($k)) { $script:EnvFacts[$k] = @{} }
+    if (-not $script:EnvFacts.ContainsKey($k)) { $script:EnvFacts[$k] = [ordered]@{} }
     $script:EnvFacts[$k][$Name] = $Value
 }
 
@@ -1949,6 +1970,65 @@ function ConvertTo-ResponseText {
     return ([string]$t).TrimStart([char]0xFEFF)
 }
 
+# The shared limiter for parallel Dataverse reads: one synchronized hashtable holds the concurrency cap, the recent start times for the 5-minute rolling window
+# and the pause until a Retry-After has passed. Workers take a slot before each HTTP call and release it after, so a throttling answer pauses every worker.
+function New-DvLimiter {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'It only builds an in-memory table; nothing outside the function changes.')]
+    param([ValidateRange(1, 52)][int]$MaxConcurrent, [int]$Limit = 6000, [int]$WindowSeconds = 300)
+    return [hashtable]::Synchronized(@{
+        Lock = [object]::new()
+        Max = $MaxConcurrent
+        Limit = $Limit
+        WindowSeconds = $WindowSeconds
+        InFlight = 0
+        Starts = [System.Collections.Generic.Queue[DateTime]]::new()
+        PauseUntil = [DateTime]::MinValue
+    })
+}
+
+function Wait-DvLimiterSlot {
+    param($Limiter)
+    while ($true) {
+        $ready = $false
+        $delay = 50
+        [System.Threading.Monitor]::Enter($Limiter.Lock)
+        try {
+            $now = [DateTime]::UtcNow
+            $cutoff = $now.AddSeconds(-$Limiter.WindowSeconds)
+            while ($Limiter.Starts.Count -gt 0 -and $Limiter.Starts.Peek() -le $cutoff) { [void]$Limiter.Starts.Dequeue() }
+            if ($Limiter.InFlight -lt $Limiter.Max -and $Limiter.Starts.Count -lt $Limiter.Limit -and $now -ge $Limiter.PauseUntil) {
+                $Limiter.InFlight = $Limiter.InFlight + 1
+                $Limiter.Starts.Enqueue($now)
+                $ready = $true
+            }
+            elseif ($now -lt $Limiter.PauseUntil) {
+                $delay = [int][Math]::Min(1000, [Math]::Max(50, ($Limiter.PauseUntil - $now).TotalMilliseconds))
+            }
+            elseif ($Limiter.Starts.Count -ge $Limiter.Limit -and $Limiter.Starts.Count -gt 0) {
+                $delay = [int][Math]::Min(1000, [Math]::Max(50, ($Limiter.Starts.Peek().AddSeconds($Limiter.WindowSeconds) - $now).TotalMilliseconds))
+            }
+        }
+        finally { [System.Threading.Monitor]::Exit($Limiter.Lock) }
+        if ($ready) { return }
+        # A pause or a full window names the time it ends, so sleep until then (at most a second); a full set of slots can free at any moment, so poll that one.
+        Start-Sleep -Milliseconds $delay
+    }
+}
+
+function Close-DvLimiterSlot {
+    param($Limiter, [double]$RetryAfter = 0)
+    if (-not $Limiter) { return }
+    [System.Threading.Monitor]::Enter($Limiter.Lock)
+    try {
+        if ($Limiter.InFlight -gt 0) { $Limiter.InFlight = $Limiter.InFlight - 1 }
+        if ($RetryAfter -gt 0) {
+            $until = [DateTime]::UtcNow.AddSeconds($RetryAfter)
+            if ($until -gt $Limiter.PauseUntil) { $Limiter.PauseUntil = $until }
+        }
+    }
+    finally { [System.Threading.Monitor]::Exit($Limiter.Lock) }
+}
+
 function Invoke-Api {
     param(
         [string]$Name, [string]$Uri, [string]$Method = 'GET', $Body = $null,
@@ -1983,10 +2063,13 @@ function Invoke-Api {
         $json = $null
         $shapeError = ''
         while ($true) {
+            $slotHeld = $false
             try {
                 $req = @{ Uri = $next; Method = $Method; Headers = $headers; UseBasicParsing = $true; ErrorAction = 'Stop'; TimeoutSec = $TimeoutSec }
                 if ($null -ne $Body -and $Method -ne 'GET') { $req.Body = ($Body | ConvertTo-Json -Depth 20 -Compress); $req.ContentType = 'application/json' }
+                if ($script:DvLimiter) { Wait-DvLimiterSlot $script:DvLimiter; $slotHeld = $true }
                 $resp = Invoke-WebRequest @req
+                if ($slotHeld) { Close-DvLimiterSlot $script:DvLimiter; $slotHeld = $false }
                 $lastHeaders = $resp.Headers
                 $code = 0
                 try { $code = [int]$resp.StatusCode } catch { Write-Verbose "No status code on the response: $($_.Exception.Message)" }
@@ -2009,6 +2092,12 @@ function Invoke-Api {
             }
             catch {
                 $status = Get-HttpStatus $_
+                if ($slotHeld) {
+                    $pause = 0
+                    if ($status -eq 429) { $pause = Get-RetryAfterSeconds $_ 0 }
+                    Close-DvLimiterSlot $script:DvLimiter -RetryAfter $pause
+                    $slotHeld = $false
+                }
                 # -NoServerRetry is for optional reads that have a fallback: a 5xx there should fall back at once, not wait through four retries.
                 # -NoRetry is for a request that must not be sent twice (a report submission): the caller reads the refusal itself.
                 if (-not $NoRetry -and ($status -eq 429 -or ($status -ge 500 -and -not $NoServerRetry)) -and $attempt -lt $maxRetries) {
@@ -4448,6 +4537,64 @@ function Test-PowerPlatformRbac {
 }
 
 # ------------------------------------------------------------------ Dataverse
+# Reads, for one environment, what the Dataverse organization, administrator, transcript and solution checks need. A refused organization read returns Blocked = 1 and no rows.
+function Get-DvOrganizationRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
+    $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
+    $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
+    $base = $e.Url.TrimEnd('/')
+    $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
+    $o = Invoke-Api -Name "Dataverse: organization ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled,isuseraccessauditenabled,isreadauditenabled,auditretentionperiodv2" -Resource $base -ExtraHeaders $h
+    if (-not $o.Ok) {
+        $o = Invoke-Api -Name "Dataverse: organization basic ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled" -Resource $base -ExtraHeaders $h
+    }
+    if (-not $o.Ok) { Add-EnvFact $e.Id 'DvAccess' $false; $blocked++; return [pscustomobject]@{ Audit = @(); Admins = @(); Transcripts = @(); Solutions = @(); Blocked = $blocked; AdminRead = $adminRead; TeamPartial = $teamPartial; ViaTeam = $viaTeam } }
+    Add-EnvFact $e.Id 'DvAccess' $true
+    $org = @(Get-Prop $o.Data 'value' @()) | Select-Object -First 1
+    [void]$audit.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; AuditEnabled = [bool](Get-Prop $org 'isauditenabled' $false); UserAccessAudit = Get-Prop $org 'isuseraccessauditenabled' $null; ReadAudit = Get-Prop $org 'isreadauditenabled' $null; RetentionDays = Get-Prop $org 'auditretentionperiodv2' $null })
+    Add-EnvFact $e.Id 'DvAudit' ([bool](Get-Prop $org 'isauditenabled' $false))
+    $r = Invoke-Api -Name "Dataverse: System Administrators ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)" -Resource $base -ExtraHeaders $h
+    if ($r.Ok) {
+        $adminRead++
+        $seen = @{}
+        foreach ($role in @(Get-Prop $r.Data 'value' @())) {
+            foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
+                if ($u.isdisabled -or $u.applicationid -or $u.accessmode -eq 4) { continue }
+                $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
+                if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }); Add-AccessRow '6.1' $e ([string]$u.fullname) ([string]$u.domainname) 'User' 'System Administrator' 'Direct' }
+            }
+        }
+        Add-EnvFact $e.Id 'SysAdmins' $seen.Count
+        # People who hold the role only through a team. A failure here leaves the direct count as it is and marks the environment as partly read.
+        try {
+            $th = Get-TeamRoleHolder $e @('System Administrator')
+            if (-not $th.Complete) { $teamPartial++ }
+            foreach ($x in @($th.Rows)) {
+                $key = $x.Upn; if (-not $key) { $key = $x.User }
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = 1; $viaTeam++
+                [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                Add-AccessRow '6.1' $e ([string]$x.User) ([string]$x.Upn) 'User' 'System Administrator' 'Via team' ([string]$x.Team)
+            }
+            Add-EnvFact $e.Id 'SysAdmins' $seen.Count
+        }
+        catch { $teamPartial++; Write-Verbose "Administrators who hold the role through a team could not be added in $($e.Name): $($_.Exception.Message)" }
+    }
+    $t = Invoke-Api -Name "Dataverse: conversation transcripts ($($e.Name))" -Uri "$base/api/data/v9.2/conversationtranscripts?`$select=createdon&`$orderby=createdon asc&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h
+    if ($t.Ok) {
+        $oldest = @(Get-Prop $t.Data 'value' @()) | Select-Object -First 1
+        [void]$tx.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Count = [int](Get-Prop $t.Data '@odata.count' 0); Oldest = [string](Get-Prop $oldest 'createdon' ''); OldestAgeDays = (Get-DaysSince (Get-Prop $oldest 'createdon' '')); DeletionJob = (Get-TranscriptDeletionJob $e) })
+    }
+    $s = Invoke-Api -Name "Dataverse: solutions ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true" -Resource $base -Paged -ExtraHeaders $h
+    if ($s.Ok) {
+        $custom = @($s.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })
+        [void]$sol.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Managed = @($custom | Where-Object ismanaged).Count; Unmanaged = @($custom | Where-Object { -not $_.ismanaged }).Count })
+    }
+    return [pscustomobject]@{ Audit = @($audit.ToArray()); Admins = @($admins.ToArray()); Transcripts = @($tx.ToArray()); Solutions = @($sol.ToArray()); Blocked = $blocked; AdminRead = $adminRead; TeamPartial = $teamPartial; ViaTeam = $viaTeam }
+}
+
 function Test-Dataverse {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -4455,57 +4602,20 @@ function Test-Dataverse {
     $admins = New-Object System.Collections.ArrayList; $audit = New-Object System.Collections.ArrayList
     $tx = New-Object System.Collections.ArrayList; $sol = New-Object System.Collections.ArrayList; $blocked = 0; $adminRead = 0; $viaTeam = 0; $teamPartial = 0
     $progress = Get-LoopProgress 'Dataverse (per environment)' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = $e.Url.TrimEnd('/')
-        $h = @{ 'OData-MaxVersion' = '4.0'; 'OData-Version' = '4.0' }
-        $o = Invoke-Api -Name "Dataverse: organization ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled,isuseraccessauditenabled,isreadauditenabled,auditretentionperiodv2" -Resource $base -ExtraHeaders $h
-        if (-not $o.Ok) {
-            $o = Invoke-Api -Name "Dataverse: organization basic ($($e.Name))" -Uri "$base/api/data/v9.2/organizations?`$select=name,isauditenabled" -Resource $base -ExtraHeaders $h
-        }
-        if (-not $o.Ok) { Add-EnvFact $e.Id 'DvAccess' $false; $blocked++; continue }
-        Add-EnvFact $e.Id 'DvAccess' $true
-        $org = @(Get-Prop $o.Data 'value' @()) | Select-Object -First 1
-        [void]$audit.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; AuditEnabled = [bool](Get-Prop $org 'isauditenabled' $false); UserAccessAudit = Get-Prop $org 'isuseraccessauditenabled' $null; ReadAudit = Get-Prop $org 'isreadauditenabled' $null; RetentionDays = Get-Prop $org 'auditretentionperiodv2' $null })
-        Add-EnvFact $e.Id 'DvAudit' ([bool](Get-Prop $org 'isauditenabled' $false))
-        $r = Invoke-Api -Name "Dataverse: System Administrators ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)" -Resource $base -ExtraHeaders $h
-        if ($r.Ok) {
-            $adminRead++
-            $seen = @{}
-            foreach ($role in @(Get-Prop $r.Data 'value' @())) {
-                foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
-                    if ($u.isdisabled -or $u.applicationid -or $u.accessmode -eq 4) { continue }
-                    $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
-                    if (-not $seen.ContainsKey($key)) { $seen[$key] = 1; [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' }); Add-AccessRow '6.1' $e ([string]$u.fullname) ([string]$u.domainname) 'User' 'System Administrator' 'Direct' }
-                }
-            }
-            Add-EnvFact $e.Id 'SysAdmins' $seen.Count
-            # People who hold the role only through a team. A failure here leaves the direct count as it is and marks the environment as partly read.
-            try {
-                $th = Get-TeamRoleHolder $e @('System Administrator')
-                if (-not $th.Complete) { $teamPartial++ }
-                foreach ($x in @($th.Rows)) {
-                    $key = $x.Upn; if (-not $key) { $key = $x.User }
-                    if ($seen.ContainsKey($key)) { continue }
-                    $seen[$key] = 1; $viaTeam++
-                    [void]$admins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
-                    Add-AccessRow '6.1' $e ([string]$x.User) ([string]$x.Upn) 'User' 'System Administrator' 'Via team' ([string]$x.Team)
-                }
-                Add-EnvFact $e.Id 'SysAdmins' $seen.Count
-            }
-            catch { $teamPartial++; Write-Verbose "Administrators who hold the role through a team could not be added in $($e.Name): $($_.Exception.Message)" }
-        }
-        $t = Invoke-Api -Name "Dataverse: conversation transcripts ($($e.Name))" -Uri "$base/api/data/v9.2/conversationtranscripts?`$select=createdon&`$orderby=createdon asc&`$top=1&`$count=true" -Resource $base -ExtraHeaders $h
-        if ($t.Ok) {
-            $oldest = @(Get-Prop $t.Data 'value' @()) | Select-Object -First 1
-            [void]$tx.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Count = [int](Get-Prop $t.Data '@odata.count' 0); Oldest = [string](Get-Prop $oldest 'createdon' ''); OldestAgeDays = (Get-DaysSince (Get-Prop $oldest 'createdon' '')); DeletionJob = (Get-TranscriptDeletionJob $e) })
-        }
-        $s = Invoke-Api -Name "Dataverse: solutions ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true" -Resource $base -Paged -ExtraHeaders $h
-        if ($s.Ok) {
-            $custom = @($s.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })
-            [void]$sol.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Managed = @($custom | Where-Object ismanaged).Count; Unmanaged = @($custom | Where-Object { -not $_.ismanaged }).Count })
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvOrganizationRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Audit)) { [void]$audit.Add($x) }
+            foreach ($x in @($p.Admins)) { [void]$admins.Add($x) }
+            foreach ($x in @($p.Transcripts)) { [void]$tx.Add($x) }
+            foreach ($x in @($p.Solutions)) { [void]$sol.Add($x) }
+            $blocked += [int]$p.Blocked; $adminRead += [int]$p.AdminRead; $teamPartial += [int]$p.TeamPartial; $viaTeam += [int]$p.ViaTeam
         }
     }
+    finally { Stop-DvBatch $batch }
     $src = 'Dataverse Web API per environment (needs access to each environment)'
     $note = "$($targets.Count) environment(s) targeted" + $(if ($blocked -gt 0) { "; $blocked not accessible" } else { '' })
     Add-AccessSource '6.1' -Read $adminRead -Total $audit.Count -Partial $teamPartial
@@ -4607,6 +4717,41 @@ function Get-DataverseOrgSecurity {
     return [pscustomobject]@{ Values = $values; Read = @($read) }
 }
 
+function Get-DvEnvironmentSecurityRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
+    $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
+    if ($null -ne $facts -and $facts.Contains('DvAccess') -and -not [bool]$facts['DvAccess']) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
+    $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
+    if ($s.Read.Count -eq 0) { return [pscustomobject]@{ Row = $null; Read = @(); Skipped = $true } }
+    $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
+    $csp = { param($enforced, $reporting) if ($null -eq $enforced) { 'Not reported' } elseif ([bool]$enforced) { 'Enforced' } elseif ($reporting) { 'Report-only' } else { 'Off' } }
+    $timeout = { param($on, $mins) if ($null -eq $on) { 'Not reported' } elseif ([bool]$on) { $(if ($mins) { "On ($mins min)" } else { 'On' }) } else { 'Off' } }
+    $v = $s.Values
+    $firewall = 'Not reported'
+    $enabled = $v['enableipbasedfirewallrule']
+    $auditOnly = $v['enableipbasedfirewallruleinauditmode']
+    if ($null -ne $enabled) {
+        $firewall = if (-not [bool]$enabled) { 'Off' } elseif ($null -eq $auditOnly) { 'On' } elseif ([bool]$auditOnly) { 'Audit-only' } else { 'Enforced' }
+    }
+    $ranges = $null
+    if ($null -ne $v['allowediprangeforfirewall']) { $ranges = @(([string]$v['allowediprangeforfirewall']) -split ',' | Where-Object { $_.Trim() }).Count }
+    $guest = 'Not reported'
+    if ($null -ne $v['restrictGuestUserAccess']) {
+        $guest = if ([bool]$v['restrictGuestUserAccess']) { 'Restricted' } else { 'Allowed' }
+        Add-EnvFact $e.Id 'GuestRestricted' ([bool]$v['restrictGuestUserAccess'])
+    }
+    $reporting = -not [string]::IsNullOrWhiteSpace([string]$v['contentsecuritypolicyreporturi'])
+    $row = [pscustomobject]@{
+        Environment = $e.Name; Type = $e.Type; Managed = $(if ($e.IsManaged) { 'Yes' } else { 'No' })
+        IpFirewall = $firewall; AllowedIpRanges = $ranges; IpCookieBinding = (& $onOff $v['enableipbasedcookiebinding']); GuestAccess = $guest
+        CspModelDriven = (& $csp $v['iscontentsecuritypolicyenabled'] $reporting); CspCanvas = (& $csp $v['iscontentsecuritypolicyenabledforcanvas'] $reporting)
+        SessionTimeout = (& $timeout $v['sessiontimeoutenabled'] $v['sessiontimeoutinmins']); InactivityTimeout = (& $timeout $v['inactivitytimeoutenabled'] $v['inactivitytimeoutinmins'])
+    }
+    return [pscustomobject]@{ Row = $row; Read = @($s.Read); Skipped = $false }
+}
+
 function Test-DataverseEnvironmentSecurity {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -4615,39 +4760,19 @@ function Test-DataverseEnvironmentSecurity {
     $rows = New-Object System.Collections.ArrayList
     $readBy = @{ Network = 0; Guest = 0; Web = 0 }
     $skipped = 0
-    $onOff = { param($x) if ($null -eq $x) { 'Not reported' } elseif ([bool]$x) { 'On' } else { 'Off' } }
-    $csp = { param($enforced, $reporting) if ($null -eq $enforced) { 'Not reported' } elseif ([bool]$enforced) { 'Enforced' } elseif ($reporting) { 'Report-only' } else { 'Off' } }
-    $timeout = { param($on, $mins) if ($null -eq $on) { 'Not reported' } elseif ([bool]$on) { $(if ($mins) { "On ($mins min)" } else { 'On' }) } else { 'Off' } }
     $progress = Get-LoopProgress 'Dataverse security settings' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { $skipped++; continue }
-        $s = Get-DataverseOrgSecurity -Base $e.Url.TrimEnd('/') -EnvName $e.Name -Headers (Get-DataverseHeaders)
-        if ($s.Read.Count -eq 0) { $skipped++; continue }
-        foreach ($g in $s.Read) { $readBy[$g]++ }
-        $v = $s.Values
-        $firewall = 'Not reported'
-        $enabled = $v['enableipbasedfirewallrule']
-        $auditOnly = $v['enableipbasedfirewallruleinauditmode']
-        if ($null -ne $enabled) {
-            $firewall = if (-not [bool]$enabled) { 'Off' } elseif ($null -eq $auditOnly) { 'On' } elseif ([bool]$auditOnly) { 'Audit-only' } else { 'Enforced' }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvEnvironmentSecurityRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $r = Receive-DvResult $batch $e
+            if ($r.Skipped -or $null -eq $r.Row) { $skipped++; continue }
+            foreach ($g in $r.Read) { $readBy[$g]++ }
+            [void]$rows.Add($r.Row)
         }
-        $ranges = $null
-        if ($null -ne $v['allowediprangeforfirewall']) { $ranges = @(([string]$v['allowediprangeforfirewall']) -split ',' | Where-Object { $_.Trim() }).Count }
-        $guest = 'Not reported'
-        if ($null -ne $v['restrictGuestUserAccess']) {
-            $guest = if ([bool]$v['restrictGuestUserAccess']) { 'Restricted' } else { 'Allowed' }
-            Add-EnvFact $e.Id 'GuestRestricted' ([bool]$v['restrictGuestUserAccess'])
-        }
-        $reporting = -not [string]::IsNullOrWhiteSpace([string]$v['contentsecuritypolicyreporturi'])
-        [void]$rows.Add([pscustomobject]@{
-                Environment = $e.Name; Type = $e.Type; Managed = $(if ($e.IsManaged) { 'Yes' } else { 'No' })
-                IpFirewall = $firewall; AllowedIpRanges = $ranges; IpCookieBinding = (& $onOff $v['enableipbasedcookiebinding']); GuestAccess = $guest
-                CspModelDriven = (& $csp $v['iscontentsecuritypolicyenabled'] $reporting); CspCanvas = (& $csp $v['iscontentsecuritypolicyenabledforcanvas'] $reporting)
-                SessionTimeout = (& $timeout $v['sessiontimeoutenabled'] $v['sessiontimeoutinmins']); InactivityTimeout = (& $timeout $v['inactivitytimeoutenabled'] $v['inactivitytimeoutinmins'])
-            })
     }
+    finally { Stop-DvBatch $batch }
     if ($rows.Count -eq 0) {
         $why = "No targeted environment could be read ($skipped not accessible). $(if ($script:Auth.AppOnly) { 'Create an application user for the application in the target environments, with a security role that can read them (docs\service-principal.md).' } else { 'Sign in with a user that has a role in the target environments.' })"
         Add-Finding -Id '6.6' -Title 'IP firewall, cookie binding, content security policy and session settings' -Status Unavailable -Severity 'Medium' -Source $src -Detail $why
@@ -5551,6 +5676,389 @@ function Test-MicrosoftHostName {
     return [bool]($HostName -and ($HostName -match $MicrosoftDomainPattern))
 }
 
+# ---- Parallel Dataverse reads: a batch runs one environment's collector per worker, then merges each environment's entries into the main runspace in target order
+
+# One token per distinct Dataverse host, asked for on the main thread before any worker starts so workers never call Get-AccessTokenFor themselves.
+# The snapshot is synchronized because the main thread renews entries (Sync-DvTokenSnapshot) while workers read them.
+function Get-DvTokenSnapshot {
+    param($Targets = @())
+    $map = [hashtable]::Synchronized(@{})
+    foreach ($t in @($Targets)) {
+        $hostName = Get-UrlHostName ([string]$t.Url)
+        if (-not $hostName -or $map.ContainsKey($hostName)) { continue }
+        $token = $null
+        try { $token = Get-AccessTokenFor "https://$hostName" } catch { $token = $null }
+        $map[$hostName] = $token
+    }
+    return $map
+}
+
+# A batch can run longer than the few minutes a token still had when the snapshot was made, and a worker cannot sign in. While the main thread waits for a result it asks its
+# own token cache again (which renews a token that is close to its end) and puts the answer where the workers read it, at most once every $script:DvTokenRefreshSeconds.
+function Sync-DvTokenSnapshot {
+    param($Batch)
+    if ($null -eq $Batch -or $null -eq $Batch.Tokens) { return }
+    $now = [DateTime]::UtcNow
+    if ($Batch.TokensCheckedAt -and ($now - $Batch.TokensCheckedAt).TotalSeconds -lt $script:DvTokenRefreshSeconds) { return }
+    $Batch.TokensCheckedAt = $now
+    foreach ($h in @($Batch.Tokens.Keys)) {
+        if (-not $Batch.Tokens[$h]) { continue }
+        $renewed = $null
+        try { $renewed = Get-AccessTokenFor "https://$h" } catch { $renewed = $null }
+        if ($renewed) { $Batch.Tokens[$h] = $renewed }
+    }
+}
+
+# The settings of the run that a collector reads and that a worker's own copy of the script would otherwise take from the defaults: the caps, the request timeout, the hosts
+# a token may go to, and the secrets to keep out of error text. The worker sets them after it loads the script (tools\Test-DataverseParallel.ps1 lists what a collector can reach).
+function Get-DvWorkerSetting {
+    return @{
+        MaxAgentComponentsPerEnvironment = $MaxAgentComponentsPerEnvironment
+        MaxFlowDefinitionsPerEnvironment = $MaxFlowDefinitionsPerEnvironment
+        TeamReadCap = $script:TeamReadCap
+        ApiTimeoutSeconds = $script:ApiTimeoutSeconds
+        PowerPlatformApiHost = $PowerPlatformApiHost
+        BapApiHost = $BapApiHost
+        GraphHost = $GraphHost
+        Secrets = @($script:Auth.Secrets)
+    }
+}
+
+# Deep-copies the plain data shared with workers: hashtables, dictionaries, ordered dictionaries, arrays and property bags.
+# PSSerializer is not used because a deserialized PSCustomObject rejects a property it did not carry, and collectors add properties to snapshot objects.
+function Copy-DvValue {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [string] -or $Value -is [ValueType]) { return $Value }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $h = if ($Value -is [System.Collections.Specialized.OrderedDictionary]) { [ordered]@{} } else { @{} }
+        foreach ($k in @($Value.Keys)) { $h[$k] = Copy-DvValue $Value[$k] }
+        return $h
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $o = [ordered]@{}
+        foreach ($p in $Value.PSObject.Properties) { $o[$p.Name] = Copy-DvValue $p.Value }
+        return [pscustomobject]$o
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $l = New-Object System.Collections.ArrayList
+        foreach ($i in $Value) { [void]$l.Add((Copy-DvValue $i)) }
+        return , $l
+    }
+    return $Value
+}
+
+# Starts a batch of per-environment reads: at parallelism 1 the collector runs inline on the main thread; above 1 a shared limiter and token snapshot are created and the targets go to workers.
+function Start-DvBatch {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'It starts this run''s own worker runspaces, which only read; nothing outside the process changes.')]
+    param($Targets = @(), [string]$Collector, $Context = @{})
+    $targetList = @($Targets)
+    if ($script:DvParallelism -le 1) {
+        return @{ Mode = 'Inline'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $null; Events = @{}; Stop = $null; Tokens = $null; Limiter = $null; Workers = @(); Pool = $null; Stopped = $false }
+    }
+    $tokens = Get-DvTokenSnapshot -Targets $targetList
+    $limiter = New-DvLimiter -MaxConcurrent $script:DvParallelism
+    $stop = [hashtable]::Synchronized(@{ Value = $false })
+    $results = [hashtable]::Synchronized(@{})
+    $events = @{}
+    if ($script:DvWorkerRunner) {
+        $r = & $script:DvWorkerRunner $targetList $Collector $limiter $tokens $Context
+        if ($r -is [System.Collections.IDictionary]) {
+            foreach ($k in @($r.Keys)) { $results[([string]$k).ToLower()] = $r[$k] }
+        }
+        return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; TokensCheckedAt = [DateTime]::UtcNow; Limiter = $limiter; Workers = @(); Pool = $null; Stopped = $false }
+    }
+    foreach ($t in $targetList) {
+        $k = ([string]$t.Id).ToLower()
+        if (-not $events.ContainsKey($k)) { $events[$k] = New-Object System.Threading.ManualResetEventSlim($false) }
+    }
+    $poolSize = [Math]::Max(1, [Math]::Min($script:DvParallelism, $targetList.Count))
+    $pool = [runspacefactory]::CreateRunspacePool(1, $poolSize)
+    $pool.Open()
+    $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
+    foreach ($t in $targetList) { [void]$queue.Enqueue($t) }
+    $agentView = $script:AgentView
+    if ($Context -is [System.Collections.IDictionary]) {
+        if ($Context.Contains('AgentView')) { $agentView = $Context['AgentView'] }
+    } elseif ($null -ne $Context -and $Context.PSObject.Properties['AgentView']) {
+        $agentView = $Context.AgentView
+    }
+    # The state earlier steps built, for the workers. A copy that several workers make at once from the same objects loses members (PowerShell builds the member list of an
+    # object on first use, which is not safe across threads), so the main thread makes every copy: one for each environment (a collector reads and changes only the facts,
+    # the team snapshot and the failure count of its own environment), handed to the worker that takes that environment. The team members (cached by team) and the agent
+    # rows are only read, so they are shared, with the team members in a table of their own that the main thread does not change while the batch runs.
+    $slices = @{}
+    foreach ($t in $targetList) {
+        $k = ([string]$t.Id).ToLower()
+        if ($slices.ContainsKey($k)) { continue }
+        $slice = @{ EnvFacts = $null; DvTeams = $null; DvMemberFailures = $null }
+        if ($script:EnvFacts.ContainsKey($k)) { $slice.EnvFacts = Copy-DvValue $script:EnvFacts[$k] }
+        if ($script:DvTeams.ContainsKey($k)) { $slice.DvTeams = Copy-DvValue $script:DvTeams[$k] }
+        if ($script:DvMemberFailures.ContainsKey($k)) { $slice.DvMemberFailures = $script:DvMemberFailures[$k] }
+        $slices[$k] = $slice
+    }
+    $teamMembers = @{}
+    foreach ($k in @($script:DvTeamMembers.Keys)) { $teamMembers[$k] = $script:DvTeamMembers[$k] }
+    $snapshots = @{
+        Slices = $slices
+        DvTeamMembers = $teamMembers
+        AgentView = $agentView
+        DeepAgentRows = $script:DeepAgentRows
+    }
+    $scriptFile = Join-Path $scriptDir 'Invoke-PPCSReview.ps1'
+    $preludeArg = if ($script:DvWorkerPrelude) { [string]$script:DvWorkerPrelude } else { '' }
+    $contextArg = if ($null -eq $Context) { @{} } else { $Context }
+    $workerSettings = Get-DvWorkerSetting
+    $workerText = @'
+param($ScriptPath, $Collector, $Context, $Queue, $Results, $Events, $Limiter, $Tokens, $Snapshots, $Prelude, $Stop, $Settings)
+# A flag in this runspace's own global scope, not an environment variable: that would stay set in the whole process and make a later run in the same session skip its review.
+$global:PPCSDvWorker = $true
+$null = . $ScriptPath 3>$null
+$MaxAgentComponentsPerEnvironment = $Settings.MaxAgentComponentsPerEnvironment
+$MaxFlowDefinitionsPerEnvironment = $Settings.MaxFlowDefinitionsPerEnvironment
+$PowerPlatformApiHost = $Settings.PowerPlatformApiHost
+$BapApiHost = $Settings.BapApiHost
+$GraphHost = $Settings.GraphHost
+$script:TeamReadCap = $Settings.TeamReadCap
+$script:ApiTimeoutSeconds = $Settings.ApiTimeoutSeconds
+$script:Auth.Secrets = @($Settings.Secrets)
+if ($Prelude) { $null = . $Prelude 3>$null }
+$script:Ui.Quiet = $true
+$script:GetPropPaths = [System.Collections.Generic.Dictionary[string, string[]]]::new([System.StringComparer]::Ordinal)
+$script:DvLimiter = $Limiter
+$script:AgentView = $Snapshots.AgentView
+$script:DeepAgentRows = $Snapshots.DeepAgentRows
+$script:DvTeamMembers = @{}
+foreach ($k in @($Snapshots.DvTeamMembers.Keys)) { $script:DvTeamMembers[$k] = $Snapshots.DvTeamMembers[$k] }
+function Get-AccessTokenFor {
+    param([string]$Resource)
+    $h = ''
+    try { $h = ([uri]$Resource).Host.ToLower() } catch { $h = '' }
+    if ($null -ne $Tokens -and $Tokens.ContainsKey($h)) { return $Tokens[$h] }
+    return $null
+}
+$target = $null
+while (-not $Stop.Value -and $Queue.TryDequeue([ref]$target)) {
+    $envId = [string]$target.Id
+    $envKey = $envId.ToLower()
+    # Only this environment's entries, copied by the main thread: the worker holds no other environment's facts, snapshot or failure count.
+    $slice = $Snapshots.Slices[$envKey]
+    $script:EnvFacts = @{}
+    $script:DvTeams = @{}
+    $script:DvMemberFailures = @{}
+    if ($null -ne $slice) {
+        if ($null -ne $slice.EnvFacts) { $script:EnvFacts[$envKey] = $slice.EnvFacts }
+        if ($null -ne $slice.DvTeams) { $script:DvTeams[$envKey] = $slice.DvTeams }
+        if ($null -ne $slice.DvMemberFailures) { $script:DvMemberFailures[$envKey] = $slice.DvMemberFailures }
+    }
+    $payload = $null
+    $err = $null
+    $apiStart = $script:ApiLog.Count
+    $limStart = $script:Limitations.Count
+    $accStart = $script:AccessRows.Count
+    $envReadSeed = @($script:AccessEnvRead.Keys)
+    $agentSeed = @($script:AgentAccess.Keys)
+    $memberSeed = @($script:DvTeamMembers.Keys)
+    $factSeed = @()
+    if ($script:EnvFacts.ContainsKey($envKey)) { $factSeed = @($script:EnvFacts[$envKey].Keys) }
+    try { $payload = & $Collector $target $Context } catch { $err = $_.Exception.Message }
+    $apiNew = @()
+    for ($i = $apiStart; $i -lt $script:ApiLog.Count; $i++) { $apiNew += $script:ApiLog[$i] }
+    $limNew = @()
+    for ($i = $limStart; $i -lt $script:Limitations.Count; $i++) { $limNew += $script:Limitations[$i] }
+    $accNew = @()
+    for ($i = $accStart; $i -lt $script:AccessRows.Count; $i++) { $accNew += $script:AccessRows[$i] }
+    $envReadNew = @{}
+    foreach ($k in @($script:AccessEnvRead.Keys)) { if ($envReadSeed -notcontains $k) { $envReadNew[[string]$k] = $true } }
+    $agentNew = @{}
+    foreach ($k in @($script:AgentAccess.Keys)) { if ($agentSeed -notcontains $k) { $agentNew[[string]$k] = $script:AgentAccess[$k] } }
+    $memberNew = @{}
+    foreach ($k in @($script:DvTeamMembers.Keys)) { if ($memberSeed -notcontains $k) { $memberNew[[string]$k] = $script:DvTeamMembers[$k] } }
+    # The team snapshot and the failure count of this environment are changed in place by later steps, so the record carries the final ones, not only new entries.
+    $failNew = @{}
+    if ($script:DvMemberFailures.ContainsKey($envKey)) { $failNew[$envKey] = $script:DvMemberFailures[$envKey] }
+    $teamsNew = @{}
+    if ($script:DvTeams.ContainsKey($envKey)) { $teamsNew[$envKey] = $script:DvTeams[$envKey] }
+    $factsNew = [ordered]@{}
+    if ($script:EnvFacts.ContainsKey($envKey)) {
+        foreach ($name in @($script:EnvFacts[$envKey].Keys)) {
+            if ($factSeed -notcontains $name) { $factsNew[[string]$name] = $script:EnvFacts[$envKey][$name] }
+        }
+    }
+    $record = @{ EnvId = $envId; Payload = $payload; Error = $err; ApiLog = $apiNew; Limitations = $limNew; AccessRows = $accNew; AccessEnvRead = $envReadNew; AgentAccess = $agentNew; DvTeams = $teamsNew; DvTeamMembers = $memberNew; DvMemberFailures = $failNew; EnvFacts = @{} }
+    if ($factsNew.Count -gt 0) { $record.EnvFacts[$envKey] = $factsNew }
+    $Results[$envKey] = $record
+    if ($Events.ContainsKey($envKey)) { $Events[$envKey].Set() }
+    $target = $null
+}
+'@
+    $workers = @()
+    for ($w = 0; $w -lt $poolSize; $w++) {
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $pool
+        [void]$ps.AddScript($workerText).AddArgument($scriptFile).AddArgument($Collector).AddArgument($contextArg).AddArgument($queue).AddArgument($results).AddArgument($events).AddArgument($limiter).AddArgument($tokens).AddArgument($snapshots).AddArgument($preludeArg).AddArgument($stop).AddArgument($workerSettings)
+        $null = $ps.BeginInvoke()
+        $workers += $ps
+    }
+    return @{ Mode = 'Parallel'; Targets = $targetList; Collector = $Collector; Context = $Context; Results = $results; Events = $events; Stop = $stop; Tokens = $tokens; TokensCheckedAt = [DateTime]::UtcNow; Limiter = $limiter; Workers = $workers; Pool = $pool; Stopped = $false }
+}
+
+# Copies one worker's additions into the main runspace: list entries are appended, cache entries are added only when missing, the team snapshot and the failure count of the record's own
+# environment are replaced by the worker's final ones (the worker started from a copy of them), and the facts and snapshots of any other environment are ignored.
+function Merge-DvResult {
+    param($Record)
+    if ($null -eq $Record) { return }
+    $recordKey = ([string]$Record.EnvId).ToLower()
+    foreach ($entry in @($Record.ApiLog)) { if ($null -ne $entry) { [void]$script:ApiLog.Add($entry) } }
+    foreach ($entry in @($Record.Limitations)) { if ($null -ne $entry) { [void]$script:Limitations.Add($entry) } }
+    foreach ($entry in @($Record.AccessRows)) { if ($null -ne $entry) { [void]$script:AccessRows.Add($entry) } }
+    if ($Record.AccessEnvRead -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.AccessEnvRead.Keys)) { $script:AccessEnvRead[[string]$k] = $true }
+    } else {
+        foreach ($k in @($Record.AccessEnvRead)) { if ($null -ne $k) { $script:AccessEnvRead[[string]$k] = $true } }
+    }
+    if ($Record.AgentAccess -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.AgentAccess.Keys)) { if (-not $script:AgentAccess.ContainsKey($k)) { $script:AgentAccess[$k] = $Record.AgentAccess[$k] } }
+    }
+    if ($Record.DvTeams -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.DvTeams.Keys)) {
+            $key = [string]$k
+            if ($key.ToLower() -ne $recordKey) { continue }
+            $script:DvTeams[$key] = $Record.DvTeams[$k]
+        }
+    }
+    if ($Record.DvTeamMembers -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.DvTeamMembers.Keys)) { if (-not $script:DvTeamMembers.ContainsKey($k)) { $script:DvTeamMembers[$k] = $Record.DvTeamMembers[$k] } }
+    }
+    if ($Record.DvMemberFailures -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.DvMemberFailures.Keys)) {
+            $key = [string]$k
+            if ($key.ToLower() -ne $recordKey) { continue }
+            $script:DvMemberFailures[$key] = $Record.DvMemberFailures[$k]
+        }
+    }
+    if ($Record.EnvFacts -is [System.Collections.IDictionary]) {
+        foreach ($k in @($Record.EnvFacts.Keys)) {
+            $value = $Record.EnvFacts[$k]
+            if ($value -is [System.Collections.IDictionary]) {
+                if ([string]$k -ne $recordKey) { continue }
+                foreach ($name in @($value.Keys)) {
+                    $existing = $script:EnvFacts[$recordKey]
+                    if ($null -ne $existing -and $existing.Contains($name)) { continue }
+                    Add-EnvFact $Record.EnvId ([string]$name) $value[$name]
+                }
+            } else {
+                $existing = $script:EnvFacts[$recordKey]
+                if ($null -ne $existing -and $existing.Contains([string]$k)) { continue }
+                Add-EnvFact $Record.EnvId ([string]$k) $value
+            }
+        }
+    }
+}
+
+# True while a worker of the batch can still produce a result.
+function Test-DvWorkerRunning {
+    param($Batch)
+    if (@($Batch.Workers).Count -eq 0) { return $true }
+    foreach ($w in @($Batch.Workers)) {
+        $state = ''
+        try { $state = [string]$w.InvocationStateInfo.State } catch { $state = '' }
+        if ($state -eq 'Running' -or $state -eq 'NotStarted') { return $true }
+    }
+    return $false
+}
+
+# Why the workers of a batch ended without a result (for example the script could not load in the runspace): the first error text, shortened and cleaned.
+function Get-DvWorkerFailure {
+    param($Batch)
+    foreach ($w in @($Batch.Workers)) {
+        $text = ''
+        try {
+            if ($w.InvocationStateInfo.Reason) { $text = [string]$w.InvocationStateInfo.Reason.Message }
+            if (-not $text -and $w.Streams.Error.Count -gt 0) { $text = [string]$w.Streams.Error[0].Exception.Message }
+        } catch { $text = '' }
+        if ($text) { return (Protect-ErrorText $text 200) }
+    }
+    return ''
+}
+
+# Returns one environment's collector result: inline it calls the collector on the main thread; in parallel it merges the worker's record and re-throws a worker error after the partial entries are merged.
+# While it waits it renews the token snapshot, and it stops waiting when no worker is left to produce the result.
+function Receive-DvResult {
+    param($Batch, $Env)
+    if ($Batch.Mode -eq 'Inline') {
+        return (& $Batch.Collector $Env $Batch.Context)
+    }
+    $envKey = ([string]$Env.Id).ToLower()
+    if ($null -eq $Batch.Pool) {
+        if (-not $Batch.Results.ContainsKey($envKey)) {
+            throw "No result for environment '$($Env.Name)' was produced by the batch runner."
+        }
+        $record = $Batch.Results[$envKey]
+        Merge-DvResult $record
+        if ($record.Error) { throw ([string]$record.Error) }
+        return $record.Payload
+    }
+    $missing = "Environment '$($Env.Name)' did not produce a result."
+    if (-not $Batch.Results.ContainsKey($envKey)) {
+        if ($Batch.Stop.Value -or $Batch.Stopped) { throw $missing }
+        $ev = $null
+        if ($Batch.Events -is [System.Collections.IDictionary] -and $Batch.Events.ContainsKey($envKey)) { $ev = $Batch.Events[$envKey] }
+        if ($null -eq $ev) { throw $missing }
+        while (-not $ev.Wait(200)) {
+            if ($Batch.Stop.Value -or $Batch.Stopped) { break }
+            Sync-DvTokenSnapshot $Batch
+            if (-not (Test-DvWorkerRunning $Batch)) { break }
+        }
+        if (-not $Batch.Results.ContainsKey($envKey)) {
+            if ($Batch.Stop.Value -or $Batch.Stopped) { throw $missing }
+            $why = Get-DvWorkerFailure $Batch
+            throw "Environment '$($Env.Name)' did not produce a result: every worker ended before it was read$(if ($why) { " ($why)" })."
+        }
+    }
+    $record = $Batch.Results[$envKey]
+    Merge-DvResult $record
+    if ($record.Error) { throw ([string]$record.Error) }
+    return $record.Payload
+}
+
+# Stops a batch: sets the shared stop flag, gives workers a short grace period, stops and disposes any still running, and closes the pool. Safe to call more than once.
+function Stop-DvBatch {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'It stops this run''s own worker runspaces; nothing outside the process changes.')]
+    param($Batch)
+    if ($null -eq $Batch -or $Batch.Mode -ne 'Parallel' -or $Batch.Stopped) { return }
+    if ($Batch.Stop) { $Batch.Stop.Value = $true }
+    $workerList = @()
+    if ($Batch.Workers) { $workerList = @($Batch.Workers) }
+    if ($workerList.Count -gt 0 -or $null -ne $Batch.Pool) {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(1500)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $busy = $false
+            foreach ($w in $workerList) {
+                $state = ''
+                try { $state = [string]$w.InvocationStateInfo.State } catch { $state = '' }
+                if ($state -eq 'Running' -or $state -eq 'NotStarted') { $busy = $true; break }
+            }
+            if (-not $busy) { break }
+            [System.Threading.Thread]::Sleep(50)
+        }
+        foreach ($w in $workerList) {
+            try {
+                $state = [string]$w.InvocationStateInfo.State
+                if ($state -eq 'Running' -or $state -eq 'NotStarted') { $w.Stop() }
+            } catch { Write-Verbose "A worker could not be stopped: $($_.Exception.Message)" }
+        }
+        foreach ($w in $workerList) {
+            try { $w.Dispose() } catch { Write-Verbose "A worker could not be disposed: $($_.Exception.Message)" }
+        }
+        if ($null -ne $Batch.Pool) {
+            try { $Batch.Pool.Close() } catch { Write-Verbose "The worker pool could not be closed: $($_.Exception.Message)" }
+            try { $Batch.Pool.Dispose() } catch { Write-Verbose "The worker pool could not be disposed: $($_.Exception.Message)" }
+        }
+    }
+    $Batch.Stopped = $true
+}
+
 # ---- Dataverse teams: one cached read per environment, shared by the System Administrator count, production least privilege and the team findings
 $script:DvTeams = @{}
 $script:DvTeamMembers = @{}
@@ -5858,6 +6366,81 @@ function Get-TranscriptDeletionJob {
 }
 
 # ---- agents: topic, knowledge, trigger and tool scan (Dataverse bot and botcomponent tables)
+# Reads one environment's Dataverse bots and their components and scans the component YAML for HTTP nodes, MCP actions, skills, triggers, knowledge sources and secret-like literals. Collector for Test-DeepAgents.
+function Get-DvAgentRead {
+    param($Env, $Context)
+    $e = $Env
+    $AgentView = $Context.AgentView
+    $rows = New-Object System.Collections.ArrayList
+    $secretRows = New-Object System.Collections.ArrayList
+    $failed = 0; $scanned = 0
+    $pageCap = [int][math]::Ceiling($MaxAgentComponentsPerEnvironment / 100.0)
+    if (Test-DataverseUnreachable $e) { $failed++; return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    $base = $e.Url.TrimEnd('/')
+    $h = Get-DataverseHeaders
+    $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
+    if (-not $b.Ok) { $b = Invoke-Api -Name "Dataverse: bots basic ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h }
+    if (-not $b.Ok) { $failed++; return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    $bots = @($b.Data)
+    if ($b.Truncated) { Add-Limitation 'Agent deep scan' "Only the first $($bots.Count) agents were read in $($e.Name) (page cap)." }
+    if ($bots.Count -eq 0) { return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    $c = Invoke-Api -Name "Dataverse: botcomponents ($($e.Name))" -Uri "$base/api/data/v9.2/botcomponents?`$select=botcomponentid,name,componenttype,data,_parentbotid_value" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
+    if (-not $c.Ok) { $failed++; return [pscustomobject]@{ Rows = @(); SecretRows = @(); Failed = $failed; Scanned = $scanned } }
+    if ($c.Truncated) { Add-Limitation 'Agent deep scan' "Agent components in $($e.Name) were capped at about $MaxAgentComponentsPerEnvironment rows (-MaxAgentComponentsPerEnvironment), so some topics and knowledge sources were not scanned." }
+    $scanned++
+    $byBot = @{}
+    foreach ($comp in @($c.Data)) { $k = ([string](Get-Prop $comp '_parentbotid_value' '')).ToLower(); if (-not $byBot.ContainsKey($k)) { $byBot[$k] = New-Object System.Collections.ArrayList }; [void]$byBot[$k].Add($comp) }
+    foreach ($bot in $bots) {
+        $id = ([string]$bot.botid).ToLower()
+        $cfg = $null
+        try { if ($bot.configuration) { $cfg = $bot.configuration | ConvertFrom-Json } } catch { Write-Verbose "Agent configuration for $id is not valid JSON." }
+        $comps = if ($byBot.ContainsKey($id)) { @($byBot[$id]) } else { @() }
+        $http = 0; $hosts = @{}; $plainHosts = @{}; $dynamic = $false; $mcp = 0; $skills = 0; $triggers = @(); $sp = @{}; $pub = @{}; $classicPublic = $false; $secretComps = @()
+        foreach ($comp in $comps) {
+            $data = [string](Get-Prop $comp 'data' '')
+            if (-not $data) { continue }
+            if ($data -match 'HttpRequestAction') {
+                $http += ([regex]::Matches($data, 'HttpRequestAction')).Count
+                foreach ($m in [regex]::Matches($data, $YamlUrlLine)) {
+                    $u = $m.Groups[1].Value.Trim().Trim('"', "'")
+                    if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1; if ($u -match '(?i)^http://' -and $hh -notmatch '^(localhost|127\.0\.0\.1)(:\d+)?$') { $plainHosts[$hh] = 1 } } else { $dynamic = $true } }
+                }
+            }
+            if ($data -match 'InvokeExternalAgentTaskAction') { $mcp += ([regex]::Matches($data, 'InvokeExternalAgentTaskAction')).Count }
+            if ($data -match 'InvokeSkillAction') { $skills += ([regex]::Matches($data, 'InvokeSkillAction')).Count }
+            if ([string](Get-Prop $comp 'componenttype' '') -eq '17') {
+                $tt = [regex]::Match($data, '(?im)triggerConnectionType:\s*(\S+)')
+                $triggers += $(if ($tt.Success) { $tt.Groups[1].Value } else { 'external trigger' })
+            }
+            if ($data -match 'KnowledgeSourceConfiguration|publicdatasource|sharePointSearchDataSource|SearchAndSummarizeContent|searchAndSummarizeContent') {
+                if ($data -match 'publicdatasource') { $classicPublic = $true }
+                foreach ($m in [regex]::Matches($data, 'https?://[^\s"''\)\]]+')) {
+                    $hh = Get-HostFromUrl $m.Value
+                    if (-not $hh -or $hh -match $SchemaHostPattern) { continue }
+                    $hostOnly = $hh -replace ':\d+$', ''
+                    if ($hostOnly -eq 'sharepoint.com' -or $hostOnly.EndsWith('.sharepoint.com')) { $sp[(($m.Value -replace '^(https?://)[^/]*@', '$1') -replace '[\?#].*$', '')] = 1 } else { $pub[$hh] = 1 }
+                }
+            }
+            if ($data -match $SecretYaml -or $data -match $SecretJson) { $secretComps += [string](Get-Prop $comp 'name' 'component') }
+        }
+        $view = $AgentView | Where-Object { ([string]$_.Id).ToLower() -eq $id } | Select-Object -First 1
+        # AI settings are nested under aISettings in the bot configuration JSON; older shapes kept them at the root.
+        $ai = Get-Prop $cfg 'aISettings'
+        [void]$rows.Add([pscustomobject]@{
+                Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id
+                HttpNodes = $http; HttpHosts = (($hosts.Keys | Sort-Object) -join ', '); DynamicHttpUrl = $dynamic; PlainHttpHosts = (($plainHosts.Keys | Sort-Object) -join ', ')
+                McpActions = $mcp; Skills = $skills; Triggers = (($triggers | Sort-Object -Unique) -join ', '); Autonomous = ($triggers.Count -gt 0)
+                SharePointSites = (($sp.Keys | Sort-Object) -join '; '); PublicSites = (($pub.Keys | Sort-Object) -join ', '); ClassicPublicSource = $classicPublic
+                ModelKnowledge = [bool](Get-Prop $ai 'useModelKnowledge' (Get-Prop $cfg 'useModelKnowledge' $false)); FileAnalysis = [bool](Get-Prop $ai 'isFileAnalysisEnabled' (Get-Prop $cfg 'isFileAnalysisEnabled' $false))
+                ContentModeration = [string](Get-Prop $ai 'contentModeration' (Get-Prop $cfg 'contentModeration' ''))
+                MakerCredentialTools = $(if ($view) { @($view.Ops | Where-Object { $_.Provider -eq 'Maker' }).Count } else { 0 }); Auth = $(if ($view) { $view.Auth } else { '' })
+                SecretComponents = ($secretComps -join '; ')
+            })
+        if ($secretComps.Count -gt 0) { [void]$secretRows.Add([pscustomobject]@{ Agent = [string]$bot.name; Environment = $e.Name; Components = ($secretComps -join '; ') }) }
+    }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); SecretRows = $secretRows.ToArray(); Failed = $failed; Scanned = $scanned }
+}
+
 function Test-DeepAgents {
     param($EnvMap, $AgentView)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -5866,74 +6449,20 @@ function Test-DeepAgents {
     $rows = New-Object System.Collections.ArrayList
     $secretRows = New-Object System.Collections.ArrayList
     $failed = 0; $scanned = 0
-    $pageCap = [int][math]::Ceiling($MaxAgentComponentsPerEnvironment / 100.0)
     $progress = Get-LoopProgress 'Agent topics and knowledge' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        if (Test-DataverseUnreachable $e) { $failed++; continue }
-        $base = $e.Url.TrimEnd('/')
-        $h = Get-DataverseHeaders
-        $b = Invoke-Api -Name "Dataverse: bots ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,configuration,ismanaged" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h
-        if (-not $b.Ok) { $b = Invoke-Api -Name "Dataverse: bots basic ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h }
-        if (-not $b.Ok) { $failed++; continue }
-        $bots = @($b.Data)
-        if ($b.Truncated) { Add-Limitation 'Agent deep scan' "Only the first $($bots.Count) agents were read in $($e.Name) (page cap)." }
-        if ($bots.Count -eq 0) { continue }
-        $c = Invoke-Api -Name "Dataverse: botcomponents ($($e.Name))" -Uri "$base/api/data/v9.2/botcomponents?`$select=botcomponentid,name,componenttype,data,_parentbotid_value" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
-        if (-not $c.Ok) { $failed++; continue }
-        if ($c.Truncated) { Add-Limitation 'Agent deep scan' "Agent components in $($e.Name) were capped at about $MaxAgentComponentsPerEnvironment rows (-MaxAgentComponentsPerEnvironment), so some topics and knowledge sources were not scanned." }
-        $scanned++
-        $byBot = @{}
-        foreach ($comp in @($c.Data)) { $k = ([string](Get-Prop $comp '_parentbotid_value' '')).ToLower(); if (-not $byBot.ContainsKey($k)) { $byBot[$k] = New-Object System.Collections.ArrayList }; [void]$byBot[$k].Add($comp) }
-        foreach ($bot in $bots) {
-            $id = ([string]$bot.botid).ToLower()
-            $cfg = $null
-            try { if ($bot.configuration) { $cfg = $bot.configuration | ConvertFrom-Json } } catch { Write-Verbose "Agent configuration for $id is not valid JSON." }
-            $comps = if ($byBot.ContainsKey($id)) { @($byBot[$id]) } else { @() }
-            $http = 0; $hosts = @{}; $plainHosts = @{}; $dynamic = $false; $mcp = 0; $skills = 0; $triggers = @(); $sp = @{}; $pub = @{}; $classicPublic = $false; $secretComps = @()
-            foreach ($comp in $comps) {
-                $data = [string](Get-Prop $comp 'data' '')
-                if (-not $data) { continue }
-                if ($data -match 'HttpRequestAction') {
-                    $http += ([regex]::Matches($data, 'HttpRequestAction')).Count
-                    foreach ($m in [regex]::Matches($data, $YamlUrlLine)) {
-                        $u = $m.Groups[1].Value.Trim().Trim('"', "'")
-                        if ($u.StartsWith('=')) { $dynamic = $true } else { $hh = Get-HostFromUrl $u; if ($hh) { $hosts[$hh] = 1; if ($u -match '(?i)^http://' -and $hh -notmatch '^(localhost|127\.0\.0\.1)(:\d+)?$') { $plainHosts[$hh] = 1 } } else { $dynamic = $true } }
-                    }
-                }
-                if ($data -match 'InvokeExternalAgentTaskAction') { $mcp += ([regex]::Matches($data, 'InvokeExternalAgentTaskAction')).Count }
-                if ($data -match 'InvokeSkillAction') { $skills += ([regex]::Matches($data, 'InvokeSkillAction')).Count }
-                if ([string](Get-Prop $comp 'componenttype' '') -eq '17') {
-                    $tt = [regex]::Match($data, '(?im)triggerConnectionType:\s*(\S+)')
-                    $triggers += $(if ($tt.Success) { $tt.Groups[1].Value } else { 'external trigger' })
-                }
-                if ($data -match 'KnowledgeSourceConfiguration|publicdatasource|sharePointSearchDataSource|SearchAndSummarizeContent|searchAndSummarizeContent') {
-                    if ($data -match 'publicdatasource') { $classicPublic = $true }
-                    foreach ($m in [regex]::Matches($data, 'https?://[^\s"''\)\]]+')) {
-                        $hh = Get-HostFromUrl $m.Value
-                        if (-not $hh -or $hh -match $SchemaHostPattern) { continue }
-                        $hostOnly = $hh -replace ':\d+$', ''
-                        if ($hostOnly -eq 'sharepoint.com' -or $hostOnly.EndsWith('.sharepoint.com')) { $sp[(($m.Value -replace '^(https?://)[^/]*@', '$1') -replace '[\?#].*$', '')] = 1 } else { $pub[$hh] = 1 }
-                    }
-                }
-                if ($data -match $SecretYaml -or $data -match $SecretJson) { $secretComps += [string](Get-Prop $comp 'name' 'component') }
-            }
-            $view = $AgentView | Where-Object { ([string]$_.Id).ToLower() -eq $id } | Select-Object -First 1
-            # AI settings are nested under aISettings in the bot configuration JSON; older shapes kept them at the root.
-            $ai = Get-Prop $cfg 'aISettings'
-            [void]$rows.Add([pscustomobject]@{
-                    Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id
-                    HttpNodes = $http; HttpHosts = (($hosts.Keys | Sort-Object) -join ', '); DynamicHttpUrl = $dynamic; PlainHttpHosts = (($plainHosts.Keys | Sort-Object) -join ', ')
-                    McpActions = $mcp; Skills = $skills; Triggers = (($triggers | Sort-Object -Unique) -join ', '); Autonomous = ($triggers.Count -gt 0)
-                    SharePointSites = (($sp.Keys | Sort-Object) -join '; '); PublicSites = (($pub.Keys | Sort-Object) -join ', '); ClassicPublicSource = $classicPublic
-                    ModelKnowledge = [bool](Get-Prop $ai 'useModelKnowledge' (Get-Prop $cfg 'useModelKnowledge' $false)); FileAnalysis = [bool](Get-Prop $ai 'isFileAnalysisEnabled' (Get-Prop $cfg 'isFileAnalysisEnabled' $false))
-                    ContentModeration = [string](Get-Prop $ai 'contentModeration' (Get-Prop $cfg 'contentModeration' ''))
-                    MakerCredentialTools = $(if ($view) { @($view.Ops | Where-Object { $_.Provider -eq 'Maker' }).Count } else { 0 }); Auth = $(if ($view) { $view.Auth } else { '' })
-                    SecretComponents = ($secretComps -join '; ')
-                })
-            if ($secretComps.Count -gt 0) { [void]$secretRows.Add([pscustomobject]@{ Agent = [string]$bot.name; Environment = $e.Name; Components = ($secretComps -join '; ') }) }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAgentRead' -Context @{ AgentView = $AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Rows)) { [void]$rows.Add($x) }
+            foreach ($x in @($p.SecretRows)) { [void]$secretRows.Add($x) }
+            $failed += [int]$p.Failed
+            $scanned += [int]$p.Scanned
         }
     }
+    finally { Stop-DvBatch $batch }
     $script:DeepAgentRows = $rows.ToArray()
     if ($rows.Count -eq 0) {
         Add-Finding -Id '9.7' -Title 'Agent deep scan (topics, knowledge, triggers)' -Status Unavailable -Source $src -Detail "No agents could be read from $($targets.Count) environment(s) ($failed failed). Needs a Dataverse role that can read the bot and botcomponent tables."
@@ -5989,54 +6518,74 @@ function Test-DeepAgents {
         -Recommendation $(if ($sk.Count -gt 0) { 'Allow-list skills or block the Skills with Copilot Studio connector.' } else { '' })
 }
 
+# Reads one environment's Dataverse bots (access control policy, authentication mode and trigger) and records each agent's access flags in $script:AgentAccess. Collector for Test-AgentAccessControl.
+function Get-DvAgentAccessRead {
+    param($Env, $Context)
+    $e = $Env
+    $policyName = @{ 0 = 'Any'; 1 = 'Agent readers'; 2 = 'Group membership'; 3 = 'Any (multi-tenant)' }
+    $modeName = @{ 0 = 'Unspecified'; 1 = 'None'; 2 = 'Integrated'; 3 = 'Custom Entra ID'; 4 = 'Generic OAuth2' }
+    $triggerName = @{ 0 = 'As needed'; 1 = 'Always' }
+    $label = { param($map, $code) if ($null -ne $code -and $map.ContainsKey([int]$code)) { $map[[int]$code] } else { 'Not reported' } }
+    $view = @{}
+    foreach ($a in @($Context.AgentView)) { $view[([string]$a.Id).ToLower()] = $a }
+    $deep = @{}
+    foreach ($d in @($script:DeepAgentRows)) { $deep[([string]$d.AgentId).ToLower()] = $d }
+    $rows = New-Object System.Collections.ArrayList
+    $failed = 0; $read = 0
+    $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
+    if ($null -ne $facts -and $facts.Contains('DvAccess') -and -not [bool]$facts['DvAccess']) {
+        return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read }
+    }
+    $base = $e.Url.TrimEnd('/')
+    $b = Invoke-Api -Name "Dataverse: agent access settings ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,accesscontrolpolicy,authenticationmode,authenticationtrigger,publishedon" -Resource $base -Paged -MaxPages 20 -ExtraHeaders (Get-DataverseHeaders)
+    if (-not $b.Ok) { $failed++; return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read } }
+    $read++
+    foreach ($bot in @($b.Data)) {
+        $id = ([string]$bot.botid).ToLower()
+        $av = $view[$id]
+        $dp = $deep[$id]
+        $pol = Get-Prop $bot 'accesscontrolpolicy' $null
+        $mode = Get-Prop $bot 'authenticationmode' $null
+        $trg = Get-Prop $bot 'authenticationtrigger' $null
+        $published = [bool](Get-Prop $bot 'publishedon' $null)
+        if (-not $published -and $av -and $av.LastPublished) { $published = $true }
+        $makerTools = if ($av) { @($av.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }).Count } else { 0 }
+        $spKnowledge = [bool]($dp -and $dp.SharePointSites)
+        $multi = ($null -ne $pol -and [int]$pol -eq 3)
+        $manual = ($null -ne $mode -and [int]$mode -in @(3, 4))
+        $asNeeded = ($manual -and $null -ne $trg -and [int]$trg -eq 0)
+        [void]$rows.Add([pscustomobject]@{
+                Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id; Published = $(if ($published) { 'Yes' } else { 'No' })
+                AccessPolicy = (& $label $policyName $pol); Authentication = (& $label $modeName $mode); SignIn = (& $label $triggerName $trg)
+                Channels = $(if ($av) { [string]$av.Channels } else { '' }); MakerCredentialTools = $makerTools; SharePointKnowledge = $(if ($spKnowledge) { 'Yes' } else { 'No' })
+                HasPolicy = ($null -ne $pol); MultiTenant = $multi; ManualAuth = $manual; SignInAsNeeded = $asNeeded
+            })
+        $script:AgentAccess[$id] = @{ MultiTenant = $multi; SignInAsNeeded = $asNeeded; Published = $published }
+    }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); Failed = $failed; Read = $read }
+}
+
 # ---- agents: who may chat (access control policy) and when sign-in is asked for (Dataverse bot table)
 function Test-AgentAccessControl {
     param($EnvMap, $AgentView)
     $targets = @(Get-DataverseTargets $EnvMap)
     if ($targets.Count -eq 0) { return }
     $src = 'Dataverse bot table (accesscontrolpolicy, authenticationmode, authenticationtrigger)'
-    $policyName = @{ 0 = 'Any'; 1 = 'Agent readers'; 2 = 'Group membership'; 3 = 'Any (multi-tenant)' }
-    $modeName = @{ 0 = 'Unspecified'; 1 = 'None'; 2 = 'Integrated'; 3 = 'Custom Entra ID'; 4 = 'Generic OAuth2' }
-    $triggerName = @{ 0 = 'As needed'; 1 = 'Always' }
-    $label = { param($map, $code) if ($null -ne $code -and $map.ContainsKey([int]$code)) { $map[[int]$code] } else { 'Not reported' } }
-    $view = @{}
-    foreach ($a in @($AgentView)) { $view[([string]$a.Id).ToLower()] = $a }
-    $deep = @{}
-    foreach ($d in @($script:DeepAgentRows)) { $deep[([string]$d.AgentId).ToLower()] = $d }
     $rows = New-Object System.Collections.ArrayList
     $failed = 0; $read = 0
     $progress = Get-LoopProgress 'Agent access control' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $facts = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $facts -and $facts.ContainsKey('DvAccess') -and -not [bool]$facts['DvAccess']) { continue }
-        $base = $e.Url.TrimEnd('/')
-        $b = Invoke-Api -Name "Dataverse: agent access settings ($($e.Name))" -Uri "$base/api/data/v9.2/bots?`$select=botid,name,accesscontrolpolicy,authenticationmode,authenticationtrigger,publishedon" -Resource $base -Paged -MaxPages 20 -ExtraHeaders (Get-DataverseHeaders)
-        if (-not $b.Ok) { $failed++; continue }
-        $read++
-        foreach ($bot in @($b.Data)) {
-            $id = ([string]$bot.botid).ToLower()
-            $av = $view[$id]
-            $dp = $deep[$id]
-            $pol = Get-Prop $bot 'accesscontrolpolicy' $null
-            $mode = Get-Prop $bot 'authenticationmode' $null
-            $trg = Get-Prop $bot 'authenticationtrigger' $null
-            $published = [bool](Get-Prop $bot 'publishedon' $null)
-            if (-not $published -and $av -and $av.LastPublished) { $published = $true }
-            $makerTools = if ($av) { @($av.Ops | Where-Object { $_.Provider -eq 'Maker' -and $_.UsedAs -ne 'Knowledge' }).Count } else { 0 }
-            $spKnowledge = [bool]($dp -and $dp.SharePointSites)
-            $multi = ($null -ne $pol -and [int]$pol -eq 3)
-            $manual = ($null -ne $mode -and [int]$mode -in @(3, 4))
-            $asNeeded = ($manual -and $null -ne $trg -and [int]$trg -eq 0)
-            [void]$rows.Add([pscustomobject]@{
-                    Agent = [string]$bot.name; Environment = $e.Name; AgentId = $id; Published = $(if ($published) { 'Yes' } else { 'No' })
-                    AccessPolicy = (& $label $policyName $pol); Authentication = (& $label $modeName $mode); SignIn = (& $label $triggerName $trg)
-                    Channels = $(if ($av) { [string]$av.Channels } else { '' }); MakerCredentialTools = $makerTools; SharePointKnowledge = $(if ($spKnowledge) { 'Yes' } else { 'No' })
-                    HasPolicy = ($null -ne $pol); MultiTenant = $multi; ManualAuth = $manual; SignInAsNeeded = $asNeeded
-                })
-            $script:AgentAccess[$id] = @{ MultiTenant = $multi; SignInAsNeeded = $asNeeded; Published = $published }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAgentAccessRead' -Context @{ AgentView = $AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Rows)) { [void]$rows.Add($x) }
+            $failed += [int]$p.Failed
+            $read += [int]$p.Read
         }
     }
+    finally { Stop-DvBatch $batch }
     if ($rows.Count -eq 0) {
         if ($read -eq 0 -and $failed -gt 0) {
             Add-Finding -Id '9.1' -Title 'Agent access control and sign-in settings' -Status Unavailable -Severity 'Medium' -Source $src `
@@ -6098,6 +6647,60 @@ function Find-SecretAction {
     }
     foreach ($p in $Node.PSObject.Properties) { Find-SecretAction $p.Value $p.Name $Found }
 }
+function Get-DvFlowRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
+    $httpTrig = New-Object System.Collections.ArrayList; $secrets = New-Object System.Collections.ArrayList; $ext = New-Object System.Collections.ArrayList; $susp = New-Object System.Collections.ArrayList
+    $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
+    $scanned = 0; $total = 0; $failed = 0
+    $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
+    $empty = { [pscustomobject]@{ HttpTriggers = @(); Secrets = @(); External = @(); Suspicious = @(); SecretActions = @(); PlainHttp = @(); SecretUnread = $secretUnread; Total = $total; Failed = $failed; Scanned = $scanned } }
+    if (Test-DataverseUnreachable $e) { $failed++; return (& $empty) }
+    $base = $e.Url.TrimEnd('/')
+    $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
+    $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
+    if (-not $r.Ok) { $failed++; return (& $empty) }
+    if ($r.Truncated) { Add-Limitation 'Flow definition scan' "Flow definitions in $($e.Name) were capped at about $MaxFlowDefinitionsPerEnvironment (-MaxFlowDefinitionsPerEnvironment), so some flows were not scanned." }
+    $scanned++
+    foreach ($f in @($r.Data)) {
+        $total++
+        $cd = [string](Get-Prop $f 'clientdata' '')
+        $name = [string](Get-Prop $f 'name' '')
+        if ([string](Get-Prop $f 'statecode' '') -eq '2') { [void]$susp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Modified = [string](Get-Prop $f 'modifiedon' '') }) }
+        if (-not $cd) { continue }
+        if ($cd -match '"kind"\s*:\s*"Http"') {
+            $am = [regex]::Match($cd, '"triggerAuthenticationType"\s*:\s*"(\w+)"')
+            $setting = if ($am.Success) { $am.Groups[1].Value } else { '' }
+            $who = switch -Regex ($setting) { '^$' { 'Not stated in the definition' } '^(All|Anonymous|Anyone)$' { 'Anyone' } '^Tenant$' { 'Any user in my tenant' } default { $setting } }
+            $flowState = switch ([string](Get-Prop $f 'statecode' '')) { '0' { 'Off' } '1' { 'On' } '2' { 'Suspended' } default { '' } }
+            [void]$httpTrig.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; State = $flowState; WhoCanTrigger = $who; Setting = $setting })
+        }
+        if ($cd -match $SecretJson) { [void]$secrets.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name }) }
+        $hosts = @{}
+        foreach ($m in [regex]::Matches($cd, '"uri"\s*:\s*"(https?://[^"/]+)')) {
+            $hh = Get-HostFromUrl $m.Groups[1].Value
+            if ($hh -and $hh -notmatch $MicrosoftHostPattern) { $hosts[$hh] = 1 }
+        }
+        if ($hosts.Count -gt 0) { [void]$ext.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; ExternalHosts = (($hosts.Keys | Sort-Object) -join ', ') }) }
+        $plain = @{}
+        foreach ($m in [regex]::Matches($cd, '(?i)"uri"\s*:\s*"http://([^"/:?#]+)')) {
+            $hh = $m.Groups[1].Value.ToLower()
+            if ($hh -and $hh -notmatch '^(localhost|127\.0\.0\.1|\[::1\])$') { $plain[$hh] = 1 }
+        }
+        if ($plain.Count -gt 0) { [void]$plainHttp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; HttpHosts = (($plain.Keys | Sort-Object) -join ', ') }) }
+        # The definition is parsed only when it names an action that returns a secret.
+        if ($cd -match 'GetSecret|RetrieveEnvironmentVariableSecretValue') {
+            try {
+                $found = New-Object System.Collections.ArrayList
+                Find-SecretAction ($cd | ConvertFrom-Json) '' $found
+                foreach ($a in $found) { [void]$secretActions.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Action = $a.Action; Kind = $a.Kind; SecureOutputs = $(if ($a.SecureOutputs) { 'On' } else { 'Off' }) }) }
+            }
+            catch { $secretUnread++; Write-Verbose "The definition of flow '$name' could not be parsed: $($_.Exception.Message)" }
+        }
+    }
+    return [pscustomobject]@{ HttpTriggers = @($httpTrig.ToArray()); Secrets = @($secrets.ToArray()); External = @($ext.ToArray()); Suspicious = @($susp.ToArray()); SecretActions = @($secretActions.ToArray()); PlainHttp = @($plainHttp.ToArray()); SecretUnread = $secretUnread; Total = $total; Failed = $failed; Scanned = $scanned }
+}
 function Test-DeepFlows {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -6106,54 +6709,26 @@ function Test-DeepFlows {
     $httpTrig = New-Object System.Collections.ArrayList; $secrets = New-Object System.Collections.ArrayList; $ext = New-Object System.Collections.ArrayList; $susp = New-Object System.Collections.ArrayList
     $secretActions = New-Object System.Collections.ArrayList; $plainHttp = New-Object System.Collections.ArrayList; $secretUnread = 0
     $scanned = 0; $total = 0; $failed = 0
-    $pageCap = [int][math]::Ceiling($MaxFlowDefinitionsPerEnvironment / 50.0)
     $progress = Get-LoopProgress 'Flow definitions' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        if (Test-DataverseUnreachable $e) { $failed++; continue }
-        $base = $e.Url.TrimEnd('/')
-        $h = Get-DataverseHeaders; $h['Prefer'] = 'odata.maxpagesize=50'
-        $r = Invoke-Api -Name "Dataverse: cloud flow definitions ($($e.Name))" -Uri "$base/api/data/v9.2/workflows?`$select=workflowid,name,statecode,clientdata,modifiedon&`$filter=category eq 5 and type eq 1" -Resource $base -Paged -MaxPages $pageCap -ExtraHeaders $h
-        if (-not $r.Ok) { $failed++; continue }
-        if ($r.Truncated) { Add-Limitation 'Flow definition scan' "Flow definitions in $($e.Name) were capped at about $MaxFlowDefinitionsPerEnvironment (-MaxFlowDefinitionsPerEnvironment), so some flows were not scanned." }
-        $scanned++
-        foreach ($f in @($r.Data)) {
-            $total++
-            $cd = [string](Get-Prop $f 'clientdata' '')
-            $name = [string](Get-Prop $f 'name' '')
-            if ([string](Get-Prop $f 'statecode' '') -eq '2') { [void]$susp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Modified = [string](Get-Prop $f 'modifiedon' '') }) }
-            if (-not $cd) { continue }
-            if ($cd -match '"kind"\s*:\s*"Http"') {
-                $am = [regex]::Match($cd, '"triggerAuthenticationType"\s*:\s*"(\w+)"')
-                $setting = if ($am.Success) { $am.Groups[1].Value } else { '' }
-                $who = switch -Regex ($setting) { '^$' { 'Not stated in the definition' } '^(All|Anonymous|Anyone)$' { 'Anyone' } '^Tenant$' { 'Any user in my tenant' } default { $setting } }
-                $flowState = switch ([string](Get-Prop $f 'statecode' '')) { '0' { 'Off' } '1' { 'On' } '2' { 'Suspended' } default { '' } }
-                [void]$httpTrig.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; State = $flowState; WhoCanTrigger = $who; Setting = $setting })
-            }
-            if ($cd -match $SecretJson) { [void]$secrets.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name }) }
-            $hosts = @{}
-            foreach ($m in [regex]::Matches($cd, '"uri"\s*:\s*"(https?://[^"/]+)')) {
-                $hh = Get-HostFromUrl $m.Groups[1].Value
-                if ($hh -and $hh -notmatch $MicrosoftHostPattern) { $hosts[$hh] = 1 }
-            }
-            if ($hosts.Count -gt 0) { [void]$ext.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; ExternalHosts = (($hosts.Keys | Sort-Object) -join ', ') }) }
-            $plain = @{}
-            foreach ($m in [regex]::Matches($cd, '(?i)"uri"\s*:\s*"http://([^"/:?#]+)')) {
-                $hh = $m.Groups[1].Value.ToLower()
-                if ($hh -and $hh -notmatch '^(localhost|127\.0\.0\.1|\[::1\])$') { $plain[$hh] = 1 }
-            }
-            if ($plain.Count -gt 0) { [void]$plainHttp.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; HttpHosts = (($plain.Keys | Sort-Object) -join ', ') }) }
-            # The definition is parsed only when it names an action that returns a secret.
-            if ($cd -match 'GetSecret|RetrieveEnvironmentVariableSecretValue') {
-                try {
-                    $found = New-Object System.Collections.ArrayList
-                    Find-SecretAction ($cd | ConvertFrom-Json) '' $found
-                    foreach ($a in $found) { [void]$secretActions.Add([pscustomobject]@{ Flow = $name; Environment = $e.Name; Action = $a.Action; Kind = $a.Kind; SecureOutputs = $(if ($a.SecureOutputs) { 'On' } else { 'Off' }) }) }
-                }
-                catch { $secretUnread++; Write-Verbose "The definition of flow '$name' could not be parsed: $($_.Exception.Message)" }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvFlowRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.HttpTriggers)) { [void]$httpTrig.Add($x) }
+            foreach ($x in @($p.Secrets)) { [void]$secrets.Add($x) }
+            foreach ($x in @($p.External)) { [void]$ext.Add($x) }
+            foreach ($x in @($p.Suspicious)) { [void]$susp.Add($x) }
+            foreach ($x in @($p.SecretActions)) { [void]$secretActions.Add($x) }
+            foreach ($x in @($p.PlainHttp)) { [void]$plainHttp.Add($x) }
+            $secretUnread += [int]$p.SecretUnread
+            $total += [int]$p.Total
+            $failed += [int]$p.Failed
+            $scanned += [int]$p.Scanned
         }
     }
+    finally { Stop-DvBatch $batch }
     if ($scanned -eq 0) {
         Add-Finding -Id '8.2' -Title 'Flow definition scan' -Status Unavailable -Source $src -Detail "Workflows could not be read in any of $($targets.Count) environment(s). Needs a Dataverse role that can read the workflow table."
         return
@@ -6199,6 +6774,102 @@ function Test-DeepFlows {
 }
 
 # ---- production least privilege
+# Reads the security roles, guest users and transcript viewers of one environment for Test-DataverseAccess.
+function Get-DvAccessRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
+    $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
+    $viewers = New-Object System.Collections.ArrayList
+    $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
+    if (Test-DataverseUnreachable $e) {
+        return [pscustomobject]@{ Makers = @(); Guests = @(); AppAdmins = @(); Viewers = @(); Ok = $ok; ViewersRead = $viewersRead; ViewersNoTeams = $viewersNoTeams; MakerTeamPartial = $makerTeamPartial; GuestCut = $guestCut }
+    }
+    $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
+    $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
+    $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
+    $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
+    $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
+    if ($r.Ok) {
+        $ok++
+        Add-AccessEnvironment '3.3' $e
+        $have = @{}
+        foreach ($role in @(Get-Prop $r.Data 'value' @())) {
+            foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
+                if ($u.isdisabled) { continue }
+                $isApp = ($u.applicationid -or $u.accessmode -eq 4)
+                if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }); Add-AccessRow '5.4' $e ([string]$u.fullname) ([string]$u.applicationid) 'Application' 'System Administrator' 'Direct' }
+                elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) {
+                    [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' })
+                    Add-AccessRow '3.3' $e ([string]$u.fullname) ([string]$u.domainname) 'User' ([string]$role.name) 'Direct'
+                    $have["$($role.name)|$(if ($u.domainname) { $u.domainname } else { $u.fullname })"] = 1
+                }
+            }
+        }
+        # Production only: people who hold a build role through a team. A failure here leaves the direct list as it is and marks the environment as partly read.
+        if ($e.Type -eq 'Production') {
+            try {
+                $th = Get-TeamRoleHolder $e @('Environment Maker', 'System Customizer')
+                if (-not $th.Complete) { $makerTeamPartial++ }
+                foreach ($x in @($th.Rows)) {
+                    $k = "$($x.Role)|$(if ($x.Upn) { $x.Upn } else { $x.User })"
+                    if ($have.ContainsKey($k)) { continue }
+                    $have[$k] = 1
+                    [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $x.Role; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
+                    Add-AccessRow '3.3' $e ([string]$x.User) ([string]$x.Upn) 'User' ([string]$x.Role) 'Via team' ([string]$x.Team)
+                }
+            }
+            catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
+        }
+    }
+    $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
+    if ($g.Ok) {
+        foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
+        if ($g.Truncated) { $guestCut++ }
+    }
+    # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
+    $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
+    $teamsRead = $true
+    if (-not $tv.Ok -and $tv.Status -eq 400) {
+        $teamsRead = $false
+        $tv = Invoke-Api -Name "Dataverse: transcript viewers, users only ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers" -Resource $base -ExtraHeaders $h
+    }
+    if ($tv.Ok) {
+        $viewersRead++
+        if (-not $teamsRead) { $viewersNoTeams++ }
+        $seen = @{}
+        $viewerSnap = $null; $countsTried = $false
+        foreach ($role in @(Get-Prop $tv.Data 'value' @())) {
+            foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
+                if ($null -eq $u -or $u.isdisabled) { continue }
+                $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
+                if ($seen.ContainsKey("U|$key")) { continue }
+                $seen["U|$key"] = 1
+                $holder = if ($u.applicationid -or $u.accessmode -eq 4) { 'Application user' } else { 'User' }
+                [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname; Members = '' })
+                Add-AccessRow '6.5' $e ([string]$u.fullname) $(if ($u.applicationid) { [string]$u.applicationid } else { [string]$u.domainname }) $(if ($holder -eq 'User') { 'User' } else { 'Application' }) 'Bot Transcript Viewer' 'Direct'
+            }
+            foreach ($tm in @(Get-Prop $role 'teamroles_association' @())) {
+                if ($null -eq $tm) { continue }
+                $tid = ([string](Get-Prop $tm 'teamid' '')).ToLower()
+                $key = if ($tid) { $tid } else { [string]$tm.name }
+                if ($seen.ContainsKey("T|$key")) { continue }
+                $seen["T|$key"] = 1
+                $kind = switch ([string]$tm.teamtype) { '0' { 'Owner team' } '1' { 'Access team' } '2' { 'Entra security group team' } '3' { 'Entra Microsoft 365 group team' } default { 'Team' } }
+                # The team member counts come from the shared team read, which can fail without affecting this list.
+                if (-not $countsTried) {
+                    $countsTried = $true
+                    try { $viewerSnap = Get-DataverseTeamSnapshot $e; Add-DataverseTeamMemberCount $e $viewerSnap }
+                    catch { $viewerSnap = $null; Write-Verbose "Transcript viewer team counts could not be read in $($e.Name): $($_.Exception.Message)" }
+                }
+                [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = [string]$tm.name; Account = [string]$tm.azureactivedirectoryobjectid; Members = (Get-TeamMemberText $viewerSnap $tid) })
+                Add-AccessRow '6.5' $e ([string]$tm.name) '' $(if ([string]$tm.teamtype -in @('2', '3')) { 'Group' } else { 'Team' }) 'Bot Transcript Viewer' 'Direct' '' $tid
+            }
+        }
+    }
+    return [pscustomobject]@{ Makers = @($makers.ToArray()); Guests = @($guests.ToArray()); AppAdmins = @($appAdmins.ToArray()); Viewers = @($viewers.ToArray()); Ok = $ok; ViewersRead = $viewersRead; ViewersNoTeams = $viewersNoTeams; MakerTeamPartial = $makerTeamPartial; GuestCut = $guestCut }
+}
+
 function Test-DataverseAccess {
     param($EnvMap)
     $targets = @(Get-DataverseTargets $EnvMap)
@@ -6207,93 +6878,21 @@ function Test-DataverseAccess {
     $makers = New-Object System.Collections.ArrayList; $guests = New-Object System.Collections.ArrayList; $appAdmins = New-Object System.Collections.ArrayList
     $viewers = New-Object System.Collections.ArrayList
     $ok = 0; $viewersRead = 0; $viewersNoTeams = 0; $makerTeamPartial = 0; $guestCut = 0
-    $tvUsers = 'systemuserroles_association($select=fullname,domainname,isdisabled,accessmode,applicationid)'
-    $tvTeams = 'teamroles_association($select=teamid,name,teamtype,azureactivedirectoryobjectid)'
     $progress = Get-LoopProgress 'Dataverse access review' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        if (Test-DataverseUnreachable $e) { continue }
-        $base = $e.Url.TrimEnd('/'); $h = Get-DataverseHeaders
-        $uri = "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Environment Maker' or name eq 'System Customizer' or name eq 'System Administrator'&`$expand=systemuserroles_association(`$select=fullname,domainname,isdisabled,accessmode,applicationid)"
-        $r = Invoke-Api -Name "Dataverse: privileged role members ($($e.Name))" -Uri $uri -Resource $base -ExtraHeaders $h
-        if ($r.Ok) {
-            $ok++
-            Add-AccessEnvironment '3.3' $e
-            $have = @{}
-            foreach ($role in @(Get-Prop $r.Data 'value' @())) {
-                foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
-                    if ($u.isdisabled) { continue }
-                    $isApp = ($u.applicationid -or $u.accessmode -eq 4)
-                    if ($role.name -eq 'System Administrator' -and $isApp) { [void]$appAdmins.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; ApplicationUser = $u.fullname; ApplicationId = [string]$u.applicationid }); Add-AccessRow '5.4' $e ([string]$u.fullname) ([string]$u.applicationid) 'Application' 'System Administrator' 'Direct' }
-                    elseif ($role.name -in @('Environment Maker', 'System Customizer') -and -not $isApp) {
-                        [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $role.name; User = $u.fullname; Upn = $u.domainname; Via = 'Direct'; Team = '' })
-                        Add-AccessRow '3.3' $e ([string]$u.fullname) ([string]$u.domainname) 'User' ([string]$role.name) 'Direct'
-                        $have["$($role.name)|$(if ($u.domainname) { $u.domainname } else { $u.fullname })"] = 1
-                    }
-                }
-            }
-            # Production only: people who hold a build role through a team. A failure here leaves the direct list as it is and marks the environment as partly read.
-            if ($e.Type -eq 'Production') {
-                try {
-                    $th = Get-TeamRoleHolder $e @('Environment Maker', 'System Customizer')
-                    if (-not $th.Complete) { $makerTeamPartial++ }
-                    foreach ($x in @($th.Rows)) {
-                        $k = "$($x.Role)|$(if ($x.Upn) { $x.Upn } else { $x.User })"
-                        if ($have.ContainsKey($k)) { continue }
-                        $have[$k] = 1
-                        [void]$makers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Role = $x.Role; User = $x.User; Upn = $x.Upn; Via = 'Team'; Team = $x.Team })
-                        Add-AccessRow '3.3' $e ([string]$x.User) ([string]$x.Upn) 'User' ([string]$x.Role) 'Via team' ([string]$x.Team)
-                    }
-                }
-                catch { $makerTeamPartial++; Write-Verbose "Build roles held through a team could not be added in $($e.Name): $($_.Exception.Message)" }
-            }
-        }
-        $g = Invoke-Api -Name "Dataverse: guest users ($($e.Name))" -Uri ("$base/api/data/v9.2/systemusers?`$select=fullname,domainname&`$filter=isdisabled eq false and contains(domainname,'" + [uri]::EscapeDataString('#EXT#') + "')") -Resource $base -Paged -MaxPages 2 -ExtraHeaders $h
-        if ($g.Ok) {
-            foreach ($u in @($g.Data)) { [void]$guests.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Guest = $u.fullname; Upn = $u.domainname }) }
-            if ($g.Truncated) { $guestCut++ }
-        }
-        # Users and teams that hold the Bot Transcript Viewer role. Teams are expanded because role assignment through group teams is the recommended practice.
-        $tv = Invoke-Api -Name "Dataverse: transcript viewers ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers,$tvTeams" -Resource $base -ExtraHeaders $h
-        $teamsRead = $true
-        if (-not $tv.Ok -and $tv.Status -eq 400) {
-            $teamsRead = $false
-            $tv = Invoke-Api -Name "Dataverse: transcript viewers, users only ($($e.Name))" -Uri "$base/api/data/v9.2/roles?`$select=name&`$filter=name eq 'Bot Transcript Viewer'&`$expand=$tvUsers" -Resource $base -ExtraHeaders $h
-        }
-        if ($tv.Ok) {
-            $viewersRead++
-            if (-not $teamsRead) { $viewersNoTeams++ }
-            $seen = @{}
-            $viewerSnap = $null; $countsTried = $false
-            foreach ($role in @(Get-Prop $tv.Data 'value' @())) {
-                foreach ($u in @(Get-Prop $role 'systemuserroles_association' @())) {
-                    if ($null -eq $u -or $u.isdisabled) { continue }
-                    $key = [string]$u.domainname; if (-not $key) { $key = [string]$u.fullname }
-                    if ($seen.ContainsKey("U|$key")) { continue }
-                    $seen["U|$key"] = 1
-                    $holder = if ($u.applicationid -or $u.accessmode -eq 4) { 'Application user' } else { 'User' }
-                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $holder; Name = [string]$u.fullname; Account = [string]$u.domainname; Members = '' })
-                    Add-AccessRow '6.5' $e ([string]$u.fullname) $(if ($u.applicationid) { [string]$u.applicationid } else { [string]$u.domainname }) $(if ($holder -eq 'User') { 'User' } else { 'Application' }) 'Bot Transcript Viewer' 'Direct'
-                }
-                foreach ($tm in @(Get-Prop $role 'teamroles_association' @())) {
-                    if ($null -eq $tm) { continue }
-                    $tid = ([string](Get-Prop $tm 'teamid' '')).ToLower()
-                    $key = if ($tid) { $tid } else { [string]$tm.name }
-                    if ($seen.ContainsKey("T|$key")) { continue }
-                    $seen["T|$key"] = 1
-                    $kind = switch ([string]$tm.teamtype) { '0' { 'Owner team' } '1' { 'Access team' } '2' { 'Entra security group team' } '3' { 'Entra Microsoft 365 group team' } default { 'Team' } }
-                    # The team member counts come from the shared team read, which can fail without affecting this list.
-                    if (-not $countsTried) {
-                        $countsTried = $true
-                        try { $viewerSnap = Get-DataverseTeamSnapshot $e; Add-DataverseTeamMemberCount $e $viewerSnap }
-                        catch { $viewerSnap = $null; Write-Verbose "Transcript viewer team counts could not be read in $($e.Name): $($_.Exception.Message)" }
-                    }
-                    [void]$viewers.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Holder = $kind; Name = [string]$tm.name; Account = [string]$tm.azureactivedirectoryobjectid; Members = (Get-TeamMemberText $viewerSnap $tid) })
-                    Add-AccessRow '6.5' $e ([string]$tm.name) '' $(if ([string]$tm.teamtype -in @('2', '3')) { 'Group' } else { 'Team' }) 'Bot Transcript Viewer' 'Direct' '' $tid
-                }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAccessRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Makers)) { [void]$makers.Add($x) }
+            foreach ($x in @($p.Guests)) { [void]$guests.Add($x) }
+            foreach ($x in @($p.AppAdmins)) { [void]$appAdmins.Add($x) }
+            foreach ($x in @($p.Viewers)) { [void]$viewers.Add($x) }
+            $ok += [int]$p.Ok; $viewersRead += [int]$p.ViewersRead; $viewersNoTeams += [int]$p.ViewersNoTeams; $makerTeamPartial += [int]$p.MakerTeamPartial; $guestCut += [int]$p.GuestCut
         }
     }
+    finally { Stop-DvBatch $batch }
     Add-AccessSource '3.3' -Read $ok -Total $targets.Count -Partial $makerTeamPartial
     Add-AccessSource '6.5' -Read $viewersRead -Total $targets.Count -Partial $viewersNoTeams
     if ($viewersRead -gt 0) {
@@ -6336,7 +6935,7 @@ function Test-DataverseAccess {
 function Test-DataverseUnreachable {
     param($Env)
     $f = $script:EnvFacts[([string]$Env.Id).ToLower()]
-    return ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess'])
+    return ($null -ne $f -and $f.Contains('DvAccess') -and -not [bool]$f['DvAccess'])
 }
 
 function Get-DataverseReadableTarget {
@@ -6344,7 +6943,7 @@ function Get-DataverseReadableTarget {
     $out = New-Object System.Collections.ArrayList
     foreach ($e in @(Get-DataverseTargets $EnvMap)) {
         $f = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { continue }
+        if ($null -ne $f -and $f.Contains('DvAccess') -and -not [bool]$f['DvAccess']) { continue }
         [void]$out.Add($e)
     }
     return @($out)
@@ -6404,20 +7003,18 @@ function Get-PrivilegedTeamRating {
     return [pscustomobject]@{ Rating = 'Info'; Concern = 'Holds a build role' }
 }
 
-function Test-DataverseTeam {
-    param($EnvMap)
-    $targets = @(Get-DataverseReadableTarget $EnvMap)
-    if ($targets.Count -eq 0) { return }
-    $src = 'Dataverse teams, team members and security roles per environment (needs access to each environment)'
+# Reads the teams, membership counts and privileged-team state of one environment for the parallel batch.
+function Get-DvTeamRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
     $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
     $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
+    $privilegedDefault = $false; $privilegedGuest = $false
     $notRead = 'Not read'
-    $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $snap = Get-DataverseTeamSnapshot $e
-        if (-not $snap.PrivRead) { $privUnread++ }
-        try {
+    $snap = Get-DataverseTeamSnapshot $e
+    if (-not $snap.PrivRead) { $privUnread++ }
+    try {
             if (@($snap.Teams).Count -gt 0) { Add-DataverseTeamMemberCount $e $snap; Add-DataverseTeamAdministratorState $e $snap }
             $listOk = [bool]$snap.Read
             $cap = [bool]$snap.TeamsCapped
@@ -6478,8 +7075,8 @@ function Test-DataverseTeam {
                 if ($snap.GuestState -eq 'Read') { $guestN = $(if ($snap.GuestTeams.ContainsKey($t.Id)) { [int]$snap.GuestTeams[$t.Id] } else { 0 }) }
                 $rate = Get-PrivilegedTeamRating -EnvType $e.Type -Team $t -Roles $held -HasGuest ($guestN -gt 0)
                 if ($rate.Rating -ne 'Info') {
-                    if ($t.IsDefault -eq $true) { Add-EnvFact $e.Id 'DefaultTeamPrivileged' $true }
-                    elseif ($guestN -gt 0) { Add-EnvFact $e.Id 'GuestTeamPrivileged' $true }
+                    if ($t.IsDefault -eq $true) { Add-EnvFact $e.Id 'DefaultTeamPrivileged' $true; $privilegedDefault = $true }
+                    elseif ($guestN -gt 0) { Add-EnvFact $e.Id 'GuestTeamPrivileged' $true; $privilegedGuest = $true }
                 }
                 [void]$privRows.Add([pscustomobject]@{
                         Environment = $e.Name; Type = $e.Type; Team = $t.Name; TeamType = $t.TypeLabel
@@ -6489,9 +7086,41 @@ function Test-DataverseTeam {
                         Roles = ($held -join ', '); Rating = $rate.Rating; Concern = $rate.Concern
                     })
             }
-        }
-        catch { Write-Verbose "Teams in $($e.Name) could not be summarized: $($_.Exception.Message)" }
     }
+    catch { Write-Verbose "Teams in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    return [pscustomobject]@{
+        EnvRows = @($envRows.ToArray()); TeamRows = @($teamRows.ToArray()); PrivRows = @($privRows.ToArray())
+        ListRead = $listRead; ListCapped = $listCapped; PrivUnread = $privUnread; GuestUnread = $guestUnread; TeamTotal = $teamTotal; EmptyTotal = $emptyTotal
+        AdminOff = $adminOff; Largest = $largest; PartialAny = $partialAny; KnownTotal = $knownTotal; UnknownTotal = $unknownTotal; CountGaps = $countGaps
+        PrivilegedDefault = $privilegedDefault; PrivilegedGuest = $privilegedGuest
+    }
+}
+
+function Test-DataverseTeam {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse teams, team members and security roles per environment (needs access to each environment)'
+    $envRows = New-Object System.Collections.ArrayList; $teamRows = New-Object System.Collections.ArrayList; $privRows = New-Object System.Collections.ArrayList
+    $listRead = 0; $listCapped = 0; $privUnread = 0; $guestUnread = 0; $teamTotal = 0; $emptyTotal = 0; $adminOff = 0; $largest = 0; $partialAny = $false; $knownTotal = 0; $unknownTotal = 0; $countGaps = 0
+    $progress = Get-LoopProgress 'Dataverse teams' $targets.Count
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvTeamRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.EnvRows)) { [void]$envRows.Add($x) }
+            foreach ($x in @($p.TeamRows)) { [void]$teamRows.Add($x) }
+            foreach ($x in @($p.PrivRows)) { [void]$privRows.Add($x) }
+            $listRead += [int]$p.ListRead; $listCapped += [int]$p.ListCapped; $privUnread += [int]$p.PrivUnread; $guestUnread += [int]$p.GuestUnread
+            $teamTotal += [int]$p.TeamTotal; $emptyTotal += [int]$p.EmptyTotal; $adminOff += [int]$p.AdminOff
+            if ([int]$p.Largest -gt $largest) { $largest = [int]$p.Largest }
+            $partialAny = $partialAny -or [bool]$p.PartialAny
+            $knownTotal += [int]$p.KnownTotal; $unknownTotal += [int]$p.UnknownTotal; $countGaps += [int]$p.CountGaps
+        }
+    }
+    finally { Stop-DvBatch $batch }
     if ($listCapped -gt 0) {
         Add-Limitation 'Dataverse teams' "The team list was cut at $MaxTeamsPerEnvironment teams in $listCapped environment(s) (-MaxTeamsPerEnvironment), so team counts there are lower bounds. Teams that hold administrator, maker or transcript roles are always included."
     }
@@ -6539,6 +7168,94 @@ function Test-DataverseTeam {
 }
 
 # ---- Dataverse structure: business units (6.2) and column security (6.3)
+function Get-DvStructureRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
+    $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+    $buRows = New-Object System.Collections.ArrayList; $csRows = New-Object System.Collections.ArrayList
+    $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
+    $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
+    try {
+        $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
+        if ($b.Ok) {
+            $buRead++
+            $units = @($b.Data)
+            $unitTotal += $units.Count
+            if ($e.Type -eq 'Production') { $prodRead++; if (@($units | Where-Object { -not $_.isdisabled }).Count -le 1) { $prodRootOnly++ } }
+            $byId = @{}
+            foreach ($u in $units) { $byId[([string]$u.businessunitid).ToLower()] = $u }
+            # Users per business unit come from one grouped FetchXML count (it scans at most 50,000 rows); if the service refuses it the column reads Not read.
+            $userCounts = @{}; $usersRead = $false
+            $fx = '<fetch aggregate="true"><entity name="systemuser"><attribute name="systemuserid" alias="n" aggregate="count"/><attribute name="businessunitid" alias="bu" groupby="true"/><filter><condition attribute="isdisabled" operator="eq" value="0"/><condition attribute="accessmode" operator="ne" value="4"/></filter></entity></fetch>'
+            $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri "$base/api/data/v9.2/systemusers?fetchXml=$([uri]::EscapeDataString($fx))" -Resource $base -ExtraHeaders $h -NoServerRetry
+            if ($ua.Ok) {
+                $usersRead = $true
+                foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row 'bu' '')).ToLower()] = [int](Get-Prop $row 'n' 0) }
+            }
+            $snap = Get-DataverseTeamSnapshot $e
+            $teamsKnown = ($snap.Read -and $snap.HasMembershipType)
+            foreach ($u in @($units | Sort-Object { [string]$_.name })) {
+                $id = ([string]$u.businessunitid).ToLower()
+                $parentId = ([string]$u._parentbusinessunitid_value).ToLower()
+                $level = 1; $walk = $parentId; $guard = 0
+                while ($walk -and $byId.ContainsKey($walk) -and $guard -lt 25) { $level++; $walk = ([string]$byId[$walk]._parentbusinessunitid_value).ToLower(); $guard++ }
+                [void]$buRows.Add([pscustomobject]@{
+                        Environment = $e.Name; Type = $e.Type; BusinessUnit = [string]$u.name
+                        ParentBusinessUnit = $(if ($parentId -and $byId.ContainsKey($parentId)) { [string]$byId[$parentId].name } else { '' })
+                        Level = $level; Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' })
+                        Users = $(if ($usersRead) { $(if ($userCounts.ContainsKey($id)) { $userCounts[$id] } else { 0 }) } else { 'Not read' })
+                        Teams = $(if ($teamsKnown) { Format-AtLeast @($snap.Teams | Where-Object { $_.BusinessUnitId.ToLower() -eq $id -and $_.Type -ne 1 }).Count $snap.TeamsCapped } else { 'Not read' })
+                    })
+            }
+        }
+    }
+    catch { Write-Verbose "Business units in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    try {
+        $expand = "&`$expand=systemuserprofiles_association(`$select=systemuserid),teamprofiles_association(`$select=teamid)"
+        $fp = Invoke-Api -Name "Dataverse: column security profiles ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name$expand" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+        $withMembers = $true
+        if (-not $fp.Ok -and $fp.Status -eq 400) {
+            $withMembers = $false
+            $fp = Invoke-Api -Name "Dataverse: column security profiles, basic ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
+        }
+        if ($fp.Ok) {
+            $csRead++
+            if ($e.Type -eq 'Production') { $prodCsRead++; if (@($fp.Data).Count -eq 0) { $prodNoProfile++ } }
+            $perm = Invoke-Api -Name "Dataverse: secured columns ($($e.Name))" -Uri "$base/api/data/v9.2/fieldpermissions?`$select=_fieldsecurityprofileid_value,entityname,attributelogicalname" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h -NoServerRetry
+            $perProfile = @{}; $permOk = [bool]$perm.Ok
+            if ($permOk) {
+                if ($perm.Truncated) { $permCut++ }
+                foreach ($p in @($perm.Data)) {
+                    $pk = ([string](Get-Prop $p '_fieldsecurityprofileid_value' '')).ToLower()
+                    if (-not $perProfile.ContainsKey($pk)) { $perProfile[$pk] = New-Object System.Collections.ArrayList }
+                    [void]$perProfile[$pk].Add($p)
+                    $columns["$($e.Id)|$($p.entityname)|$($p.attributelogicalname)"] = 1
+                    $tables["$($e.Id)|$($p.entityname)"] = 1
+                }
+            }
+            foreach ($pr in @($fp.Data | Sort-Object { [string]$_.name })) {
+                $profileTotal++
+                $pk = ([string]$pr.fieldsecurityprofileid).ToLower()
+                $list = @($perProfile[$pk])
+                [void]$csRows.Add([pscustomobject]@{
+                        Environment = $e.Name; Type = $e.Type; Profile = [string]$pr.name
+                        SecuredColumns = $(if ($permOk) { $list.Count } else { 'Not read' })
+                        Tables = $(if ($permOk) { @($list | ForEach-Object { [string]$_.entityname } | Select-Object -Unique).Count } else { 'Not read' })
+                        Users = $(if ($withMembers) { @(Get-Prop $pr 'systemuserprofiles_association' @()).Count } else { 'Not read' })
+                        Teams = $(if ($withMembers) { @(Get-Prop $pr 'teamprofiles_association' @()).Count } else { 'Not read' })
+                    })
+            }
+        }
+    }
+    catch { Write-Verbose "Column security in $($e.Name) could not be summarized: $($_.Exception.Message)" }
+    return [pscustomobject]@{
+        BuRows = @($buRows.ToArray()); CsRows = @($csRows.ToArray()); Columns = $columns; Tables = $tables
+        BuRead = $buRead; ProdRead = $prodRead; ProdRootOnly = $prodRootOnly; UnitTotal = $unitTotal
+        CsRead = $csRead; ProdCsRead = $prodCsRead; ProdNoProfile = $prodNoProfile; ProfileTotal = $profileTotal; PermCut = $permCut
+    }
+}
+
 function Test-DataverseStructure {
     param($EnvMap)
     $targets = @(Get-DataverseReadableTarget $EnvMap)
@@ -6548,84 +7265,21 @@ function Test-DataverseStructure {
     $buRead = 0; $prodRead = 0; $prodRootOnly = 0; $unitTotal = 0
     $csRead = 0; $prodCsRead = 0; $prodNoProfile = 0; $profileTotal = 0; $columns = @{}; $tables = @{}; $permCut = 0
     $progress = Get-LoopProgress 'Business units and column security' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
-        try {
-            $b = Invoke-Api -Name "Dataverse: business units ($($e.Name))" -Uri "$base/api/data/v9.2/businessunits?`$select=businessunitid,name,_parentbusinessunitid_value,isdisabled" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h
-            if ($b.Ok) {
-                $buRead++
-                $units = @($b.Data)
-                $unitTotal += $units.Count
-                if ($e.Type -eq 'Production') { $prodRead++; if (@($units | Where-Object { -not $_.isdisabled }).Count -le 1) { $prodRootOnly++ } }
-                $byId = @{}
-                foreach ($u in $units) { $byId[([string]$u.businessunitid).ToLower()] = $u }
-                # Users per business unit come from one grouped FetchXML count (it scans at most 50,000 rows); if the service refuses it the column reads Not read.
-                $userCounts = @{}; $usersRead = $false
-                $fx = '<fetch aggregate="true"><entity name="systemuser"><attribute name="systemuserid" alias="n" aggregate="count"/><attribute name="businessunitid" alias="bu" groupby="true"/><filter><condition attribute="isdisabled" operator="eq" value="0"/><condition attribute="accessmode" operator="ne" value="4"/></filter></entity></fetch>'
-                $ua = Invoke-Api -Name "Dataverse: users per business unit ($($e.Name))" -Uri "$base/api/data/v9.2/systemusers?fetchXml=$([uri]::EscapeDataString($fx))" -Resource $base -ExtraHeaders $h -NoServerRetry
-                if ($ua.Ok) {
-                    $usersRead = $true
-                    foreach ($row in @(Get-Prop $ua.Data 'value' @())) { $userCounts[([string](Get-Prop $row 'bu' '')).ToLower()] = [int](Get-Prop $row 'n' 0) }
-                }
-                $snap = Get-DataverseTeamSnapshot $e
-                $teamsKnown = ($snap.Read -and $snap.HasMembershipType)
-                foreach ($u in @($units | Sort-Object { [string]$_.name })) {
-                    $id = ([string]$u.businessunitid).ToLower()
-                    $parentId = ([string]$u._parentbusinessunitid_value).ToLower()
-                    $level = 1; $walk = $parentId; $guard = 0
-                    while ($walk -and $byId.ContainsKey($walk) -and $guard -lt 25) { $level++; $walk = ([string]$byId[$walk]._parentbusinessunitid_value).ToLower(); $guard++ }
-                    [void]$buRows.Add([pscustomobject]@{
-                            Environment = $e.Name; Type = $e.Type; BusinessUnit = [string]$u.name
-                            ParentBusinessUnit = $(if ($parentId -and $byId.ContainsKey($parentId)) { [string]$byId[$parentId].name } else { '' })
-                            Level = $level; Disabled = $(if ($u.isdisabled) { 'Yes' } else { 'No' })
-                            Users = $(if ($usersRead) { $(if ($userCounts.ContainsKey($id)) { $userCounts[$id] } else { 0 }) } else { 'Not read' })
-                            Teams = $(if ($teamsKnown) { Format-AtLeast @($snap.Teams | Where-Object { $_.BusinessUnitId.ToLower() -eq $id -and $_.Type -ne 1 }).Count $snap.TeamsCapped } else { 'Not read' })
-                        })
-                }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvStructureRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($r in @($p.BuRows)) { [void]$buRows.Add($r) }
+            foreach ($r in @($p.CsRows)) { [void]$csRows.Add($r) }
+            foreach ($k in @($p.Columns.Keys)) { $columns[[string]$k] = 1 }
+            foreach ($k in @($p.Tables.Keys)) { $tables[[string]$k] = 1 }
+            $buRead += [int]$p.BuRead; $prodRead += [int]$p.ProdRead; $prodRootOnly += [int]$p.ProdRootOnly; $unitTotal += [int]$p.UnitTotal
+            $csRead += [int]$p.CsRead; $prodCsRead += [int]$p.ProdCsRead; $prodNoProfile += [int]$p.ProdNoProfile; $profileTotal += [int]$p.ProfileTotal; $permCut += [int]$p.PermCut
         }
-        catch { Write-Verbose "Business units in $($e.Name) could not be summarized: $($_.Exception.Message)" }
-        try {
-            $expand = "&`$expand=systemuserprofiles_association(`$select=systemuserid),teamprofiles_association(`$select=teamid)"
-            $fp = Invoke-Api -Name "Dataverse: column security profiles ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name$expand" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
-            $withMembers = $true
-            if (-not $fp.Ok -and $fp.Status -eq 400) {
-                $withMembers = $false
-                $fp = Invoke-Api -Name "Dataverse: column security profiles, basic ($($e.Name))" -Uri "$base/api/data/v9.2/fieldsecurityprofiles?`$select=fieldsecurityprofileid,name" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $h -NoServerRetry
-            }
-            if ($fp.Ok) {
-                $csRead++
-                if ($e.Type -eq 'Production') { $prodCsRead++; if (@($fp.Data).Count -eq 0) { $prodNoProfile++ } }
-                $perm = Invoke-Api -Name "Dataverse: secured columns ($($e.Name))" -Uri "$base/api/data/v9.2/fieldpermissions?`$select=_fieldsecurityprofileid_value,entityname,attributelogicalname" -Resource $base -Paged -MaxPages 20 -ExtraHeaders $h -NoServerRetry
-                $perProfile = @{}; $permOk = [bool]$perm.Ok
-                if ($permOk) {
-                    if ($perm.Truncated) { $permCut++ }
-                    foreach ($p in @($perm.Data)) {
-                        $pk = ([string](Get-Prop $p '_fieldsecurityprofileid_value' '')).ToLower()
-                        if (-not $perProfile.ContainsKey($pk)) { $perProfile[$pk] = New-Object System.Collections.ArrayList }
-                        [void]$perProfile[$pk].Add($p)
-                        $columns["$($e.Id)|$($p.entityname)|$($p.attributelogicalname)"] = 1
-                        $tables["$($e.Id)|$($p.entityname)"] = 1
-                    }
-                }
-                foreach ($pr in @($fp.Data | Sort-Object { [string]$_.name })) {
-                    $profileTotal++
-                    $pk = ([string]$pr.fieldsecurityprofileid).ToLower()
-                    $list = @($perProfile[$pk])
-                    [void]$csRows.Add([pscustomobject]@{
-                            Environment = $e.Name; Type = $e.Type; Profile = [string]$pr.name
-                            SecuredColumns = $(if ($permOk) { $list.Count } else { 'Not read' })
-                            Tables = $(if ($permOk) { @($list | ForEach-Object { [string]$_.entityname } | Select-Object -Unique).Count } else { 'Not read' })
-                            Users = $(if ($withMembers) { @(Get-Prop $pr 'systemuserprofiles_association' @()).Count } else { 'Not read' })
-                            Teams = $(if ($withMembers) { @(Get-Prop $pr 'teamprofiles_association' @()).Count } else { 'Not read' })
-                        })
-                }
-            }
-        }
-        catch { Write-Verbose "Column security in $($e.Name) could not be summarized: $($_.Exception.Message)" }
     }
-
+    finally { Stop-DvBatch $batch }
     if ($buRead -eq 0) { Add-Finding -Id '6.2' -Title 'Business unit structure' -Status Unavailable -Source $src -Detail "Business units could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Business Unit table." }
     else {
         Add-Finding -Id '6.2' -Title 'Business unit structure' -Status Info -Source $src `
@@ -6643,11 +7297,12 @@ function Test-DataverseStructure {
 }
 
 # ---- who holds the roles that let people build agents (9.8)
-function Test-DataverseAuthorRole {
-    param($EnvMap)
-    $targets = @(Get-DataverseReadableTarget $EnvMap)
-    if ($targets.Count -eq 0) { return }
-    $src = 'Dataverse users, teams and security roles per environment (needs access to each environment)'
+# ---- who holds the roles that let people build agents (9.8)
+# Reads one environment's agent author role holders. Collector for Test-DataverseAuthorRole.
+function Get-DvAuthorRoleRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
     $roles = @(
         @{ Label = 'System Administrator'; Test = "o/name eq 'System Administrator'"; Like = 'System Administrator' }
         @{ Label = 'System Customizer'; Test = "o/name eq 'System Customizer'"; Like = 'System Customizer' }
@@ -6657,9 +7312,7 @@ function Test-DataverseAuthorRole {
     )
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $highest = @{}; $notRead = 'Not read'
-    $progress = Get-LoopProgress 'Agent author roles' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
+    try {
         $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
         $snap = Get-DataverseTeamSnapshot $e
         if ($snap.PrivRead -and @($snap.Teams).Count -gt 0) { try { Add-DataverseTeamMemberCount $e $snap } catch { Write-Verbose "Team member counts could not be read in $($e.Name): $($_.Exception.Message)" } }
@@ -6688,7 +7341,32 @@ function Test-DataverseAuthorRole {
             }
             catch { Write-Verbose "Role $($ro.Label) in $($e.Name) could not be counted: $($_.Exception.Message)" }
         }
-    }
+
+    } catch { Write-Verbose "Agent author roles could not be read in $($e.Name): $($_.Exception.Message)" }
+    return [pscustomobject]@{ Rows = @($rows.ToArray()); Read = $read; Highest = $highest }
+}
+
+function Test-DataverseAuthorRole {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse users, teams and security roles per environment (needs access to each environment)'
+    $rows = New-Object System.Collections.ArrayList
+    $read = 0; $highest = @{}
+    $progress = Get-LoopProgress 'Agent author roles' $targets.Count
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvAuthorRoleRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($r in @($p.Rows)) { [void]$rows.Add($r) }
+            $read += [int]$p.Read
+            foreach ($k in @($p.Highest.Keys)) {
+                if (-not $highest.ContainsKey($k) -or [int]$p.Highest[$k] -gt [int]$highest[$k]) { $highest[$k] = [int]$p.Highest[$k] }
+            }
+        }
+    } finally { Stop-DvBatch $batch }
     if ($read -eq 0) { Add-Finding -Id '9.8' -Title 'Who holds the agent author roles' -Status Unavailable -Source $src -Detail "Users and teams with the author roles could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users, teams and security roles."; return }
     $top = (@('Environment Maker', 'System Customizer', 'System Administrator') | ForEach-Object { if ($highest.ContainsKey($_)) { "$_ $($highest[$_])" } } | Where-Object { $_ }) -join ', '
     $manyAdmins = (@('System Administrator', 'System Customizer') | Where-Object { $highest.ContainsKey($_) -and $highest[$_] -gt 5 }).Count -gt 0
@@ -6699,23 +7377,20 @@ function Test-DataverseAuthorRole {
 }
 
 # ---- application users and the roles they hold (5.4)
-function Test-DataverseApplicationUser {
-    param($EnvMap)
-    $targets = @(Get-DataverseReadableTarget $EnvMap)
-    if ($targets.Count -eq 0) { return }
-    $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
+# Reads one environment's Dataverse application users and the roles they hold. Collector for Test-DataverseApplicationUser.
+function Get-DvApplicationUserRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
     $rows = New-Object System.Collections.ArrayList
     $read = 0; $cut = 0; $noRoles = 0
-    $progress = Get-LoopProgress 'Application users' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
-        try {
-            $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
-            $r = Invoke-Api -Name "Dataverse: application users ($($e.Name))" -Uri ($uri + "&`$expand=systemuserroles_association(`$select=name)") -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
-            $withRoles = $true
-            if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
-            if (-not $r.Ok) { continue }
+    $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders
+    try {
+        $uri = "$base/api/data/v9.2/systemusers?`$select=systemuserid,fullname,applicationid,isdisabled,accessmode&`$filter=applicationid ne null or accessmode eq 4"
+        $r = Invoke-Api -Name "Dataverse: application users ($($e.Name))" -Uri ($uri + "&`$expand=systemuserroles_association(`$select=name)") -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
+        $withRoles = $true
+        if (-not $r.Ok -and $r.Status -eq 400) { $withRoles = $false; $r = Invoke-Api -Name "Dataverse: application users, without roles ($($e.Name))" -Uri $uri -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry }
+        if ($r.Ok) {
             $read++
             Add-AccessEnvironment '5.4' $e
             if ($r.Truncated) { $cut++ }
@@ -6729,8 +7404,32 @@ function Test-DataverseApplicationUser {
                     })
             }
         }
-        catch { Write-Verbose "Application users in $($e.Name) could not be read: $($_.Exception.Message)" }
     }
+    catch { Write-Verbose "Application users in $($e.Name) could not be read: $($_.Exception.Message)" }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); Read = $read; Cut = $cut; NoRoles = $noRoles }
+}
+
+function Test-DataverseApplicationUser {
+    param($EnvMap)
+    $targets = @(Get-DataverseReadableTarget $EnvMap)
+    if ($targets.Count -eq 0) { return }
+    $src = 'Dataverse application users and their security roles per environment (needs access to each environment)'
+    $rows = New-Object System.Collections.ArrayList
+    $read = 0; $cut = 0; $noRoles = 0
+    $progress = Get-LoopProgress 'Application users' $targets.Count
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvApplicationUserRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Rows)) { [void]$rows.Add($x) }
+            $read += [int]$p.Read
+            $cut += [int]$p.Cut
+            $noRoles += [int]$p.NoRoles
+        }
+    }
+    finally { Stop-DvBatch $batch }
     Add-AccessSource '5.4' -Read $read -Total $targets.Count -Partial $cut
     if ($read -eq 0) { Add-Finding -Id '5.4' -Title 'Application users and the roles they hold' -Status Unavailable -Source $src -Detail "Application users could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read users and security roles."; return }
     $enabled = @($rows | Where-Object Disabled -eq 'No')
@@ -6743,6 +7442,87 @@ function Test-DataverseApplicationUser {
         -Recommendation $(if ($enabled.Count -gt 0) { 'Recommended: confirm each enabled application user is still needed, give it a least-privilege role, and check its app registration owners and secret or certificate expiry in Microsoft Entra ID.' } else { '' })
 }
 
+# Reads one environment's Dataverse service endpoints, environment variables and default-publisher solutions. Collector for Test-DataverseIntegration.
+function Get-DvIntegrationRead {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Context', Justification = 'Every collector takes the environment and the context the batch passes, whether it reads the context or not.')]
+    param($Env, $Context)
+    $e = $Env
+    $base = ([string]$e.Url).TrimEnd('/')
+    $h = Get-DataverseHeaders
+    $ha = Get-DataverseHeaders -Annotated
+    $ep = New-Object System.Collections.ArrayList
+    $ev = New-Object System.Collections.ArrayList
+    $dp = New-Object System.Collections.ArrayList
+    $epRead = 0
+    $evRead = 0
+    $evTotal = 0
+    $evSecret = 0
+    $dpRead = 0
+    $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
+    # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
+    $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
+    try {
+        $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
+        if ($r.Ok) {
+            $epRead++
+            foreach ($s in @($r.Data)) {
+                # Only the host is kept: the URL, its query string and any key in it are never written to the results.
+                $hostName = Get-UrlHostName ([string](Get-Prop $s 'url' ''))
+                if (-not $hostName) { $hostName = Get-UrlHostName ([string](Get-Prop $s 'namespaceaddress' '')) }
+                $contract = Get-DataverseAnnotation $s 'contract'
+                if (-not $contract) { $contract = [string](Get-Prop $s 'contract' '') }
+                $auth = Get-DataverseAnnotation $s 'authtype'
+                if (-not $auth) { $auth = [string](Get-Prop $s 'authtype' '') }
+                # The platform creates a Managed Data Lake endpoint (contract 10) in every environment. It is not tenant configuration, so it is counted apart.
+                $isPlatform = (-not $hostName) -and (([string](Get-Prop $s 'contract' '') -eq '10') -or $contract -eq 'Managed Data Lake')
+                $hosting = 'Other'
+                if ($isPlatform) { $hosting = 'Microsoft platform' }
+                elseif (-not $hostName) { $hosting = 'Unknown' }
+                elseif (Test-MicrosoftHostName $hostName) { $hosting = 'Microsoft or Azure' }
+                [void]$ep.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Endpoint = [string](Get-Prop $s 'name' ''); Contract = $contract; Authentication = $auth; DestinationHost = $hostName; Hosting = $hosting; Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+            }
+        }
+    }
+    catch { Write-Verbose "Service endpoints in $($e.Name) could not be read: $($_.Exception.Message)" }
+    try {
+        $r = Invoke-Api -Name "Dataverse: environment variable definitions ($($e.Name))" -Uri "$base/api/data/v9.2/environmentvariabledefinitions?`$select=schemaname,displayname,type,ismanaged" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $ha -NoServerRetry
+        if ($r.Ok) {
+            $evRead++
+            foreach ($d in @($r.Data)) {
+                $evTotal++
+                $label = [string](Get-Prop $d 'displayname' '')
+                if (-not $label) { $label = [string](Get-Prop $d 'schemaname' '') }
+                $isSecretType = ([string](Get-Prop $d 'type' '') -eq '100000005')
+                if ($isSecretType) { $evSecret++; continue }
+                $schema = [string](Get-Prop $d 'schemaname' '')
+                $matched = @($label, $schema) | Where-Object { $_ -and $_ -match $secretName } | Select-Object -First 1
+                if (-not $matched) { continue }
+                if (($matched -creplace '([a-z0-9])([A-Z])', '$1 $2') -match $notTheSecret) { continue }
+                $typeLabel = Get-DataverseAnnotation $d 'type'
+                if (-not $typeLabel) { $typeLabel = [string](Get-Prop $d 'type' '') }
+                [void]$ev.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Variable = $label; VariableType = $typeLabel; Managed = $(if ((Get-Prop $d 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+            }
+        }
+    }
+    catch { Write-Verbose "Environment variables in $($e.Name) could not be read: $($_.Exception.Message)" }
+    try {
+        $r = Invoke-Api -Name "Dataverse: solution publishers ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true&`$expand=publisherid(`$select=publisherid,uniquename,friendlyname,customizationprefix)" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
+        if ($r.Ok) {
+            $dpRead++
+            foreach ($s in @($r.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })) {
+                $pub = Get-Prop $s 'publisherid' $null
+                if ($null -eq $pub) { continue }
+                $pubId = ([string](Get-Prop $pub 'publisherid' '')).ToLower()
+                if ($pubId -ne 'd21aab71-79e7-11dd-8874-00188b01e34f' -and ([string](Get-Prop $pub 'uniquename' '')) -notmatch '(?i)^(cds)?defaultpublisher') { continue }
+                $solName = [string](Get-Prop $s 'friendlyname' '')
+                if (-not $solName) { $solName = [string](Get-Prop $s 'uniquename' '') }
+                [void]$dp.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Solution = $solName; Publisher = [string](Get-Prop $pub 'friendlyname' ''); Prefix = [string](Get-Prop $pub 'customizationprefix' ''); Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
+            }
+        }
+    }
+    catch { Write-Verbose "Solution publishers in $($e.Name) could not be read: $($_.Exception.Message)" }
+    return [pscustomobject]@{ Endpoints = $ep.ToArray(); Variables = $ev.ToArray(); Publishers = $dp.ToArray(); EndpointsRead = $epRead; VariablesRead = $evRead; VariablesTotal = $evTotal; VariablesSecret = $evSecret; PublishersRead = $dpRead }
+}
 # ---- Dataverse service endpoints, secret-like environment variables and default publisher use (8.6, 5.10, 13.1)
 function Test-DataverseIntegration {
     param($EnvMap)
@@ -6751,70 +7531,24 @@ function Test-DataverseIntegration {
     $src = 'Dataverse service endpoints, environment variables and solutions per environment (needs access to each environment)'
     $ep = New-Object System.Collections.ArrayList; $ev = New-Object System.Collections.ArrayList; $dp = New-Object System.Collections.ArrayList
     $epRead = 0; $evRead = 0; $evTotal = 0; $evSecret = 0; $dpRead = 0
-    $secretName = '(?i)(secret|passw|pwd|api[-_ ]?key|apikey|token|credential|connection[-_ ]?string|private[-_ ]?key|bearer|sas[-_ ]?(key|token)|subscription[-_ ]?key|access[-_ ]?key)'
-    # A name that ends in a word like endpoint, url or id describes where a secret lives or which one it is, not the secret itself ("Token Endpoint").
-    $notTheSecret = '(?i)(^|[^a-z0-9])(endpoint|url|uri|address|name|id|header|path|expiry|expiration|version|type|lifetime)\s*$'
     $progress = Get-LoopProgress 'Service endpoints and variables' $targets.Count
-    foreach ($e in $targets) {
-        Step-LoopProgress $progress
-        $base = ([string]$e.Url).TrimEnd('/'); $h = Get-DataverseHeaders; $ha = Get-DataverseHeaders -Annotated
-        try {
-            $r = Invoke-Api -Name "Dataverse: service endpoints ($($e.Name))" -Uri "$base/api/data/v9.2/serviceendpoints?`$select=serviceendpointid,name,contract,authtype,url,namespaceaddress,ismanaged" -Resource $base -Paged -MaxPages 5 -ExtraHeaders $ha -NoServerRetry
-            if ($r.Ok) {
-                $epRead++
-                foreach ($s in @($r.Data)) {
-                    # Only the host is kept: the URL, its query string and any key in it are never written to the results.
-                    $hostName = Get-UrlHostName ([string](Get-Prop $s 'url' ''))
-                    if (-not $hostName) { $hostName = Get-UrlHostName ([string](Get-Prop $s 'namespaceaddress' '')) }
-                    $contract = Get-DataverseAnnotation $s 'contract'; if (-not $contract) { $contract = [string](Get-Prop $s 'contract' '') }
-                    $auth = Get-DataverseAnnotation $s 'authtype'; if (-not $auth) { $auth = [string](Get-Prop $s 'authtype' '') }
-                    # The platform creates a Managed Data Lake endpoint (contract 10) in every environment. It has no address and is not something a customer registered.
-                    $isPlatform = (-not $hostName) -and (([string](Get-Prop $s 'contract' '') -eq '10') -or $contract -eq 'Managed Data Lake')
-                    [void]$ep.Add([pscustomobject]@{
-                            Environment = $e.Name; Type = $e.Type; Endpoint = [string](Get-Prop $s 'name' ''); Contract = $contract; Authentication = $auth
-                            DestinationHost = $hostName; Hosting = $(if ($isPlatform) { 'Microsoft platform' } elseif (-not $hostName) { 'Unknown' } elseif (Test-MicrosoftHostName $hostName) { 'Microsoft or Azure' } else { 'Other' })
-                            Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' })
-                        })
-                }
-            }
+    $batch = $null
+    try {
+        $batch = Start-DvBatch -Targets $targets -Collector 'Get-DvIntegrationRead' -Context @{ AgentView = $script:AgentView }
+        foreach ($e in $targets) {
+            Step-LoopProgress $progress
+            $p = Receive-DvResult $batch $e
+            foreach ($x in @($p.Endpoints)) { [void]$ep.Add($x) }
+            foreach ($x in @($p.Variables)) { [void]$ev.Add($x) }
+            foreach ($x in @($p.Publishers)) { [void]$dp.Add($x) }
+            $epRead += [int]$p.EndpointsRead
+            $evRead += [int]$p.VariablesRead
+            $evTotal += [int]$p.VariablesTotal
+            $evSecret += [int]$p.VariablesSecret
+            $dpRead += [int]$p.PublishersRead
         }
-        catch { Write-Verbose "Service endpoints in $($e.Name) could not be read: $($_.Exception.Message)" }
-        try {
-            $r = Invoke-Api -Name "Dataverse: environment variable definitions ($($e.Name))" -Uri "$base/api/data/v9.2/environmentvariabledefinitions?`$select=schemaname,displayname,type,ismanaged" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $ha -NoServerRetry
-            if ($r.Ok) {
-                $evRead++
-                foreach ($d in @($r.Data)) {
-                    $evTotal++
-                    $label = [string](Get-Prop $d 'displayname' ''); if (-not $label) { $label = [string](Get-Prop $d 'schemaname' '') }
-                    $isSecretType = ([string](Get-Prop $d 'type' '') -eq '100000005')
-                    if ($isSecretType) { $evSecret++; continue }
-                    $schema = [string](Get-Prop $d 'schemaname' '')
-                    $matched = @($label, $schema) | Where-Object { $_ -and $_ -match $secretName } | Select-Object -First 1
-                    if (-not $matched) { continue }
-                    if (($matched -creplace '([a-z0-9])([A-Z])', '$1 $2') -match $notTheSecret) { continue }
-                    $typeLabel = Get-DataverseAnnotation $d 'type'; if (-not $typeLabel) { $typeLabel = [string](Get-Prop $d 'type' '') }
-                    [void]$ev.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Variable = $label; VariableType = $typeLabel; Managed = $(if ((Get-Prop $d 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
-                }
-            }
-        }
-        catch { Write-Verbose "Environment variables in $($e.Name) could not be read: $($_.Exception.Message)" }
-        try {
-            $r = Invoke-Api -Name "Dataverse: solution publishers ($($e.Name))" -Uri "$base/api/data/v9.2/solutions?`$select=uniquename,friendlyname,ismanaged&`$filter=isvisible eq true&`$expand=publisherid(`$select=publisherid,uniquename,friendlyname,customizationprefix)" -Resource $base -Paged -MaxPages 10 -ExtraHeaders $h -NoServerRetry
-            if ($r.Ok) {
-                $dpRead++
-                foreach ($s in @($r.Data | Where-Object { $_.uniquename -notin @('Default', 'Active', 'Basic', 'System') })) {
-                    $pub = Get-Prop $s 'publisherid' $null
-                    if ($null -eq $pub) { continue }
-                    $pubId = ([string](Get-Prop $pub 'publisherid' '')).ToLower()
-                    if ($pubId -ne 'd21aab71-79e7-11dd-8874-00188b01e34f' -and ([string](Get-Prop $pub 'uniquename' '')) -notmatch '(?i)^(cds)?defaultpublisher') { continue }
-                    $solName = [string](Get-Prop $s 'friendlyname' ''); if (-not $solName) { $solName = [string](Get-Prop $s 'uniquename' '') }
-                    [void]$dp.Add([pscustomobject]@{ Environment = $e.Name; Type = $e.Type; Solution = $solName; Publisher = [string](Get-Prop $pub 'friendlyname' ''); Prefix = [string](Get-Prop $pub 'customizationprefix' ''); Managed = $(if ((Get-Prop $s 'ismanaged' $false)) { 'Yes' } else { 'No' }) })
-                }
-            }
-        }
-        catch { Write-Verbose "Solution publishers in $($e.Name) could not be read: $($_.Exception.Message)" }
     }
-
+    finally { Stop-DvBatch $batch }
     if ($epRead -eq 0) { Add-Finding -Id '8.6' -Title 'Dataverse service endpoints and webhooks' -Status Unavailable -Severity 'High' -Source $src -Detail "Service endpoints could not be read in any of the $($targets.Count) accessible environment(s). Needs a Dataverse role that can read the Service Endpoint table." }
     else {
         # Endpoints the platform creates for its own features are listed but are not customer destinations, so they are neither counted nor rated.
@@ -8695,7 +9429,7 @@ function Get-AccessDataverseScope {
         if (-not $e.Url) { continue }
         $capable++
         $f = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -ne $f -and $f.ContainsKey('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ }
+        if ($null -ne $f -and $f.Contains('DvAccess') -and -not [bool]$f['DvAccess']) { $refused++ }
     }
     $rec = @($script:CoverageRecords | Where-Object { $_.Key -eq 'dataverse' } | Select-Object -First 1)
     $capped = 0
@@ -8961,7 +9695,7 @@ function Get-PeopleModel {
     $sysCount = 0; $over5 = 0; $over10 = 0
     foreach ($e in @($script:EnvMap.Values)) {
         $f = $script:EnvFacts[([string]$e.Id).ToLower()]
-        if ($null -eq $f -or -not $f.ContainsKey('SysAdmins')) { continue }
+        if ($null -eq $f -or -not $f.Contains('SysAdmins')) { continue }
         $sysCount++
         if ([int]$f['SysAdmins'] -gt 10) { $over10++ }
         if ([int]$f['SysAdmins'] -gt 5) { $over5++ }
@@ -9083,7 +9817,7 @@ function Get-PeopleModel {
                 $a = $agg[$k]
                 # A column is a number only when the step that fills it read this environment: an environment that refused the read, or that the Dataverse scan limit left out, was read by none
                 # of them and says Not read, never 0. Guests come from two reads (System Administrators and the maker roles), so with only one of them the number is a floor.
-                $read61 = ($null -ne $f -and $f.ContainsKey('SysAdmins'))
+                $read61 = ($null -ne $f -and $f.Contains('SysAdmins'))
                 $read33 = $script:AccessEnvRead.ContainsKey("3.3|$k")
                 $read54 = $script:AccessEnvRead.ContainsKey("5.4|$k")
                 $ts = $script:DvTeams[$k]
@@ -9201,7 +9935,7 @@ function Get-PeopleUnnamedText {
 # Not read, and a value is never worked out from another one.
 function Get-EnvFact {
     param($Facts, [string]$Name)
-    if ($null -ne $Facts -and $Facts.ContainsKey($Name)) { return $Facts[$Name] }
+    if ($null -ne $Facts -and $Facts.Contains($Name)) { return $Facts[$Name] }
     return $null
 }
 
@@ -9292,17 +10026,17 @@ function Get-EnvironmentProfile {
         if ($e.DataverseId -and -not $e.SecurityGroupId) {
             if ($e.Type -in @('Production', 'Sandbox')) { AddFlag 12 'No security group restricts access' } elseif ($e.Type -eq 'Trial') { AddFlag 3 'No security group' }
         }
-        if ($null -ne $facts -and $facts.ContainsKey('ConvAudit') -and $null -ne $facts['ConvAudit'] -and -not [bool]$facts['ConvAudit']) { AddFlag 10 'Conversation audit logging is off' }
-        if ($null -ne $facts -and $facts.ContainsKey('DvAudit') -and -not [bool]$facts['DvAudit']) { AddFlag $(if ($isProd) { 15 } else { 6 }) 'Dataverse auditing is off' }
-        if ($null -ne $facts -and $facts.ContainsKey('GuestRestricted') -and -not [bool]$facts['GuestRestricted'] -and $isProd) { AddFlag 8 'Guest access to Dataverse is allowed' }
+        if ($null -ne $facts -and $facts.Contains('ConvAudit') -and $null -ne $facts['ConvAudit'] -and -not [bool]$facts['ConvAudit']) { AddFlag 10 'Conversation audit logging is off' }
+        if ($null -ne $facts -and $facts.Contains('DvAudit') -and -not [bool]$facts['DvAudit']) { AddFlag $(if ($isProd) { 15 } else { 6 }) 'Dataverse auditing is off' }
+        if ($null -ne $facts -and $facts.Contains('GuestRestricted') -and -not [bool]$facts['GuestRestricted'] -and $isProd) { AddFlag 8 'Guest access to Dataverse is allowed' }
         if ($e.Type -eq 'Production' -and $e.Retention -eq 'P7D') { AddFlag 5 'Production backups kept 7 days' }
         if ($e.Type -eq 'Default' -and $assets -gt $DefaultEnvironmentAssetWarnThreshold) { AddFlag 15 "$assets assets live in the default environment" }
         if ($unauth.ContainsKey($k)) { AddFlag ([Math]::Min(20, 10 * [int]$unauth[$k])) "$($unauth[$k]) published agent(s) with no authentication" }
         if ($makerAg.ContainsKey($k)) { AddFlag ([Math]::Min(9, 3 * [int]$makerAg[$k])) "$($makerAg[$k]) agent(s) use maker credentials" }
-        if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $sa = [int]$facts['SysAdmins']; if ($sa -gt 10) { AddFlag 15 "$sa System Administrators" } elseif ($sa -gt 5) { AddFlag 8 "$sa System Administrators" } }
-        if ($null -ne $facts -and $facts.ContainsKey('DefaultTeamPrivileged') -and [bool]$facts['DefaultTeamPrivileged']) { AddFlag 12 'A default team holds an administrator or build role' }
-        if ($null -ne $facts -and $facts.ContainsKey('GuestTeamPrivileged') -and [bool]$facts['GuestTeamPrivileged']) { AddFlag 8 'A team with guest members holds an administrator or build role' }
-        if ($null -ne $facts -and $facts.ContainsKey('CreditPool') -and [bool]$facts['CreditPool'] -and [double]$facts['CreditAllocated'] -eq 0 -and $e.Type -in @('Developer', 'Trial', 'Sandbox', 'Default')) { AddFlag 5 'Draws on the credit pool with no allocation' }
+        if ($null -ne $facts -and $facts.Contains('SysAdmins')) { $sa = [int]$facts['SysAdmins']; if ($sa -gt 10) { AddFlag 15 "$sa System Administrators" } elseif ($sa -gt 5) { AddFlag 8 "$sa System Administrators" } }
+        if ($null -ne $facts -and $facts.Contains('DefaultTeamPrivileged') -and [bool]$facts['DefaultTeamPrivileged']) { AddFlag 12 'A default team holds an administrator or build role' }
+        if ($null -ne $facts -and $facts.Contains('GuestTeamPrivileged') -and [bool]$facts['GuestTeamPrivileged']) { AddFlag 8 'A team with guest members holds an administrator or build role' }
+        if ($null -ne $facts -and $facts.Contains('CreditPool') -and [bool]$facts['CreditPool'] -and [double]$facts['CreditAllocated'] -eq 0 -and $e.Type -in @('Developer', 'Trial', 'Sandbox', 'Default')) { AddFlag 5 'Draws on the credit pool with no allocation' }
         if ($e.State -and $e.State -notin @('Ready', 'Succeeded', 'Enabled')) { AddFlag 8 "State: $($e.State)" }
         if ($e.Type -in @('Production', 'Sandbox', 'Trial') -and $assets -eq 0 -and $null -ne (Get-DaysSince $e.CreatedAt) -and (Get-DaysSince $e.CreatedAt) -gt 90) { AddFlag 3 'No assets after 90 days' }
         $pts = 0; foreach ($f in $flags) { $pts += $f.P }
@@ -9313,9 +10047,9 @@ function Get-EnvironmentProfile {
             Environment = $e.Name; Type = $e.Type; Managed = $(if ($e.Type -eq 'Teams') { 'n/a' } elseif ($e.IsManaged) { 'Yes' } else { 'No' }); Group = $e.Group
             SecurityGroup = $(if (-not $e.DataverseId) { 'n/a' } elseif ($e.SecurityGroupId) { 'Yes' } else { 'No' }); Geo = $(if ($e.Geo) { $e.Geo } else { $e.Location }); Retention = $e.Retention; State = $e.State
             Apps = $e.Apps; Flows = $e.Flows; Agents = $e.Agents; Sites = $e.Sites
-            ConversationAudit = $(if ($null -ne $facts -and $facts.ContainsKey('ConvAudit')) { & $onOff $facts['ConvAudit'] } else { 'n/a' })
-            DataverseAudit = $(if ($null -ne $facts -and $facts.ContainsKey('DvAudit')) { & $onOff $facts['DvAudit'] } else { 'n/a' })
-            SystemAdmins = $(if ($null -ne $facts -and $facts.ContainsKey('SysAdmins')) { $facts['SysAdmins'] } else { $null })
+            ConversationAudit = $(if ($null -ne $facts -and $facts.Contains('ConvAudit')) { & $onOff $facts['ConvAudit'] } else { 'n/a' })
+            DataverseAudit = $(if ($null -ne $facts -and $facts.Contains('DvAudit')) { & $onOff $facts['DvAudit'] } else { 'n/a' })
+            SystemAdmins = $(if ($null -ne $facts -and $facts.Contains('SysAdmins')) { $facts['SysAdmins'] } else { $null })
             RiskScore = $score; Rating = $rating; Flags = (($flags | ForEach-Object { $_.T }) -join '; '); EnvironmentId = $e.Id
             Creator = (Get-EnvCreatorText $e $facts); Created = (Get-EnvDateText $e.CreatedAt (Get-EnvFact $facts 'BapCreated')); LastModified = (Get-EnvDateText $e.LastModifiedAt (Get-EnvFact $facts 'BapModified'))
             Description = (Get-EnvDescriptionText $facts); ReleaseChannel = $(if (Get-EnvFact $facts 'ReleaseChannel') { [string](Get-EnvFact $facts 'ReleaseChannel') } else { 'Not read' })
@@ -24832,4 +25566,4 @@ function Invoke-Review {
     finally { Exit-RunGate $script:RunGate }
 }
 
-if (-not $env:PPCS_DOTSOURCE) { Invoke-ReviewGuarded }
+if (-not $env:PPCS_DOTSOURCE -and -not (Test-DvWorkerRunspace)) { Invoke-ReviewGuarded }
